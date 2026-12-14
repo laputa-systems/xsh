@@ -18,7 +18,7 @@ pure reply(output: Int?, wall: Float, stop: Str?, error: Str?, interrupted: Bool
 }
 
 pure status(found: model.Reply, source: model.Source, synthetic: Bool) -> Str {
-  f"{model.luna_attestation(found, source, synthetic).status}"
+  f"{model.attestation(.Luna, found, source, synthetic).status}"
 }
 
 test the_dev_schedule_is_the_shuffle_python_draws {
@@ -65,6 +65,8 @@ test extraction_prefers_the_arm_tag_then_any_fence_then_the_reply {
   assert prompts.extract("\x60\x60\x60Python\nb\n\x60\x60\x60", .Xsh) == prompts.Extracted(code: "b", rule: "first-fence:python")
   assert prompts.extract("  plain  ", .Ts) == prompts.Extracted(code: "plain", rule: "whole-reply")
   assert prompts.extract("\x60\x60\x60TypeScript x\nt\n\x60\x60\x60", .Ts) == prompts.Extracted(code: "t", rule: "fence:typescript")
+  let inner = "\x60\x60\x60xsh\nconst F = \"\x60\x60\x60\"\nprint F\n\x60\x60\x60\n"
+  assert prompts.extract(inner, .Xsh) == prompts.Extracted(code: "const F = \"\x60\x60\x60\"\nprint F", rule: "fence:xsh")
   assert trial.fenced(.Xsh, "print 1  \n\n") == "\x60\x60\x60xsh\nprint 1\n\x60\x60\x60\n"
 }
 
@@ -97,4 +99,38 @@ test replies_are_read_from_the_last_assistant_message {
   assert refused.error == "pi exited 1: bad key" and refused.provider_interruption
   let limited = model.reply_from("{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"stopReason\":\"error\",\"errorMessage\":\"429\"}}", "", 1, 2.0)
   assert limited.error == "the model stopped with error: 429" and limited.provider_interruption
+}
+
+test a_run_reads_its_key_once_and_a_locked_vault_blocks_it {
+  tempdir scratch {
+    let answers = fp"{scratch}/answers"
+    answers.write("#!/bin/sh\n[ \"$1 $2\" = \"get CODEX_API_KEY\" ] && echo sk-test\n", mode: 0o755)
+    let refuses = fp"{scratch}/refuses"
+    refuses.write("#!/bin/sh\nexit 1\n", mode: 0o755)
+    let waits = fp"{scratch}/waits"
+    waits.write("#!/bin/sh\nexec sleep 30\n", mode: 0o755)
+    assert model.vault_key(answers.display(), "CODEX_API_KEY", 10s)? == "sk-test"
+    assert model.vault_key(refuses.display(), "CODEX_API_KEY", 10s)? == null
+    assert model.vault_key(waits.display(), "CODEX_API_KEY", 200ms)? == null
+  }?
+}
+
+test pi_takes_the_run_key_from_its_environment_and_no_auth_profile {
+  tempdir scratch {
+    let pi = fp"{scratch}/pi"
+    pi.write("#!/bin/sh\nprintf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"%s\"}],\"stopReason\":\"stop\"}}\\n' \"$OPENAI_API_KEY\"\n", mode: 0o755)
+    let agent = model.luna_agent_dir(fp"{scratch}/agent")?
+    let authored = model.ask_luna(pi, "prompt", fp"{scratch}/room", fp"{scratch}/events.jsonl", agent, "sk-test")?
+    assert authored.reply.text == "sk-test" and authored.reply.error == null
+    fp"{agent}/auth.json".write("{}")
+    assert model.luna_agent_dir(agent) is Ok(_)
+    fp"{agent}/auth.json".write("{\"openai\":{\"type\":\"api_key\",\"key\":\"!vault get CODEX_API_KEY\"}}")
+    assert model.luna_agent_dir(agent) is Err(_)
+  }?
+}
+
+test every_xsh_guide_but_the_baseline_is_authored {
+  assert prompts.authored_guides() == ["candidate.md", "revised.md", "selected.md", "luna.md", "luna-2.md", "luna-3.md", "luna-4.md", "luna-5.md", "luna-6.md", "luna-7.md"]
+  assert prompts.explore_xsh(.XshLuna6)
+  assert !prompts.explore_xsh(.XshSelected)
 }

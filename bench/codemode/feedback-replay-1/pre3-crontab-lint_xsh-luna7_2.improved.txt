@@ -1,0 +1,71 @@
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:51:7
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+        ^^^^^ write the label bare
+note: this literal is the `Map[Int]` declared `month_names` at line 50; in a `{...}` literal, map keys follow the record-label rule: an identifier key is bare and still means the string "jan", so `month_names.get("jan")` finds it; quotes are only for keys that are not identifiers, like `"a-b": 1`
+help: write `jan: 1`; the whole line becomes `jan: 1, feb: 2, mar: 3, apr: 4,`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:51:17
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+                  ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "feb"
+help: write `feb: 2`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:51:27
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+                            ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "mar"
+help: write `mar: 3`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:51:37
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+                                      ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "apr"
+help: write `apr: 4`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:52:7
+        "may": 5, "jun": 6, "jul": 7, "aug": 8,
+        ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "may"
+help: write `may: 5`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:52:17
+        "may": 5, "jun": 6, "jul": 7, "aug": 8,
+                  ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "jun"
+help: write `jun: 6`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:52:27
+        "may": 5, "jun": 6, "jul": 7, "aug": 8,
+                            ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "jul"
+help: write `jul: 7`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:52:37
+        "may": 5, "jun": 6, "jul": 7, "aug": 8,
+                                      ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "aug"
+help: write `aug: 8`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:53:7
+        "sep": 9, "oct": 10, "nov": 11, "dec": 12
+        ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "sep"
+help: write `sep: 9`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:53:17
+        "sep": 9, "oct": 10, "nov": 11, "dec": 12
+                  ^^^^^ write the label bare
+note: same as 51:7; the key is still the string "oct"
+help: write `oct: 10`
+
+[54 more lines]

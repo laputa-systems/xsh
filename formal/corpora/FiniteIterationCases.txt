@@ -1,0 +1,159 @@
+# case, checker errors, observed expressions, observed types
+
+signed-map-order-and-null	-	item.key;item.value	Int;Int?
+const expected: List[Int?] = [null, 10, 20]
+var live: Map[Int, Int?] = {[2]: 20, [-1]: null, [0]: 10}
+var keys: List[Int] = []
+var values: List[Int?] = []
+var reads = 0
+for item in { reads += 1; live } {
+  live = {[1]: 99}
+  let observed_key = item.key
+  keys += [observed_key]
+  let observed_value = item.value
+  values += [observed_value]
+}
+assert keys == [-1, 0, 2]
+assert values == expected
+assert reads == 1
+
+text-map-key-order	-	item.key;item.value	Str;Int
+const expected = [1, 2, 3]
+var live: Map[Str, Int] = {["é"]: 3, ["a"]: 1, ["z"]: 2}
+var keys: List[Str] = []
+var values: List[Int] = []
+var reads = 0
+for item in { reads += 1; live } {
+  live = {["a"]: 99}
+  let observed_key = item.key
+  keys += [observed_key]
+  let observed_value = item.value
+  values += [observed_value]
+}
+assert keys == ["a", "z", "é"]
+assert values == expected
+assert reads == 1
+
+result-map-key-order	-	item.key;item.value	Str;Int
+const expected = [1, 2, 3]
+let wrapped: Result[Map[Str, Int]] = Ok({["é"]: 3, ["a"]: 1, ["z"]: 2})
+var keys: List[Str] = []
+var values: List[Int] = []
+for item in wrapped {
+  let observed_key = item.key
+  keys += [observed_key]
+  let observed_value = item.value
+  values += [observed_value]
+}
+assert keys == ["a", "z", "é"]
+assert values == expected
+
+empty-map	-	item.key;item.value	Int;Int
+const expected: List[Int] = []
+var live: Map[Int, Int] = {}
+var keys: List[Int] = []
+var values: List[Int] = []
+var reads = 0
+for item in { reads += 1; live } {
+  live = {[1]: 99}
+  let observed_key = item.key
+  keys += [observed_key]
+  let observed_value = item.value
+  values += [observed_value]
+}
+assert keys == []
+assert values == expected
+assert reads == 1
+
+unicode-scalars	-	item	Str
+var live = "Aé🙂é"
+var reads = 0
+let seen = collect {
+  for item in { reads += 1; live } {
+    live = "!"
+    let observed = item
+    yield observed
+  }
+}
+assert seen == ["A", "é", "🙂", "e", "́"]
+assert reads == 1
+
+empty-text	-	item	Str
+var live = ""
+var reads = 0
+let seen = collect {
+  for item in { reads += 1; live } {
+    live = "!"
+    let observed = item
+    yield observed
+  }
+}
+assert seen == []
+assert reads == 1
+
+result-text	-	item	Str
+let wrapped = Ok("Aé🙂é")
+let seen = collect {
+  for item in wrapped {
+    let observed = item
+    yield observed
+  }
+}
+assert seen == ["A", "é", "🙂", "e", "́"]
+
+unsigned-bytes	-	item	Int
+var live = b"\x00\x7f\x80\xff"
+var reads = 0
+let seen = collect {
+  for item in { reads += 1; live } {
+    live = b"!"
+    let observed = item
+    yield observed
+  }
+}
+assert seen == [0, 127, 128, 255]
+assert reads == 1
+
+empty-bytes	-	item	Int
+var live = b""
+var reads = 0
+let seen = collect {
+  for item in { reads += 1; live } {
+    live = b"!"
+    let observed = item
+    yield observed
+  }
+}
+assert seen == []
+assert reads == 1
+
+result-bytes	-	item	Int
+let wrapped = Ok(b"\x00\x7f\x80\xff")
+let seen = collect {
+  for item in wrapped {
+    let observed = item
+    yield observed
+  }
+}
+assert seen == [0, 127, 128, 255]
+
+result-error-skips-finite-body	-	item	Str
+error Visit = Blocked
+var visits = 0
+proc gather(source: Result[Str, Visit]) [error] -> Result[List[Str], Visit] {
+  let seen = collect {
+    for item in source {
+      visits += 1
+      let observed = item
+      yield observed
+    }
+  }
+  Ok(seen)
+}
+let rejected: Result[Str, Visit] = Err(.Blocked("empty"))
+let out = gather(rejected)
+assert if let Err(.Blocked {message}) = out { message == "empty" } else { false }
+assert visits == 0
+
+result-bytes-needs-error	check.effect-violation	item	Int
+proc gather(source: Result[Bytes]) [] -> Result[List[Int]] { var seen: List[Int] = []; for item in source { seen += [item] }; Ok(seen) }

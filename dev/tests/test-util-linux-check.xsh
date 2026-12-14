@@ -10,7 +10,7 @@ const fake_docker = r"""#!/bin/sh
 dir=$(dirname "$0")
 printf '%s\n' "$*" >>"$dir/calls"
 line=$(head -n 1 "$dir/responses" 2>/dev/null)
-if [ -n "$line" ]; then sed -i 1d "$dir/responses"; else line='1||Error: No such container: x\n|'; fi
+if [ -n "$line" ]; then tail -n +2 "$dir/responses" > "$dir/responses.next"; mv "$dir/responses.next" "$dir/responses"; else line='1||Error: No such container: x\n|'; fi
 status=${line%%|*}; rest=${line#*|}
 out=${rest%%|*}; rest=${rest#*|}
 err=${rest%%|*}; delay=${rest#*|}

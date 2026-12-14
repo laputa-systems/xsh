@@ -1,0 +1,21 @@
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:9:39
+      let actual = if i < parts.len() { parts[i].parse_int()? } else { 0 }
+                                        ^^^^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: the enclosing function is declared `pure is_older(version: Str, minimum: Str) -> Bool` at line 3; it is `pure` and returns Bool, not a Result, so `?` has no caller to pass the error to
+help: use a fallback instead of `?`: `parts[i].parse_int() ?? 0`; or declare the function `proc is_older(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:10:42
+      let required = if i < limits.len() { limits[i].parse_int()? } else { 0 }
+                                           ^^^^^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: same function as 9:39 (`is_older`, line 3)
+help: `limits[i].parse_int() ?? 0`, or make `is_older` a `proc` as at 9:39
+
+err[check.conversion]: no conversion from Str to Duration
+  /task/main.xsh:28:15
+    let limit = f"{tool.timeout_ms}ms" as Duration
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `as` does not convert Str to Duration
+note: `tool.timeout_ms` is an Int (`type Tool` at line 1); `as` has no Str-to-Duration conversion, but an Int times a duration literal is a Duration
+help: `let limit = tool.timeout_ms * 1ms`
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

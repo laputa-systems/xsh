@@ -1,6 +1,6 @@
 use super::stream_origins::{StreamOrigins, StreamProjection};
 use super::{Binding, Checker, FxHashSet, Name, Span, Type, result_types};
-use super::{Diagnostic, Label};
+use super::{Diagnostic, FixHint, Label};
 use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{ArenaChild, ArenaPatternKind, ArenaProgram, PatternId};
 
@@ -30,6 +30,43 @@ impl Checker {
         } else {
             resolved
         }
+    }
+
+    /// A subject that is not a `Result` but is matched by `Ok`/`Err`
+    /// constructor patterns is matched as `Ok(value)`: its patterns see a
+    /// `Result[T, Error]` whose `Err` arms never match.
+    fn plain_result_subject(
+        &mut self,
+        arena: &ArenaProgram,
+        resolved: Type,
+        patterns: impl Iterator<Item = PatternId>,
+        span: Span,
+    ) -> Type {
+        if !self.plain_postfix_operand(&resolved) {
+            return resolved;
+        }
+        let mut pending: Vec<_> = patterns.collect();
+        let mut constructor = false;
+        while let Some(pattern) = pending.pop() {
+            match arena.arena.pattern(pattern).kind {
+                ArenaPatternKind::Group(child) | ArenaPatternKind::Alias { pattern: child, .. } => pending.push(child),
+                ArenaPatternKind::Alternation(items) => pending.extend(arena.arena.pattern_ids(items)),
+                ArenaPatternKind::Constructor { name, .. } | ArenaPatternKind::TestName { name, .. }
+                    if (name == "Ok" || name == "Err")
+                        && !self.type_defs.contains_key(&name)
+                        && !self.error_facets.contains(&name)
+                        && !self.tag_variants.contains_key(&name) =>
+                {
+                    constructor = true;
+                }
+                _ => {}
+            }
+        }
+        if !constructor {
+            return resolved;
+        }
+        self.plain_result_subjects.insert(span);
+        Type::Result(Box::new(resolved), Box::new(Type::Error))
     }
 
     pub(super) fn constrain_error_match_subject(
@@ -62,7 +99,7 @@ impl Checker {
     ) -> Type {
         let resolved = self.resolve_pattern_subject_type(value, span);
         if !matches!(resolved, Type::Inference(_)) {
-            return resolved;
+            return self.plain_result_subject(arena, resolved, patterns, span);
         }
         let mut general = general;
         let mut family = None;
@@ -431,6 +468,48 @@ impl Checker {
         }
     }
 
+    /// `check.pattern-type`: an `Ok` or `Err` pattern on a value of type
+    /// `value_ty`, which is not a Result. `payload` is the span of the
+    /// pattern inside the constructor's parentheses. A type left by an
+    /// earlier error gets the bare diagnostic: its name says nothing.
+    fn reject_result_pattern_on_plain_value(
+        &mut self,
+        source: &str,
+        value_ty: &Type,
+        span: Span,
+        constructor: Name,
+        payload: Option<Span>,
+    ) {
+        const MESSAGE: &str = "constructor patterns require a Result value";
+        if value_ty.contains_recovery() {
+            self.error(span, MESSAGE, DiagnosticCode::CheckPatternType);
+            return;
+        }
+        let mut diagnostic = Diagnostic::error(MESSAGE)
+            .with_code(DiagnosticCode::CheckPatternType)
+            .with_label(Label::primary(span, format!("the matched value has type {value_ty}, not Result")))
+            .with_note(format!(
+                "the rule: `Ok(...)` and `Err(...)` match the two cases of a Result; a value of type {value_ty} is always the plain value, so match it directly or bind it"
+            ));
+        // Replacing the last arm's `Ok(p)` with `p` hides no later arm; an
+        // Optional subject would also lose its `null` case.
+        let payload_text = payload
+            .filter(|_| self.last_match_arm_pattern == Some(span) && !matches!(value_ty, Type::Optional(_)))
+            .and_then(|payload| source.get(payload.range()))
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && !text.contains('\n'));
+        diagnostic = match (constructor.as_str() == "Ok", payload_text) {
+            (true, Some(payload)) => diagnostic.with_edit(source, FixHint::replacement(span, "match the value itself", payload)),
+            (true, None) => diagnostic.with_fix_hint(FixHint::new(
+                "match the value directly: bind it with a name or match a literal",
+            )),
+            (false, _) => diagnostic.with_fix_hint(FixHint::new(format!(
+                "remove this arm: a value of type {value_ty} is never an error"
+            ))),
+        };
+        self.diagnostics.push(diagnostic);
+    }
+
     /// Checks what a `.Name` pattern binds after its variant failed to
     /// resolve, so the names it introduces are still defined.
     fn check_unresolved_variant_subpatterns(
@@ -531,11 +610,7 @@ impl Checker {
                             );
                         }
                     } else if !matches!(value_ty, Type::Any | Type::Unknown) {
-                        self.error(
-                            span,
-                            "constructor patterns require a Result value",
-                            DiagnosticCode::CheckPatternType,
-                        );
+                        self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, None);
                     }
                     return;
                 }
@@ -890,11 +965,16 @@ impl Checker {
                 }
                 let Some((ok_ty, err_ty)) = result_types(value_ty) else {
                     if !matches!(value_ty, Type::Any | Type::Unknown) {
-                        self.error(
-                            span,
-                            "constructor patterns require a Result value",
-                            DiagnosticCode::CheckPatternType,
-                        );
+                        let payload = arg.map(|arg| arena.arena.span(arena.arena.pattern(arg).span));
+                        self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, payload);
+                        // The payload's names stay defined, untyped, so they
+                        // report nothing further; a type left by an earlier
+                        // error binds nothing, as before.
+                        if let Some(arg) = *arg
+                            && !value_ty.contains_recovery()
+                        {
+                            self.check_pattern_arena(arena, source, arg, &Type::Unknown, &StreamOrigins::opaque());
+                        }
                     }
                     return;
                 };

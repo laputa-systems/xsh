@@ -3,6 +3,8 @@
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use rustc_hash::FxHashSet;
+use unicode_normalization::char::canonical_combining_class;
+use unicode_normalization::UnicodeNormalization as _;
 
 pub(crate) fn percent_decode(text: &str, plus_as_space: bool) -> Result<Option<String>, std::string::FromUtf8Error> {
     fn hex(byte: u8) -> Option<u8> {
@@ -224,6 +226,28 @@ pub(crate) fn lower_text(text: &str) -> String {
 
 pub(crate) fn upper_text(text: &str) -> String {
     text.to_uppercase()
+}
+
+pub(crate) fn nfc_text(text: &str) -> String {
+    text.nfc().collect()
+}
+
+pub(crate) fn nfd_text(text: &str) -> String {
+    text.nfd().collect()
+}
+
+pub(crate) fn nfkc_text(text: &str) -> String {
+    text.nfkc().collect()
+}
+
+pub(crate) fn nfkd_text(text: &str) -> String {
+    text.nfkd().collect()
+}
+
+pub(crate) fn remove_combining_text(text: &str) -> String {
+    text.chars()
+        .filter(|ch| canonical_combining_class(*ch) == 0)
+        .collect()
 }
 
 pub(crate) fn delete_text(text: &str, chars: &str) -> String {

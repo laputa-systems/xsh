@@ -2933,7 +2933,7 @@ impl Checker {
                 ));
             if *left.unvalidated() == Type::Path {
                 diagnostic = diagnostic.with_note(
-                    "operators never join paths; build the path with an `fp\"...\"` literal",
+                    "compound assignment never joins paths; write `target = target / name`",
                 );
             }
             if left.int_range().is_some() {
@@ -3769,6 +3769,10 @@ impl Checker {
                 }
                 ty => ty,
             };
+            // A plain subject of `Ok`/`Err` patterns is matched as `Ok(value)`.
+            let ty = if !ty.is_result() && self.plain_result_subjects.contains(&arena.arena.expr_span(value)) {
+                Type::Result(Box::new(ty), Box::new(Type::Error))
+            } else { ty };
             let reported = self.diagnostics.len();
             self.check_pattern_arena(
                 arena,
@@ -4530,6 +4534,7 @@ impl Checker {
     ) {
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_arms(arms);
+        let last_arm_pattern = arm_list.last().map(|arm| arena.arena.span(arena.arena.pattern(arm.pattern).span));
         let value_ty = self.constrain_error_match_subject(
             arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
@@ -4539,7 +4544,9 @@ impl Checker {
         for arm in arm_list {
             self.restore_stream_mutable_state(&stream_failure);
             self.push_scope();
+            self.last_match_arm_pattern = last_arm_pattern;
             self.check_pattern_arena(arena, source, arm.pattern, &value_ty, &self.stream_expr_origin(arena, value));
+            self.last_match_arm_pattern = None;
             if let Some(value) = Self::single_error_handler_value_arena(arena, arm.block) {
                 self.warn_flattened_error_handler_arena(arena, value, arm.pattern, &value_ty);
             }
@@ -5552,6 +5559,9 @@ impl Checker {
         } else { actual };
         if ty.is_none() {
             self.record_inert_local_discard(arena, target, initializer);
+        }
+        if let ArenaExprOrRun::Expr(expression) = initializer {
+            self.record_nested_result_tail(arena, source, target, expression, &actual, ty.is_some() || mutable);
         }
         if let Some(expected) = &expected
             && !contextual_empty_map_initializer_arena(arena, initializer, expected, &actual)
@@ -6807,6 +6817,20 @@ impl Checker {
         }
     }
 
+    fn expect_unmerged_tail_branch(
+        &mut self,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+        previous: Option<&Type>,
+        branch: &Type,
+        span: Span,
+    ) {
+        if !matches!(expectation, Some(super::types::TypeExpectation::Required(_)))
+            && let Some(previous) = previous
+        {
+            self.expect_type(previous, branch, span);
+        }
+    }
+
     pub(super) fn check_tail_block_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -7586,6 +7610,9 @@ impl Checker {
                         } else if let Some(merged) = merged {
                             merged
                         } else {
+                            if self.diagnostics.len() == diagnostics_before {
+                                self.expect_unmerged_tail_branch(expectation, inferred.as_ref(), &actual, stmt.span);
+                            }
                             inferred.unwrap_or(actual)
                         });
                     }
@@ -7670,6 +7697,9 @@ impl Checker {
                         } else if let Some(merged) = merged {
                             merged
                         } else {
+                            if self.diagnostics.len() == diagnostics_before {
+                                self.expect_unmerged_tail_branch(expectation, inferred.as_ref(), &actual, stmt.span);
+                            }
                             inferred.unwrap_or(actual)
                         });
                     }
@@ -7743,6 +7773,7 @@ impl Checker {
     ) -> Type {
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_arms(arms);
+        let last_arm_pattern = arm_list.last().map(|arm| arena.arena.span(arena.arena.pattern(arm.pattern).span));
         let value_ty = self.constrain_error_match_subject(
             arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
@@ -7756,7 +7787,9 @@ impl Checker {
         for arm in arm_list {
             self.restore_stream_mutable_state(&stream_failure);
             self.push_scope();
+            self.last_match_arm_pattern = last_arm_pattern;
             self.check_pattern_arena(arena, source, arm.pattern, &value_ty, &self.stream_expr_origin(arena, value));
+            self.last_match_arm_pattern = None;
             if let Some(value) = Self::single_error_handler_value_arena(arena, arm.block) {
                 self.warn_flattened_error_handler_arena(arena, value, arm.pattern, &value_ty);
             }
@@ -7795,6 +7828,9 @@ impl Checker {
                         }
                     })
                 } else { None };
+                if !infer_branches && merged.is_none() && self.diagnostics.len() == diagnostics_before {
+                    self.expect_unmerged_tail_branch(expectation, inferred.as_ref(), &arm_ty, arena.arena.span(arm.span));
+                }
                 inferred = Some(if infer_branches {
                     inferred.map_or(arm_ty.clone(), |previous| self.unify_inferred_returns(previous, arm_ty, arena.arena.span(arm.span), purpose == TailCheckingPurpose::ProcCompletion))
                 } else { merged.or(inferred).unwrap_or(arm_ty) });

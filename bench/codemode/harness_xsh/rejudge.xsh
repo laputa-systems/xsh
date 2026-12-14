@@ -3,7 +3,6 @@
 ##! trial records: statuses, details, verdicts, the feedback the author received, the repair prompts
 ##! built from it, whether the trial continued, and the tokens the cell counts.
 ##! Usage: xsh rejudge.xsh -- --run RUN --out OUT --toolchain DIR [--jobs N] [--task ID]
-##!        xsh rejudge.xsh -- --run RUN --judged OUT [--task ID]   compare a finished re-judge, Python's included
 ##! Exits 1 when any compared field differs beyond the timings of xsht check's summary line.
 
 use boundary
@@ -13,7 +12,7 @@ use parity
 
 const PROGRAM_FILES = ["main.xsh", "svc.xsh", "main.mts", "svc.mts", "tsconfig.json"]
 
-type Options = {records: Str?, out: Str?, judged: Str?, toolchain: Str?, jobs: Str?, task: Str?}
+type Options = {records: Str?, out: Str?, toolchain: Str?, jobs: Str?, task: Str?}
 
 type Pins = {xsh: Str, xsht: Str}
 
@@ -223,7 +222,7 @@ pure count_line(statuses: List[Str]) -> Str {
 
 proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
   let options: Options = cli.parse(argv, {
-    records: {form: "--run RUN"}, out: {form: "--out OUT"}, judged: {form: "--judged OUT"},
+    records: {form: "--run RUN"}, out: {form: "--out OUT"},
     toolchain: {form: "--toolchain DIR"}, jobs: {form: "--jobs N"}, task: {form: "--task ID"},
   })?
   guard let records_text = options.records else {
@@ -235,28 +234,24 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
   let schedule = [item for item in plan.schedule if options.task == null or item.task == options.task]
   let here = process.script_path()?.resolve()?.parent()
   let bench = here.parent()
-  let judged_root = if let out = options.out {
-    guard let toolchain_text = options.toolchain else {
-      eprint "rejudge.xsh: --out needs --toolchain, the toolchain the plan pins"
-      exit 2
-    }
-    let toolchain = fp"{toolchain_text}"
-    check_toolchain(toolchain, plan.toolchain_expected)
-    let judge = evaluate.Judge(
-      toolchain: boundary.Toolchain(xsh: fp"{toolchain}/xsh", xsht: fp"{toolchain}/xsht"),
-      harness: fp"{bench}/harness", host: fp"{here}/fixture_host.py",
-    )
-    let target = fp"{out}"
-    let jobs = (options.jobs ?? "4") as Int
-    let work = [Work(item:, judge:, records:, out: target, tasks: fp"{bench}/tasks") for item in schedule]
-    let _ = work |> par-map(jobs:) { |cell| judge_cell(cell)? }
-    target
-  } else if let judged = options.judged {
-    fp"{judged}"
-  } else {
-    eprint "rejudge.xsh: give --out with --toolchain, or --judged"
+  guard let out = options.out else {
+    eprint "usage: rejudge.xsh -- --run RUN --out OUT --toolchain DIR [--jobs N] [--task ID]"
     exit 2
   }
+  guard let toolchain_text = options.toolchain else {
+    eprint "rejudge.xsh: --out needs --toolchain, the toolchain the plan pins"
+    exit 2
+  }
+  let toolchain = fp"{toolchain_text}"
+  check_toolchain(toolchain, plan.toolchain_expected)
+  let judge = evaluate.Judge(
+    toolchain: boundary.Toolchain(xsh: fp"{toolchain}/xsh", xsht: fp"{toolchain}/xsht"),
+    harness: fp"{bench}/harness", host: fp"{here}/fixture_host.py",
+  )
+  let judged_root = fp"{out}"
+  let jobs = (options.jobs ?? "4") as Int
+  let work = [Work(item:, judge:, records:, out: judged_root, tasks: fp"{bench}/tasks") for item in schedule]
+  let _ = work |> par-map(jobs:) { |cell| judge_cell(cell)? }
   let compared = [compare_cell(item, records, judged_root)? for item in schedule]
   var statuses = []
   var differences = []

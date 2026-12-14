@@ -112,11 +112,15 @@ pub(crate) struct Calendar {
 }
 
 pub(crate) fn to_calendar(epoch_ns: i64, utc: bool) -> Result<Calendar, String> {
-    let tm = calendar(epoch_ns.div_euclid(NANOS_PER_SECOND), utc)?;
-    #[cfg(target_pointer_width = "64")]
-    let offset_seconds = tm.tm_gmtoff;
-    #[cfg(target_pointer_width = "32")]
-    let offset_seconds = tm.tm_gmtoff as i64;
+    calendar_parts(epoch_ns.div_euclid(NANOS_PER_SECOND), epoch_ns.rem_euclid(NANOS_PER_SECOND), utc)
+}
+
+pub(crate) fn to_calendar_ms(epoch_ms: i64, utc: bool) -> Result<Calendar, String> {
+    calendar_parts(epoch_ms.div_euclid(1000), epoch_ms.rem_euclid(1000) * 1_000_000, utc)
+}
+
+fn calendar_parts(seconds: i64, nanosecond: i64, utc: bool) -> Result<Calendar, String> {
+    let tm = calendar(seconds, utc)?;
     Ok(Calendar {
         year: tm.tm_year as i64 + 1900,
         month: tm.tm_mon as i64 + 1,
@@ -125,8 +129,8 @@ pub(crate) fn to_calendar(epoch_ns: i64, utc: bool) -> Result<Calendar, String> 
         minute: tm.tm_min as i64,
         second: tm.tm_sec as i64,
         weekday: tm.tm_wday as i64,
-        offset_seconds,
-        nanosecond: epoch_ns.rem_euclid(NANOS_PER_SECOND),
+        offset_seconds: tm_offset(&tm),
+        nanosecond,
     })
 }
 
@@ -191,11 +195,18 @@ fn tm_offset(tm: &libc::tm) -> i64 {
     { tm.tm_gmtoff as i64 }
 }
 
+pub(crate) fn format(epoch_ns: i64, format: &str, utc: bool) -> Result<String, String> {
+    format_parts(epoch_ns.div_euclid(NANOS_PER_SECOND), epoch_ns.rem_euclid(NANOS_PER_SECOND), format, utc)
+}
+
+pub(crate) fn format_ms(epoch_ms: i64, format: &str, utc: bool) -> Result<String, String> {
+    format_parts(epoch_ms.div_euclid(1000), epoch_ms.rem_euclid(1000) * 1_000_000, format, utc)
+}
+
 // Bound both individual widths and total output before calling libc, since a
 // format comes from untrusted script input and strftime accepts field widths.
-pub(crate) fn format(epoch_ns: i64, format: &str, utc: bool) -> Result<String, String> {
+fn format_parts(seconds: i64, nanoseconds: i64, format: &str, utc: bool) -> Result<String, String> {
     if format.len() > FORMAT_LIMIT || format.contains('\0') { return Err("date format too large or contains NUL".into()); }
-    let seconds = epoch_ns.div_euclid(NANOS_PER_SECOND);
     let tm = calendar(seconds, utc)?;
     let mut out = String::new();
     let mut chars = format.char_indices().peekable();
@@ -222,7 +233,7 @@ pub(crate) fn format(epoch_ns: i64, format: &str, utc: bool) -> Result<String, S
         }
         let mut piece = match (spec, colons) {
             ('N', 0) => {
-                let value = std::format!("{:09}", epoch_ns.rem_euclid(NANOS_PER_SECOND));
+                let value = std::format!("{:09}", nanoseconds);
                 let n = requested.unwrap_or(9);
                 if n <= 9 { value[..n].into() } else { std::format!("{value}{}", "0".repeat(n - 9)) }
             }

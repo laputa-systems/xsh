@@ -22,7 +22,7 @@ proc main(...argv: List[Str]) [fs, time, process, io, error] {
   }
 
   let options = parsed?
-  let xsh_root = (options.xsh_root ?? fs.cwd()?).resolve()?
+  let xsh_root = (options.xsh_root ?? m1.checkout_root()?).resolve()?
   let xsh = options.xsh ?? f"{xsh_root}/target/verification/xsh"
   let xsht = options.xsht ?? f"{xsh_root}/target/verification/xsht"
   let measurement = m1.run_measurement(options.laputa_root.resolve()?, xsh_root, xsh, xsht, options.target, options.repeats)?

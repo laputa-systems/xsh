@@ -1,0 +1,25 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:43:13
+  for line in log_text.lines()? {
+              ^^^^^^^^^^^^^^^^^ this call has type List[Str], not Result
+note: `Str.lines` is declared `Str.lines() -> List[Str]` (`xsht api method:Str.lines`); it cannot fail
+help: drop the `?`: `for line in log_text.lines() {`
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:47:25
+        let minute_text = utc_minute(
+                          ^^^^^^^^^^^ this call has type Str, so `??` has nothing to recover
+note: `utc_minute` is declared `proc utc_minute(year: Str, month: Str, day: Str, hour: Str, minute: Str, second: Str, offset: Int) -> Str` at line 5; a proc's failures propagate to its caller on their own, so the call has type Str, not Result
+help: to recover from a failure, wrap the call in `try { ... }`, which makes it a Result:
+      let minute_text = try { utc_minute(
+        z_parts[1], z_parts[2], z_parts[3], z_parts[4], z_parts[5], z_parts[6], 0
+      ) } ?? ""
+  or drop `?? ""` and let a failure stop the script
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:67:29
+            let minute_text = utc_minute(
+                              ^^^^^^^^^^^ this call has type Str, so `??` has nothing to recover
+note: same as 47:25: `utc_minute` (line 5) returns Str and its failures propagate
+help: `let minute_text = try { utc_minute(` ... `) } ?? ""`, closing the `try` block before `??` on line 70; or drop `?? ""`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

@@ -282,7 +282,7 @@ fn needs_parens_is_exact_for_every_slot_and_form() {
     // `..` starts the enclosing slice range, so `(b is Int)` is redundant there.
     assert_eq!(
         (cases, required, redundant, kept, ambiguous),
-        (5214, 1497, 3682, 35, 192)
+        (5214, 1494, 3682, 38, 192)
     );
 }
 

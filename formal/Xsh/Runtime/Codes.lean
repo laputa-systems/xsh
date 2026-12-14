@@ -188,10 +188,11 @@ inductive ErrorFacet where
   | missingExport
   | mismatchedExport
   | unexpectedExport
+  | wouldBlock
   deriving DecidableEq, Repr, Inhabited
 
 def ErrorFacet.all : List ErrorFacet :=
-  [.notFound, .permissionDenied, .nonzeroExit, .signal, .timeout, .canceled, .captureLimit, .invalidData, .hostIo, .processFailure, .missingExport, .mismatchedExport, .unexpectedExport]
+  [.notFound, .permissionDenied, .nonzeroExit, .signal, .timeout, .canceled, .captureLimit, .invalidData, .hostIo, .processFailure, .missingExport, .mismatchedExport, .unexpectedExport, .wouldBlock]
 
 /-- The spelling of the code. -/
 def ErrorFacet.spelling : ErrorFacet → String
@@ -208,6 +209,7 @@ def ErrorFacet.spelling : ErrorFacet → String
   | .missingExport => "MissingExport"
   | .mismatchedExport => "MismatchedExport"
   | .unexpectedExport => "UnexpectedExport"
+  | .wouldBlock => "WouldBlock"
 
 /-- The OS error kinds that carry a facet other than `HostIo`; every other
 OS error kind carries `HostIo`. The first element is the Rust `io::ErrorKind`. -/
@@ -217,6 +219,10 @@ def hostIoFacets : List (String × ErrorFacet) :=
 /-- The facets that a failed module contract check raises. -/
 def contractCheckFacets : List ErrorFacet :=
   [.missingExport, .mismatchedExport, .unexpectedExport]
+
+/-- The facets added by specific host operations. -/
+def hostOperationFacets : List ErrorFacet :=
+  [.wouldBlock]
 
 /-- A variant of a built-in error family and the facets it implements. -/
 structure ErrorVariant where
@@ -264,6 +270,7 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "Tls", facets := [] },
       { name := "Certificate", facets := [] },
       { name := "TrustStore", facets := [] },
+      { name := "Credentials", facets := [] },
       { name := "EmptyReply", facets := [] },
       { name := "Status", facets := [] },
       { name := "Redirect", facets := [] },

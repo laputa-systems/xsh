@@ -91,6 +91,23 @@ pub struct Parser<'a> {
     /// The lexer reads a continuation as whitespace wherever it is written;
     /// the ones left here when parsing ends were written outside a command.
     stray_line_continuations: Vec<u32>,
+    /// A `>>` or `>=` read as a misspelled `]`: the token's end offset,
+    /// and what its second character stands for.
+    split_type_close: Option<(usize, SplitTypeClose)>,
+    /// The type being read is a declared type (`declared_type_expr`), where
+    /// `>` and `>>` close arguments opened with `[`. Elsewhere a type sits
+    /// inside an expression, whose bracket-counting lookaheads need every
+    /// `[` closed by `]`.
+    declared_type: bool,
+}
+
+/// The second character of a `>>` or `>=` that closed type arguments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SplitTypeClose {
+    /// `>>`: the `]` of the enclosing type arguments.
+    Bracket,
+    /// `>=`: the `=` of a binding.
+    Equals,
 }
 
 /// The binary operator a token spells (with the keyword after it, for
@@ -223,7 +240,20 @@ impl<'a> Parser<'a> {
             spine_height: 0,
             nesting_exceeded: false,
             diagnostics: Vec::new(),
+            split_type_close: None,
+            declared_type: false,
         }
+    }
+
+    /// Whether the token just read was a `>>` or `>=` closing type
+    /// arguments whose second character stands for `rest`; reading it
+    /// clears it.
+    pub(in crate::syntax::parser) fn take_split_type_close(&mut self, rest: SplitTypeClose) -> bool {
+        if self.index > 0 && self.split_type_close == Some((self.previous_end(), rest)) {
+            self.split_type_close = None;
+            return true;
+        }
+        false
     }
 
     pub fn parse_arena_only(mut self) -> ArenaParseOutput {

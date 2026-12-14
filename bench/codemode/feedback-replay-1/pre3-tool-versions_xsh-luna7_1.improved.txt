@@ -1,0 +1,16 @@
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:10:38
+      let left = if i < actual.len() { actual[i] as Int } else { 0 }
+                                       ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: the enclosing function is declared `pure older(version: Str, minimum: Str) -> Bool` at line 3; it is `pure` and does not return a Result, so a failed conversion has nowhere to go
+help: convert with a fallback: `actual[i].parse_int() ?? 0` in place of `actual[i] as Int`; or declare the function `proc older(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:11:41
+      let right = if i < required.len() { required[i] as Int } else { 0 }
+                                          ^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 10:38 (`older`, line 3)
+help: `required[i].parse_int() ?? 0` in place of `required[i] as Int`, or make `older` a `proc` as at 10:38
+xsht check: 1 file in 0.03s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

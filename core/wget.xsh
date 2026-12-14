@@ -412,7 +412,7 @@ pure progress_rows(total: Int?, counted: Int, fetched: Int, skipped: Int, millis
 }
 
 proc stamp() [time, error] -> Str {
-  time.format(time.now() * 1000000, "%Y-%m-%d %H:%M:%S") ?? ""
+  time.format_ms(time.now(), "%Y-%m-%d %H:%M:%S") ?? ""
 }
 
 # How a failed attempt is reported: the text that completes the current line,

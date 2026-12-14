@@ -33,7 +33,7 @@ export proc build(ctx: context.Context) [fs, process, env, error, io] -> Result[
       "build",
       ctx.target.triple,
       "cargo",
-      ["cargo", "build"],
+      ["cargo", "build", "-p", "xsh", "-p", "xsht"],
       ctx.root,
       {},
     ),

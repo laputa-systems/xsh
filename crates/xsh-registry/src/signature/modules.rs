@@ -337,6 +337,10 @@ pub(in crate::signature) fn archive_source_type() -> Type {
     ])
 }
 
+pub(in crate::signature) fn net_result(ok: Type) -> Type {
+    Type::Result(Box::new(ok), Box::new(Type::ErrorFamily("NetError")))
+}
+
 pub(in crate::signature) fn archive_result(ok: Type) -> Type {
     Type::Result(Box::new(ok), Box::new(Type::ErrorFamily("ArchiveError")))
 }
@@ -1131,6 +1135,42 @@ fn module_module() -> ModuleSig {
 
 fn net_module() -> ModuleSig {
     module_sig(vec![
+        (
+            "listen",
+            sig(
+                vec![param("host", Type::Str), param("port", Type::Int)],
+                net_result(Type::TcpListener),
+                false,
+                RuntimeOp::NetListen,
+            ),
+        ),
+        (
+            "connect",
+            sig(
+                vec![
+                    param("host", Type::Str),
+                    param("port", Type::Int),
+                    default_param("timeout", Type::Duration),
+                ],
+                net_result(Type::TcpConnection),
+                false,
+                RuntimeOp::NetConnect,
+            ),
+        ),
+        (
+            "udp_bind",
+            sig(
+                vec![
+                    param("host", Type::Str),
+                    param("port", Type::Int),
+                    default_param("interface", Type::Str),
+                    default_param("broadcast", Type::Bool),
+                ],
+                net_result(Type::UdpSocket),
+                false,
+                RuntimeOp::NetUdpBind,
+            ),
+        ),
         (
             "validate_root_bundle",
             sig(
@@ -3491,6 +3531,10 @@ fn unix_module() -> ModuleSig {
             sig(vec![param("fd", Type::Int)], result(crate::records::unix_fd_status_type()), false, RuntimeOp::UnixFdInfo),
         ),
         (
+            "fd_stat",
+            sig(vec![param("fd", Type::Int)], result(crate::records::fs_stat_type()), false, RuntimeOp::UnixFdStat),
+        ),
+        (
             "set_fd_flags",
             sig(vec![param("fd", Type::Int), param("flags", Type::List(Box::new(Type::Str)))], result(Type::Unit), false, RuntimeOp::UnixSetFdFlags),
         ),
@@ -4602,12 +4646,14 @@ fn template_module() -> ModuleSig {
 fn time_module() -> ModuleSig {
     module_sig(vec![
         ("to_calendar", sig(vec![param("epoch_ns", Type::Int), default_param("utc", Type::Bool)], result(crate::records::time_calendar_type()), false, RuntimeOp::TimeToCalendar)),
+        ("to_calendar_ms", sig(vec![param("epoch_ms", Type::Int), default_param("utc", Type::Bool)], result(crate::records::time_calendar_type()), false, RuntimeOp::TimeToCalendarMs)),
 
         ("now", sig(Vec::new(), Type::Int, false, RuntimeOp::TimeNow)),
         ("monotonic", sig(Vec::new(), result(Type::Int), false, RuntimeOp::TimeMonotonic)),
         ("boottime", sig(Vec::new(), result(Type::Int), false, RuntimeOp::TimeBoottime)),
         ("clock_resolution", sig(Vec::new(), result(Type::Int), false, RuntimeOp::TimeClockResolution)),
         ("format", sig(vec![param("epoch_ns", Type::Int), param("format", Type::Str), default_param("utc", Type::Bool)], result(Type::Str), false, RuntimeOp::TimeFormat)),
+        ("format_ms", sig(vec![param("epoch_ms", Type::Int), param("format", Type::Str), default_param("utc", Type::Bool)], result(Type::Str), false, RuntimeOp::TimeFormatMs)),
         ("from_calendar", sig(vec![param("year", Type::Int), param("month", Type::Int), param("day", Type::Int), default_param("hour", Type::Int), default_param("minute", Type::Int), default_param("second", Type::Int), default_param("utc", Type::Bool), default_param("normalize", Type::Bool)], result(Type::Int), false, RuntimeOp::TimeFromCalendar)),
         (
             "sleep",

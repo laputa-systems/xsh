@@ -3,8 +3,7 @@
 ##! The lease files live in `.work/consolidation/infra` of the original
 ##! checkout, so every worktree of one repository shares them. A native run
 ##! holds `final-performance.lock` shared and `native-suite.lock` exclusive with
-##! `flock`, which coordinates with the Python copy that `dev/performance` still
-##! imports (`dev/performance/leases.py`). When the owner of a lease cannot
+##! `flock`. When the owner of a lease cannot
 ##! prove that a container or process it started is gone, it writes a cleanup
 ##! marker beside the lease file and the marker text into the lease file. Both
 ##! stop the next run until a person resolves the cleanup.

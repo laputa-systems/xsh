@@ -1,4 +1,4 @@
-##! The container boundary of harness/boundary.py: the pinned checker, the fixture service and the
+##! The container boundary: the pinned checker, the fixture service and the
 ##! program run, each a docker run with the same flags, retries and output limits.
 
 use config
@@ -34,12 +34,14 @@ export type ServiceRun = {spec: Str, directory: Path, harness: Path}
 ## A program run and the service ledger lines it left, the ready record excluded.
 export type Ran = {execution: Execution, calls: List[Str]}
 
-proc container_name(kind: Str) [fs, error] -> Result[Str] {
+## boundary.container_name: a fresh container name for one kind of run.
+export proc container_name(kind: Str) [fs, error] -> Result[Str, Error] {
   let digest = hash.sha256(bytes.read_at(p"/dev/urandom", 0, 16)?)
   Ok(f"codemode-{kind}-{digest.hex()[..12]}")
 }
 
-proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str]] {
+## boundary.base_flags: the docker run flags every container shares.
+export proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str], Error] {
   let id = unix.id()?
   Ok([
     "docker", "run", "--rm", "--name", name, "--network", network,
@@ -50,7 +52,8 @@ proc base_flags(name: Str, network: Str) [process, error] -> Result[List[Str]] {
   ])
 }
 
-pure xsh_mounts(toolchain: Toolchain) -> List[Str] {
+## boundary.xsh_mounts: the pinned toolchain mounted read-only and the masked interpreters.
+export pure xsh_mounts(toolchain: Toolchain) -> List[Str] {
   var mounts = ["-v", f"{toolchain.xsh}:/usr/local/bin/xsh:ro", "-v", f"{toolchain.xsht}:/usr/local/bin/xsht:ro"]
   for masked in config.MASKED_INTERPRETERS {
     mounts += ["-v", f"/dev/null:{masked}:ro"]
@@ -85,7 +88,8 @@ pure renamed(command: List[Str], name: Str, attempt_name: Str) -> List[Str] {
   [if part == name { attempt_name } else { part } for part in command]
 }
 
-proc execute(command: List[Str], name: Str, timeout: Duration, stdin: Path?) [fs, process, time, error] -> Result[Execution] {
+## boundary.execute: one container run, restarted when docker could not start it.
+export proc execute(command: List[Str], name: Str, timeout: Duration, stdin: Path?) [fs, process, time, error] -> Result[Execution, Error] {
   for attempt in range(START_ATTEMPTS) {
     let attempt_name = if attempt == 0 { name } else { f"{name}-r{attempt}" }
     let argv = renamed(command, name, attempt_name)
@@ -164,11 +168,11 @@ export proc check_ts(program: Path) [fs, process, time, error] -> Result[Executi
   execute(command, name, CHECK_TIMEOUT, null)
 }
 
-proc ledger(calls: Path) [fs, error] -> Result[List[Str]] {
-  guard calls.exists() else {
+proc ledger(file: Path) [fs, error] -> Result[List[Str]] {
+  guard file.exists() else {
     return Ok([])
   }
-  let lines = [line for line in pytext.splitlines(calls.read_text()?) if !pytext.strip(line).is_empty()]
+  let lines = [line for line in pytext.splitlines(file.read_text()?) if !pytext.strip(line).is_empty()]
   Ok([line for line in lines if !(json.get(json.decode(line)?, ["ready"], false) == true)])
 }
 
@@ -204,27 +208,23 @@ proc stop_service(name: Str, handle: ProcessHandle) [process, error] {
   }
 }
 
-## boundary.start_service, then run_program on the service's network, then Service.stop and Service.calls.
-export proc run_with_service(arm: Str, program: Path, work: Path, launch: Launch, toolchain: Toolchain, service: ServiceRun) [fs, process, time, error] -> Result[Ran, Error] {
+## A running fixture service: its container name, the process holding its stdin and the ledger it writes.
+export type Service = {name: Str, handle: ProcessHandle, calls: Path}
+
+## boundary.start_service: the service container named `name`, ready to take a program on its network.
+export proc start_service(name: Str, service: ServiceRun) [fs, process, time, error] -> Result[Service, Error] {
   let directory = service.directory
   directory.mkdir()
-  fp"{directory}/spec.json".write(service.spec)
-  let log = fp"{directory}/log"
-  log.mkdir()
-  let calls = fp"{log}/calls.jsonl"
-  if calls.exists() {
-    calls.remove()
-  }
+  let spec = fp"{directory}/spec.json"
+  spec.write(service.spec)
+  let record = fp"{directory}/calls.jsonl"
   let stderr = fp"{directory}/service.stderr"
-  let name = container_name("svc")?
-  let run_name = container_name("run")?
-  let run_command = program_command(arm, program, work, launch, toolchain, f"container:{name}", run_name)?
-  let command = [@base_flags(name, "none")?, "-v", f"{service.harness}/service.mjs:/svc/service.mjs:ro", "-v", f"{directory}/spec.json:/svc/spec.json:ro", "-v", f"{log}:/svc/log", TS_IMAGE_TAG, "node", "/svc/service.mjs", "/svc/spec.json", "/svc/log/calls.jsonl", "8080"]
-  let handle = spawn process.command_argv(command[0], command, stdin: b"", stderr:)?
+  let command = [@base_flags(name, "none")?, "-i", "-v", f"{service.harness}/service.mjs:/svc/service.mjs:ro", TS_IMAGE_TAG, "node", "/svc/service.mjs", "8080"]
+  let handle = spawn process.command_argv(command[0], command, stdin: spec, stdout: record, stderr:)?
   let deadline = time.monotonic()? + SERVICE_READY_NS
   var ready = false
   while !ready and time.monotonic()? < deadline {
-    if calls.exists() and "\"ready\":true" in calls.read_text()? {
+    if record.exists() and "\"ready\":true" in record.read_text()? {
       ready = true
     } else if process.wait_timeout([handle], SERVICE_POLL)? != null {
       let text = pytext.decode_replace(stderr.read_bytes()?)?
@@ -237,7 +237,26 @@ export proc run_with_service(arm: Str, program: Path, work: Path, launch: Launch
     handle.cancel(signal: "KILL", kill_after: 0ms)
     return Err(BoundaryError.ServiceDown("the fixture service did not become ready"))
   }
+  Ok(Service(name:, handle:, calls: record))
+}
+
+## Service.stop.
+export proc stop(service: Service) [process, error] {
+  stop_service(service.name, service.handle)
+}
+
+## Service.calls: the ledger lines the service wrote, the ready record excluded.
+export proc calls(service: Service) [fs, error] -> Result[List[Str], Error] {
+  ledger(service.calls)
+}
+
+## boundary.start_service, then run_program on the service's network, then Service.stop and Service.calls.
+export proc run_with_service(arm: Str, program: Path, work: Path, launch: Launch, toolchain: Toolchain, service: ServiceRun) [fs, process, time, error] -> Result[Ran, Error] {
+  let name = container_name("svc")?
+  let run_name = container_name("run")?
+  let run_command = program_command(arm, program, work, launch, toolchain, f"container:{name}", run_name)?
+  let hosted = start_service(name, service)?
   let execution = execute(run_command, run_name, launch.timeout + 10s, launch.stdin)
-  stop_service(name, handle)
-  Ok(Ran(execution?, ledger(calls)?))
+  stop(hosted)
+  Ok(Ran(execution?, calls(hosted)?))
 }

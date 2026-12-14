@@ -1,9 +1,11 @@
 import { createServer } from "node:http";
-import { appendFileSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
-const [specPath, logPath, portText = "8080"] = process.argv.slice(2);
-const spec = JSON.parse(readFileSync(specPath, "utf8"));
+// The spec arrives on stdin and the ledger leaves on stdout, so the service reads and writes nothing
+// through a bind mount: the engine's file share has lost freshly written files and refused creates.
+const [portText = "8080"] = process.argv.slice(2);
+const spec = JSON.parse(readFileSync(0, "utf8"));
 const capabilities = new Map(spec.capabilities.map((c) => [c.id, c]));
 const entries = spec.responses.map((response) => ({ ...response, served: 0 }));
 const STATUS = {
@@ -15,7 +17,7 @@ let sequence = 0;
 let inFlight = 0;
 
 const now = () => Date.now() - started;
-const log = (record) => appendFileSync(logPath, JSON.stringify(record) + "\n");
+const log = (record) => process.stdout.write(JSON.stringify(record) + "\n");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function reply(response, status, body) {

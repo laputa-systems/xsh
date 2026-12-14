@@ -14,11 +14,14 @@ XshImpl.Duration.checked_duration_binary_refines both fail against the
 mutants, and Lean proves that each extracted mutant violates its refinement
 property, at i64::MAX + 1 and at 0ms - 1ms. Production source is not modified.
 Run dev/verify/aeneas/extract.sh and dev/verify/aeneas/check.sh first, with
-Lean 4.35.0 on PATH.
+Lean 4.35.0 on PATH. mutate.xsh runs with the xsh on PATH, or the one named by
+XSH.
 EOF
 }
 usage_status=2
 [ "$#" -eq 0 ] || { usage; exit "$usage_status"; }
+xsh=${XSH:-xsh}
+command -v "$xsh" >/dev/null || { printf 'put xsh on PATH or set XSH\n' >&2; exit "$usage_status"; }
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 here=$repo/dev/verify/aeneas
@@ -33,7 +36,7 @@ mutate() {
   mutate_replacement=$3
   match_count=$(rg -cF "$mutate_original" "$mutate_file")
   [ "$match_count" = 1 ]
-  python3 -I "$here/mutate.py" "$mutate_file" "$mutate_original" "$mutate_replacement"
+  "$xsh" "$here/mutate.xsh" -- "$mutate_file" "$mutate_original" "$mutate_replacement"
   match_count=$(rg -cF "$mutate_replacement" "$mutate_file")
   [ "$match_count" = 1 ]
 }

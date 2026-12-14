@@ -1669,6 +1669,9 @@ dependencies = [
 [[package]]
 name = "regex-lite"
 version = "0.1.9"
+dependencies = [
+ "unicode-general-category",
+]
 
 [[package]]
 name = "regex-syntax"
@@ -2230,10 +2233,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-width"
@@ -2647,6 +2665,7 @@ dependencies = [
  "syn 2.0.118",
  "tempfile",
  "toml_edit",
+ "unicode-normalization",
  "unicode-width",
  "walkdir",
  "xsh-allocator",

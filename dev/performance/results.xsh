@@ -440,6 +440,21 @@ export pure py_splitlines(text: Str) -> List[Str] {
   lines
 }
 
+## The lines of `text` as Python's `str.splitlines(keepends=True)` splits it:
+## the same boundaries as `py_splitlines`, each line with its ending.
+export pure py_splitlines_keepends(text: Str) -> List[Str] {
+  let breaks = rx"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}]".find(text)
+  var start = 0
+  let lines: List[Str] = collect {
+    for piece in breaks {
+      yield text.byte_slice(start, length: piece.end - start)
+      start = piece.end
+    }
+    yield text.byte_slice(start) when start < text.byte_len()
+  }
+  lines
+}
+
 ## `text` as Python's `str(Path(text))` normalizes it.
 export pure py_path(text: Str) -> Str {
   let anchor = if text.starts_with("//") and ! text.starts_with("///") {
@@ -1276,7 +1291,7 @@ export pure render_report(result: Reconciled, outside_lane = 0) -> Result[Str, E
 proc open_read(file: Path, nofollow: Bool) [fs, process, net, error] -> Result[Opened, Error] {
   let flags = if nofollow { ["nofollow"] } else { [] }
   let fd = unix.open_fd(file, nonblock: true, flags:) ?? { |cause| return Err(os_failure(cause, file.display())) }
-  match fs.stat(fp"/proc/self/fd/{fd}", follow_symlinks: true) {
+  match unix.fd_stat(fd) {
     Ok(info) => {
       return Ok(Opened(fd:, kind: info.kind)) unless info.kind == "dir"
       let _ = unix.close_fd(fd)
@@ -1346,7 +1361,7 @@ pure fingerprint_of(info: Stat) -> Fingerprint {
 export proc trace_open(file: Path) [fs, process, net, error] -> Result[TraceFile, Error] {
   let opened = open_read(file, true)?
   let checked = try {
-    let info = fs.stat(fp"/proc/self/fd/{opened.fd}", follow_symlinks: true) ?? { |cause| return Err(os_failure(cause, null)) }
+    let info = unix.fd_stat(opened.fd) ?? { |cause| return Err(os_failure(cause, null)) }
     ensure(opened.kind == "file", "trace file must be a regular file")
     ensure(info.size <= TRACE_LIMIT, "trace file exceeds 128 MiB")
     fingerprint_of(info)
@@ -1457,7 +1472,7 @@ export proc trace_read(trace: TraceFile) [fs, process, net, error] -> Result[Lis
   if let Err(ResultError.Os {..}) = scanned {
     return scanned
   }
-  let after = fs.stat(fp"/proc/self/fd/{trace.fd}", follow_symlinks: true) ?? { |cause| return Err(os_failure(cause, null)) }
+  let after = unix.fd_stat(trace.fd) ?? { |cause| return Err(os_failure(cause, null)) }
   let current = fs.stat(trace.file, follow_symlinks: false) ?? { |cause| return Err(os_failure(cause, trace.file.display())) }
   ensure(fingerprint_of(after) == trace.before and fingerprint_of(current) == trace.before, "trace file changed during inspection")
   scanned

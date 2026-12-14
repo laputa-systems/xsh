@@ -24,6 +24,8 @@ import Xsh.Typing.Assignability
 import Xsh.Typing.Optional
 import Xsh.Typing.StatementPosition
 import Xsh.Typing.ResultControl
+import Xsh.Typing.GuardControl
+import Xsh.Typing.OrdinaryIteration
 import Xsh.Typing.Union
 import Xsh.Typing.Connected.Generation
 import Xsh.Typing.Connected.Certificate
@@ -53,7 +55,10 @@ import Xsh.Values.FloatLiterals
 import Xsh.Values.OrderedSet
 import Xsh.Sets.Algebra
 import Xsh.Values.MapPresence
+import Xsh.Results.ContextualConstruction
+import Xsh.Results.Diagnostics
 import Xsh.Results.Fallback
+import Xsh.Results.OrdinaryJoins
 import Xsh.Results.Propagation
 import Xsh.Control.OptionalAccess
 import Xsh.Json.Path
@@ -73,7 +78,11 @@ import Xsh.Values.CaseText
 import Xsh.Values.LossyUtf8
 import Xsh.Values.Regex
 import Xsh.Values.Digests
+import Xsh.Calls.ApplicationProvenance
 import Xsh.Calls.ArgumentOrder
+import Xsh.Calls.OrdinaryInvocation
+import Xsh.Calls.QuantifiedRows
+import Xsh.Calls.VariadicLayout
 import Xsh.Collect.Block
 import Xsh.Semantics.Argv
 import Xsh.Operators.BooleanShortCircuit
@@ -81,6 +90,8 @@ import Xsh.Semantics.ListAccess
 import Xsh.Semantics.ListExecution
 import Xsh.Lists.Splice
 import Xsh.Iteration.Snapshot
+import Xsh.Iteration.CountedRange
+import Xsh.Iteration.FiniteControl
 import Xsh.Loops.ControlFlow
 import Xsh.Matches.Selection
 import Xsh.Patterns.ListMatcher
@@ -120,11 +131,15 @@ import Xsh.Proofs.Core.Records
 import Xsh.Proofs.Core.Conditions
 import Xsh.Proofs.Core.Requires
 import Xsh.Proofs.Core.Contexts
+import Xsh.Proofs.Core.OrdinaryScopes
 import Xsh.Proofs.Core.Exports
 import Xsh.Proofs.Core.NumericMethods
 import Xsh.Proofs.Core.EnvironmentReads
 import Xsh.Proofs.Core.Exits
 import Xsh.Proofs.Core.StatementCases
+import Xsh.Proofs.Core.ResultControl
+import Xsh.Proofs.Core.GuardControl
+import Xsh.Proofs.Core.OrdinaryIteration
 import Xsh.Proofs.Core.Producers
 import Xsh.Proofs.Core.Pipelines
 import Xsh.Proofs.Core.ParMap
@@ -189,6 +204,7 @@ import Xsh.Effects.JointReindex
 import Xsh.Effects.ModuleOrder
 import Xsh.Effects.SourceOrder
 import Xsh.Effects.Bounds
+import Xsh.Effects.ProducerCallback
 import Xsh.Effects.CaptureRoutes
 import Xsh.IR.Raw.Witnesses
 import Xsh.Conformance.Transport.Codecs

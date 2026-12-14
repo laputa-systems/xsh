@@ -91,6 +91,7 @@ test test_fast_level_must_fit_every_tuning_file {
 }
 
 test test_pin_cpu_pins_children_and_restores_the_mask {
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: macOS has no CPU affinity"); return }
   let host = core_bench.available_cpus()?
   if host.len() < 2 {
     test.skip("requires two available CPUs")

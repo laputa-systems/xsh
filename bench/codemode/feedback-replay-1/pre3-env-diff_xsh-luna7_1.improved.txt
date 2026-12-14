@@ -1,0 +1,14 @@
+err[lex.unexpected-character]: unexpected character
+  /task/main.xsh:8:40
+  const double_quote_pattern = rx"^\"(.*)\"$"
+                                         ^ a `\` continues a command only as the last character of its line
+note: inside `rx"..."` a backslash does not escape `"`: the literal `rx"^\"` ended at column 35, so `(.*)\"$"` was read as code outside any string
+help: write the pattern as a triple-quoted regex literal, where `"` needs no escape: `const double_quote_pattern = rx"""^"(.*)"$"""`
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:8:39
+  const double_quote_pattern = rx"^\"(.*)\"$"
+                                        ^ expected expression
+note: follows from 8:40: the regex literal closed early at column 35, so `(.*)` here is an ordinary parenthesized expression that the parser could not complete
+help: the fix at 8:40 removes this error too
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

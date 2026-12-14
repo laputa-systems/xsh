@@ -1,4 +1,4 @@
-##! harness/smoke.py: the non-billable Luna smoke. A replay author returns fixed programs and claims the
+##! The non-billable Luna smoke. A replay author returns fixed programs and claims the
 ##! registered route with fixture evidence, so every record is synthetic; everything after the author is the
 ##! real path.
 
@@ -37,10 +37,10 @@ export type Row = {
 }
 
 ## smoke.cases: per task and Luna condition, the reference, a repaired non-program, and each wrong program.
-export proc cases(selected: List[tasks.Task]) [fs, error] -> Result[List[Case], Error] {
+export proc cases(selected: List[tasks.Task], xsh: prompts.ConditionName) [fs, error] -> Result[List[Case], Error] {
   let found: List[Case] = collect {
     for task in selected {
-      for condition in prompts.luna_conditions(.XshLuna) {
+      for condition in prompts.luna_conditions(xsh) {
         let reference = tasks.reference(task, condition.arm)?
         yield Case(
           name: "known-good",

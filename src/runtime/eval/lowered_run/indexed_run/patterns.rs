@@ -3,7 +3,27 @@ use super::{
     indexed_error, lowered_error_value_has_facet, lowered_record_field,
     lowered_value_from_runtime_any, ValueView,
 };
+use crate::map_key::MapKey;
 use crate::runtime::eval::indexed::full::schema::PatternView;
+use crate::sema::types::Type;
+
+fn publish_type_capture(value: &LoweredValue, ty: &Type) -> LoweredValue {
+    if let Type::Map(key, _) = ty.unvalidated()
+        && **key == Type::Str
+    {
+        // Membership already checked every value; publish a map only for the
+        // new binding, without schema conversion or changing the subject.
+        let items = match value {
+            LoweredValue::Record(items) => items.iter()
+                .map(|(name, item)| (MapKey::Str(Arc::clone(name)), item.clone())).collect(),
+            LoweredValue::RecordVec(items) => items.iter()
+                .map(|(name, item)| (MapKey::Str(name.to_string().into()), item.clone())).collect(),
+            _ => return value.clone(),
+        };
+        return LoweredValue::Map(Arc::new(items));
+    }
+    value.clone().materialize_validated_list(ty)
+}
 
 fn indexed_pattern_view<'e>(
     execution: &'e FullExecution<'_>,
@@ -409,7 +429,7 @@ impl Evaluator {
                     if let Some(slot) = slot
                         && bind
                     {
-                        slots[slot] = value.clone().materialize_validated_list(&ty);
+                        slots[slot] = publish_type_capture(value, &ty);
                     }
                     true
                 }

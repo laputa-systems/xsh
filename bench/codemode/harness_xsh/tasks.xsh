@@ -1,4 +1,4 @@
-##! harness/tasks.py for the Luna commands: a split's task directories, validated as tasks.validate
+##! The tasks of the Luna commands: a split's task directories, validated as tasks.validate
 ##! does, their references and wrong programs, and the digest a plan pins.
 
 use bindings
@@ -8,7 +8,7 @@ const REQUIRED = ["id", "split", "track", "families", "description", "variants",
 const CRASH_STATUSES = [1, 3]
 
 ## A task split.
-export enum Split: Str { Dev = "dev", Held = "held", Session = "session", Pre = "pre", Pre2 = "pre2" }
+export enum Split: Str { Dev = "dev", Held = "held", Session = "session", Pre = "pre", Pre2 = "pre2", Pre3 = "pre3" }
 
 ## A task as the planner, the prompt and the smoke read it.
 export type Task = {

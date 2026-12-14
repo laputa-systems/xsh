@@ -389,3 +389,29 @@ test test_real_proc_snapshot_never_reports_a_missing_file_as_zero [fs, process, 
     assert availability(snapshot.memory_peak_bytes) != "available"
   }
 }
+
+# The kernel's counters are unsigned 64-bit; XSH integers are signed, so a
+# value above the signed range must be reported incomplete, never as zero or
+# a wrapped number.
+test test_values_beyond_the_integer_range_are_incomplete_never_zero [fs, process, env, error] { |ctx|
+  let fake = tree(ctx)?
+  let huge = "9223372036854775808"
+  fp"{fake.case_group}/memory.stat".write(f"anon {huge}\nfile 8192\n")
+  fp"{fake.case_group}/cpu.pressure".write(f"some avg10=0.00 avg60=0.00 avg300=0.00 total={huge}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=4\n")
+  fp"{fake.proc_root}/self/status".write(f"VmRSS:\t{huge} kB\nVmHWM:\t12 kB\n")
+  let snapshot = resources.capture(fake.proc_root)?
+  assert availability(snapshot.memory_stat) == "incomplete"
+  assert "64-bit" in reason(snapshot.memory_stat)
+  assert availability(snapshot.pressure["cpu"]) == "incomplete"
+  assert "64-bit" in reason(snapshot.pressure["cpu"])
+  assert availability(snapshot.observer_rss_bytes) != "available"
+  fp"{fake.case_group}/memory.peak".write(huge)
+  fp"{fake.case_group}/cpu.max".write(f"{huge} 100000")
+  fp"{fake.case_group}/cpuset.cpus.effective".write("0-99999999999999999999")
+  let limits = resources.capture(fake.proc_root)?
+  assert availability(limits.memory_peak_bytes) != "available"
+  assert availability(limits.cpu_max) == "available"
+  assert availability(limits.cpuset_cpus_effective) == "available"
+  fp"{fake.case_group}/cpuset.cpus.effective".write("9223372036854775808-9223372036854775807")
+  assert availability(resources.capture(fake.proc_root)?.cpuset_cpus_effective) != "available"
+}

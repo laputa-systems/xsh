@@ -48,6 +48,37 @@ test xsh_resolves_use_through_the_project_module_path { |ctx|
   assert check_output.status.exited_with(0), check_output.stderr
 }
 
+test a_same_name_entry_imports_the_project_module { |ctx|
+  let root = test.temp_dir(ctx, name: "same-name-entry")?
+  fp"{root}/tools".mkdir()
+  fp"{root}/lib".mkdir()
+  fp"{root}/xsht-config.ini".write("module_path = lib\n")
+  let target = fp"{root}/lib/origin.xsh"
+  target.write(origin_module("project"))
+  let entry = fp"{root}/tools/origin.xsh"
+  entry.write(r"""use origin
+
+print ${origin.root}
+""")
+
+  let cache = fp"{root}/cache"
+  env ({XSH_MODULE_PATH: fp"{root}/unused", XSH_PREPARED_CACHE: cache}) {
+    let checked = run.capture --text "xsht" check $entry
+    assert checked.status.exited_with(0), checked.stderr
+
+    for _ in range(2) {
+      let loaded = run.capture --text "xsh" $entry
+      assert loaded.status.exited_with(0), loaded.stderr
+      assert loaded.stdout == "project\n", loaded.stdout
+    }
+
+    target.remove(missing_ok: false)
+    let no_target = run.capture --text "xsh" $entry
+    assert ! no_target.status.ok
+    assert "check.unknown-module" in no_target.stderr, no_target.stderr
+  }
+}
+
 test xsh_reads_the_nearest_config_and_defaults_to_its_directory { |ctx|
   let root = project(ctx, "nearest-config", "module_path = missing\n")?
   # A nearer config without `module_path` names its own directory as the root.

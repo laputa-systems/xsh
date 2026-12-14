@@ -119,11 +119,22 @@ impl AnnotationPolicy {
     }
 }
 
+/// How `xsht check` writes the diagnostics it finds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckFormat {
+    /// Rendered for a reader, on stderr.
+    Text,
+    /// One JSON object per diagnostic per line, on stdout; see
+    /// [`Diagnostic::to_json_line`].
+    Json,
+}
+
 /// `xsht check` over files or directories, recording stage times in `timings`.
 pub fn check_paths_timed(
     paths: &[String],
     annotation_selection: Option<AnnotationSelection>,
     summary: bool,
+    format: CheckFormat,
     timings: &StageTimings,
 ) -> CliOutput {
     if let Some(output) = cancellation_output() {
@@ -243,6 +254,7 @@ pub fn check_paths_timed(
     // output and the cross-file deduplication never depend on scheduling.
     reports.sort_unstable_by_key(|(file_index, _)| *file_index);
     let mut seen_diagnostics: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut stdout = String::new();
     let mut write_new_diagnostics =
         |stderr: &mut String, diagnostics: &[Diagnostic], sources: &SourceMap| {
             let new_diags: Vec<_> = diagnostics
@@ -251,7 +263,15 @@ pub fn check_paths_timed(
                 .cloned()
                 .collect();
             if !new_diags.is_empty() {
-                stderr.push_str(&DiagnosticRenderer::new().render(&new_diags, sources));
+                match format {
+                    CheckFormat::Text => stderr.push_str(&DiagnosticRenderer::new().render(&new_diags, sources)),
+                    CheckFormat::Json => {
+                        for diagnostic in &new_diags {
+                            stdout.push_str(&diagnostic.to_json_line(sources));
+                            stdout.push('\n');
+                        }
+                    }
+                }
                 summary_counts.observe_diagnostics(&new_diags, sources);
             }
         };
@@ -282,7 +302,7 @@ pub fn check_paths_timed(
 
     CliOutput {
         status,
-        stdout: Vec::new(),
+        stdout: text_bytes(stdout),
         stderr: text_bytes(stderr),
         trace_text: String::new(),
         syscall_summary: None,

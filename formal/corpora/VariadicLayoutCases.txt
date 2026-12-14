@@ -1,0 +1,146 @@
+# case, checker errors, call expression, call type
+
+empty-rest	-	collect(4)	List[Int]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4)
+assert observed == [4, 8]
+
+ordinary-rest-items	-	collect(4, 5, 6, 7)	List[Int]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4, 5, 6, 7)
+assert observed == [4, 5, 6, 7]
+
+literal-fills-fixed-and-rest	-	collect(@[4, 5, 6, 7])	List[Int]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(@[4, 5, 6, 7])
+assert observed == [4, 5, 6, 7]
+
+empty-literal-consumes-no-slot	-	collect(@[], 4)	List[Int]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(@[], 4)
+assert observed == [4, 8]
+
+bound-splices-and-trailing-items	-	collect(4, 5, @values, 8, @values)	List[Int]
+const values = [6, 7]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4, 5, @values, 8, @values)
+assert observed == [4, 5, 6, 7, 8, 6, 7]
+
+bound-empty-rest-splice	-	collect(4, 5, @empty)	List[Int]
+const empty: List[Int] = []
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4, 5, @empty)
+assert observed == [4, 5]
+
+bound-splice-cannot-fill-default	check.splice-target	-	-
+const values = [6, 7]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4, @values)
+let _ = observed
+
+bound-splice-cannot-fill-required	check.splice-target	-	-
+const values = [6, 7]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(@values)
+let _ = observed
+
+bound-splice-requires-list	check.splice-target	-	-
+const scalar = 6
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4, 5, @scalar)
+let _ = observed
+
+bound-splice-element-mismatch	check.type-mismatch	-	-
+const words = ["six"]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4, 5, @words)
+let _ = observed
+
+spread-and-default	-	collect(...{head: 4})	List[Int]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{head: 4})
+assert observed == [4, 8]
+
+spread-and-bound-rest	-	collect(...{label: 5, head: 4}, @values, 8)	List[Int]
+const values = [6, 7]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{label: 5, head: 4}, @values, 8)
+assert observed == [4, 5, 6, 7, 8]
+
+spread-and-literal-rest	-	collect(...{label: 5, head: 4}, @[6, 7])	List[Int]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{label: 5, head: 4}, @[6, 7])
+assert observed == [4, 5, 6, 7]
+
+spread-route-splice-cannot-fill-fixed	check.named-arg,check.call-splice	-	-
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{head: 4}, @[5, 6, 7])
+let _ = observed
+
+spread-projects-visible-fields	-	narrow(wider)	List[Int]
+const wider = {head: 4, hidden: 9}
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+type Visible = {head: Int}
+pure narrow(opts: Visible) -> List[Int] { collect(...opts) }
+let observed = narrow(wider)
+assert observed == [4, 8]
+
+spread-unknown-slot	check.named-arg	-	-
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{head: 4, other: 7})
+let _ = observed
+
+spread-cannot-name-rest	check.named-arg	-	-
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{head: 4, items: 7})
+let _ = observed
+
+spread-duplicates-explicit-label	check.named-arg	-	-
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{head: 4}, head: 7)
+let _ = observed
+
+spread-duplicates-position	check.named-arg	-	-
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(4, ...{head: 7})
+let _ = observed
+
+spread-missing-required	check.named-arg	-	-
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{label: 5})
+let _ = observed
+
+spread-requires-record	check.named-spread	-	-
+const values = [6, 7]
+pure collect(head: Int, label = 8, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...values)
+let _ = observed
+
+spread-null-suppresses-default	-	collect(...{head: null})	List[Int]
+pure collect(head: Int? = 4, ...items: List[Int]) -> List[Int] { [head ?? 0, @items] }
+let observed = collect(...{head: null})
+assert observed == [0]
+
+written-spread-and-splice-order	-	collect(...{label: stamp(1, 5), head: 4}, @{ let _ = stamp(2, 0); [6, 7] }, stamp(3, 8))	List[Int]
+var trace = 0
+proc stamp(digit: Int, number: Int) [] -> Int { trace = trace * 10 + digit; number }
+pure collect(head: Int, label: Int, ...items: List[Int]) -> List[Int] { [head, label, @items] }
+let observed = collect(...{label: stamp(1, 5), head: 4}, @{ let _ = stamp(2, 0); [6, 7] }, stamp(3, 8))
+assert observed == [4, 5, 6, 7, 8]
+assert trace == 123
+
+defaults-follow-spread-in-declaration-order	-	collect(...{head: stamp(1, 4)})	List[Int]
+var trace = 0
+proc stamp(digit: Int, number: Int) [] -> Int { trace = trace * 10 + digit; number }
+proc collect(head: Int, first = stamp(3, 8), second = stamp(4, 9), ...items: List[Int]) [] -> List[Int] { [head, first, second, @items] }
+let observed = collect(...{head: stamp(1, 4)})
+assert observed == [4, 8, 9]
+assert trace == 134
+
+supplied-default-slot-skips-its-event	-	collect(...{head: stamp(1, 4)}, first: stamp(2, 5))	List[Int]
+var trace = 0
+proc stamp(digit: Int, number: Int) [] -> Int { trace = trace * 10 + digit; number }
+proc collect(head: Int, first = stamp(3, 8), second = stamp(4, 9), ...items: List[Int]) [] -> List[Int] { [head, first, second, @items] }
+let observed = collect(...{head: stamp(1, 4)}, first: stamp(2, 5))
+assert observed == [4, 5, 9]
+assert trace == 124

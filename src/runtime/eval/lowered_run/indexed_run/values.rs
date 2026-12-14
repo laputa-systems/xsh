@@ -353,7 +353,8 @@ impl Evaluator {
             return self.eval_lowered_queue_method(receiver, name, values, span).map(ControlFlow::Continue);
         }
         if !signature.sig.pure
-            && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb)
+            && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb
+                | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket)
         {
             if values.len() > signature.sig.params.len()
                 || signature.sig.params[values.len()..].iter().any(|parameter| !parameter.defaulted)
@@ -528,6 +529,9 @@ impl Evaluator {
                 )),
                 _ => Err(RuntimeError::new("missing-field", name).with_span(span)),
             },
+            LoweredValue::NetSocket(socket) => {
+                socket.endpoint.field(name).ok_or_else(|| RuntimeError::new("missing-field", name).with_span(span))
+            }
             LoweredValue::FsLock(lock) => match name {
                 "path" => Ok(LoweredValue::Path(lock.path.clone())),
                 "shared" => Ok(LoweredValue::Bool(lock.shared)),

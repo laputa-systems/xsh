@@ -79,6 +79,17 @@ pub fn codes_module() -> String {
     );
     out.push_str("]\n");
 
+    out.push_str("\n/-- The facets added by specific host operations. -/\ndef hostOperationFacets : List ErrorFacet :=\n  [");
+    out.push_str(
+        &ErrorFacet::ALL
+            .iter()
+            .filter(|facet| facet.host_operation_source().is_some())
+            .map(|facet| format!(".{}", lean_name(&format!("{facet:?}"))))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    out.push_str("]\n");
+
     out.push_str(
         "\n/-- A variant of a built-in error family and the facets it implements. -/
 structure ErrorVariant where

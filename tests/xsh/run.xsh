@@ -1340,7 +1340,7 @@ test test_run_timeout_captured_in_composition {
     test.fail("expected a timeout")
   }
 
-  let mapped = [1, 2] |> par-map(jobs: 2) { |i| try run --timeout=100ms sleep 5 } |> collect()
+  let mapped = [1, 2] |> par-map(jobs: 2) { |_| try run --timeout=100ms sleep 5 } |> collect()
   for item in mapped {
     assert item is Err(_)
   }

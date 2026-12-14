@@ -50,9 +50,9 @@ impl Evaluator {
                         .and_then(|index| usize::try_from(index).ok())
                 })
             {
-                Some(index) if index < self.fs_capabilities.len() => {
-                    match self.take_fs_capability(index) {
-                        Some(super::super::FsCapability::Root(handle)) => match *handle {
+                Some(index) if index < self.host_capabilities.len() => {
+                    match self.take_host_capability(index) {
+                        Some(super::super::HostCapability::Root(handle)) => match *handle {
                             super::super::FsRootHandle::Dir(_) => lowered_result_ok(LoweredValue::Unit),
                             super::super::FsRootHandle::TempDir(temp) => match temp.remove() {
                                 Ok(()) => lowered_result_ok(LoweredValue::Unit),
@@ -69,7 +69,7 @@ impl Evaluator {
                         None => lowered_result_err_value(
                             RuntimeError::new("fs-root", "root handle is not active").with_span(span),
                         ),
-                        Some(super::super::FsCapability::Lock(_) | super::super::FsCapability::Sqlite(_)) => unreachable!("FsRoot identity names a root"),
+                        Some(super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
                     }
                 }
                 Some(_) => lowered_result_err_value(
@@ -100,7 +100,7 @@ impl Evaluator {
             )?;
             let root = values.first().cloned().expect("checked value length");
             let rel = pathbuf_from_path_value(&path);
-            match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+            match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                 .and_then(|dir| fs_module::rooted_read_result(dir, &rel, max_bytes, span))
             {
                 Ok(result) => lowered_result_ok(lowered_fs_root_read_result(result)),
@@ -128,7 +128,7 @@ impl Evaluator {
             let root = values.first().cloned().expect("checked value length");
             let rel = pathbuf_from_path_value(&path);
             lowered_runtime_result(
-                lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_read_regular(dir, &rel, max_bytes, span)),
                 span,
             )?
@@ -147,7 +147,7 @@ impl Evaluator {
         let root = values.first().expect("checked value length");
         let rel = pathbuf_from_path_value(&path);
         let value = lowered_runtime_stream_result(
-            lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, root, span)
+            lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, root, span)
                 .and_then(|dir| fs_module::rooted_read_chunks(dir, &rel, span)),
             span,
         )?;
@@ -165,7 +165,7 @@ impl Evaluator {
             )?;
             let root = values.pop().expect("checked value length");
             let rel = pathbuf_from_path_value(&path);
-            match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+            match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                 .and_then(|dir| fs_module::rooted_read(dir, &rel, span))
             {
                 Ok(bytes) => match String::from_utf8(bytes) {
@@ -225,7 +225,7 @@ impl Evaluator {
                 lowered_path_arg(values.pop().expect("checked value length"), operation, span)?;
             let root = values.pop().expect("checked value length");
             let rel = pathbuf_from_path_value(&path);
-            let result = lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+            let result = lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                 .and_then(|dir| {
                     if atomic {
                         fs_module::rooted_write_atomic(dir, &rel, &data, mode, replace, durability, span)
@@ -249,7 +249,7 @@ impl Evaluator {
             )?;
             let root = values.pop().expect("checked value length");
             let rel = pathbuf_from_path_value(&path);
-            match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+            match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                 .and_then(|dir| fs_module::rooted_metadata(dir, &rel, span))
             {
                 Ok(record) => match lowered_value_from_runtime_any(&record) {
@@ -289,7 +289,7 @@ impl Evaluator {
             let root = values.remove(0);
             let rel = pathbuf_from_path_value(&path);
             lowered_runtime_result(
-                lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| {
                         fs_module::rooted_stat(dir, &rel, follow_symlinks, span)
                     }),
@@ -321,7 +321,7 @@ impl Evaluator {
             let rel = pathbuf_from_path_value(&path);
             let target_rel = pathbuf_from_path_value(&target);
             lowered_unit_result(
-                lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span).and_then(
+                lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span).and_then(
                     |dir| {
                         fs_module::rooted_symlink(
                             dir,
@@ -376,8 +376,8 @@ impl Evaluator {
                 span,
             };
             let result = match (
-                lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &source_root, span),
-                lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &dest_root, span),
+                lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &source_root, span),
+                lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &dest_root, span),
             ) {
                 (Ok(source_dir), Ok(dest_dir)) if op == RuntimeOp::FsRootInstallFileSha256 => {
                     fs_module::rooted_install_file_sha256(
@@ -625,22 +625,22 @@ impl Evaluator {
             let Some(index) = lock.id
                 .checked_sub(1)
                 .and_then(|index| usize::try_from(index).ok())
-                .filter(|index| *index < self.fs_capabilities.len())
+                .filter(|index| *index < self.host_capabilities.len())
             else {
                 return Ok(ControlFlow::Continue(lowered_result_err_value(
                     RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
                 )));
             };
             if op == RuntimeOp::FsLockIdentity {
-                let result = match self.fs_capabilities[index].as_ref().map(|entry| &entry.value) {
-                    Some(super::super::FsCapability::Lock(file)) => fs_module::lock_identity(file, span),
+                let result = match self.host_capabilities[index].as_ref().map(|entry| &entry.value) {
+                    Some(super::super::HostCapability::Lock(file)) => fs_module::lock_identity(file, span),
                     _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
                 };
                 return Ok(ControlFlow::Continue(lowered_runtime_result(result, span)?));
             }
-            let file = match self.take_fs_capability(index) {
-                Some(super::super::FsCapability::Lock(file)) => file,
-                Some(super::super::FsCapability::Root(_) | super::super::FsCapability::Sqlite(_)) => unreachable!("FsLock identity names a lock"),
+            let file = match self.take_host_capability(index) {
+                Some(super::super::HostCapability::Lock(file)) => file,
+                Some(super::super::HostCapability::Root(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsLock identity names a lock"),
                 None => {
                 if op == RuntimeOp::FsUnlockIfHeld {
                     return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));

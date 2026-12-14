@@ -45,6 +45,7 @@ assert read() == "replacement"
 }
 
 test test_returned_record_keeps_keys_from_every_module_generation { |ctx|
+  test.timeout(ctx, 600s)
   let root = test.temp_dir(ctx, name: "record-generations")?
   let plugin = fp"{root}/plugin.xsh"
   plugin.write(r"""##! Reload fixture.

@@ -386,6 +386,7 @@ test test_changed_executable_fails_the_window { |ctx|
 }
 
 test test_every_row_passes_on_a_small_closure { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the rows read /proc/loadavg"); return }
   # A one-helper closure keeps this end-to-end run short; the oracle and the
   # cache evidence are checked exactly as at the default size.
   let repository = ctx.file.resolve()?.parent().parent().parent()

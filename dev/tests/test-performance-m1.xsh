@@ -310,3 +310,18 @@ test test_child_environment_gets_fresh_source_whatever_the_caller_sets { |ctx|
     assert calls |> all { .ends_with(" cache=off") }, calls.join("\n")
   }
 }
+
+# Python's `splitlines` also breaks at \v, \f, FS, GS, RS, NEL, LS and PS, and
+# `str` of a list or dict is its `repr`; a path name ignores `.` components.
+test test_text_helpers_follow_python_line_boundaries_and_reprs {
+  assert m1.split_lines("a\x0bb\x0cc\u{85}d\u{2028}e\u{2029}f\x1cg\x1dh\x1ei\r\nj\nk\rl") == ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]
+  assert m1.split_lines("x\n") == ["x"] and m1.split_lines("").is_empty()
+  assert m1.summary_lines("sources summary 1\u{2028}sources summary 2\nother\n") == ["sources summary 1", "sources summary 2"]
+  let shown = json.decode("""{"a": ["x", 1, null, true], "n": 2}""")?
+  assert m1.python_text(shown) == "{'a': ['x', 1, None, True], 'n': 2}"
+  assert m1.python_text(json.decode("""["it's"]""")?) == """["it's"]"""
+  assert m1.python_text(null) == "None" and m1.python_text(true) == "True" and m1.python_text(12) == "12"
+  let site = """{"kind": "proc", "name": "x", "file": "a/b/.", "line": 3, "exclusive_ns": 1, "alloc_bytes": 2, "calls": 1}"""
+  let lines = m1.report_details(with_key(report()?, "sites", f"[{site}]")?, 10)
+  assert lines[0] == "   0.000s       0.0MB      1 proc x b:3", lines.join("\n")
+}

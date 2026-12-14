@@ -903,9 +903,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. } = self.program.arena.expr_kind(callee)
             && self.checked_expr_type(base)
                 .or_else(|| self.concrete_checked_type(base)).is_some_and(|ty| {
-                matches!(ty, Type::FsRoot | Type::SqliteDb)
-                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::SqliteDb))
-                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::SqliteDb) && slots.postfix_receivers.contains_key(&base))
+                matches!(ty, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket)
+                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket))
+                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket) && slots.postfix_receivers.contains_key(&base))
             })
         {
             let plan = self.bodies.api_calls.get(&id).filter(|plan| plan.receiver.is_some())?;
@@ -995,7 +995,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let value = self.push_checked_structured_error(id, error, span)?;
             return Some(self.wrap_argument_bindings(value, bindings, span));
         }
-        match self.program.arena.expr_kind(callee) {
+        // A method call on a `Result` propagates its failure as `?.` does.
+        let callee_kind = match self.program.arena.expr_kind(callee) {
+            ArenaExprKind::Field { base, name }
+                if self.checked_expr_type(base).is_some_and(|ty| ty.unvalidated().is_result())
+                    && crate::sema::check::result_method_unwraps(&name.as_str()) => {
+                ArenaExprKind::NullSafeField { base, name }
+            }
+            kind => kind,
+        };
+        match callee_kind {
             ArenaExprKind::Field { base, name } => {
                 if let Some(env_call) = self.lower_env_path_method_call(
                     id,

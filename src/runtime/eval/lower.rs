@@ -61,6 +61,8 @@ pub(super) struct SlotScope {
     // The condition operand being lowered under the propagation the checker
     // decided for it, so the operand itself is lowered once, unwrapped.
     propagated_condition: Option<ExprId>,
+    // The pattern subject being lowered before it is wrapped as `Ok(value)`.
+    plain_result_subject: Option<ExprId>,
     /// The `?` written on a deferred call. `defer f()?` is `defer f()`, so its
     /// failure is placed at the call, as the bare form's is.
     deferred_propagation: Option<ExprId>,
@@ -5259,6 +5261,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             lowered_types.insert(value, SchemeType::Ground(Type::Bool));
             return Some(value);
         }
+        if slots.plain_result_subject != Some(expression) && self.bodies.plain_result_subjects.contains(&expression) {
+            let outer = slots.plain_result_subject.replace(expression);
+            let operand = self.lower_scheme_expression(expression, slots, current_function, facts, visited, lowered_types, body);
+            slots.plain_result_subject = outer;
+            let operand = operand?;
+            let payload = lowered_types.get(&operand)?.clone();
+            let value = push_build_row!(self, expr, BuildExprRow::Ok(operand));
+            lowered_types.insert(value, SchemeType::Result(Box::new(payload), Box::new(SchemeType::Ground(Type::Error))));
+            return Some(value);
+        }
         let requirements = facts.requirement_pack_at(expression).ok()?;
         if let Some(receiver) = slots.postfix_receivers.get(&expression) {
             let receiver = *receiver;
@@ -5575,6 +5587,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let end = match end { Some(value) => Some(self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?), None => None };
                 push_build_row!(self, expr, BuildExprRow::Slice { base, start, end, span })
             }
+            // `?` on a plain value is the value.
+            ArenaExprKind::Try(value) if self.bodies.plain_propagations.contains(&expression) => {
+                self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?
+            }
             ArenaExprKind::Try(value) => {
                 let span = self.propagation_span(expression, value, slots);
                 let value = self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?;
@@ -5683,6 +5699,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     crate::sema::wrapper_operation::WrapperProjection::Result { .. } => push_build_row!(self, expr, BuildExprRow::ResultFallback { left, right }),
                 }
+            }
+            ArenaExprKind::Binary { op: BinaryOp::Div, left, right } if facts.expression_types().get(&left).and_then(SchemeType::closed_ground_type).as_ref().map(Type::unvalidated) == Some(&Type::Path) => {
+                let parts = vec![
+                    super::LoweredFmtPart::Expr(self.lower_scheme_lazy_expression(left, slots, current_function, facts, visited, lowered_types)?, self.program.arena.expr_span(left), None),
+                    super::LoweredFmtPart::Text(Arc::from("/")),
+                    super::LoweredFmtPart::Expr(self.lower_scheme_lazy_expression(right, slots, current_function, facts, visited, lowered_types)?, self.program.arena.expr_span(right), None),
+                ];
+                push_build_row!(self, expr, BuildExprRow::PathFmtString { parts, span })
             }
             ArenaExprKind::Binary { op, left, right } if lowered_binary_op(op) => {
                 let (left, right) = if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
@@ -6257,7 +6281,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             span,
                         };
                         push_build_row!(self, expr, BuildExprRow::ProcessCommandArgv(Box::new(command)))
-                    } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb)) = (receiver, plan.receiver)
+                    } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb
+                        | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket)) = (receiver, plan.receiver)
                         && !plan.signature.pure
                         && plan.signature.effects.contains(&crate::syntax::node::Effect::Fs)
                     {
@@ -8510,6 +8535,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::Ident(..) | ArenaExprKind::Item | ArenaExprKind::List(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::Record(..) | ArenaExprKind::If { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::NullSafeField { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::Capture(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. } | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(..) | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
         };
         let Some(source) = source else { return Some(()) };
+        // A `?` on a plain value lowers to its operand, which records its own inputs.
+        if self.bodies.plain_propagations.contains(&id) { return Some(()); }
         if guarded_call
             && matches!(self.scratch.borrow().expressions.get(lowered.index()), Some(BuildExprRow::MatchExpr { .. }))
         {
@@ -8878,6 +8905,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     span: self.program.arena.expr_span(id)
                 }
             ));
+        }
+        // The checker matches this subject as `Ok(value)`.
+        if slots.plain_result_subject != Some(id) && self.bodies.plain_result_subjects.contains(&id) {
+            let outer = slots.plain_result_subject.replace(id);
+            let operand = self.lower_expr(id, slots, current_function, item_slot);
+            slots.plain_result_subject = outer;
+            return Some(push_build_row!(self, expr, BuildExprRow::Ok(operand?)));
         }
         if let Some(value) = self.declarations.prepared_constants.values.get(&id) {
             let origin = self
@@ -9315,6 +9349,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     span,
                 }
             )),
+            ArenaExprKind::Binary { op: BinaryOp::Div, left, right } if self.checked_expr_type(left).as_ref().map(Type::unvalidated) == Some(&Type::Path) => {
+                let parts = vec![
+                    LoweredFmtPart::Expr(self.lower_expr(left, slots, current_function, item_slot)?, self.program.arena.expr_span(left), None),
+                    LoweredFmtPart::Text(Arc::from("/")),
+                    LoweredFmtPart::Expr(self.lower_expr(right, slots, current_function, item_slot)?, self.program.arena.expr_span(right), None),
+                ];
+                Some(push_build_row!(self, expr, BuildExprRow::PathFmtString { parts, span }))
+            }
             ArenaExprKind::Binary { op, left, right } if lowered_binary_op(op) => {
                 let uint_key = matches!(op, BinaryOp::In | BinaryOp::NotIn)
                     && matches!(self.checked_expr_type(right), Some(Type::Map(key, _)) if *key == Type::UInt);
@@ -9384,6 +9426,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         [parameter] => Some(parameter.name),
                         _ => return None,
                     };
+                    if proven_nonnull {
+                        // A handler on a plain value never runs.
+                        return self.lower_expr(left, slots, current_function, item_slot);
+                    }
                     let result_ty = self
                         .bodies
                         .expr_types
@@ -9619,7 +9665,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ));
                 }
                 let check = self.narrowed_optional_payload_check(id, slots);
-                let lowered_base = self.lower_producer_input_expr(base, slots, current_function, item_slot)?;
+                // A field read on a `Result` propagates its failure as `?.` does.
+                let lowered_base = if self.checked_expr_type(base).is_some_and(|ty| ty.unvalidated().is_result()) {
+                    self.lower_postfix_receiver(base, slots, current_function, item_slot)?
+                } else {
+                    self.lower_producer_input_expr(base, slots, current_function, item_slot)?
+                };
                 let value = push_build_row!(self, expr, BuildExprRow::Field { base: lowered_base, name, span });
                 if check.is_none()
                     && matches!(self.checked_expr_type(id), Some(Type::Int))
@@ -9643,7 +9694,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 Some(if let Some(check) = check { push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span }) } else { value })
             }
             ArenaExprKind::NullSafeField { base, name } => {
-                let base = self.lower_postfix_receiver(base, slots, current_function, item_slot)?;
+                // `?.` on a plain value is an ordinary field read.
+                let base = if self.checked_expr_type(base).is_some_and(|ty| !ty.unvalidated().is_result()) {
+                    self.lower_producer_input_expr(base, slots, current_function, item_slot)?
+                } else {
+                    self.lower_postfix_receiver(base, slots, current_function, item_slot)?
+                };
                 Some(push_build_row!(
                     self,
                     expr,
@@ -9739,6 +9795,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     span,
                 }
             )),
+            // `?` on a plain value is the value.
+            ArenaExprKind::Try(expr) if self.bodies.plain_propagations.contains(&id) => {
+                self.lower_expr(expr, slots, current_function, item_slot)
+            }
             ArenaExprKind::Try(expr) => {
                 if let ArenaExprKind::Call { args, .. } = self.program.arena.expr_kind(expr)
                     && self.program.arena.call_args(args).iter().any(|arg| {

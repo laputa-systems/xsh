@@ -121,16 +121,22 @@ fn group_record(group: &libc::group) -> Value {
     ]))
 }
 
+/// macOS Libinfo packs the `gr_mem` array after the group's strings without
+/// aligning it, in getgrent's entry and in getgr*_r caller buffers alike.
 fn group_members(mut members: *mut *mut libc::c_char) -> Vec<Value> {
     let mut values = Vec::new();
     if members.is_null() {
         return values;
     }
-    unsafe {
-        while !(*members).is_null() {
-            values.push(Value::Str(cstr_to_string(*members).into()));
-            members = members.add(1);
+    loop {
+        // SAFETY: `members` points into a NULL-terminated gr_mem array that libc keeps valid until the next lookup; the slot may be unaligned.
+        let member = unsafe { members.read_unaligned() };
+        if member.is_null() {
+            break;
         }
+        values.push(Value::Str(cstr_to_string(member).into()));
+        // SAFETY: the slot just read was not the terminator, so the next slot is within the same array.
+        members = unsafe { members.add(1) };
     }
     values
 }
@@ -197,5 +203,54 @@ fn read_optional(path: &Path, span: Span, kind: &str) -> Result<String, RuntimeE
         Ok(text) => Ok(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(RuntimeError::host(kind, &error).with_span(span)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_span() -> Span {
+        Span::new(crate::source::SourceId::new(0), 0, 0)
+    }
+
+    fn database_groups() -> Vec<(String, libc::gid_t)> {
+        let mut groups = Vec::new();
+        // SAFETY: rewinds the process group enumeration; no other test enumerates groups.
+        unsafe { libc::setgrent() };
+        loop {
+            // SAFETY: the returned entry is copied out before the next getgrent or endgrent call.
+            let entry = unsafe { libc::getgrent() };
+            if entry.is_null() { break; }
+            // SAFETY: non-null getgrent results point to a valid entry until the next call.
+            let entry = unsafe { &*entry };
+            group_members(entry.gr_mem);
+            groups.push((cstr_to_string(entry.gr_name), entry.gr_gid));
+        }
+        // SAFETY: closes the enumeration opened above.
+        unsafe { libc::endgrent() };
+        groups
+    }
+
+    fn name_and_gid(record: &Value) -> (String, i64) {
+        let Value::Record(fields) = record else { panic!("group lookup returned {record:?}") };
+        let Some(Value::List(members)) = fields.get("members") else { panic!("group record has no member list: {record:?}") };
+        assert!(members.iter().all(|member| matches!(member, Value::Str(_))), "{record:?}");
+        match (fields.get("name"), fields.get("gid")) {
+            (Some(Value::Str(name)), Some(Value::Int(gid))) => (name.to_string(), *gid),
+            _ => panic!("group record has no name or gid: {record:?}"),
+        }
+    }
+
+    #[test]
+    fn every_database_group_reads_back_by_name_and_gid() {
+        let groups = database_groups();
+        assert!(!groups.is_empty(), "the group database lists no groups");
+        for (name, gid) in &groups {
+            let by_name = name_and_gid(&lookup(name, test_span()).unwrap());
+            assert_eq!(by_name, (name.clone(), i64::from(*gid)));
+            let (_, by_gid) = name_and_gid(&by_gid(*gid, test_span()).unwrap());
+            assert_eq!(by_gid, i64::from(*gid), "group {name}");
+        }
     }
 }

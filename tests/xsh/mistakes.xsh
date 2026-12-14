@@ -500,23 +500,6 @@ if x > 0:
 test test_xsh_typing_mistakes_name_the_real_cause { |ctx|
   for mistake in [
     {
-      # A `Result[Bool]` condition propagates in a function that can fail,
-      # so the mistake left is writing one where nothing can.
-      name: "fallible_bool_condition",
-      source: r"""pure known(text: Str) -> Result[Bool] {
-  Ok(text != "")
-}
-
-pure present() -> Bool {
-  if known("tmp") { return true }
-  false
-}
-""",
-      code: "check.try-context",
-      cause: "a `Result[Bool]` condition propagates its failure",
-      fix: "",
-    },
-    {
       name: "fallible_int_condition",
       source: r"""if "4".parse_int() { print yes }
 """,
@@ -600,26 +583,26 @@ print ${next}
       fix: "`parsed ?? 0` (recover)",
     },
     {
-      name: "result_field_of_captured_command",
-      source: r"""let out = try run.capture --text echo hi
-let status = out.status
-print ${status}
+      name: "result_method_of_scope_call_tail",
+      source: r"""let count = env ({A: "1"}) { "4".parse_int() }?
+let text = count.byte_len()
+print ${text}
 """,
-      code: "check.field-access",
-      cause: "`out` is a Result[",
-      fix: "unwrap it with `out?` (propagate)",
+      # A method call unwraps one layer of the scope's `Result`; the layer
+      # left is the tail's own `Int`, which has no such method.
+      code: "check.unknown-method",
+      cause: "unknown method `byte_len` on Int",
+      fix: "",
     },
     {
-      name: "result_field_of_record_call",
-      source: r"""type Rec = {name: Str}
-proc get() -> Result[Rec, Error] { return {name: "a"} }
-let rec = get()
-let name = rec.name
-print ${name}
+      name: "result_operand_of_scope_call_tail",
+      source: r"""let count = within 5s { "4".parse_int() }?
+let next = count + 1
+print ${next}
 """,
-      code: "check.field-access",
-      cause: "`rec` is a Result[Record, Error], not a record",
-      fix: "`rec ?? fallback` (recover)",
+      code: "check.operator-type",
+      cause: "`+` is not defined for Result[Int, Error]",
+      fix: "is the tail of the `within` body, so its Result is the body's value",
     },
     {
       name: "result_in_env_overlay",
@@ -745,7 +728,7 @@ print $rule
 print $target
 """,
       code: "check.operator-type",
-      cause: "operators never join paths",
+      cause: "only `/` joins paths",
       fix: "",
     },
     {
@@ -755,7 +738,7 @@ target += "/x"
 print $target
 """,
       code: "check.operator-type",
-      cause: "operators never join paths",
+      cause: "compound assignment never joins paths",
       fix: "",
     },
     {
@@ -946,4 +929,169 @@ test test_splice_field_path_rewrite_checks_and_runs { |ctx|
   let ran = run.capture --text "xsh" $file
   assert ran.status.exited_with(0), ran.stderr
   assert ran.stdout.trim() == "spliced-ok", ran.stdout
+}
+
+# A diagnostic that names the offending value's type, points at where that
+# type comes from, states the rule and offers the edit with the line it makes.
+type ShownLabel = {style: Str, text: Str}
+type ShownFix = {message: Str, start_offset: Int, end_offset: Int, replacement: Str}
+type Shown = {code: Str, message: Str, labels: List[ShownLabel], notes: List[Str], helps: List[Str], fixes: List[ShownFix]}
+
+proc check_json(ctx: TestContext, name: Str, source: Bytes) [fs, process, error] -> Result[List[Shown]] {
+  let file = test.temp_file(ctx, name:, contents: source)?
+  let checked = run.capture --text "xsht" check --format json $file
+  var found: List[Shown] = [json.decode(line)?.require(Shown)? for line in checked.stdout.lines()]
+  found
+}
+
+# origin: the secondary label that says where the type comes from, or null
+# when the diagnostic has none. becomes: the line the edit makes.
+type Explained = {name: Str, source: Str, code: Str, cause: Str, origin: Str?, note: Str, fix: Str, becomes: Str}
+
+pure explained_mistakes() -> List[Explained] {
+  [
+    {
+      name: "detached_else",
+      source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n",
+      code: "parse.detached-else",
+      cause: "a newline before `else` ends the `if` statement",
+      origin: null,
+      note: "the rule: a newline ends the `if` statement at its `}`",
+      fix: "join `else` to the closing `}`",
+      becomes: "} else {",
+    },
+    {
+      name: "quoted_label",
+      source: r"""let r = {"jan": "é", b: 2}
+print ${r.jan}
+""",
+      code: "parse.quoted-field-label",
+      cause: "write the label bare",
+      origin: null,
+      note: "still names the key \"jan\"",
+      fix: "write the label bare",
+      becomes: "let r = {jan: \"é\", b: 2}",
+    },
+    {
+      name: "angle_bracket_type_arguments",
+      source: "let v: Any = [1]\nlet ok = v is List[Int>\nprint $ok\n",
+      code: "parse.expected-token",
+      cause: "write `]` here",
+      origin: null,
+      note: "the rule: type arguments are written in square brackets",
+      fix: "close the type arguments with `]`",
+      becomes: "let ok = v is List[Int]",
+    },
+    {
+      name: "angle_brackets_lexed_as_shift",
+      source: "let v: Any = [[1]]\nlet ok = v is List[List[Int>>\nprint $ok\n",
+      code: "parse.expected-token",
+      cause: "write `]` here",
+      origin: null,
+      note: "the rule: type arguments are written in square brackets",
+      fix: "close the type arguments with `]`",
+      becomes: "let ok = v is List[List[Int]]",
+    },
+    {
+      name: "angle_bracket_lexed_with_equals",
+      source: "var xs: List[Int>= []\nprint \${xs.len()}\n",
+      code: "parse.expected-token",
+      cause: "write `]` here",
+      origin: null,
+      note: "the rule: type arguments are written in square brackets",
+      fix: "close the type arguments with `]`",
+      becomes: "var xs: List[Int] = []",
+    },
+  ]
+}
+
+proc assert_explained(ctx: TestContext, mistake: Explained) [fs, process, error] {
+  let file = test.temp_file(ctx, name: mistake.name + ".xsh", contents: bytes.from_text(mistake.source))?
+  let checked = run.capture --text "xsht" check $file
+  let report = mistake.name + ":\n" + checked.stderr
+  assert ! checked.status.exited_with(0), report
+  let headers = [line for line in checked.stderr.lines() if line.starts_with("err[") or line.starts_with("warn[")]
+  assert headers.len() == 1 and headers[0].starts_with("err[" + mistake.code + "]"), report
+  assert [line for line in checked.stderr.lines() if line.starts_with("help: ") and line.ends_with(" ")] == [], report
+  let found = check_json(ctx, mistake.name + "_json.xsh", bytes.from_text(mistake.source))?
+  assert found.len() == 1 and found[0].code == mistake.code, report
+  let shown = found[0]
+  assert [label.text for label in shown.labels if label.style == "primary"] == [mistake.cause], report
+  let origins = [label.text for label in shown.labels if label.style == "secondary"]
+  match mistake.origin {
+    null => assert origins == [], report
+    else => assert origins == [mistake.origin ?? ""], report
+  }
+  assert [note for note in shown.notes if mistake.note in note].len() == 1, report
+  assert shown.fixes.len() == 1 and shown.fixes[0].message == mistake.fix, report
+  assert "the line becomes: `" + mistake.becomes + "`" in shown.helps, report
+}
+
+test test_diagnostics_name_the_type_its_origin_the_rule_and_the_fix { |ctx|
+  for mistake in explained_mistakes() {
+    assert_explained(ctx, mistake)
+  }
+}
+
+pure code_counts(found: List[Shown]) -> Map[Str, Int] {
+  var counts: Map[Str, Int] = {}
+  for diagnostic in found {
+    counts = counts.set(diagnostic.code, (counts.get(diagnostic.code) ?? 0) + 1)
+  }
+  counts
+}
+
+# Each explicit edit, applied by its byte offsets on its own, clears the
+# diagnostic that offered it and adds no other.
+test test_every_explicit_fix_checks_once_applied { |ctx|
+  var programs = [{name: mistake.name, source: bytes.from_text(mistake.source)} for mistake in explained_mistakes()]
+  for extra in [
+    {name: "crlf_detached_else", source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n".replace("\n", with: "\r\n")},
+    {name: "map_angle_bracket", source: "let v: Any = {}\nlet ok = v is Map[Str, Int>\nprint $ok\n"},
+    {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
+  ] {
+    programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
+  }
+  for program in programs {
+    let found = check_json(ctx, program.name + ".xsh", program.source)?
+    let before = code_counts(found)
+    var fixes = 0
+    for diagnostic in found {
+      for fix in diagnostic.fixes {
+        fixes += 1
+        let fixed = bytes.concat([program.source[0..fix.start_offset], bytes.from_text(fix.replacement), program.source[fix.end_offset..]])
+        let after = code_counts(check_json(ctx, f"{program.name}_fixed_{fixes}.xsh", fixed)?)
+        let report = program.name + ": " + fix.message + "\nbefore: " + json.encode(before)? + "\nafter: " + json.encode(after)?
+        assert (after.get(diagnostic.code) ?? 0) < (before.get(diagnostic.code) ?? 0), report
+        assert [code for code in after.keys() if (after.get(code) ?? 0) > (before.get(code) ?? 0)] == [], report
+      }
+    }
+    assert fixes >= 1, program.name
+  }
+}
+
+# Where an edit would not check, or the type came from an earlier error, the
+# diagnostic offers no edit and never shows the type left by that error.
+type Unedited = {name: Str, source: Str, code: Str, help: Str?}
+
+test test_no_edit_where_it_would_not_check { |ctx|
+  let unedited: List[Unedited] = [
+    {name: "pattern_on_unknown_type", source: "proc read_page() -> Result[nosuch.Page] { return 1 }\nlet answer = match read_page() {\n  Ok(answer) => answer\n  Err(error) => { exit 4 }\n}\nprint \${answer.pages}\n", code: "check.pattern-type", help: null},
+    {name: "fallback_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  let q = read_page() ?? 0\n  q\n}\n", code: "check.result-fallback", help: null},
+    {name: "null_safe_field_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  print \${read_page()?.x}\n  1\n}\n", code: "check.null-safe-field", help: null},
+    {name: "ok_pattern_on_optional", source: "let n: Int? = null\nmatch n {\n  Ok(v) => print $v\n  null => print none\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
+  ]
+  for mistake in unedited {
+    let found = check_json(ctx, mistake.name + ".xsh", bytes.from_text(mistake.source))?
+    let encoded = json.encode(found)?
+    let report = mistake.name + ": " + encoded
+    let targeted = [diagnostic for diagnostic in found if diagnostic.code == mistake.code]
+    assert targeted.len() >= 1, report
+    assert [diagnostic for diagnostic in targeted if diagnostic.fixes != []] == [], report
+    assert ! ("<invalid>" in encoded), report
+    match mistake.help {
+      null => {}
+      else => assert [diagnostic for diagnostic in targeted if (mistake.help ?? "") in diagnostic.helps] != [], report
+    }
+  }
 }

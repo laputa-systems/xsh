@@ -249,16 +249,21 @@ mod tests {
     }
 
     #[test]
-    fn propagation_still_rejects_actual_non_result_values() {
+    fn propagation_of_an_actual_non_result_value_is_the_value() {
         for source in [
-            "proc exercise() [error] { let invalid = 7? }\n",
-            "stream values(value) [] { yield value }\nproc exercise() [error] { let invalid = values(7)? }\n",
+            "proc exercise() [error] { let plain = 7? }\n",
+            "stream values(value) [] { yield value }\nproc exercise() [error] { let plain = values(7)? }\n",
         ] {
             let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
             let checked = Checker::check_arena_with_options(&parsed.arena, source, CheckOptions::for_execution());
-            assert!(checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckTryResult)), "{:?}", checked.diagnostics);
+            assert!(!checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckTryResult)), "{:?}", checked.diagnostics);
         }
+        // An Optional is not a plain value: `?` on one stays rejected.
+        let source = "proc exercise(value: Int?) [error] { let invalid = value? }\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        let checked = Checker::check_arena_with_options(&parsed.arena, source, CheckOptions::for_execution());
+        assert!(checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckTryResult)), "{:?}", checked.diagnostics);
     }
 
     #[test]
@@ -951,12 +956,16 @@ mod tests {
 
     #[test]
     fn authored_plain_returns_do_not_gain_unchecked_failure_permission() {
-        for header in ["pure answer() -> Int", "proc answer() [] -> Int", "proc answer() [fs] -> Int"] {
+        // An effect clause without `error` still forbids the failure; a pure
+        // function fails the way a proc declared `-> T` does.
+        for (header, forbidden) in [("pure answer() -> Int", false), ("proc answer() [] -> Int", true), ("proc answer() [fs] -> Int", true)] {
             let source = format!("pure helper() -> Result[Int] {{ Ok(7) }}\n{header} {{ helper()? }}\n");
             let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
             assert!(parsed.diagnostics.is_empty(), "{header}: {:?}", parsed.diagnostics);
             let checked = Checker::check_arena_with_options(&parsed.arena, &source, CheckOptions::for_execution());
-            assert!(checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckTryContext)), "{header}: {:?}", checked.diagnostics);
+            let rejected = checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckEffectViolation));
+            assert_eq!(rejected, forbidden, "{header}: {:?}", checked.diagnostics);
+            if !forbidden { assert!(checked.diagnostics.is_empty(), "{header}: {:?}", checked.diagnostics); }
         }
     }
 

@@ -3000,7 +3000,19 @@ pub(super) struct ProducerProof<'a> {
     budget: SchemeInstantiationBudget,
 }
 
+#[cfg(test)]
+type ProofProbe = Box<dyn for<'p> FnOnce(&mut ProducerProof<'p>) -> Result<(), IrVerifyError>>;
+
+#[cfg(test)]
+thread_local! {
+    // Runs once against the next producer proof before its obligations, so a test can observe
+    // what one derivation raises in isolation from the obligations that would also cover it.
+    static PROOF_PROBE: RefCell<Option<ProofProbe>> = const { RefCell::new(None) };
+}
+
 pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerRequests) -> Result<Vec<(u32, super::super::ExecutableOwner, Arc<Type>)>, IrVerifyError> {
+    #[cfg(test)]
+    if let Some(probe) = PROOF_PROBE.with(|probe| probe.borrow_mut().take()) { probe(&mut proof)?; }
     let store = proof.store;
     let index = proof.index;
     if index.demand == crate::runtime::eval::ProducerDemand::Absent
@@ -3995,11 +4007,18 @@ impl<'a> ProducerProof<'a> {
                         self.slot(decoder.owner, instruction, slot, Arc::clone(ty))?;
                         return Ok(Some(Arc::clone(ty)));
                     }
-                    let Some(id) = decoder.checked_slot_type(slot)? else {
-                        return match initial {
-                            Some(initial) => self.inductive_storage_type(decoder, instruction, declaration, slot, initial),
-                            None => Ok(None),
-                        };
+                    let id = match decoder.checked_slot_type(slot)? {
+                        Some(id) => id,
+                        None => {
+                            if let Some(initial) = initial
+                                && let Some(ty) = self.inductive_storage_type(decoder, instruction, declaration, slot, initial)?
+                            { return Ok(Some(ty)); }
+                            // A top-level block local's retained checked type has no producer authority of
+                            // its own; it is only the hypothesis that the Slot obligation below proves
+                            // against every writer of the binding.
+                            let Some(id) = decoder.driver_temporary_slot_type(slot)? else { return Ok(None) };
+                            id
+                        }
                     };
                     let ty = self.contract_type(id)?;
                     if ty.contains_any() { return Ok(None); }
@@ -4593,7 +4612,7 @@ impl<'a> ProducerProof<'a> {
             schema::ExprView::ValueBlock { mut body, .. } => {
                 return match decoder.checked_value_block_result(&mut body)? {
                     super::super::CheckedValueBlockResult::Tail(tail) => {
-                        self.need_context(decoder, tail)
+                        self.yielded_value_type(decoder, tail)
                     }
                     super::super::CheckedValueBlockResult::Unit => {
                         Ok(Some(Arc::new(Type::Unit)))
@@ -4821,6 +4840,17 @@ impl<'a> ProducerProof<'a> {
     fn is_erased_record_field(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<bool, IrVerifyError> {
         let schema::ExprView::Field { base, .. } = decoder.expression_view(instruction)? else { return Ok(false) };
         Ok(self.need_context(decoder, base.raw() as usize)?.is_some_and(|base| base.unvalidated() == &Type::ErasedRecord))
+    }
+
+    fn yielded_value_type(&mut self, decoder: &FullDecoder<'a>, value: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        let Some(ty) = self.need_context(decoder, value)? else { return Ok(None) };
+        if let Type::Optional(payload) = ty.as_ref()
+            && self.optional_read_is_narrowed(decoder, value, &ty)?
+        {
+            self.budget.charge_clone(payload)?;
+            return Ok(Some(Arc::new((**payload).clone())));
+        }
+        Ok(Some(ty))
     }
 
     fn need_context(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
@@ -6394,7 +6424,10 @@ impl<'a> ProducerProof<'a> {
                         && let Some(stored) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
                         && !same_type(&stored, &expected)
                     {
-                        if !decoder.checked_declared_type_matches_narrowed_fact_with(instruction, (slot, Vec::new()), &stored, &expected, &mut |amount| self.budget.charge(amount))? {
+                        let index = &self.index;
+                        if !decoder.checked_declared_type_matches_narrowed_fact_with_optional_proof((slot, Vec::new()), &stored, &expected,
+                            &mut |target, payload, charge| index.owners[&decoder.owner].optional_path_read_is_narrowed(&decoder, instruction, target, payload, binding, decoder.producer_prefix.as_ref(), None, charge),
+                            &mut |amount| self.budget.charge(amount))? {
                             return Err(IrVerifyError::new("ground producer read has no authenticated narrowed storage view"));
                         }
                         return self.binding_slot(owner, binding, slot, stored);
@@ -9852,6 +9885,17 @@ fn map_literal_takes_contract(tag: FullTag, declared: &Type, expected: &Type) ->
         && matches!(expected.unvalidated(), Type::Map(_, _))
 }
 
+#[test]
+fn map_literal_contract_requires_literal_source_and_map_types() {
+    let map = Type::Map(Box::new(Type::Str), Box::new(Type::Int));
+    let dynamic_map = Type::Map(Box::new(Type::Str), Box::new(Type::Any));
+
+    assert!(map_literal_takes_contract(FullTag::ExprMapLiteral, &map, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprParam, &map, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprMapLiteral, &Type::Int, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprMapLiteral, &map, &Type::Int));
+}
+
 fn optional_aggregate_payload(expected: &Type) -> &Type {
     match expected {
         Type::Optional(payload) if matches!(payload.as_ref(), Type::List(_) | Type::Map(_, _) | Type::Record(_)) => payload,
@@ -9874,6 +9918,49 @@ fn is_nominal_error_type(ty: &Type) -> bool {
 #[cfg(test)]
 mod declared_producer_fact_tests {
     use super::*;
+
+    #[test]
+    fn a_block_local_retained_type_raises_its_own_slot_obligation() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let source = "pure transient(e: Error) -> Bool { e.message == \"busy\" }\n\
+pure fetch(n: Int) -> Result[Int] { Ok(n) }\n\
+if true {\n\
+  var result = fetch(1)\n\
+  match result {\n\
+    Err(e) => { if transient(e) { result = fetch(2) } }\n\
+    else => {}\n\
+  }\n\
+}\n";
+            let program = super::super::super::noncompletion_tests::checked_program("block-local-slot-obligation.xsh", source);
+            let observed = Rc::new(RefCell::new(None));
+            let sink = Rc::clone(&observed);
+            PROOF_PROBE.with(|probe| *probe.borrow_mut() = Some(Box::new(move |proof: &mut ProducerProof<'_>| {
+                for step in 0..proof.store.driver_steps.len() {
+                    let owner = driver_owner(step).unwrap();
+                    if !proof.index.owners.contains_key(&owner) { continue; }
+                    let decoder = proof.owner(owner)?;
+                    for instruction in decoder.instruction_range.clone() {
+                        if proof.store.tags[instruction] != FullTag::StmtMatch { continue; }
+                        let schema::StmtView::Match { value, .. } = decoder.statement_view(instruction)? else { unreachable!() };
+                        let read = value.raw() as usize;
+                        let schema::ExprView::Param(slot) = decoder.expression_view(read)? else { continue };
+                        let binding = proof.binding(owner, read, slot)?;
+                        assert!(matches!(binding, ProducerBinding::ScopedDeclaration(_, _)));
+                        assert!(!proof.slots.contains_key(&(owner, binding)));
+                        let derived = proof.slot_context_type(&decoder, read, slot)?;
+                        *sink.borrow_mut() = Some((derived, proof.slots.get(&(owner, binding)).cloned()));
+                        return Ok(());
+                    }
+                }
+                Ok(())
+            })));
+            super::super::super::FullVerifier::verify(&program).unwrap();
+            let expected = Type::Result(Box::new(Type::Int), Box::new(Type::Error));
+            let (derived, raised) = observed.borrow_mut().take().expect("the probe found the block-local match subject");
+            assert_eq!(derived.as_deref(), Some(&expected));
+            assert_eq!(raised.unwrap_or_default().iter().map(|ty| ty.as_ref().clone()).collect::<Vec<_>>(), vec![expected]);
+        }).unwrap().join().unwrap();
+    }
 
     #[test]
     fn stream_read_proofs_reuse_the_same_work_budget() {

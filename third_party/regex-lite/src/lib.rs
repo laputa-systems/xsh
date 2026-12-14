@@ -871,8 +871,12 @@ extern crate std;
 
 #[cfg(feature = "string")]
 pub use self::string::*;
-pub use self::{error::Error, hir::escape};
+pub use self::{
+    error::{BacktrackLimitExceeded, Error},
+    hir::escape,
+};
 
+mod backtrack;
 mod error;
 mod hir;
 mod int;

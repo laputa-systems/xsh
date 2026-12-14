@@ -1,0 +1,5 @@
+err[lex.invalid-escape]: invalid escape sequence
+  /task/main.xsh:22:49
+    const punctuation = """!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"""
+                                                  ^^ unsupported escape sequence
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

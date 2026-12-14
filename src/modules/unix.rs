@@ -1081,6 +1081,7 @@ fn child_status_from_wait(pid: i64, status: rprocess::WaitStatus) -> ProcessStat
         code,
         error_kind: None,
         error_message: None,
+        usage: None,
     }])
 }
 

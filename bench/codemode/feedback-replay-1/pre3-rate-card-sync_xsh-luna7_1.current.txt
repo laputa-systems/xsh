@@ -1,0 +1,30 @@
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:118:3
+    "updated": updated,
+    ^^^^^^^^^ write the label bare
+note: write `updated: updated`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:119:3
+    "skipped": skipped,
+    ^^^^^^^^^ write the label bare
+note: write `skipped: skipped`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:120:3
+    "batches": successful_batches,
+    ^^^^^^^^^ write the label bare
+note: write `batches: successful_batches`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:121:3
+    "version": version,
+    ^^^^^^^^^ write the label bare
+note: write `version: version`
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:122:3
+    "failed": failed
+    ^^^^^^^^ write the label bare
+note: write `failed: failed`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

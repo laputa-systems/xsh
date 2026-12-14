@@ -3,10 +3,10 @@ extern crate self as xsh;
 
 #[doc(hidden)]
 pub mod product_allocator {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
     pub use xsh_allocator::Global as Allocator;
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", feature = "allocator-bun")))]
     pub use std::alloc::System as Allocator;
 }
 

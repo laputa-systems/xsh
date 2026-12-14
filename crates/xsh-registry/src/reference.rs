@@ -104,7 +104,7 @@ pub const EFFECT_REFERENCES: &[EffectReference] = &[
     },
     EffectReference {
         name: "net",
-        covers: &["net.*", "NetJob.wait", "NetJob.cancel", "dns.*"],
+        covers: &["net.*", "NetJob.wait", "NetJob.cancel", "TcpListener.*", "TcpConnection.*", "UdpSocket.*", "dns.*"],
     },
     EffectReference {
         name: "process",
@@ -199,7 +199,7 @@ pub const CLI_FORMS: &[&str] = &[
     "xsht lint [--fix] [--runless] [FILE...]",
     "xsht ast SCRIPT",
     "xsht trace [--raw] [--trace-format text|jsonl|flamegraph] [--trace-file FILE] [--syscalls] [--trace-top-syscalls N] SCRIPT [ARGS...]",
-    "xsht test [--cov] [--api] [OPTIONS] [FILTER]",
+    "xsht test [--cov] [--api] [OPTIONS] [FILTER...]",
     "xsht api [OPTIONS] [QUERY...]",
 ];
 
@@ -348,6 +348,9 @@ fn facet_doc(facet: ErrorFacet) -> ReferenceDoc {
         sources.push(format!("host OS errors of kind {}", host_kinds.join(", ")));
     }
     if let Some(source) = facet.contract_check_source() {
+        sources.push(source.to_string());
+    }
+    if let Some(source) = facet.host_operation_source() {
         sources.push(source.to_string());
     }
     let name = facet.name();
@@ -816,7 +819,7 @@ fn cli_doc(form: &str) -> ReferenceDoc {
                 "Trace output and syscall collection are explicit diagnostics; the traced script still receives its own argv and status contract.",
             )
         }
-        "xsht test [--cov] [--api] [OPTIONS] [FILTER]" => (
+        "xsht test [--cov] [--api] [OPTIONS] [FILTER...]" => (
             "Discovers and runs native XSH tests.",
             "Test filtering, coverage, parallelism, and retained temporary roots are harness policy rather than script runtime behavior.",
         ),

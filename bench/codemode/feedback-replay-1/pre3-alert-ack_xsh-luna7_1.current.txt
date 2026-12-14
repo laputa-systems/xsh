@@ -1,0 +1,25 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:44:13
+  let today = date_ns(args[0])?
+              ^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:60:16
+    let raised = date_ns(alert.raised)?
+                 ^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:73:5
+      perform(task)?
+      ^^^^^^^^^^^^^^ `?` can be applied only to Result values
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:86:52
+        escalated += [EscRow(id: outcome.id, ticket: outcome.ticket ?? "")]
+                                                     ^^^^^^^^^^^^^^ `??` requires a Result or Optional value
+
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /task/main.xsh:89:70
+      failed += [FailRow(id: outcome.id, action: outcome.action, kind: outcome.kind ?? "Failed")]
+                                                                       ^^^^^^^^^^^^ `??` requires a Result or Optional value
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

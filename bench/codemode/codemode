@@ -1,2 +1,17 @@
 #!/bin/sh
-exec python3 -E -s "$(dirname "$0")/harness/codemode.py" "$@"
+set -eu
+here=$(dirname "$0")
+root=$(cd "$here/../.." && pwd)
+# The harness needs an xsh at least as new as this checkout; the PATH xsh can be older.
+xsh=${CODEMODE_XSH:-$root/target/debug/xsh}
+if [ ! -x "$xsh" ]; then
+    echo "codemode: no xsh at $xsh; run cargo dev build in $root or set CODEMODE_XSH" >&2
+    exit 2
+fi
+case ${1-} in
+luna-report)
+    shift
+    exec "$xsh" "$here/harness_xsh/luna_report.xsh" -- "$@"
+    ;;
+esac
+exec "$xsh" "$here/harness_xsh/codemode.xsh" -- "$@"

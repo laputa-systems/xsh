@@ -38,6 +38,43 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
 
 ## Done
 
+- Parts of 9.2 and 9.3, ordinary invocation: `Xsh/Calls/OrdinaryInvocation.lean`
+  gives fixed positional and named slots, default selection, and the types and
+  values of selected completion modes. The Lean-generated
+  `corpora/OrdinaryInvocationCases.txt` is checked by the Rust parser/checker
+  and runtime. This covers direct calls with concrete signatures and the
+  checked formal-data versus Result completion distinction.
+- Part of 9.3, application provenance: `Xsh/Calls/ApplicationProvenance.lean`
+  infers the unary callback requirements and return source of a restricted
+  body with a value formal, immutable aliases, and agreeing branches. The
+  Lean-generated `corpora/ApplicationProvenanceCases.txt` compares the checked
+  scheme relationships and independent client types, followed by native replay.
+  Recursive inference, mixed-source joins, effectful error normalization,
+  and general callable inference remain separate.
+- Parts of 6.3 and 9.2, variadic layouts: `Xsh/Calls/VariadicLayout.lean`
+  binds checked positional lists and finite named records to fixed and rest
+  slots, using the existing argument-order model to select default events.
+  `corpora/VariadicLayoutCases.txt` compares direct call diagnostics and types
+  and replays values and evaluation traces. Inferred splice relationships
+  across callable schemes and effect joins are separate.
+- Parts of 8.8 and 9.3, ordinary return and capture joins:
+  `Xsh/Results/OrdinaryJoins.lean` joins nominal domains, models plain and
+  application completions, and distinguishes a captured failure from a Result
+  preserved as success data. The generated corpus checks inferred types,
+  nominal error values and authored callable boundaries. The quantified mixed
+  fragment checks plain scalar callbacks and base-`Error` Result callbacks,
+  including the unselected branch, returned success, and preserved nominal
+  failure. Inferred mixed callbacks with a narrower error domain and general
+  effect joins remain separate.
+- Parts of 8.5 and 9.3, contextual Result construction and normalization:
+  `Xsh/Results/ContextualConstruction.lean` selects the present Result
+  context, projects constructor types from resolved evidence, and models
+  error conversion at an inferred ordinary proc's outer Error boundary.
+  `corpora/ContextualResultCases.txt` compares constructor and call types,
+  checks named-order inference examples, and replays values and messages.
+  General constraint solving and the mixed inferred Result application
+  mismatch remain separate.
+
 - **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
   defines consumption in each position. The Lean-emitted statement-position
   corpus compares the judgment with checker diagnostics and the script runner.
@@ -45,6 +82,57 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   `Xsh/Typing/ResultControl.lean` covers assertion operands, fallback payloads
   and handlers, and explicit propagation with checked types and context. The
   generated corpus compares diagnostics and inferred expression types.
+- **Ordinary result-control execution (parts of 8.2–8.4).**
+  `Xsh/Proofs/Core/ResultControl.lean` relates the Core evaluator to assertion
+  evaluation order, lazy fallback, and explicit propagation into capture and
+  Result return. Parser-exported spec cases replay selected outcomes and local
+  write traces in the native runtime.
+- **Concrete guards and ordinary loop targets (part of 8.6).**
+  `Xsh/Typing/GuardControl.lean` checks guard operands, bindings, fallthrough
+  and local transfers. `Xsh/Proofs/Core/GuardControl.lean` covers wrapper
+  selection, binding and loop completion. The checker corpus and native spec
+  cases compare concrete diagnostics, types, and runtime observations.
+- **Bounded ordinary iteration (part of 8.6).**
+  `Xsh/Typing/OrdinaryIteration.lean` checks concrete list sources, their
+  Result wrappers and direct range calls. `Xsh/Iteration/CountedRange.lean`
+  defines the finite range sequence. Parser-exported cases replay item order,
+  source and bound evaluation, snapshot stability, and ordinary outcomes.
+- **Finite conditions and remaining ordinary snapshots (part of 8.6).**
+  `Xsh/Iteration/FiniteControl.lean` specifies Status truth and Map, Str, and
+  Bytes item types. The new corpora compare checker verdicts and native
+  snapshots, including signed and text key order, present null values,
+  Unicode scalars, unsigned octets and Result propagation. The Status replay
+  supplies synthetic exit values to ordinary checked functions while keeping
+  status acquisition outside the fragment.
+- **Ordinary nested scopes (parts of 8.7–8.8).**
+  `Xsh/Proofs/Core/OrdinaryScopes.lean` relates context annotation to capture
+  and proves that retry uses the frame of an already-unwound attempt.
+  Parser-exported spec cases replay cleanup order, retry triggered by a
+  cleanup failure, and nested Result data. `corpora/OrdinaryScopeCases.txt`
+  compares the final nominal errors, messages, and context order in production.
+  The replay uses unfiltered zero-delay retries; selector and timed behavior
+  remain separate.
+- **Producer and callback effect sites (parts of 9.5–9.6).**
+  `Xsh/Effects/ProducerCallback.lean` specializes one finite callback contract
+  and separates the checked creation clause from a possible error at pull.
+  `corpora/ProducerCallbackCases.txt` compares exact effect denials and source
+  sites and runs accepted in-memory programs. The creation-effect probes use
+  a synthetic clause on an arithmetic proc.
+- **Quantified nested rows and fixed recursion (parts of 9.2–9.3).**
+  `Xsh/Calls/QuantifiedRows.lean` relates nested field requirements to record
+  lookup and models fixed decreasing calls that forward the same row and,
+  for an ordinary proc, wrap a selected scalar in its Result type.
+  `corpora/QuantifiedRowCases.txt` replays concrete accepted types,
+  diagnostics, and values. The checker also compares peer substitutions,
+  open inner and outer row tails, and independent closed clients.
+  General recursive constraint solving and opaque dispatch remain separate.
+- **Ordinary Result diagnostics (parts of 8.5, 8.8, and 9.3).**
+  `Xsh/Results/Diagnostics.lean` describes Result method framing, nested
+  region ranges on escaping nominal errors, and the written public Result
+  diagnostic. The generated corpus compares the checker's exact highlight
+  and fix insertion ranges and the runtime's ordered context frames,
+  nominal payload, and cause. The span fragment takes ranges from source
+  syntax; the older Core evaluator keeps its span-free abstraction.
 - **Name positions and bare paths (2.3, 2.4, 2.6).** `NamesAndPaths.lean`
   defines binding and label token classes, the operand path diagnostic, and
   the shadow and alias checks given a scope and a resolved module. The
@@ -253,11 +341,13 @@ Each step depends on the steps before it.
    Needs: conformance cases for each expression form.
 5. **Statements and results (8).** `Semantics/CoreControl`, `Results/` and the
    cleanup modules in `Core/` cover propagation, `defer`, `try` and `exit`.
-   Fill the remaining runtime coverage for `assert` (8.2) and `??` (8.4),
-   the propagation refinement (8.3), and the error model (4.10).
+   Fill assertion report details (8.2), the remaining fallback and
+   propagation refinements (8.3–8.4), and the wider error model (4.10).
 6. **Functions and effects (9).** Parameters, producers and callable aliases
    build on `Semantics/CoreControl`; effects (9.6) on the lattice and solver
-   in `Effects/`.
+   in `Effects/`. Remaining conformance includes general quantified storage
+   and recursive constraint solving, generalized producer provenance,
+   multi-callback and opaque contracts, and resource-owning consumers.
 7. **Host-facing sections (10 to 14).** Commands, run forms, signals, streams
    and JSON, stated over an abstract host trace (`Semantics/BaseMachine`,
    `Semantics/BaseHostTrace`, `Semantics/Argv`, `Json/`), not over a real

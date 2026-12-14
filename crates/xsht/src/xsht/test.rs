@@ -38,7 +38,7 @@ use xsh::process::{cancellation_escalated_signal, cancellation_requested_signal,
 
 #[derive(Clone, Debug)]
 pub(crate) struct TestOptions {
-    pub(crate) filter: Option<String>,
+    pub(crate) filters: Vec<String>,
     pub(crate) list: bool,
     pub(crate) list_json: bool,
     pub(crate) exact: bool,
@@ -351,7 +351,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         return output;
     }
     if let Some(path) = &options.exact_ids_file {
-        if options.filter.is_some() || options.exact || !options.exact_ids.is_empty() {
+        if !options.filters.is_empty() || options.exact || !options.exact_ids.is_empty() {
             return test_input_error("`--exact-ids-file` cannot combine with FILTER, `--exact`, or `--exact-id`".into());
         }
         let text = match read_exact_ids_file(path) {
@@ -375,7 +375,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             options.exact_ids.push(id.to_owned());
         }
     }
-    if options.exact && options.filter.is_none() {
+    if options.exact && options.filters.is_empty() {
         return CliOutput {
             status: 2,
             stdout: Vec::new(),
@@ -385,7 +385,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         };
     }
 
-    if !options.exact_ids.is_empty() && (options.filter.is_some() || options.exact) {
+    if !options.exact_ids.is_empty() && (!options.filters.is_empty() || options.exact) {
         return test_input_error("`--exact-id` cannot combine with FILTER or `--exact`".into());
     }
     if options.list && options.list_json {
@@ -474,8 +474,8 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     }
     cases.sort_unstable_by(|left, right| left.id().cmp(right.id()));
 
-    if options.exact && cases.is_empty()
-        && let Some(filter) = options.filter.as_deref()
+    if options.exact
+        && let Some(filter) = options.filters.iter().find(|filter| !cases.iter().any(|case| case.answers_exact_filter(filter)))
     {
         return CliOutput {
             status: 2,
@@ -985,6 +985,17 @@ impl TestCase {
             Self::Invalid { id, .. } => id,
         }
     }
+
+    fn answers_exact_filter(&self, filter: &str) -> bool {
+        match self {
+            Self::Native(case) => case.id == filter,
+            Self::Invalid { id, .. } => id_is_in_file(filter, id),
+        }
+    }
+}
+
+fn id_is_in_file(id: &str, file: &str) -> bool {
+    id.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
 }
 
 #[derive(Clone)]
@@ -1043,18 +1054,14 @@ fn registered_test_declaration(program: &ArenaProgram, id: StmtId) -> Option<Fun
 
 fn test_id_matches(id: &str, options: &TestOptions) -> bool {
     if !options.exact_ids.is_empty() { return options.exact_ids.iter().any(|selected| selected == id); }
-    let Some(filter) = &options.filter else {
+    if options.filters.is_empty() {
         return true;
-    };
-    if options.exact {
-        id == filter
-    } else {
-        id.contains(filter)
     }
+    options.filters.iter().any(|filter| if options.exact { id == filter } else { id.contains(filter.as_str()) })
 }
 
 fn exact_set_selects_file(file: &str, options: &TestOptions) -> bool {
-    options.exact_ids.iter().any(|id| id.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+    options.exact_ids.iter().any(|id| id_is_in_file(id, file))
 }
 
 /// Whether a filter can select an ID in `file`, decided before parsing it. IDs
@@ -1063,21 +1070,22 @@ fn test_file_may_match(file: &Path, file_name: &str, options: &TestOptions) -> b
     if !options.exact_ids.is_empty() {
         return exact_set_selects_file(file_name, options);
     }
-    let Some(filter) = &options.filter else {
-        return true;
-    };
-    if options.exact {
-        return filter
-            .strip_prefix(file_name)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
-    }
-    if file_name.contains(filter.as_str()) || file_name.contains(':') {
+    if options.filters.is_empty() {
         return true;
     }
-    match filter.split_once(':') {
-        Some((before_separator, _)) => file_name.ends_with(before_separator),
-        None => fs::read_to_string(file).map_or(true, |text| text.contains(filter.as_str())),
-    }
+    let mut text = None;
+    options.filters.iter().any(|filter| {
+        if options.exact {
+            return id_is_in_file(filter, file_name);
+        }
+        if file_name.contains(filter.as_str()) || file_name.contains(':') {
+            return true;
+        }
+        match filter.split_once(':') {
+            Some((before_separator, _)) => file_name.ends_with(before_separator),
+            None => text.get_or_insert_with(|| fs::read_to_string(file).ok()).as_deref().is_none_or(|text| text.contains(filter.as_str())),
+        }
+    })
 }
 
 fn test_file_matches(
@@ -1636,11 +1644,11 @@ fn run_native_test(
     route_witness_output_dir: Option<&Path>,
     cancellation: TestCancellation,
 ) -> TestOutcome {
-    let temp_root = std::env::temp_dir().join(format!(
+    let mut temp_root = std::env::temp_dir().join(format!(
         "xsh-test-{run_id}-{index}-{}",
         sanitize_test_id(&case.name)
     ));
-    if let Err(err) = fs::create_dir_all(&temp_root) {
+    if let Err(err) = fs::create_dir_all(&temp_root).and_then(|()| temp_root.canonicalize()).map(|resolved| temp_root = resolved) {
         return TestOutcome {
             kind: TestOutcomeKind::Failed(format!(
                 "failed to create temp root '{}': {err}",
@@ -2591,7 +2599,7 @@ mod tests {
     }
 
     fn runner_options() -> super::TestOptions {
-        super::TestOptions { filter: None, list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
+        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
             nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }

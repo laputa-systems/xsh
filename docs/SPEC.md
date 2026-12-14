@@ -1556,6 +1556,7 @@ implement only the facets below (`xsht api language:facet`);
 | `Signal` | A process was terminated by a signal. | Implemented by `ProcessError.Signal`. |
 | `Timeout` | The operation exceeded its time limit. | Implemented by `ProcessError.Timeout`, `NetError.ConnectTimeout`, `NetError.Timeout`, `ArchiveError.Open`, `ArchiveError.Io`, `SshError.Timeout`, `SshError.Local`, host OS errors of kind `TimedOut`. |
 | `UnexpectedExport` | A module has an export its exact contract does not list. | Implemented by a failed `.require(Contract)` on a module with an export outside an `exact module` contract. |
+| `WouldBlock` | A nonblocking operation could not proceed immediately. | Implemented by a nonblocking `fs.lock` acquisition that finds the lock held. |
 
 ```xsh
 match process.run(command) {
@@ -1578,7 +1579,8 @@ return. Every variant carries `message` and `status: Int?`, the HTTP status of
 phase that ran out of time (both implement the `Timeout` facet), `Certificate`
 a rejected peer certificate, `Tls` any other handshake failure, `Hardware` a
 missing CPU feature named in the message, `TrustStore`
-an unusable CA bundle or trust policy, `EmptyReply` a connection closed before a
+an unusable CA bundle or trust policy, `Credentials` an unusable server
+certificate chain or private key, `EmptyReply` a connection closed before a
 response, `Status` a response that `fail_status` turned into a failure,
 `Redirect` a redirect that was not followed (more than `redirects` of them, or
 none naming a `Location`), `Unsupported` a scheme or method the module does not
@@ -2437,16 +2439,14 @@ build(root, jobs:, verbose: false)
 main(@args)
 ```
 
-A record spread supplies exactly the fields visible in its checked record
-type; `Any`, open `Record`, `Map`, `Optional`, and `Result` operands must be
-narrowed or unwrapped first. A `null` field is supplied (it does not select the
-parameter's default). Unknown names and parameters supplied twice are errors.
-A record spread may target a named function or alias, a record constructor, or a
-local that holds a callable value, including one of an authored callable type
-(9.4); it binds by parameter label, and a final rest parameter still takes
-positional `@` splices beside it.
-The receiver evaluates first, then each argument once in written order. Return
-types never select an overload.
+See [variadic layout](../formal/Xsh/Calls/VariadicLayout.lean) for visible
+field binding, list splice slots, and default selection in direct calls.
+`Any`, open `Record`, `Map`, `Optional`, and `Result` spread operands must be
+narrowed or unwrapped first. A record spread may also target an alias, a record
+constructor, or a local that holds a callable value (9.4).
+[Argument order](../formal/Xsh/Calls/ArgumentOrder.lean) defines receiver,
+source entry and default evaluation events. Return types never select an
+overload.
 
 An omitted parameter's type can be constrained by relationships inside its
 body. Requiring `Str` from `value.trim()` distinguishes the registered `Str`
@@ -2626,8 +2626,11 @@ a `Result[T?]` receiver needs both: `(find()?)?.trim()`. With one hop the
 optional it held is unguarded, and that is an error named after the access:
 `find()?.trim()` is `check.optional-method`, `find()?.name` is
 `check.null-safe-field`, and `find()?[0]` or `find()?[a..b]` is
-`check.null-safe-index`. On any other
-receiver `?.` is `check.null-safe-field`. An
+`check.null-safe-index`. On a receiver that is neither a `Result` nor
+optional, `?.` is the ordinary access: `record?.name` is `record.name`. A
+field read on a `Result`, and a call of a method that `Result` does not
+define, propagate first in the same way: `load().trim()` is
+`(load()?).trim()`. An
 optional method that returns a `Result` produces `Result[T, E]?`; handle the
 layers separately, as in `(text?.parse_int() ?? Ok(0))?`.
 
@@ -2844,7 +2847,7 @@ Patterns appear in `match` arms, `if let`, `while let`, `is` tests, and
 | `name` | anything, binding it (or a payload-free variant of that name); a capitalized name that is no known variant is an error (`check.pattern-capitalized-binding`) rather than a binding |
 | literal | an equal value |
 | `f"text {name} {n:d}"` | a `Str` with that literal text, binding each hole (below) |
-| `Ok(p)`, `Err(p)`, `Variant(p, ...)` | constructors |
+| `Ok(p)`, `Err(p)`, `Variant(p, ...)` | constructors; a subject that is neither a `Result`, optional, nor dynamic is matched as `Ok(subject)` |
 | `Family.Variant { field, .. }` | an error variant, binding payload fields |
 | `.Variant`, `.Variant(p, ...)`, `.Variant { field, .. }` | the variant of the matched value's enum or error family (5.5); not at the head of a `match` arm |
 | `is Facet` | any error implementing a facet |
@@ -3013,13 +3016,13 @@ let rounded = ratio.round()?
 
 A failed conversion propagates as `?` on its operation would (8.3): it
 leaves the nearest propagation boundary with the operation's error, a `try`
-captures it, it needs the `error` effect in a restricted proc, and in a pure
-function whose return type is not a `Result` it is `check.try-context`. To
+captures it, and it needs the `error` effect in a restricted proc. To
 keep the failure as a value, call the operation: `text.parse_int() ?? 0`.
 
 ```xsh
 pure width(field: Str) -> Int {
-  let columns = field as Int  # error: check.try-context
+  # A failed conversion fails the call, as in a proc.
+  let columns = field as Int
   columns * 2
 }
 
@@ -3113,35 +3116,33 @@ assert actual == expected
 assert ! entries.is_empty(), f"no entries under {root}"
 ```
 
-`assert condition[, message]` is the only assertion form.
 See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for the statement type and checks. The condition runs once. When it is false,
-the message (if any) runs, and the assertion propagates
-`AssertionError.Failed(message)` like any other `Err`: it obeys `try` and
-`retry` and runs cleanup.
-The failure report includes the condition text, the left and right operands of
-a failed comparison and the operands
-of `and`/`or` conditions (without evaluating skipped ones). Assertions are
-always enabled and need no test context. A successful assertion narrows like a
-guard (5.4).
+for the statement type and checks, and the
+[result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
+for condition and message evaluation order. The failure report includes the
+condition text and the reached operands of comparisons and `and`/`or`.
+Assertions are always enabled and need no test context. A successful assertion
+narrows like a guard (5.4).
 
 ### 8.3 Propagation with `?`
 
 See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for the operand, effect and error-type checks for `expr?`. On `Ok(v)` it
-yields `v`. On `Err(e)` it leaves the nearest propagation boundary:
+for operand, effect and error-type checks, and the
+[result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
+for payloads, capture and Result return. An `Err(e)` leaves the nearest
+propagation boundary:
 
 | Context | Effect of `?` on `Err` |
 |---|---|
 | inside `try { ... }` | the `try` produces `Err(e)` |
 | inside a `retry` attempt | that attempt fails |
 | a function returning `Result[T, F]` | the function returns `Err(e)` |
-| a proc returning a non-`Result` type | the call itself fails; the failure keeps unwinding through callers until a `try`, `retry`, or the top level captures it |
+| a proc or pure function returning a non-`Result` type | the call itself fails; the failure keeps unwinding through callers until a `try`, `retry`, or the top level captures it |
 | top level | the script prints a traceback and exits `3` |
 
-A statement-position `Result[Unit]` cannot propagate in a pure function
-whose return type is not a `Result`, unless a `try` or `retry` captures it
-(`check.try-context`). Error handler blocks, `if`, `match`, loops, and bare
+A pure function propagates as a proc does; its type does not change. On a
+value that is neither a `Result`, optional, nor dynamic, `?` is the value
+itself and `??` never evaluates its fallback. Error handler blocks, `if`, `match`, loops, and bare
 blocks are not boundaries.
 
 `expr?.name`, `expr?.method(...)`, and `expr?[i]` on a `Result` are this
@@ -3225,8 +3226,7 @@ A `Result[Bool]` in a control position evaluates exactly as it would under
 `?`. `Ok(b)` gives `b`, and `Err(e)` leaves the nearest propagation boundary
 of the table above; `and` and `or` still skip the operand they do not need,
 and an operand that is skipped does not fail. Like a statement, it requires
-the `error` effect in a restricted proc, and in a pure function whose return
-type is not a `Result` it is `check.try-context` outside a `try` or `retry`.
+the `error` effect in a restricted proc.
 A `Result` of any other type is still not a condition (`check.if-condition`).
 `lint.redundant-propagation` removes the `?` from a `Result[Bool]` in a
 control position, as it does from a statement.
@@ -3237,10 +3237,10 @@ false condition is the whole report.
 
 ### 8.4 Fallback with `??`
 
-`left ?? fallback` yields the `Ok` payload of a `Result`, or a non-null
-optional value; otherwise it evaluates and yields `fallback`. It is lazy and
-right-associative. See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for the operand and payload checks.
+See [fallback evaluation](../formal/Xsh/Results/Fallback.lean) for lazy,
+right-associated selection and the
+[result-control proofs](../formal/Xsh/Proofs/Core/ResultControl.lean)
+for the Core completion and handler behavior.
 
 An error handler block receives the error:
 
@@ -3254,7 +3254,7 @@ let config = load_config(config_path) ?? { |failure|
 Use `|name|`, `|_|` to ignore the parameter, or the implicit `.` (6.9),
 as in `load() ?? { .message }`. The binding is immutable.
 See [result-control typing](../formal/Xsh/Typing/ResultControl.lean)
-for handler parameter and tail checks. The handler creates no boundary:
+for operand, handler parameter and tail checks. The handler creates no boundary:
 `return`, `break`, `continue`, and `?` inside it target the enclosing function,
 loop, or capture.
 
@@ -3318,13 +3318,11 @@ proc staged_line(root: Path) [fs, error] -> Result[Str] {
 }
 ```
 
-A constructor takes its payload and error types from the expected type. Where
-a `Result[T, E]?` is expected, `Ok(...)` and `Err(...)` are checked against
-the `Result[T, E]` under the `?`, since neither is `null`: `Ok(7)` has the
-error type `E`, and `Err(.Variant(...))` selects the variant from `E`
-(6.8). An `Err` keeps the expected success type even though it carries only
-an error payload. This also applies when the result is stored in a typed local
-or passed to an inferred generic parameter.
+[Contextual Result construction](../formal/Xsh/Results/ContextualConstruction.lean)
+defines how the expected Result, including one under `?`, supplies context
+to `Ok` and `Err`. This applies to typed locals and call arguments. An
+`Err(.Variant(...))` can select its variant from the expected error family
+(6.8).
 
 When a generic call leaves only an `Ok` constructor's error type unknown,
 inference waits for all actual arguments before defaulting it to `Error`.
@@ -3332,20 +3330,22 @@ Later arguments can therefore supply a nominal error type regardless of named
 argument order. An error type related to a function input remains part of its
 inferred scheme. Bare `Ok(value)` without an expected type still uses `Error`.
 
-`result.context(kind, message)` returns `Ok` unchanged and adds a diagnostic
-context frame to an `Err`.
+The [Result diagnostics model](../formal/Xsh/Results/Diagnostics.lean) defines
+how `result.context(kind, message)` keeps `Ok` and annotates an `Err`.
 
 ### 8.6 Control flow
 
-Conditions are `Bool` or `Status` (true when `status.ok`). There is no
-truthiness. Each branch is its own scope.
+[Finite control](../formal/Xsh/Iteration/FiniteControl.lean)
+defines the Bool and Status condition roles and Status truth. Each branch is
+its own scope.
 
-`for` iterates a `List`, `Stream`, `Map` (items `{key, value}` in key order),
-`Str` (one-scalar strings), or `Bytes` (byte values as `Int`), including a
-`Result`-wrapped source whose `Err` propagates. The source evaluates once, and
-the loop sees a snapshot: reassigning the source inside the loop does not
-change the iteration. A pipeline as the source is consumed item by item (see
-13.2). The loop binding is immutable.
+See [ordinary iteration checking](../formal/Xsh/Typing/OrdinaryIteration.lean)
+and [list and Result iteration](../formal/Xsh/Proofs/Core/OrdinaryIteration.lean)
+for direct list sources. [Finite control](../formal/Xsh/Iteration/FiniteControl.lean)
+gives Map, Str, and Bytes item types and uses the
+[snapshot model](../formal/Xsh/Iteration/Snapshot.lean) for their values and
+order. A `Result`-wrapped source propagates its `Err` before the first item.
+A stream or pipeline source is consumed item by item (13.2).
 
 `for index, item in source { ... }` also binds each item's position, counting
 from zero. It is sugar, defined by its expansion, `expandForIndex` in
@@ -3370,15 +3370,16 @@ the list or a slice of it when the body never reads the counter;
 `lint.prefer-for-index` rewrites it where the two are the same program.
 
 `loop { ... }` repeats until `break`; `break value` makes the loop an
-expression with that value. `break` and `continue` target the nearest loop in
-the same callable or stage callback. A stage callback cannot break or continue
-an enclosing loop; loops created inside its own block remain valid targets.
+expression with that value. See [control target checking](../formal/Xsh/Typing/GuardControl.lean)
+and [ordinary loop execution](../formal/Xsh/Proofs/Core/GuardControl.lean).
+A stage callback cannot break or continue an enclosing loop; loops created
+inside its own block remain valid targets.
 
-`for _ in range(count) { ... }` runs its block `count` times. The count is an
-`Int` evaluated once before the first iteration, a count of zero runs the block
-no times, and a negative count runs it `-count` times because `range` then
-counts down from zero. `repeat count times { ... }` is `parse.repeat-statement`,
-reported with the `for _ in range(count)` line to write:
+For direct `for` loops, the [counted range](../formal/Xsh/Iteration/CountedRange.lean)
+defines item order and the exclusive end. One bound starts the range at zero.
+The [iteration proofs](../formal/Xsh/Proofs/Core/OrdinaryIteration.lean)
+cover evaluation of the bounds before the body. `repeat count times { ... }`
+is `parse.repeat-statement`, with a suggested `for _ in range(count)` loop:
 
 ```xsh
 repeat 3 times { # error: parse.repeat-statement
@@ -3433,7 +3434,8 @@ falls through to the code after it, which would then no longer run on a
 timeout.
 
 `return`, `break`, `continue`, `yield`, `exit`, and `fail` accept a postfix
-guard:
+guard. After the operand of `return`, `break`, `exit` or `fail`, and after
+`continue`, `if` is `when`; after a bare `return` or `break` it begins the value:
 
 ```xsh
 return cached when cached != null
@@ -3462,13 +3464,10 @@ the form in parentheses. A statement that begins with a bare or dotted name
 followed by a space is a command, so `cleanup when done` passes two words to
 `cleanup`; write the call `cleanup() when done`.
 
-`guard cond else { ... }` continues when `cond` holds and otherwise runs the
-block. It is sugar too, defined by its expansion, `expandGuard` in
-[Sugar.lean](../formal/Xsh/Syntax/Sugar.lean), with one rule the `if` does not
-have: the block must leave the enclosing continuation on every path (by
-`return`, `break`, `continue`, or `exit`), or the checker reports
-`check.guard-fallthrough`. A fallible call is not termination. The block takes
-no parameter and creates no boundary.
+See `expandGuard` in [Sugar.lean](../formal/Xsh/Syntax/Sugar.lean) for
+`guard cond else { ... }` and [guard checking](../formal/Xsh/Typing/GuardControl.lean)
+for ordinary conditions and fallthrough. An explicit `exit` also leaves the
+continuation. The failure block takes no parameter and creates no boundary.
 
 A block that holds one `fail` is the usual guard, and `guard cond else { fail
 message }` expands as `fail message unless cond` does. `guard COND else fail
@@ -3521,19 +3520,11 @@ assignment and two calls, and `fail as Int` and `fail is Int` are a conversion
 and a test of a binding named `fail`. A proc named `fail` is called with
 parentheses.
 
-`guard let target = expr else { ... }` binds `target` (with an optional type
-annotation) when `expr` succeeds and otherwise runs the block. `expr`
-evaluates once, and its type selects the form:
-
-- `Result[T, E]`: `Ok` binds its payload as `T`. `Err` runs the block, which
-  may name the error: `else { |failure| ... }`.
-- `T?`: any value but `null` is bound as `T`. `null` runs the block. A null
-  value carries no error, so the block takes no parameter
-  (`check.block-params`).
-
-Either way nothing is bound when the block runs, so like the block of
-`guard cond` it must leave the enclosing continuation
-(`check.guard-fallthrough`).
+`guard let target = expr else { ... }` evaluates the initializer once.
+See [guard checking](../formal/Xsh/Typing/GuardControl.lean) for type selection,
+annotations, and failure-block checks, and
+[guard execution](../formal/Xsh/Proofs/Core/GuardControl.lean) for binding and
+error delivery. Name a Result error with `else { |failure| ... }`.
 
 When an unresolved method call has only `Result`-returning candidates, a
 `guard let` on that call uses the Result form while its receiver is inferred.
@@ -3552,14 +3543,6 @@ pure attempts(context: Context) -> Int {
 }
 ```
 
-Any other type is `check.guard-binding`. The outermost type decides: a
-`Result[T?]` is a Result binding whose target is still `T?`, so `Ok(null)`
-binds `null` and only `Err` runs the block; a `Result[T]?` is an optional
-binding, where only `null` runs the block and the target is the `Result[T]`.
-Inside a loop the block may `break` or `continue`. `guard let` is a core
-form, not sugar: its binding belongs to the enclosing block, and no other
-statement binds a name there from inside a branch.
-
 ```xsh
 pure label(name: Str?) -> Str {
   guard let found = name else { |failure|  # error: check.block-params
@@ -3573,13 +3556,10 @@ pure label(name: Str?) -> Str {
 `if let pattern = subject` and `while let pattern = subject` test a pattern.
 They do not unwrap a `Result` implicitly: write `if let Ok(value) = result`.
 Captures are immutable and visible only in the selected branch or iteration.
-A pattern that cannot fail is rejected
-(`check.irrefutable-pattern-condition`), except over an optional subject,
-where it is an optional binding: `if let name = subject` with `subject: T?`
-takes the `else` branch (and `while let` ends the loop) on `null`, and
-otherwise matches the pattern against the value as a `T`. A pattern that can
-fail on its own is matched against an optional subject as it is, with no
-unwrapping. Over a value of an enum or of one error family only a catch-all
+See [pattern condition checking](../formal/Xsh/Typing/GuardControl.lean)
+for the accepted pattern and Optional subject combinations. An irrefutable
+Optional binding takes the `else` branch of `if let` or ends `while let` on
+`null`. Over a value of an enum or of one error family only a catch-all
 cannot fail: variant and facet patterns that together cover every variant
 (6.8) are still a condition, so `if let One(value) = only` is accepted for an
 enum with the single variant `One`.
@@ -3779,9 +3759,9 @@ type failures, other runtime failures such as `index-out-of-range`,
 `division-by-zero` and `integer-overflow`, `exit`, and cancellation are not
 captured. The tail value is
 computed before the block's defers run; a cleanup failure becomes the `Err`
-when the body succeeded. The error type is the narrowest common family, or
-`Error`. A block that can only fail needs a `Result` annotation for its success
-type.
+when the body succeeded. See [ordinary joins](../formal/Xsh/Results/OrdinaryJoins.lean)
+for the outer error type of captured nominal failures. A block that can only
+fail needs a `Result` annotation for its success type.
 
 `try` directly before a run form captures that one form: `try run.text cmd`
 is the form's `Result` as a value (11.1). A run form inside a `try` block
@@ -3802,9 +3782,12 @@ list means exactly one attempt. Inside an attempt, `?` fails the attempt
 rather than the enclosing function and needs no `error` effect; `return`,
 `break`, and `continue` keep their ordinary targets; a stream producer cannot
 `yield` from an attempt (`check.yield`). Each attempt is a scope
-whose defers run before the next attempt or the final result. The optional
-`on (pattern)` selects which errors to retry, using the non-binding pattern
-rules; any other failure returns at once without consuming a delay. The result
+whose defers run before the next attempt or the final result. The
+[ordinary scope model](../formal/Xsh/Proofs/Core/OrdinaryScopes.lean) describes
+how retry carries forward the unwound attempt frame. The linked native cases
+check cleanup order with zero delays. The optional `on (pattern)` selects
+which errors to retry, using the non-binding pattern rules. Any other failure
+returns at once without consuming a delay. The result
 is `Ok(value)` from the first successful attempt or `Err` from the last failed
 one. A non-empty delay list requires the `time` effect. Each attempt emits a
 `retry.attempt` trace event.
@@ -3846,7 +3829,11 @@ identity, payload, and earlier contexts are unchanged. Values returned as data
 are not annotated. The body has the ordinary statement or value-block meaning,
 and `ctx` remains an ordinary identifier outside this form. Use `ctx` to add
 context to the same failure, and `Err(new, cause: old)` to translate into a
-different one.
+different one. The
+[ordinary scope model](../formal/Xsh/Proofs/Core/OrdinaryScopes.lean) covers
+inner-to-outer annotation and returned Result data. The
+[diagnostic replay](../formal/Xsh/Results/Diagnostics.lean) also checks
+the source ranges of nested `ctx` frames.
 
 ### 8.9 `exit`
 
@@ -3926,11 +3913,11 @@ final rest parameter `...name` or `...name: List[T]`. A defaulted parameter may 
 when the default alone determines one concrete type; `null` and empty
 containers need annotations.
 
-Defaults are evaluated in the callee's declaration scope, cannot see other
-parameters, and run once per call for each omitted argument, in parameter
-order, after the supplied arguments. A stream producer evaluates its defaults on
-its first pull. Overloads (standard APIs only) are chosen by argument names and
-types.
+Defaults are evaluated in the callee's declaration scope and cannot see other
+parameters. See [ordinary invocation](../formal/Xsh/Calls/OrdinaryInvocation.lean)
+for fixed positional and named slots and [argument order](../formal/Xsh/Calls/ArgumentOrder.lean)
+for evaluation events. A stream producer evaluates its defaults on its first
+pull. Overloads (standard APIs only) are chosen by argument names and types.
 
 A required parameter in a `pure`, `proc`, or `stream` declaration may omit its type
 annotation. The checker infers that type from the declaration body. An explicit
@@ -3964,8 +3951,9 @@ A nested binding cannot escape its scope. Pattern bindings belong to their own m
 ordinary strict `Bool` contract. Value-loop results share constraints from
 reachable breaks belonging to that loop, including `Unit` for a bare break.
 Breaks in an inner loop do not determine an outer loop's result.
-Destructuring evaluates its source once before publishing its bindings. Each
-renamed or nested binding retains the selected field's type. A `for` binding is
+Destructuring evaluates its source once before publishing its bindings.
+[Nested row typing](../formal/Xsh/Calls/QuantifiedRows.lean) relates renamed
+and nested bindings to their selected field types. A `for` binding is
 immutable and belongs only to its body. The source evaluates once and retains
 the ordinary item order and snapshot behavior. Result sources propagate their
 actual error family. Stream sources remain lazy, and leaving a loop releases
@@ -4342,7 +4330,9 @@ The checker infers mutually recursive parameters and returns before checking
 callers. Variables that are independent of the captured environment can become
 rank-1 scheme parameters after the component is solved. Infinite types and
 recursive calls that require a fresh polymorphic instance are rejected. A failed
-component publishes no member scheme.
+component publishes no member scheme. The
+[fixed recursion replay](../formal/Xsh/Calls/QuantifiedRows.lean) covers
+decreasing calls that forward one inferred nested row.
 
 - A `proc` with value tails infers `Result[T]`. A `Result` tail keeps
   its shape, and a plain `T` is wrapped in `Ok`. If every completion is
@@ -4350,10 +4340,10 @@ component publishes no member scheme.
   failure-only `Err(...)`), the proc returns `Result[Unit]`. Value tails that
   disagree are `check.type-mismatch`; there is no fallback to `Result[Unit]`.
   Failure-only completions (`Err(...)` tails and early `return Err(...)`) and
-  `?` propagations join into the error type: matching types retain that type,
-  variants of one family join to the family, and incompatible types join to
-  `Error`. A plain value return uses its actual propagated error types when
-  present; a body without propagated errors retains the default `Error`.
+  `?` propagations contribute to the error type. See
+  [ordinary joins](../formal/Xsh/Results/OrdinaryJoins.lean) for nominal domains
+  and plain and application completions. A plain value return uses its actual
+  propagated error types when present, with `Error` as the default.
   Only an inferred proc completion converts a non-`Error` payload to `Error`.
   A `pure` function, and any branch join outside a proc completion, joins error
   types only when every payload is an `Error`-typed value (an error variant, a
@@ -4379,10 +4369,10 @@ inside containers and records. Its fields remain opaque and need validation
 before typed access. This does not make an `Any` return inferable.
 
 An inferred proc can quantify body-owned type and row variables when its checked
-effect contract is finite. `proc wrap(value) { value }` has the relation
-`forall T. T -> Result[T]`, independent of its callers. Its plain symbolic tail
-always constructs `Ok`; passing `Ok(7)` therefore returns `Ok(Ok(7))`.
-Exported and statically imported procs keep the same relation. Independent
+effect contract is finite. See [ordinary invocation](../formal/Xsh/Calls/OrdinaryInvocation.lean)
+for the result type and value of a formal-data completion, including a formal
+instantiated with a Result. Exported and statically imported procs keep the same
+relation. Independent
 formal variables may generalize alongside mutable captures whose storage has
 one grounded type. Every assignment retains that storage contract across calls.
 Resource-bearing captures and unknown effect contracts cannot enter this
@@ -4405,13 +4395,12 @@ assert text == "demo"
 assert nested == Ok(7)
 ```
 
-A quantified proc that returns its formal value `T` treats that value as data:
-instantiating `T` with a `Result` preserves the inner value inside the proc's
-outer `Ok`. Returning an actual callable application instead follows that
-application's checked result envelope, including through immutable aliases and
-agreeing conditional branches. Each invocation retains this distinction; merely
-unifying a formal value's type with an application's result does not make the
-formal value an application result.
+See [application provenance](../formal/Xsh/Calls/ApplicationProvenance.lean)
+for scheme inference with a value formal and a unary callback, including
+immutable aliases and agreeing conditional branches. See
+[ordinary joins](../formal/Xsh/Results/OrdinaryJoins.lean) and its
+[production replay corpus](../formal/corpora/OrdinaryJoinCases.txt)
+for the mixed scalar formal and callback completion cases.
 
 A proc with no return type and a statement body has Unit success type. Its
 error type follows the propagation and failure-only rules above; without known
@@ -4430,14 +4419,12 @@ discard any callback value explicitly with `let _ = callback(value)`.
 An empty `pure` body returns `Unit` whether or not the callable is quantified:
 `pure noop(value) { }` accepts any argument and is a valid `Unit` callback.
 
-When an inferred proc completion has outer type `Result[T, Error]`, a
-propagated non-Error payload becomes a structured `Error` with kind
-`propagated`. Text and scalar payloads supply its message; other payloads
-produce `non-Error TYPE error payload`, where `TYPE` names the payload type.
-Existing `Error` and process errors retain their identity and causes.
-This conversion affects only the outer error: a `Result` carried as success
-data keeps its payload. An authored `Result[T, E]` contract retains its
-declared error type.
+See [ordinary error normalization](../formal/Xsh/Results/ContextualConstruction.lean)
+for the outer `Result[T, Error]` boundary of an inferred proc, including
+text, integer, boolean and record payloads. Float, Duration, and Path values
+also supply their display text. Existing structured and process errors retain
+their identity and causes. An authored Result contract retains its declared
+error type, and a Result carried as success data retains its payload.
 
 At most 100000 function calls are open at once. The call that would be one
 more fails with the runtime error `stack-overflow`, whose message names the
@@ -4465,13 +4452,14 @@ type in the file changes; `lint.redundant-result-unit` removes a broad
 `Result[Unit]` that a statement body already means, and leaves
 `Result[Unit, Family]` alone.
 
-A public signature spells the error type of every `Result` it writes
-(`check.public-result-error`): `Result[Config, ConfigError]` where callers can
-rely on a family, or `Result[Config, Error]` where broad failure is the
-contract. The public signatures are the parameters and return type of an
-exported `proc`, `pure`, or `stream`, an exported `type` or annotated binding,
-and every entry of a module contract (4.9). `Result[T]` stays the short
-spelling of `Result[T, Error]` in private signatures and inside bodies.
+The [written Result diagnostic](../formal/Xsh/Results/Diagnostics.lean)
+(`check.public-result-error`) requires public signatures to spell each written
+`Result` error type. Use `Result[Config, ConfigError]` where callers can rely
+on a family, or `Result[Config, Error]` where broad failure is the contract.
+Public signatures include the parameters and return type of an exported
+`proc`, `pure`, or `stream`, an exported `type` or annotated binding, and
+every entry of a module contract (4.9). `Result[T]` stays the short spelling
+of `Result[T, Error]` in private signatures and inside bodies.
 
 ```xsh
 ## Why a configuration was refused.
@@ -4675,9 +4663,9 @@ clauses. The checker checks and charges a producer's declared or inferred
 effects at the lexical call that creates its stream, even though its body is
 lazy. When the stream is pulled later, its producer-body effect obligation
 stays attributed to that creation call; pulling inside a `without` region does
-not move it to the consumer. A net-effect stream can therefore be created
-outside `without net` and consumed inside, while creating it inside is
-rejected. Pulling a stream whose producer is unknown, including a `Stream[T]`
+not move it to the consumer. See the
+[producer effect-site model](../formal/Xsh/Effects/ProducerCallback.lean).
+Pulling a stream whose producer is unknown, including a `Stream[T]`
 parameter, can propagate `Error` and requires the `error` effect for iteration,
 comprehensions and delegation. A producer delegating such a parameter must
 declare or infer `error`, even when a particular caller supplies an infallible
@@ -4734,7 +4722,9 @@ definitions:
 
 `formal/scripts/EffectSolverCases.lean` generates a corpus of effect graphs
 and bounds from these definitions, and the Rust tests replay it against the
-checker. Which callees are unknown or unrestricted is not in Lean yet: native
+checker. [Unary callback specialization](../formal/Xsh/Effects/ProducerCallback.lean)
+has its own checker and native corpus. Which callees are unknown or unrestricted
+is not in Lean yet: native
 tests and module-contract entries without a clause are unrestricted, and opaque
 callables and unresolved dependencies have unknown effects.
 
@@ -4929,7 +4919,9 @@ dropped, and a directory that contains `:` fails instead of becoming two
 entries. See `xsht help lint` for how notes differ from warnings.
 
 In statement position a scope returns `Result[Unit]`. In value position it
-returns `Result[T]` of the body's tail. A `Result` tail stays nested.
+returns `Result[T]` of the body's tail. A `Result` tail stays nested, so a
+scope that ends in another scope gives each its own `?`:
+`cd (dir) { env (overlay) { run.text tool }? }?`.
 A generic callable may leave a `cd`, `env`, or `within` scope from every path of
 its body, as with `return` or `exit` in each branch of a trailing `match`. Such a
 scope has no tail value to infer and stays `Result[Unit]`.
@@ -5288,8 +5280,7 @@ call and never searches `PATH`.
 
 A capturing form, which is every form but plain `run` and `run.status`,
 fails the enclosing function on a failed command, exactly as the same form
-followed by `?` does: the function must be able to fail (`check.try-context`),
-the propagation needs the `error` effect, and the error is the
+followed by `?` does: the propagation needs the `error` effect, and the error is the
 `ProcessError`.
 
 ```xsh
@@ -5871,7 +5862,7 @@ Live sources produce items on demand: `fs.walk`, `fs.files`, `fs.dirs`,
 `fs.children`, `fs.scan`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
 `List.to_queue()`, and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
 
-Bare `range(n)` and `range(start, n)` return `Stream[Int]` values that produce
+Bare `range(end)` and `range(start, end)` return `Stream[Int]` values that produce
 each item when it is pulled, so a loop that leaves early holds no items it never
 reached. Bounds are checked, and a range with more items than any list could
 hold fails with a catchable allocation error, before the first item is pulled.
@@ -6111,10 +6102,10 @@ for file in package.files {
 
 `json.read` and `json.decode` return `Any`, because parsing proves only that
 the text was JSON. `.require(Package)?` is the trust boundary (5.3). Integers
-that fit decode as `Int` and other finite numbers as `Float`. Integer tokens
-outside i64 fail with `CodecError.Overflow`; integral finite floating-point
-numbers normalize to `Int` when exactly representable. Duplicate object keys
-fail with `CodecError.DuplicateKey` rather than replacing an earlier field.
+that fit decode as `Int`, and a number written with a fraction or an exponent
+decodes as `Float` even when it is whole. Integer tokens outside i64 fail with
+`CodecError.Overflow`. Duplicate object keys fail with
+`CodecError.DuplicateKey` rather than replacing an earlier field.
 
 JSON parsing and emission use the vendored Deser codec through direct XSH value
 sinks and borrowed runtime/lowered views. Failures use `CodecError`: `Syntax`,

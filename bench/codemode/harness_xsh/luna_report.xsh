@@ -1,13 +1,16 @@
 #!/usr/bin/env -S xsh --
-##! luna-report in XSH: prints the report harness/report.py renders for a Luna run directory.
-##! Usage: xsh bench/codemode/harness-xsh/luna_report.xsh -- --out RUN
+##! luna-report in XSH: prints the report of a Luna run directory.
+##! Usage: xsh bench/codemode/harness-xsh/luna_report.xsh -- --out RUN [--first-executed]
+##! --first-executed adds a section that scores the first program that actually ran, so a static rejection (a checker
+##! failure that never ran) before it is repaired for free; without the flag the output is unchanged.
 ##! Exits 2 when the plan cannot be read or the run is not complete enough to decide.
 
+use config
 use luna
 
 const PLAN_SCHEMA = "codemode-luna-plan/1"
 
-type Options = {out: Str?}
+type Options = {out: Str?, first_executed: Bool}
 
 type PlanFile = {
   schema: Str,
@@ -40,10 +43,13 @@ proc read_plan(out: Path) -> Result[Stored, Error] {
   guard conditions.len() == 2 and "ts" in conditions else {
     fail "a Luna plan compares one XSH condition with ts"
   }
+  let named = json.get(raw, ["route"], null)
+  let route: config.AuthorRoute = if named == null { .Luna } else { named.require(Str)?.require()? }
   let digest = json.get(raw, ["preregistration"], null)
   let preregistration: Str? = if digest == null { null } else { digest.require(Str)? }
   Ok(Stored(
     plan: luna.Plan(
+      route:,
       requested: stored.requested,
       required_evidence: stored.required_evidence,
       budget: stored.budget,
@@ -102,7 +108,7 @@ proc read_records(out: Path, schedule: List[luna.Item]) -> Result[List[luna.Foun
 }
 
 proc main(...argv: List[Str]) [fs, io, process, error] {
-  let options: Options = cli.parse(argv, {out: {form: "--out RUN"}})?
+  let options: Options = cli.parse(argv, {out: {form: "--out RUN"}, first_executed: {form: "--first-executed", default: false}})?
   let directory = options.out
   if directory == null {
     eprint "usage: luna_report.xsh -- --out RUN"
@@ -115,7 +121,7 @@ proc main(...argv: List[Str]) [fs, io, process, error] {
   }
   let digest = stored.preregistration
   let registration: luna.Registration? = if digest == null { null } else { read_registration(digest)? }
-  let rendered = luna.render(stored.plan, read_records(out, stored.plan.schedule)?, registration)?
+  let rendered = luna.render(stored.plan, read_records(out, stored.plan.schedule)?, registration, options.first_executed)?
   io.write_stdout(rendered.text)
   exit 2 unless rendered.complete
 }

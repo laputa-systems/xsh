@@ -26,8 +26,8 @@
 //! the order they appear, so equal ids stay equal.
 //!
 //! A pair is left out when the Lean type language cannot express one of its
-//! types: a recovery or inference type, a builtin type parameter and
-//! `SqliteDb`. A pair whose
+//! types: a recovery or inference type, a builtin type parameter,
+//! `SqliteDb` and the socket types. A pair whose
 //! actual holds a statically imported module and whose expected holds a
 //! module contract is left out too: the checker instantiates generalized
 //! exports there, which needs a module origin the Lean type has not got
@@ -44,11 +44,13 @@ thread_local! {
 }
 
 /// Starts recording this thread's comparisons.
+#[cfg(debug_assertions)]
 pub(crate) fn start() {
     LOG.with(|log| *log.borrow_mut() = Some(BTreeSet::new()));
 }
 
 /// Stops recording on this thread and returns the corpus lines recorded.
+#[cfg(debug_assertions)]
 pub(crate) fn finish() -> BTreeSet<String> {
     LOG.with(|log| log.borrow_mut().take()).unwrap_or_default()
 }
@@ -85,6 +87,7 @@ pub(crate) fn line(actual: &Type, expected: &Type, verdict: bool) -> Option<Stri
 }
 
 /// Ordinary SPEC 4.6 witnesses: [actual, payload, constructed optional, verdict].
+#[cfg(debug_assertions)]
 pub(crate) fn optional_witnesses() -> String {
     use crate::sema::wrapper_operation::WrapperProjection;
 
@@ -208,7 +211,8 @@ impl Encoder {
 
     fn ty(&mut self, ty: &Type, out: &mut String) -> Option<()> {
         let primitive = match ty {
-            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::SqliteDb => {
+            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::SqliteDb
+            | Type::TcpListener | Type::TcpConnection | Type::UdpSocket => {
                 return None;
             }
             Type::Any => "Any",
@@ -404,6 +408,7 @@ impl Encoder {
 /// compares, containers, records, unions, validated types, callables with
 /// effects and modules, chosen so that every rule of the relation decides some
 /// pair both ways.
+#[cfg(debug_assertions)]
 pub(crate) fn generated_types() -> Vec<Type> {
     use super::{CallableParamType, CallableEffects, ModuleType, TypedCallable};
     use crate::sema::validated::{IntRange, ValidatedType};
@@ -579,6 +584,7 @@ pub(crate) fn generated_types() -> Vec<Type> {
 
 /// Each row holds the written members, the actual type, admissibility and
 /// the first member accepting that actual type (or null).
+#[cfg(debug_assertions)]
 pub(crate) fn union_rows() -> String {
     use crate::sema::validated::ValidatedType;
     use crate::symbol::Name;

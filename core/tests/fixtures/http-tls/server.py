@@ -1,6 +1,5 @@
-# The TLS peer for the curl and wget tests. It stays in Python because XSH
-# cannot accept TLS connections yet (TODO.md XSH-407); core/tests/support/http_tls.xsh
-# starts it and probes it.
+# The TLS peer for the curl and wget tests, not yet ported to XSH (TODO.md
+# XSH-407); core/tests/support/http_tls.xsh starts it and probes it.
 import http.server
 import os
 import socket

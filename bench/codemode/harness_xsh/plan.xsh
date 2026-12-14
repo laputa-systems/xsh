@@ -1,6 +1,6 @@
-##! harness/manifest.py's luna_plan: the offline Luna plan for the dev, pre, pre2 and explore splits, its
-##! schedules, and the digests it pins, written as Python writes luna-plan.json. The harness map pins this
-##! port's files instead of harness/*.py.
+##! The offline Luna plan for the dev, pre, pre2, pre3 and explore splits, its
+##! schedules, and the digests it pins, written in the layout Python's json.dumps gave recorded plans. The harness map pins this
+##! port's files and the Python the fixtures run on.
 
 use config
 use luna
@@ -23,24 +23,30 @@ export const HARNESS_FILES = [
   "harness_xsh/boundary.xsh",
   "harness_xsh/codemode.xsh",
   "harness_xsh/config.xsh",
+  "harness_xsh/contexts.xsh",
   "harness_xsh/evaluate.xsh",
+  "harness_xsh/feedback_replay.xsh",
   "harness_xsh/fixture_host.py",
   "harness_xsh/luna.xsh",
   "harness_xsh/luna_report.xsh",
+  "harness_xsh/manifest.xsh",
   "harness_xsh/model.xsh",
   "harness_xsh/parity.xsh",
+  "harness_xsh/pilot.xsh",
   "harness_xsh/plan.xsh",
   "harness_xsh/prompts.xsh",
   "harness_xsh/pyjson.xsh",
   "harness_xsh/pynum.xsh",
   "harness_xsh/pyrandom.xsh",
   "harness_xsh/pytext.xsh",
+  "harness_xsh/report.xsh",
+  "harness_xsh/session.xsh",
   "harness_xsh/tasks.xsh",
   "harness_xsh/trial.xsh",
 ]
 
 ## A Luna plan's split, manifest.LUNA_SPLITS.
-export enum Split: Str { Dev = "dev", Pre = "pre", Pre2 = "pre2", Explore = "explore" }
+export enum Split: Str { Dev = "dev", Pre = "pre", Pre2 = "pre2", Pre3 = "pre3", Explore = "explore" }
 
 ## One scheduled cell.
 export type Cell = {cell: Str, task: Str, condition: prompts.ConditionName, sample: Int, order: Int}
@@ -61,6 +67,7 @@ export type Inputs = {
   arch: config.Arch,
   harness: List[pyjson.Member],
   registration: Registration?,
+  route: config.AuthorRoute,
 }
 
 ## A preregistration's frozen aid.
@@ -81,7 +88,7 @@ type Draft = {task: Str, condition: prompts.ConditionName, sample: Int}
 
 ## Whether the split is one of manifest.PREREGISTERED_SPLITS.
 export pure preregistered(split: Split) -> Bool {
-  split == .Pre or split == .Pre2
+  split == .Pre or split == .Pre2 or split == .Pre3
 }
 
 pure numbered(drafts: List[Draft]) -> List[Cell] {
@@ -120,6 +127,7 @@ export proc registration_file(bench: Path, split: Split) [fs, error] -> Result[P
   match split {
     Pre => Ok(fp"{bench}/preregistration.json")
     Pre2 => Ok(fp"{bench}/preregistration-2.json")
+    Pre3 => Ok(fp"{bench}/preregistration-3.json")
     else => fail f"the {split} split has no preregistration"
   }
 }
@@ -154,6 +162,46 @@ export pure plan_xsh(split: Split, requested: prompts.ConditionName, registratio
     fail "only an exploratory plan may use another XSH guide"
   }
   Ok(requested)
+}
+
+## The author route a plan uses: preregistered and development plans keep Luna, only an exploratory plan may pick another.
+export pure plan_route(split: Split, route: config.AuthorRoute) -> Result[config.AuthorRoute, Error] {
+  guard route == .Luna or split == .Explore else {
+    fail f"the {split} split runs the luna route; --route {route} is only for --split explore"
+  }
+  Ok(route)
+}
+
+## The author route a stored plan records; a plan without a route key is a Luna plan.
+export pure stored_route(text: Str) -> Result[config.AuthorRoute, Error] {
+  let found = json.get(json.decode(text)?, ["route"], null)
+  if found == null { Ok(.Luna) } else { found.require(Str)?.require() }
+}
+
+pure route_members(route: config.AuthorRoute) -> Result[List[pyjson.Member], Error] {
+  match route {
+    config.Luna => Ok([
+      pyjson.Member(key: "provider", value: text(config.LUNA_PROVIDER)?),
+      pyjson.Member(key: "model", value: text(config.LUNA_MODEL)?),
+      pyjson.Member(key: "reasoning", value: text(config.LUNA_REASONING)?),
+    ])
+    config.MuseEmber => Ok([
+      pyjson.Member(key: "provider", value: text(config.MUSE_PROVIDER)?),
+      pyjson.Member(key: "model", value: text(config.MUSE_MODEL)?),
+      pyjson.Member(key: "reasoning", value: text(config.MUSE_REASONING)?),
+    ])
+  }
+}
+
+pure route_identity(route: config.AuthorRoute) -> Result[List[pyjson.Member], Error] {
+  match route {
+    config.Luna => Ok([pyjson.Member(key: "isolation", value: pyjson.array([text(flag)? for flag in config.PI_ISOLATION]))])
+    config.MuseEmber => Ok([
+      pyjson.Member(key: "route", value: text(f"{route}")?),
+      pyjson.Member(key: "isolation", value: pyjson.array([text(flag)? for flag in config.MUSE_ISOLATION])),
+      pyjson.Member(key: "system_setting", value: text(config.MUSE_SYSTEM_PROMPT_KEY)?),
+    ])
+  }
 }
 
 pure without_prefix(file: Str) -> Str {
@@ -194,7 +242,8 @@ pure members(pairs: List[pyjson.Member]) -> Result[Str, Error] {
   pyjson.object(pairs)
 }
 
-pure cell_json(cell: Cell) -> Result[Str, Error] {
+## One scheduled cell as the JSON object a plan or manifest lists.
+export pure cell_json(cell: Cell) -> Result[Str, Error] {
   members([
     pyjson.Member(key: "cell", value: text(cell.cell)?),
     pyjson.Member(key: "task", value: text(cell.task)?),
@@ -256,11 +305,7 @@ export pure luna_plan(inputs: Inputs, xsh: prompts.ConditionName) -> Result[Str,
     fail "a Luna plan needs at least one task"
   }
   let pins = config.toolchain_sha256(inputs.arch)
-  let route = members([
-    pyjson.Member(key: "provider", value: text(config.LUNA_PROVIDER)?),
-    pyjson.Member(key: "model", value: text(config.LUNA_MODEL)?),
-    pyjson.Member(key: "reasoning", value: text(config.LUNA_REASONING)?),
-  ])?
+  let route = members(route_members(plan_route(inputs.split, inputs.route)?)?)?
   let budget = members([
     pyjson.Member(key: "programs", value: f"{config.MAX_PROGRAMS}"),
     pyjson.Member(key: "cpus", value: text(config.CONTAINER_CPUS)?),
@@ -279,7 +324,7 @@ export pure luna_plan(inputs: Inputs, xsh: prompts.ConditionName) -> Result[Str,
     pyjson.Member(key: "requested", value: route),
     pyjson.Member(key: "required_evidence", value: text("provider-response")?),
     pyjson.Member(key: "system", value: text(config.SYSTEM_PROMPT)?),
-    pyjson.Member(key: "isolation", value: pyjson.array([text(flag)? for flag in config.PI_ISOLATION])),
+    @route_identity(inputs.route)?,
     pyjson.Member(key: "budget", value: budget),
     pyjson.Member(key: "extraction_rule", value: text(prompts.EXTRACTION_RULE)?),
     pyjson.Member(key: "arch", value: text(f"{inputs.arch}")?),
@@ -316,9 +361,17 @@ proc image_layers(reference: Str) [process, error] -> Result[List[Str], Error] {
   json.decode(found.stdout)?.require()
 }
 
+## The images a run executes in: the pinned names, the IDs they load as and the digest of the TypeScript tree.
+export type Images = {xsh: Str, xsh_id: Str, ts_tag: Str, ts_id: Str, ts_tree: Str, ts_base: Str}
+
 ## manifest.verify_images: the TypeScript image is built on the pinned base and holds the pinned /opt/ts, and
 ## the XSH image is loaded.
 export proc verify_images(arch: config.Arch) [process, time, error] {
+  let _ = image_pins(arch)?
+}
+
+## manifest.verify_images' record of the images it verified.
+export proc image_pins(arch: config.Arch) [process, time, error] -> Result[Images, Error] {
   let base = image_layers(config.TS_BASE_IMAGE)?
   let layers = image_layers(config.TS_IMAGE_TAG)?
   guard layers.len() >= base.len() and layers[..base.len()] == base else {
@@ -335,12 +388,20 @@ export proc verify_images(arch: config.Arch) [process, time, error] {
   guard tree == expected else {
     fail f"{config.TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {arch} {expected}; rebuild bench/codemode/ts"
   }
+  Ok(Images(
+    xsh: config.XSH_IMAGE, xsh_id: image_id(config.XSH_IMAGE)?, ts_tag: config.TS_IMAGE_TAG, ts_id: image_id(config.TS_IMAGE_TAG)?,
+    ts_tree: tree, ts_base: config.TS_BASE_IMAGE,
+  ))
+}
+
+## manifest.image_id: the ID of a loaded image.
+export proc image_id(reference: Str) [process, error] -> Result[Str, Error] {
   let format = "{{.Id}}"
-  let xsh_image = config.XSH_IMAGE
-  let inspected = run.capture --text docker image inspect $xsh_image --format $format
+  let inspected = run.capture --text docker image inspect $reference --format $format
   guard inspected.status.ok else {
-    fail f"image {config.XSH_IMAGE} is not loaded: {inspected.stderr.trim()}"
+    fail f"image {reference} is not loaded: {inspected.stderr.trim()}"
   }
+  Ok(inspected.stdout.trim())
 }
 
 ## codemode.luna_tasks: the tasks a Luna plan over the split draws from, keeping those \`only\` names.
@@ -358,11 +419,13 @@ export proc luna_tasks(tasks_root: Path, split: Split, only: List[Str]) [fs, err
     }
     Pre => tasks.load(tasks_root, .Pre, only)
     Pre2 => tasks.load(tasks_root, .Pre2, only)
+    Pre3 => tasks.load(tasks_root, .Pre3, only)
   }
 }
 
 ## The plan's inputs, read from the checkout: task and context digests, this port's file digests and the preregistration.
-export proc read_inputs(paths: config.Paths, split: Split, only: List[Str], samples: Int, jobs: Int, requested: prompts.ConditionName) [env, fs, error] -> Result[Inputs, Error] {
+export proc read_inputs(paths: config.Paths, split: Split, only: List[Str], samples: Int, jobs: Int, requested: prompts.ConditionName, route: config.AuthorRoute) [env, fs, error] -> Result[Inputs, Error] {
+  let _ = plan_route(split, route)?
   let registration: Registration? = if preregistered(split) { read_registration(paths.bench, split)? } else { null }
   let xsh = plan_xsh(split, requested, registration)?
   let contexts_root = fp"{paths.bench}/contexts"
@@ -380,7 +443,7 @@ export proc read_inputs(paths: config.Paths, split: Split, only: List[Str], samp
   let selected = luna_tasks(fp"{paths.bench}/tasks", split, only)?
   let pinned = [Pinned(task:, digest: tasks.digest(task)?) for task in selected]
   let harness = [pyjson.Member(key: name, value: json.encode(hash.sha256(fp"{paths.bench}/{name}")?.hex())?) for name in HARNESS_FILES]
-  Ok(Inputs(split:, tasks: pinned, contexts:, samples:, jobs:, arch: config.native_arch()?, harness:, registration:))
+  Ok(Inputs(split:, tasks: pinned, contexts:, samples:, jobs:, arch: config.native_arch()?, harness:, registration:, route:))
 }
 
 ## The XSH condition a plan built from these inputs uses.

@@ -74,6 +74,7 @@ test test_native_schedule_and_rankings [error] {
 }
 
 test test_cargo_runner_records_report_time_output_and_preserves_exit_status [fs, process, env, error] { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the cargo runner takes its lock with util-linux `flock`"); return }
   let directory = test.temp_dir(ctx)?
   let harness = fp"{directory}/harness"
   harness.write("#!/bin/sh\nprintf '%s\\n' \"$*\"\nexit 7\n", mode: 0o755)

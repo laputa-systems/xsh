@@ -16,6 +16,9 @@ pub fn associated_module_functions(
 ) -> &'static [(&'static str, &'static str)] {
     match receiver {
         MethodReceiver::Map => &[("map", "empty")],
+        MethodReceiver::TcpListener => &[("net", "listen")],
+        MethodReceiver::TcpConnection => &[("net", "connect")],
+        MethodReceiver::UdpSocket => &[("net", "udp_bind")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -47,6 +50,9 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
         MethodReceiver::SqliteDb => "SqliteDb",
+        MethodReceiver::TcpListener => "TcpListener",
+        MethodReceiver::TcpConnection => "TcpConnection",
+        MethodReceiver::UdpSocket => "UdpSocket",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -196,7 +202,7 @@ fn module_docs(module: &str) -> ApiDocs {
         "record" => ("Record inspection helpers.", ""),
         "regex" => (
             "Regex compilation, matching, captures, and replacement.",
-            "Regex syntax is the common Rust regex surface without Unicode property classes. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
+            "Regex syntax is the common Rust regex surface without Unicode property classes, plus look-around (?=...), (?!...), (?<=...) and (?<!...) and backreferences \\1 and (?P=name) with CPython re behavior: a look-behind has a fixed width, and a reference to a group that did not match fails. \\d, \\s, \\w and \\b are ASCII; under the (?u) flag they mean what CPython re means for str (letters and numbers as of Unicode 16), while (?i) folds only ASCII. A pattern without look-around or backreferences searches in time linear in pattern size times text length. One with either backtracks, which can take exponential time: each search may take 1000000 steps plus 200 per byte of text, after which the call fails with a runtime error instead of answering. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
         ),
         "shlex" => (
             "POSIX-like shell word rendering helpers.",
@@ -344,12 +350,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "read") => Some((
             "Reads one JSON document from a path.",
-            "Successful parsing returns Any; require a schema before trusting fields.",
+            "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "file", "dynamic"],
         )),
         ("json", "decode") => Some((
             "Parses one JSON document from UTF-8 text.",
-            "Successful parsing returns Any; require a schema before trusting fields.",
+            "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "utf8", "dynamic"],
         )),
         ("json", "write") => Some((
@@ -399,7 +405,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; contention during nonblocking acquisition returns Err(is WouldBlock) and keeps the host errno. Path open and other failures do not acquire this facet.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((
@@ -536,6 +542,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Closes an SSH session.",
             "Closing is explicit release; the owning scope closes a session that is still open. Fails with SshError.Busy while a command runs on the session and SshError.Session once it is closed. Closing the connection does not prove that remote descendants ended.",
             &["ssh", "session", "cleanup"],
+        )),
+        ("net", "listen") => Some((
+            "Listens for TCP connections and returns an owned TcpListener.",
+            "host is an IP address or a name, and the listener is reachable only through the address it binds: use 127.0.0.1 or ::1 for loopback, 0.0.0.0 or :: to accept from the network. port 0 picks a free port; listener.port and listener.host report the address bound. The socket is opened with SO_REUSEADDR. The scope that receives the listener closes it, as does listener.close(). Failure is a NetError: Dns for a name that does not resolve, Io when no resolved address can be bound.",
+            &["net", "tcp", "server", "ownership"],
+        )),
+        ("net", "connect") => Some((
+            "Opens a TCP connection and returns an owned TcpConnection.",
+            "host is an IP address or a name; each resolved address is tried in order until one connects. timeout bounds the whole call after name resolution and fails with NetError.ConnectTimeout; without it the host's own connect timeout applies. A refused or unreachable destination is NetError.Connect. The scope that receives the connection closes it, as does connection.close().",
+            &["net", "tcp", "client", "ownership"],
+        )),
+        ("net", "udp_bind") => Some((
+            "Binds a UDP socket and returns an owned UdpSocket.",
+            "host is an IP address or a name: 0.0.0.0 or :: receives on every interface, and port 0 picks a free port that socket.port reports. interface restricts the socket to one network interface by name (SO_BINDTODEVICE on Linux, IP_BOUND_IF on macOS). broadcast: true sets SO_BROADCAST, which sending to a broadcast address needs, as for Wake-on-LAN. The scope that receives the socket closes it, as does socket.close(). Failure is a NetError: Dns for a name that does not resolve, Io when the socket cannot be set up or bound.",
+            &["net", "udp", "broadcast", "ownership"],
         )),
         ("net", "validate_root_bundle") => Some((
             "Validate a PEM certificate bundle without changing trust.",
@@ -947,8 +968,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "executable" | "world_writable" | "sticky" | "setuid" | "setgid" | "owner_executable"
             | "group_executable" | "other_executable",
         ) => Some((
-            "Inspects one permission bit on a filesystem path.",
-            "The result is metadata observed at the time of the call and does not change the path.",
+            "Tests permission bits of a mode.",
+            "The argument is a mode Int, such as the mode field of an FsEntry; nothing is looked up, so whoever read the mode decided whether a symbolic link was followed. metadata, ls and walk entries describe a link itself, whose own mode is not that of its target and on Linux has every execute bit set: check kind before trusting the bits, or use Path.executable.",
             &["filesystem", "permissions", "metadata"],
         )),
         ("fs", "du") => Some((
@@ -1058,7 +1079,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "copy_file") => Some((
             "Copies file, FIFO, or device bytes with sparse and reflink control.",
-            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null. It copies by FICLONE, copy_file_range, or read and write. reflink defaults to never and sparse to auto; sparse always also turns zero blocks into holes, and physical allocation around holes depends on the filesystem. Equal source and destination identities are refused before any truncation, and force never overrides overwrite: false. On macOS automatic cloning and copy_file_range offloading are not attempted, so reflink_error and offload_error are null.",
+            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts or volumes, ENOTSUP where the filesystem cannot clone) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null. It copies by FICLONE (clonefile on macOS), copy_file_range, or read and write. reflink defaults to never and sparse to auto; sparse always also turns zero blocks into holes, and physical allocation around holes depends on the filesystem. Equal source and destination identities are refused before any truncation, and force never overrides overwrite: false. On macOS reflink clones with clonefile(2): the clone is made under a private name beside the destination and renamed over it, so the destination keeps its mode but gets a new inode, a symlink destination is followed, and the source's extended attributes are carried over; a clone needs a regular source and destination on one APFS volume. copy_file_range offloading is not attempted there, so offload_error is null.",
             &["filesystem", "copy", "sparse"],
         )),
         ("fs", "fsync") => Some((
@@ -1480,7 +1501,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "command_argv") => Some((
             "Builds a command plan from an executable and argv list.",
-            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session.",
+            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session. A spawned child otherwise leads its own process group, and optional new_session runs setsid in the child so that it also leads a new session; its handle still owns it, so cancel and scope exit signal its group. Only detach releases a child from its handle. Every child starts with the default actions for HUP, INT, QUIT, TERM, USR1, USR2, ALRM, TSTP, TTIN, TTOU, XCPU, and XFSZ even when the script ignores them; optional ignore_hup starts it ignoring HUP instead, and PIPE follows the action process.set_signal_action holds.",
             &["process", "argv", "plan"],
         )),
         ("process", "run") => Some((
@@ -1784,7 +1805,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("time", "now") => Some((
             "Reads the current wall-clock time.",
-            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use it for display and calendar decisions only.",
+            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use time.format_ms for text or time.to_calendar_ms for calendar fields. The unsuffixed conversion functions expect nanoseconds.",
             &["time", "clock", "host-state"],
         )),
         ("time", "monotonic") => Some((
@@ -1802,7 +1823,17 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Uses the process TZ and system timezone rules unless utc is true. Supports strftime directives plus nanoseconds (%N), epoch seconds (%s), quarter (%q), and colon timezone offsets. Format widths and total output are limited to 65536 bytes; embedded NUL and non-UTF-8 output are errors.",
             &["time", "calendar", "timezone"],
         )),
+        ("time", "format_ms") => Some((
+            "Formats an epoch millisecond timestamp as calendar text.",
+            "Accepts the milliseconds returned by time.now. Uses the same timezone, directives, and output limits as time.format. The %N directive renders millisecond precision with six trailing zeroes at its default width.",
+            &["time", "calendar", "timezone"],
+        )),
         ("time", "to_calendar") => Some(("Converts a Unix nanosecond timestamp into calendar fields.", "utc false selects the host local timezone. weekday uses Sunday zero and offset_seconds is the UTC offset. Native calendar conversion errors remain Result data.", &["time", "calendar"])),
+        ("time", "to_calendar_ms") => Some((
+            "Converts a Unix millisecond timestamp into calendar fields.",
+            "Accepts the milliseconds returned by time.now. Uses the same fields and timezone selection as time.to_calendar. The nanosecond field represents the millisecond remainder in nanoseconds.",
+            &["time", "calendar", "timezone"],
+        )),
         ("time", "from_calendar") => Some((
             "Converts typed calendar fields to nanoseconds since the Unix epoch.",
             "Month is 1 through 12; day is validated against the month and leap year. Hour, minute and second default to zero. Local TZ and DST rules apply unless utc is true; impossible dates and missing DST hours are rejected. Ambiguous DST hours follow the host calendar library. The signed Int nanosecond range is approximately 1677 through 2262. By default, nonexistent local times and invalid calendar fields fail. normalize true explicitly permits libc calendar normalization, including DST gaps.",
@@ -2003,8 +2034,13 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "fd_info") => Some((
             "Reads a descriptor's access mode, status flags and identity.",
-            "Returns access as read, write or read_write, flags using the open_fd vocabulary, and device and inode from fstat.",
+            "Returns access as read, write or read_write, flags using the open_fd vocabulary, and the fs.stat kind, device and inode from fstat, so a standard stream's type needs no path lookup through /dev/fd.",
             &["unix", "fd", "host-resource"],
+        )),
+        ("unix", "fd_stat") => Some((
+            "Reads complete metadata for an open descriptor.",
+            "Returns the same record as fs.stat, from fstat of the descriptor itself, so a file, directory, pipe or socket needs no path and cannot be swapped by a rename between open and stat. Paths under /dev/fd are no substitute: on macOS they report the fdesc device and a mode derived from the open flags.",
+            &["unix", "fd", "metadata", "host-resource"],
         )),
         ("unix", "set_fd_flags") => Some((
             "Sets descriptor status flags by name.",
@@ -2302,7 +2338,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "executable") => Some((
             "Checks a filesystem property for a path.",
-            "The result describes the host at lookup time; permission and other lookup failures remain errors. It does not follow a symbolic link in the last component: a link is not executable whatever it names. A missing path fails with kind fs-executable.",
+            "True for a regular file with any execute bit set. It follows symbolic links, as test -x does, so a link answers for what it names; a dangling link and a link loop are false. Unlike test -x it reads the mode bits and does not ask whether this process may execute the file. The result describes the host at lookup time; permission and other lookup failures remain errors. A missing path fails with kind fs-executable. is_dir, is_file, is_symlink and metadata do not follow a link in the last component.",
             &["path", "filesystem", "metadata"],
         )),
         ("Path", "is_dir" | "is_file" | "is_symlink") => Some((
@@ -2367,7 +2403,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "copy") => Some((
             "Copies a path to an explicit destination.",
-            "Overwrite behavior is explicit and filesystem failures remain errors. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
+            "Overwrite behavior is explicit and filesystem failures remain errors. A new destination gets the source's permission bits less the umask, as fs.copy_file does without a mode; an existing destination keeps its own mode. Setuid, setgid and sticky bits are not copied. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "copy"],
         )),
         ("Path", "rename") => Some((
@@ -2642,6 +2678,21 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Case conversion follows Unicode text rules and returns a new Str value.",
             &["text", "unicode", "transform"],
         )),
+        ("Str", "nfc" | "nfd" | "nfkc" | "nfkd") => Some((
+            "Normalizes text to the Unicode form the method names.",
+            "Returns a new Str in Normalization Form C, D, KC or KD, from Unicode 18 tables. nfc() and nfd() preserve canonical equivalence; nfkc() and nfkd() also replace compatibility characters such as ligatures, circled digits and full-width letters, which loses the distinction. ASCII text is returned unchanged.",
+            &["text", "unicode", "normalize", "transform"],
+        )),
+        ("Str", "remove_combining") => Some((
+            "Drops combining marks.",
+            "Removes every character whose canonical combining class is not zero, as filtering on Python's unicodedata.combining() does. Apply nfd() or nfkd() first to strip accents from precomposed letters. Spacing and enclosing marks with combining class zero are kept, including many vowel signs of Indic scripts.",
+            &["text", "unicode", "normalize", "accent", "slug"],
+        )),
+        ("Str", "close_matches") => Some((
+            "Lists the candidates that are most similar to the text.",
+            "Returns what Python's difflib.get_close_matches returns for the text as word: candidates whose SequenceMatcher ratio is at least cutoff (default 0.6), best first and at most limit (default 3, Python's n). Either option may be given alone: a lone Int is the limit and a lone Float the cutoff. Equal scores are ordered by descending text, repeated candidates are kept, comparison is by code point and case-sensitive, and for a word of 200 characters or more its frequent characters cannot start a match. A limit below 1 or a cutoff outside 0.0 to 1.0 is an error. Comparing one candidate takes time at least proportional to the product of the two lengths, unless length and character counts already rule it out.",
+            &["text", "similarity", "suggestion", "search"],
+        )),
         ("Str", "delete" | "squeeze" | "reverse") => Some((
             "Transforms text characters.",
             "The method returns a new value and applies its character policy without changing byte data in place.",
@@ -2792,6 +2843,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The comparison applies only to normal exits; signaled statuses remain distinct.",
             &["process", "status-data", "comparison"],
         )),
+        ("Status", "usage") => Some((
+            "Reports the CPU time and peak memory of the finished command.",
+            "user_ns and system_ns are CPU time in nanoseconds, with microsecond resolution. max_rss_bytes is the largest resident set, in bytes on every platform. The figures include the descendants the command waited for; a pipeline adds the CPU times of its segments and takes the largest resident set. On Linux the kernel also counts the interpreter's memory against a command it starts, so max_rss_bytes is never below the interpreter's resident size at that moment, and may reflect its earlier peak; it measures the command only when the command is the larger of the two. A status without usage fails: the command never started, or the status came from a unix module child event.",
+            &["process", "status-data", "resource"],
+        )),
         ("Status", "shell_code") => Some((
             "Reports a status the way a shell does: the exit code, or 128 plus the signal.",
             "A status whose command never started fails; the value is pure data over the completed status.",
@@ -2841,6 +2897,56 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Consumes an owned network job and returns its buffered response.",
             "A wait consumes every terminal result, including an error, so aliases cannot observe it again.",
             &["net", "http", "ownership", "wait"],
+        )),
+        ("UdpSocket", "send_to") => Some((
+            "Sends data as one datagram and returns the bytes sent.",
+            "host is resolved to an address of the socket's family. Delivery is not acknowledged. Sending to a broadcast address needs a socket bound with broadcast: true.",
+            &["net", "udp", "write", "broadcast"],
+        )),
+        ("UdpSocket", "recv_from") => Some((
+            "Waits for one datagram and returns it with its sender.",
+            "The whole datagram is returned in data, so nothing is cut off. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "udp", "read"],
+        )),
+        ("UdpSocket", "close") => Some((
+            "Closes the socket.",
+            "A second close fails with NetError.Io.",
+            &["net", "udp", "ownership", "cleanup"],
+        )),
+        ("TcpListener", "accept") => Some((
+            "Waits for the next connection and returns it as an owned TcpConnection.",
+            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait.",
+            &["net", "tcp", "server"],
+        )),
+        ("TcpListener", "close") => Some((
+            "Closes the listening socket.",
+            "Connections already accepted stay open. A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
+        )),
+        ("TcpConnection", "recv") => Some((
+            "Receives up to max_bytes bytes, waiting until some arrive.",
+            "Returns as soon as any bytes are available, so one call need not return a whole message. An empty result means the peer finished sending. max_bytes must be positive; one call returns at most 1 MiB. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "tcp", "read"],
+        )),
+        ("TcpConnection", "send") => Some((
+            "Sends all of data on the connection.",
+            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Sending on a connection the peer has closed fails with NetError.Io.",
+            &["net", "tcp", "write"],
+        )),
+        ("TcpConnection", "shutdown") => Some((
+            "Ends one or both directions without releasing the connection.",
+            "how defaults to .Write, which lets the peer receive end of stream while this side keeps receiving.",
+            &["net", "tcp", "shutdown"],
+        )),
+        ("TcpConnection", "tls_accept") => Some((
+            "Takes the server side of a TLS handshake on the connection.",
+            "cert_chain is a PEM file of certificates, the server's own first, and key is the PEM private key of that certificate. After success recv, send, shutdown and close work as before and carry TLS; no client certificate is requested. recv returns an empty result when the client ends the TLS session, and fails with NetError.Io when the connection closes without that. A file that cannot be read or used fails with NetError.Credentials and leaves the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Tls when either side refuses it, NetError.Io when the client leaves during it, and NetError.Timeout when timeout passes.",
+            &["net", "tcp", "tls", "server"],
+        )),
+        ("TcpConnection", "close") => Some((
+            "Closes the connection.",
+            "A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
         )),
         ("NetJob", "cancel") => Some((
             "Cancels and consumes an owned network job.",

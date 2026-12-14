@@ -1,4 +1,4 @@
-##! harness/config.py: the pinned images and toolchain, the Luna route, its budgets and the
+##! The pinned images and toolchain, the Luna route, its budgets and the
 ##! directories a run reads and writes.
 
 ## The pinned image every XSH program runs in.
@@ -27,6 +27,37 @@ export const LUNA_MODEL = "gpt-6-luna"
 ## The reasoning effort every Luna call requests.
 export const LUNA_REASONING = "medium"
 
+## The author routes a plan may request: Luna through pi, or muse-ember-1.1 through the muse CLI.
+export enum AuthorRoute: Str { Luna = "luna", MuseEmber = "muse-ember" }
+
+## The provider every muse-ember call requests, as muse's provider facet names it.
+export const MUSE_PROVIDER = "meta"
+## The model every muse-ember call requests.
+export const MUSE_MODEL = "muse-ember-1.1"
+## The reasoning effort every muse-ember call requests.
+export const MUSE_REASONING = "medium"
+
+## muse exec's flags that keep each call a headless author with no tools, web, reminders, user input or session log.
+export const MUSE_ISOLATION = [
+  "--preset", "empty", "--disable-web-tools", "--disable-reminders", "--disable-request-user-input", "--disable-shell",
+  "--disable-write", "--no-session-log", "--no-foreign-personal-context",
+]
+
+## The pilot route of the HY4 trials, sessions and context measurements: one model through pi, which takes the
+## provider from the model name.
+export const PILOT_MODEL = "opencode-go/hy4-flash-free"
+## The reasoning effort every pilot call requests.
+export const PILOT_THINKING = "medium"
+## The longest a pilot call may run, in seconds.
+export const PILOT_CALL_TIMEOUT_S = 900
+
+## The commit whose tour the baseline context is built from.
+export const LANE_BASE = "ded677340"
+## The revision the frozen toolchain is built from.
+export const TOOLCHAIN_REVISION = "e5f24f65022171410e375b6353622608fc9285c5"
+## The revision of the SX clean-room guide work.
+export const SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
+
 ## The system prompt of every author call.
 export const SYSTEM_PROMPT = "You write one program that solves the task you are given. Reply with the program only."
 
@@ -35,6 +66,9 @@ export const PI_ISOLATION = [
   "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files",
   "--no-prompt-templates", "--offline",
 ]
+
+## The muse setting that replaces muse's base instructions with the system prompt.
+export const MUSE_SYSTEM_PROMPT_KEY = "run.system_prompt"
 
 ## The per-call author budget.
 export const LUNA_OUTPUT_TOKEN_LIMIT = 8192
@@ -64,12 +98,12 @@ export proc native_arch() [env, error] -> Result[Arch, Error] {
 export pure toolchain_sha256(arch: Arch) -> ToolchainPins {
   match arch {
     X86_64 => ToolchainPins(
-      xsh: "161dcaa4e2880d482b6221af1ced2465a31591e95e0cd7866a02c9eee0dffe72",
-      xsht: "84376565e9494eb0e2db2f059f19957d28cf5cdbbe47dbf0ade15656b011a756",
+      xsh: "1113823161f21e7e675928e69e26bba8ad89f0a40b784e76419f9abc91622cbf",
+      xsht: "b8a3f8ce679e93498d47321bb3e9501ca5d9cc4c438b0bafa9b38aa840dad101",
     )
     Aarch64 => ToolchainPins(
-      xsh: "21690bab4b1bab41258b1a483d5d17a2ad4aefa22281753a863aca217735c650",
-      xsht: "d6aaa5865014f62a24e659cfd185dfe43c57d0022992c8a5975d7c5119f634fc",
+      xsh: "abdbea6d67500b451a30463daf7d56353e1b3b161d05fc696989ba4edbe729b7",
+      xsht: "ad6a8f947126495b0c45f35e4f6c30d9e57c4a512a33b08f9c922a79471160ea",
     )
   }
 }
@@ -86,7 +120,7 @@ export pure ts_tree_sha256(arch: Arch) -> Str {
 ## port, and the frozen toolchain.
 export type Paths = {bench: Path, harness: Path, port: Path, runs: Path, toolchain: Path}
 
-## The directories config.py derives, from this port's location and CODEMODE_RUNS and CODEMODE_TOOLCHAIN.
+## The directories this harness derives, from this port's location and CODEMODE_RUNS and CODEMODE_TOOLCHAIN.
 export proc paths(port: Path) [env, error] -> Result[Paths, Error] {
   let bench = port.parent()
   let root = bench.parent().parent()

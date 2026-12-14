@@ -1,0 +1,38 @@
+{
+  "id": "pre3-log-rate",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "time",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Count the requests in the log `/work/requests.log` per UTC minute, for a window of time.\n\nThe command line is `FROM TO`: two operands, each written `YYYY-MM-DDTHH:MM` (four-digit year; month `01` to `12`; day `01` to `31`; hour `00` to `23`; minute `00` to `59`), meaning a UTC minute. `FROM` must be earlier than `TO`. Anything else (another number of operands, an operand of another form, or `FROM` equal to or later than `TO`) is a usage error: print a message to standard error, print nothing to standard output, and exit with status 2.\n\nThe log is text whose lines are separated by `\\n`; the text after the last `\\n` is a line when it is not empty. A line of zero characters is ignored: it is neither a request nor skipped. Every other line is a request when it is a timestamp, one space and a message of at least one character (any characters). The timestamp is `YYYY-MM-DDTHH:MM:SS` followed by `Z` or by an offset `+HH:MM` or `-HH:MM`, all digits being `0` to `9`; its digits always form a real date and time of day, and an offset is at most `14:00`. A timestamp with an offset means the instant that many hours and minutes ahead of UTC (`+`) or behind it (`-`) at that wall-clock time, so `2026-03-01T01:30:00+02:00` is `2026-02-28T23:30:00Z`. Every other line, whitespace-only lines included, is skipped.\n\nThe UTC minute of a request is its instant in UTC written `YYYY-MM-DDTHH:MM` (the seconds are dropped). A request is in the window when its UTC minute is at or after `FROM` and before `TO`.\n\nPrint these lines to standard output and exit with status 0:\n1. `requests N`, the number of requests in the window;\n2. `skipped M`, the number of skipped lines in the whole log, in or out of the window;\n3. `busiest MINUTES COUNT`, where `COUNT` is the largest number of requests in one UTC minute of the window and `MINUTES` lists every minute that has that count, ascending, separated by commas and no spaces; or the line `busiest none` when no request is in the window;\n4. for each UTC minute of the window that has at least one request, in ascending order, the line `MINUTE COUNT BAR`: the minute, its number of requests, and that many `#` characters.\n\nChange no files.",
+  "variants": [
+    "public",
+    "offsets",
+    "ties",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.cli-main",
+    "method:Path.read_text",
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "api:time.from_calendar",
+    "api:time.format",
+    "method:Map.set",
+    "method:Map.keys",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

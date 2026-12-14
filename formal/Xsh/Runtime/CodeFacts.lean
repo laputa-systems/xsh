@@ -78,14 +78,15 @@ theorem hostIoFacets_kinds_distinct : (hostIoFacets.map (·.1)).Nodup := by
   decide +kernel
 
 /-- The built-in sources of facets: a variant of a built-in family, an OS
-error (every OS error kind not in `hostIoFacets` carries `HostIo`), or a
-failed module contract check. -/
+error (every OS error kind not in `hostIoFacets` carries `HostIo`), a specific
+host operation, or a failed module contract check. -/
 def ErrorFacet.hasBuiltinSource (facet : ErrorFacet) : Bool :=
   builtinErrorFamilies.any (fun family =>
       family.variants.any (fun variant => variant.facets.contains facet))
     || facet == .hostIo
     || hostIoFacets.any (fun entry => entry.2 == facet)
     || contractCheckFacets.contains facet
+    || hostOperationFacets.contains facet
 
 /-- Every facet that `is Facet` can name has a built-in source. -/
 theorem errorFacet_has_builtin_source (facet : ErrorFacet) : facet.hasBuiltinSource = true := by

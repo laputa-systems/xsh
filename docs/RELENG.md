@@ -17,8 +17,8 @@ profile each test and gate uses.
 rebuilds the standard library (`-Z build-std=std`) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
-aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools`;
-`xsht` is built separately with `xsht/native-tests`, so no
+aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
+`xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
 or fixture environment overrides. Linux products link statically against musl: with the
 host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
@@ -155,14 +155,18 @@ name-keyed sorts through one helper (0.5 to 0.8 MB), consolidating cold-path
 
 ## Allocator
 
-Linux `xsh` and `xsht` use the Bun-derived `xsh-allocator` for Rust allocations.
-`xsht` wraps the same allocator to count allocations for its statistics commands.
-On other platforms both use the system allocator. The standard distribution
-ships a disabled `xshi` stub. The interactive `xshi` built for Asterinas still
-uses mimalloc.
+Linux shipping `xsh` and `xsht` select `xsh-allocator` explicitly in
+`dev/targets.xsh`. Their default Cargo builds select it too. A no-default
+build that does not specify `allocator-bun` keeps the system allocator,
+including Laputa's Linux seed `xsh`. Other platforms use the system allocator
+regardless of feature selection. The interactive Asterinas `xshi` allocator is
+qualified and changed separately; the normal distribution ships its disabled
+stub. The jemalloc package in `Dockerfile.test` is preloaded into compiler
+steps only; no shipping product links it.
 
-`cargo dev` can preload jemalloc into compiler steps to speed up builds. Product
-binaries do not link jemalloc.
+If the Linux cutover regresses guest boot, correctness or bounded allocation,
+revert the Linux allocator cutover rather than relying on Cargo feature
+unification or substituting the unqualified platform allocator.
 
 ## C toolchain
 

@@ -178,6 +178,9 @@ pub(super) enum TypeTag {
     SchemeCallable,
     SshSession,
     SqliteDb,
+    TcpListener,
+    TcpConnection,
+    UdpSocket,
 }
 
 impl TypeTag {
@@ -209,6 +212,9 @@ impl TypeTag {
                 | Self::FsLock
                 | Self::SshSession
                 | Self::SqliteDb
+                | Self::TcpListener
+                | Self::TcpConnection
+                | Self::UdpSocket
                 | Self::Unit
         )
     }
@@ -949,6 +955,9 @@ impl SemanticPools {
             TypeTag::FsLock => Type::FsLock,
             TypeTag::SshSession => Type::SshSession,
             TypeTag::SqliteDb => Type::SqliteDb,
+            TypeTag::TcpListener => Type::TcpListener,
+            TypeTag::TcpConnection => Type::TcpConnection,
+            TypeTag::UdpSocket => Type::UdpSocket,
             TypeTag::Unit => Type::Unit,
             TypeTag::Tag => Type::Tag(Name::from_symbol(Symbol::from_raw(data.lhs))),
             TypeTag::Optional => {
@@ -1091,6 +1100,9 @@ impl SemanticPools {
             TypeTag::FsLock => Some("FsLock"),
             TypeTag::SshSession => Some("SshSession"),
             TypeTag::SqliteDb => Some("SqliteDb"),
+            TypeTag::TcpListener => Some("TcpListener"),
+            TypeTag::TcpConnection => Some("TcpConnection"),
+            TypeTag::UdpSocket => Some("UdpSocket"),
             TypeTag::Unit => Some("Unit"),
             _ => None,
         };
@@ -1727,6 +1739,9 @@ impl SemanticPoolBuilder {
             Type::FsLock => scalar(TypeTag::FsLock),
             Type::SshSession => scalar(TypeTag::SshSession),
             Type::SqliteDb => scalar(TypeTag::SqliteDb),
+            Type::TcpListener => scalar(TypeTag::TcpListener),
+            Type::TcpConnection => scalar(TypeTag::TcpConnection),
+            Type::UdpSocket => scalar(TypeTag::UdpSocket),
             Type::Unit => scalar(TypeTag::Unit),
             Type::Tag(name) => named(TypeTag::Tag, *name),
             Type::Optional(inner) => self.unary(pools, TypeTag::Optional, inner)?,

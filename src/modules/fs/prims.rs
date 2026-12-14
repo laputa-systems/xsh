@@ -102,6 +102,15 @@ fn stat_from_metadata(metadata: &std::fs::Metadata) -> Value {
     ]))
 }
 
+/// The `fs.stat` record of an open descriptor, from fstat of the
+/// descriptor rather than of a path that names it.
+pub(crate) fn fd_stat(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Value> {
+    // A duplicate shares the open file description, so its metadata is the
+    // descriptor's; std reads it with statx on Linux, as fs.stat does.
+    let file = File::from(fd.try_clone_to_owned()?);
+    Ok(stat_from_metadata(&file.metadata()?))
+}
+
 /// Stats a rooted child relative to its open parent descriptor instead of
 /// rebuilding a host pathname.
 pub(crate) fn stat_root(
@@ -139,6 +148,20 @@ pub(crate) fn stat_root_entry(
     Ok(stat_from_raw(&stat))
 }
 
+/// The `kind` vocabulary of `fs.stat` for a raw `st_mode`.
+pub(crate) fn file_kind(mode: u32) -> &'static str {
+    match rfs::FileType::from_raw_mode(mode as _) {
+        rfs::FileType::Directory => "dir",
+        rfs::FileType::RegularFile => "file",
+        rfs::FileType::Symlink => "symlink",
+        rfs::FileType::Fifo => "fifo",
+        rfs::FileType::Socket => "socket",
+        rfs::FileType::BlockDevice => "block",
+        rfs::FileType::CharacterDevice => "char",
+        rfs::FileType::Unknown => "other",
+    }
+}
+
 fn stat_from_raw(stat: &rfs::Stat) -> Value {
     #[cfg(target_os = "macos")]
     let birth = time_ns(stat.st_birthtime, stat.st_birthtime_nsec as i64);
@@ -171,16 +194,7 @@ fn stat_from_raw(stat: &rfs::Stat) -> Value {
         all(target_os = "linux", target_arch = "x86_64")
     )))]
     let blksize = stat.st_blksize as i64;
-    let kind = match rfs::FileType::from_raw_mode(mode as _) {
-        rfs::FileType::Directory => "dir",
-        rfs::FileType::RegularFile => "file",
-        rfs::FileType::Symlink => "symlink",
-        rfs::FileType::Fifo => "fifo",
-        rfs::FileType::Socket => "socket",
-        rfs::FileType::BlockDevice => "block",
-        rfs::FileType::CharacterDevice => "char",
-        rfs::FileType::Unknown => "other",
-    };
+    let kind = file_kind(mode);
     Value::Record(RecordMap::from([
         (key("kind"), Value::Str(kind.into())),
         (key("mode"), Value::Int(i64::from(mode))),
@@ -763,12 +777,12 @@ fn copy_file_unnamed(
     let mut attempts = CopyAttemptErrors::default();
     let outcome = if destination_kind.is_file() {
         output.set_len(0).map_err(host)?;
-        transfer(&input, &output, &metadata, len, &options, &mut attempts, canceled, span)
+        transfer(&input, &output, &dest, &metadata, len, &options, &mut attempts, canceled, span)
     } else if options.reflink == Policy::Always {
         // The kernel names why a non-regular destination cannot be a clone
         // (EINVAL on a device, EXDEV across mounts); the call reports that
         // errno rather than a generic refusal chosen here.
-        clone_always(&input, &output, len, span)
+        clone_always(&input, &output, &dest, false, len, span)
     } else {
         copy_special_destination(&input, &output)
             .map(|bytes| (METHOD_USER, bytes, 0))
@@ -794,22 +808,78 @@ fn copy_file_unnamed(
     ])))
 }
 
+/// Clones `input` over the open destination, or fails with the kernel's errno.
+/// `regular` says the destination is a regular file: only then can a clone
+/// take its place.
+fn clone_into(input: &File, output: &File, dest: &Path, regular: bool) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (dest, regular);
+        rfs::ioctl_ficlone(output, input).map_err(Into::into)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if regular {
+            clone_replacing(input, output, dest)
+        } else {
+            // Nothing but a regular file can be replaced by a clone; like a
+            // FICLONE onto a device, this is an invalid request.
+            Err(std::io::Error::from_raw_os_error(libc::EINVAL))
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (input, output, dest, regular);
+        Err(std::io::Error::from_raw_os_error(libc::ENOTSUP))
+    }
+}
+
+/// `clonefile(2)` creates its destination and refuses an existing one, so
+/// the clone is made under a private name beside the destination and renamed
+/// over it: the destination is never observed partly written. The clone keeps
+/// the destination's mode, as FICLONE does, and takes the caller's ownership.
+/// Unlike FICLONE it replaces the destination's inode, and it carries the
+/// source's extended attributes. A destination symlink is followed first, as
+/// opening it did.
+#[cfg(target_os = "macos")]
+fn clone_replacing(input: &File, output: &File, dest: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let target = std::fs::canonicalize(dest)?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(format!(
+        ".xsh-clone-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let temporary = target.with_file_name(temporary_name);
+    rfs::fclonefileat(input, CWD, &temporary, rfs::CloneFlags::NOOWNERCOPY)?;
+    let published = (|| {
+        let mode = output.metadata()?.mode() & 0o7777;
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))?;
+        std::fs::rename(&temporary, &target)
+    })();
+    if published.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    published
+}
+
 /// Clones `input` into `output` or fails with the kernel's errno: a clone
 /// request that cannot be honoured is an error, never a fallback to copying.
 fn clone_always(
     input: &File,
     output: &File,
+    dest: &Path,
+    regular: bool,
     len: u64,
     span: Span,
 ) -> Result<(&'static str, u64, u64), RuntimeError> {
-    #[cfg(target_os = "linux")]
-    let cloned: std::io::Result<()> = rfs::ioctl_ficlone(output, input).map_err(Into::into);
-    #[cfg(not(target_os = "linux"))]
-    let cloned: std::io::Result<()> = {
-        let _ = (input, output);
-        Err(std::io::Error::from_raw_os_error(libc::ENOTSUP))
-    };
-    match cloned {
+    match clone_into(input, output, dest, regular) {
         Ok(()) => Ok((METHOD_CLONE, len, 0)),
         Err(error) => Err(RuntimeError::host("fs-copy", &error).with_span(span)),
     }
@@ -818,6 +888,7 @@ fn clone_always(
 fn transfer(
     input: &File,
     output: &File,
+    dest: &Path,
     metadata: &std::fs::Metadata,
     len: u64,
     options: &CopyFile,
@@ -827,13 +898,12 @@ fn transfer(
 ) -> Result<(&'static str, u64, u64), RuntimeError> {
     let host = |error: std::io::Error| RuntimeError::host("fs-copy", &error).with_span(span);
     if options.reflink == Policy::Always {
-        return clone_always(input, output, len, span);
+        return clone_always(input, output, dest, true, len, span);
     }
-    #[cfg(target_os = "linux")]
     if options.reflink == Policy::Auto {
-        match rfs::ioctl_ficlone(output, input) {
+        match clone_into(input, output, dest, true) {
             Ok(()) => return Ok((METHOD_CLONE, len, 0)),
-            Err(error) => attempts.reflink = Some(error.into()),
+            Err(error) => attempts.reflink = Some(error),
         }
     }
     let virtual_source = metadata.is_file() && virtual_source(input).map_err(host)?;

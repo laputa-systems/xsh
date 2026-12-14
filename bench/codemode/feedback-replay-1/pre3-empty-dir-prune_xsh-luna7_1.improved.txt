@@ -1,0 +1,7 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:18:27
+        let child_removed = visit(entry.path, child_rel, true, dry_run)?
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call has type Bool, not Result
+note: `visit` is declared `proc visit(dir: Path, rel: Str, can_remove: Bool, dry_run: Bool) -> Bool` at line 1; a proc's failures propagate to its caller on their own, so a call to it (including this recursive one) has type Bool
+help: drop the `?`: `let child_removed = visit(entry.path, child_rel, true, dry_run)`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

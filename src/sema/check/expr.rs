@@ -1381,7 +1381,13 @@ impl Checker {
                 {
                     self.discardable_values.insert(expr.span);
                 }
+                if self.plain_postfix_operand(&ty) {
+                    self.plain_propagations.insert(expr.span);
+                    ty
+                } else {
+                let reported = self.diagnostics.len();
                 let propagated = self.check_propagation(&ty, expr.span);
+                self.explain_written_try(arena, source, reported, expr.span, *inner, &ty);
                 if matches!(propagated, Type::Function(_))
                     && let Some(projection) = self
                         .projections
@@ -1404,6 +1410,7 @@ impl Checker {
                     return self.reject_generic_callable_module_value(expr.span);
                 }
                 propagated
+                }
             }
             ArenaExprKind::Convert { value, target } => {
                 self.check_conversion_arena(arena, source, *value, *target, expr.span)
@@ -2200,7 +2207,8 @@ impl Checker {
         }
         if matches!(
             expected,
-            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb)
+            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
+                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket)
         ) {
             for field in fields {
                 match &field.kind {
@@ -3091,6 +3099,7 @@ impl Checker {
         let expected = expectation.map(super::types::TypeExpectation::context);
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_expr_arms(arms);
+        let last_arm_pattern = arm_list.last().map(|arm| arena.arena.span(arena.arena.pattern(arm.pattern).span));
         let value_ty = self.constrain_error_match_subject(
             arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
@@ -3110,7 +3119,9 @@ impl Checker {
         for arm in arm_list {
             self.restore_stream_mutable_state(&stream_failure);
             self.push_scope();
+            self.last_match_arm_pattern = last_arm_pattern;
             self.check_pattern_arena(arena, source, arm.pattern, &value_ty, &self.stream_expr_origin(arena, value));
+            self.last_match_arm_pattern = None;
             self.warn_flattened_error_handler_arena(arena, arm.value, arm.pattern, &value_ty);
             if let Some(guard) = arm.guard {
                 let guard_ty = self.check_expr_with_schema_arena(
@@ -3456,6 +3467,18 @@ impl Checker {
                     return self.check_wrapper_requirement(WrapperRequirementKind::Fallback { source: left_ty, fallback, result: result.clone() }, span, DiagnosticCode::CheckResultFallback, result);
                 }
                 if let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(right) {
+                    if self.plain_postfix_operand(&left_ty) {
+                        // The handler of a plain value never runs: it is checked
+                        // as the handler of a `Result[T, Error]` would be.
+                        self.proven_nonnull_fallback_receivers.insert(left_span);
+                        let shape = Type::Result(Box::new(left_ty.clone()), Box::new(Type::Error));
+                        let saved_scopes = self.scopes.clone();
+                        self.check_result_fallback_block_arena(
+                            arena, source, right, block, &shape, ResultHandlerContext::Projected, left_span, expected,
+                        );
+                        self.scopes = saved_scopes;
+                        return left_ty;
+                    }
                     return self.check_result_fallback_block_arena(
                         arena, source, right, block, &left_ty, ResultHandlerContext::Projected, left_span, expected,
                     );
@@ -3464,15 +3487,11 @@ impl Checker {
                     ok_ty
                 } else if let Some(inner) = left_ty.optional_inner().cloned() {
                     inner
-                } else if self.is_proven_nonnull_subject_arena(arena, left) {
+                } else if self.is_proven_nonnull_subject_arena(arena, left) || self.plain_postfix_operand(&left_ty) {
                     self.proven_nonnull_fallback_receivers.insert(left_span);
                     left_ty.clone()
                 } else {
-                    self.error(
-                        left_span,
-                        "`??` requires a Result or Optional value",
-                        DiagnosticCode::CheckResultFallback,
-                    );
+                    self.reject_fallback_on_plain_value(source, &left_ty, left_span, right_span);
                     self.check_expr_arena(arena, source, right, None);
                     return Type::Unknown;
                 };
@@ -3610,7 +3629,7 @@ impl Checker {
                 {
                     if left_ty == Type::Null && matches!(&right_ty, Type::Inference(_)) {
                         self.expect_type(&right_ty, &left_ty, left_span);
-                    } else if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                    } else if !self.report_result_operand_misuse(arena, source, (&left_ty, left_span, left), (&right_ty, right_span, right)) {
                         self.expect_type(&left_ty, &right_ty, right_span);
                     }
                 }
@@ -3631,7 +3650,7 @@ impl Checker {
                         None,
                     )
                     .into_unvalidated();
-                if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                if !self.report_result_operand_misuse(arena, source, (&left_ty, left_span, left), (&right_ty, right_span, right)) {
                     self.check_ordering_operands(&left_ty, &right_ty, left_span, right_span);
                 }
                 Type::Bool
@@ -3720,6 +3739,9 @@ impl Checker {
                 let Ok(left_source) = self.resolve_operator_operand(left_ty, left_span) else { return Type::Invalid };
                 let left_validation = left_source.validated().map(|validated| validated.validation());
                 let left_ty = left_source.clone().into_unvalidated();
+                if op == BinaryOp::Div && left_ty == Type::Path {
+                    return self.check_path_join(arena, source, right, right_span);
+                }
                 let right_expected = match &left_ty {
                     Type::List(item) if **item == Type::Unknown => expected,
                     Type::Duration => None,
@@ -3823,7 +3845,7 @@ impl Checker {
                                 ));
                         let note = match left_ty {
                             Type::Path => Some(
-                                "operators never join paths; build the path with an `fp\"...\"` literal",
+                                "only `/` joins paths, as in `root / name`; or build the path with an `fp\"...\"` literal",
                             ),
                             Type::Result(_, _) => {
                                 Some("unwrap the Result with `?` or `??` before using its value")
@@ -3836,11 +3858,16 @@ impl Checker {
                         if let Some(note) = note {
                             diagnostic = diagnostic.with_note(note);
                         }
+                        if matches!(left_ty, Type::Result(_, _))
+                            && let Some(nested) = self.nested_result_tail_read(arena, left)
+                        {
+                            diagnostic = nested.attach(diagnostic);
+                        }
                         self.diagnostics.push(diagnostic);
                         Type::Unknown
                     }
                     _ => {
-                        if !self.report_result_operand_misuse(source, (&left_ty, left_span), (&right_ty, right_span)) {
+                        if !self.report_result_operand_misuse(arena, source, (&left_ty, left_span, left), (&right_ty, right_span, right)) {
                             self.expect_type(&Type::Int, &left_ty, left_span);
                             self.expect_type(&Type::Int, &right_ty, right_span);
                         }
@@ -3849,6 +3876,22 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// `path / name` joins a Path with a Str or Path name, as
+    /// `fp"{path}/{name}"` does; lowering builds exactly that interpolation.
+    fn check_path_join(&mut self, arena: &ArenaProgram, source: &str, right: ExprId, right_span: Span) -> Type {
+        let right_ty = self.check_expr_arena(arena, source, right, None);
+        let Ok(right_ty) = self.resolve_operator_operand(right_ty, right_span) else { return Type::Invalid };
+        match right_ty.unvalidated() {
+            Type::Str | Type::Path | Type::Unknown | Type::Invalid => {}
+            Type::Any => self.reject_dynamic_use("a path join operand", Some(&Type::Str), right_span),
+            other => {
+                let message = format!("`/` joins a Path with a Str or Path, found {other}");
+                self.error(right_span, &message, DiagnosticCode::CheckOperatorType);
+            }
+        }
+        Type::Path
     }
 
     /// An `Any` arithmetic operand must be validated first. When the other
@@ -4060,10 +4103,26 @@ impl Checker {
             }
             Type::Unknown => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
+            // A field read on a `Result` propagates its failure as `?.` does.
             receiver @ Type::Result(_, _) => {
-                let subject = Self::operand_subject(source, arena.arena.expr_span(base));
-                self.report_field_access_on_result(&receiver, subject, span);
-                Type::Unknown
+                let held = self.check_propagation(&receiver, span);
+                if matches!(held, Type::Optional(_)) {
+                    self.error(
+                        span,
+                        "Result propagation leaves an Optional receiver; guard the next hop explicitly",
+                        DiagnosticCode::CheckNullSafeField,
+                    );
+                    return Type::Unknown;
+                }
+                // One layer is unwrapped; a `Result` held inside one is not.
+                if held.is_result() {
+                    let subject = Self::operand_subject(source, arena.arena.expr_span(base));
+                    let nested = self.nested_result_tail_read(arena, base);
+                    let initializer = self.result_initializer_read(arena, base);
+                    self.report_field_access_on_result(&held, subject, nested.as_ref(), initializer.map(|initializer| (source, initializer)), span);
+                    return Type::Unknown;
+                }
+                self.held_field_type(arena, base, &held, name, span)
             }
             _ => {
                 self.error(
@@ -4136,6 +4195,12 @@ impl Checker {
                 "segments" => Some(Type::List(Box::new(Type::ErasedRecord))),
                 _ => None,
             },
+            Type::TcpListener => xsh_registry::records::tcp_listener_fields().get(name)
+                .map(crate::modules::signature::convert_type),
+            Type::TcpConnection => xsh_registry::records::tcp_connection_fields().get(name)
+                .map(crate::modules::signature::convert_type),
+            Type::UdpSocket => xsh_registry::records::udp_socket_fields().get(name)
+                .map(crate::modules::signature::convert_type),
             Type::FsLock => xsh_registry::records::fs_lock_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::ProcessHandle => match name {
@@ -4282,12 +4347,9 @@ impl Checker {
                 return Type::Unknown;
             }
             Type::Unknown => return Type::Unknown,
-            _ => {
-                self.error(
-                    span,
-                    "`?.` requires an Optional or Result value",
-                    DiagnosticCode::CheckNullSafeField,
-                );
+            plain if self.plain_postfix_operand(&plain) => (plain, false),
+            plain => {
+                self.reject_null_safe_field_on_plain_value(source, &plain, arena.arena.expr_span(base), span);
                 return Type::Unknown;
             }
         };
@@ -4302,8 +4364,18 @@ impl Checker {
             );
             return Type::Unknown;
         }
+        let field_ty = self.held_field_type(arena, base, &inner, name, span);
+        if wrap_optional && !matches!(field_ty, Type::Optional(_)) {
+            Type::Optional(Box::new(field_ty))
+        } else {
+            field_ty
+        }
+    }
+
+    /// The field `name` of the value a `?.` or an unwrapped `Result` holds.
+    fn held_field_type(&mut self, arena: &ArenaProgram, base: ExprId, inner: &Type, name: Name, span: Span) -> Type {
         // A field is read from the value, which is a value of the base.
-        let field_ty = match inner.unvalidated() {
+        match inner.unvalidated() {
             Type::ErasedRecord => Type::Any,
             Type::Record(fields) => match fields.get(&name) {
                 Some(ty) => self.resolve_field_type(ty, span).unwrap_or(Type::Invalid),
@@ -4340,11 +4412,6 @@ impl Checker {
                 );
                 Type::Unknown
             }
-        };
-        if wrap_optional && !matches!(field_ty, Type::Optional(_)) {
-            Type::Optional(Box::new(field_ty))
-        } else {
-            field_ty
         }
     }
 
@@ -4898,7 +4965,7 @@ mod optional_fallback_inference_tests {
             ("inferred null observation with plain success argument", "pure fallback(offset) { let seen = offset != null; let _ = seen; -(offset ?? 0) }\nlet number: Int = fallback(7)\nlet zero: Int = fallback(null)\n", true),
             ("inferred plain success argument without null observation", "pure fallback(offset) { -(offset ?? 0) }\nlet number: Int = fallback(7)\nlet zero: Int = fallback(null)\n", true),
             ("fallback argument retains independent numeric requirements", "pure fallback(offset) { let _ = offset ?? 0; offset + 1 }\nlet number = fallback(7)\n", false),
-            ("plain integer is not optional", "pure fallback(offset: Int) -> Int { -(offset ?? 0) }\n", false),
+            ("plain integer fallback is the integer", "pure fallback(offset: Int) -> Int { -(offset ?? 0) }\n", true),
             ("string fallback cannot establish numeric source", "pure fallback(offset) { -(offset ?? \"wrong\") }\nlet present: Str? = \"wrong\"\nlet number = fallback(present)\n", false),
         ] {
             let parsed = crate::syntax::parser::Parser::parse_source_arena_only(crate::source::SourceId::new(0), source);

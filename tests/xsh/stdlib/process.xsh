@@ -44,9 +44,9 @@ test test_process_module {
   handle.cancel(signal: "TERM", kill_after: 10ms)
 }
 
-test test_process_stats_linux {
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("requires Linux procfs")
+test test_process_stats_linux_and_macos {
+  guard system.uname()?.sysname in ["Linux", "Darwin"] else {
+    test.skip("requires Linux procfs or macOS proc_pidinfo")
     return
   }
 
@@ -54,7 +54,7 @@ test test_process_stats_linux {
   assert stats.rss_kb >= 0
   assert stats.vsz_kb > 0
 
-  # The largest accepted PID is above Linux's kernel PID allocation limit.
+  # The largest accepted PID is above the Linux and macOS PID allocation limits.
   let missing = process.stats(2147483647)
   test.error_kind(missing, "process-missing")
   match missing {

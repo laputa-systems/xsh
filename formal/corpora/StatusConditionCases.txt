@@ -1,0 +1,31 @@
+# case, checker error, synthetic exit code and expected value
+
+if-status	-	0:17,1:4,7:4
+pure probe(status: Status) -> Int { if status { 17 } else { 4 } }
+
+guard-status	-	0:17,1:4,7:4
+pure probe(status: Status) -> Int { guard status else { return 4 }; 17 }
+
+while-status	-	0:2,1:0,7:0
+pure probe(status: Status) -> Int { var count = 0; while status { count += 1; break when count == 2 }; count }
+
+filter-status	-	0:2,1:0,7:0
+pure probe(status: Status) -> Int { [item for item in [1, 2] if status].len() }
+
+negated-status-condition	-	0:4,1:17,7:17
+pure probe(status: Status) -> Int { if !status { 17 } else { 4 } }
+
+assert-requires-bool	check.assert-condition	-
+pure probe(status: Status) -> Result[Unit] { assert status; Ok() }
+
+and-requires-bool	check.type-mismatch	-
+pure probe(status: Status) -> Int { if status and true { 17 } else { 4 } }
+
+filter-rejects-int	check.listcomp-condition	-
+pure probe(value: Int) -> Int { [item for item in [1] if value].len() }
+
+while-rejects-int	check.while-condition	-
+pure probe(value: Int) -> Int { while value { break }; 0 }
+
+wrapped-status-requires-explicit-handling	check.if-condition	-
+pure probe(status: Result[Status]) -> Result[Int] { if status { Ok(17) } else { Ok(4) } }

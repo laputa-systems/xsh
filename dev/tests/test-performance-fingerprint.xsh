@@ -79,6 +79,7 @@ proc fake_bin(ctx: TestContext) [fs, error] -> Result[Path] {
 }
 
 test test_tree_encoding_is_pre_order_sorted_lstat_and_masked { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the fingerprint oracle reads entries with GNU `stat -c`"); return }
   let root = fp"{test.temp_dir(ctx, name: "tree")?}/root"
   root.mkdir()
   fp"{root}/b".write("xy", mode: 0o4755)
@@ -99,6 +100,7 @@ test test_tree_encoding_is_pre_order_sorted_lstat_and_masked { |ctx|
 }
 
 test test_children_sort_by_name_bytes_not_by_full_path { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the fingerprint oracle reads entries with GNU `stat -c`"); return }
   let root = fp"{test.temp_dir(ctx, name: "order")?}/root"
   fp"{root}/a".mkdir()
   fp"{root}/a/x".write("")
@@ -108,6 +110,7 @@ test test_children_sort_by_name_bytes_not_by_full_path { |ctx|
 }
 
 test test_sparse_claim_hashes_only_the_header { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the fingerprint oracle reads entries with GNU `stat -c`"); return }
   let image = fp"{test.temp_dir(ctx, name: "sparse")?}/image"
   image.write("")
   image.truncate(1048576)
@@ -118,6 +121,7 @@ test test_sparse_claim_hashes_only_the_header { |ctx|
 }
 
 test test_special_files_are_unverifiable { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the fingerprint oracle reads entries with GNU `stat -c`"); return }
   let root = test.temp_dir(ctx, name: "fifo")?
   run mkfifo fp"{root}/pipe"
   let refused = oracle.tree_fingerprint(root)
@@ -125,6 +129,7 @@ test test_special_files_are_unverifiable { |ctx|
 }
 
 test test_witness_mutations_change_the_oracle { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the fingerprint oracle reads entries with GNU `stat -c`"); return }
   let fixtures = fingerprint.generate(test.temp_dir(ctx, name: "witness")?, ["metadata"])?
   let root = fixtures[0].root
   var seen = [oracle.tree_fingerprint(root)?.digest]
@@ -140,6 +145,7 @@ test test_witness_mutations_change_the_oracle { |ctx|
 }
 
 test test_metadata_fixture_covers_the_required_entries { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the fingerprint oracle reads entries with GNU `stat -c`"); return }
   let fixtures = fingerprint.generate(test.temp_dir(ctx, name: "metadata")?, ["metadata"])?
   var kinds: Map[List[Str]] = {}
   for line in oracle.manifest(fixtures[0].root)?.lines() {
@@ -295,6 +301,7 @@ test test_run_case_rejects_wrong_output_and_missing_counters { |ctx|
 }
 
 test test_harness_runs_end_to_end_through_a_perf_seam { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the fingerprint oracle reads entries with GNU `stat -c`"); return }
   let bin = fake_bin(ctx)?
   let root = checkout(ctx)?
   let original = env.get("PATH")?

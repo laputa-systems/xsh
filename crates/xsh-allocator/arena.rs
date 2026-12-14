@@ -554,19 +554,32 @@ impl Arena {
     #[cold]
     #[expect(unsafe_code)]
     fn commit(&self, index: usize, count: usize) -> bool {
+        self.commit_using(index, count, |start, slices| {
+            stats::COMMIT_CALLS.fetch_add(1, Relaxed);
+            // SAFETY: the caller claimed the required and optional slices.
+            unsafe { os::commit(start, slices * SLICE, true) }
+        })
+    }
+
+    fn commit_using(
+        &self,
+        index: usize,
+        count: usize,
+        mut commit: impl FnMut(usize, usize) -> bool,
+    ) -> bool {
         let ahead = self.free_from(index + count, COMMIT_AHEAD);
         let ahead = ahead * usize::from(self.try_take(index + count, ahead));
-        stats::COMMIT_CALLS.fetch_add(1, Relaxed);
-        let (start, size) = (self.start + index * SLICE, (count + ahead) * SLICE);
-        // SAFETY: the slices are in the arena.
-        let is_done = unsafe { os::commit(start, size, true) };
-        for part in parts(index, count + ahead).filter(|_| is_done) {
+        let start = self.start + index * SLICE;
+        let committed = commit_with_ahead(count, ahead, |slices| commit(start, slices));
+        // A failed OS call can have changed some protections. Keep those
+        // slices conservatively uncommitted until a complete call succeeds.
+        for part in parts(index, committed) {
             let group = &self.groups[part.group];
             (group.commit_changed).fetch_xor(self.uncommitted(part), Relaxed);
             group.charge(part.mask);
         }
         self.put_back(index + count, ahead);
-        is_done
+        committed != 0
     }
 
     /// Makes slices that the caller took ready for use, or puts them back.
@@ -773,6 +786,18 @@ fn large_page_size() -> Option<usize> {
     Opt::AllowLargeOsPages.is_on().then_some(2 << 20)
 }
 
+// Prefetching adjacent slices is an optimization. If the larger commit fails,
+// retry only the slices the allocation needs and account for that smaller range.
+fn commit_with_ahead(required: usize, ahead: usize, mut commit: impl FnMut(usize) -> bool) -> usize {
+    if commit(required + ahead) {
+        required + ahead
+    } else if ahead != 0 && commit(required) {
+        required
+    } else {
+        0
+    }
+}
+
 type Taken = (&'static Arena, (usize, usize));
 
 #[inline]
@@ -805,31 +830,11 @@ fn search_again_or_grow(only: Option<&'static Arena>, slices: usize) -> Option<T
     // Arenas are never unmapped, so the step has to overtake a buffer that keeps growing.
     let step = (step << (all().count() / 8).min(9)).min(step.max(LARGEST_STEP));
     let size = step.max(needed);
-    #[cfg(all(target_os = "linux", not(miri)))]
-    let size = budgeted_arena_size(size, needed, os::address_space_limit());
-    let arena = reserve_with_fallback(size, needed, large_page_size(), Arena::reserve)?;
+    let arena = Arena::reserve(size, large_page_size()).or_else(|| {
+        let is_worth_trying = (needed..size).contains(&FALLBACK_SIZE);
+        is_worth_trying.then(|| Arena::reserve(FALLBACK_SIZE, None))?
+    })?;
     Some((arena, arena.take(slices, slices, Want::Any)?))
-}
-
-// Keep most of a finite address-space budget available for the process's
-// stacks, allocator metadata, and other mappings. A single request can still
-// use a larger arena. Leave room for the emergency group taken by Arena::reserve.
-#[cfg(any(test, all(target_os = "linux", not(miri))))]
-fn budgeted_arena_size(size: usize, needed: usize, limit: Option<usize>) -> usize {
-    let Some(limit) = limit else { return size };
-    let share = limit / 4 / GROUP * GROUP;
-    size.min(share.max(SMALLEST_STEP).max(needed.saturating_add(GROUP)))
-}
-
-fn reserve_with_fallback<T>(
-    size: usize,
-    needed: usize,
-    page_size: Option<usize>,
-    reserve: impl Fn(usize, Option<usize>) -> Option<T>,
-) -> Option<T> {
-    reserve(size, page_size).or_else(|| {
-        (needed..size).contains(&FALLBACK_SIZE).then(|| reserve(FALLBACK_SIZE, None))?
-    })
 }
 
 /// From `least` to `most` slices. A page that `may_stay_empty` leaves resident slices to those that will fill them.
@@ -852,11 +857,21 @@ pub(crate) fn claim(
     let home = &os::tls::get().homes[usize::from(most > 1)];
     let at_home = (only.is_none() && least <= 8).then(|| home.take(least, most, first));
     let taken = at_home.flatten().or_else(|| search(only, least, most));
-    match taken.or_else(|| search_again_or_grow(only, least)) {
-        Some((arena, (index, slices))) => arena.prepare(index, slices),
-        None if only.is_some() => None,
-        None => map(least, SLICE),
-    }
+    let prepared = taken
+        .or_else(|| search_again_or_grow(only, least))
+        .and_then(|(arena, (index, slices))| arena.prepare(index, slices));
+    with_direct_fallback(prepared, only.is_none(), || map(least, SLICE))
+}
+
+// A failed arena commit returns its slices before this point. An unrestricted
+// claim can still try a directly mapped span, just as on an arena search miss.
+#[inline]
+fn with_direct_fallback<T>(
+    prepared: Option<T>,
+    unrestricted: bool,
+    direct: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    prepared.or_else(|| if unrestricted { direct() } else { None })
 }
 
 #[cold]
@@ -873,13 +888,13 @@ pub(crate) fn claim_aligned(
 ) -> Option<Claim> {
     let padded = slices + align / SLICE - 1;
     let taken = (only.is_some() || align <= GROUP).then(|| search(only, padded, padded));
-    let Some((arena, (index, _))) = taken.flatten() else {
-        return only.is_none().then(|| map(slices, align))?;
-    };
-    let aligned = arena.index_of((arena.start + index * SLICE).next_multiple_of(align));
-    arena.put_back(index, aligned - index);
-    arena.put_back(aligned + slices, index + padded - aligned - slices);
-    arena.prepare(aligned, slices)
+    let prepared = taken.flatten().and_then(|(arena, (index, _))| {
+        let aligned = arena.index_of((arena.start + index * SLICE).next_multiple_of(align));
+        arena.put_back(index, aligned - index);
+        arena.put_back(aligned + slices, index + padded - aligned - slices);
+        arena.prepare(aligned, slices)
+    });
+    with_direct_fallback(prepared, only.is_none(), || map(slices, align))
 }
 
 /// Takes the `more` slices after `span`.
@@ -1027,34 +1042,72 @@ mod tests {
     }
 
     #[test]
-    fn finite_address_space_limits_speculation_but_leaves_room_for_the_request() {
-        let default_size = 1 << 30;
-        let process_limit = 3 << 30;
-        assert_eq!(budgeted_arena_size(default_size, SLICE, None), default_size);
-        assert_eq!(budgeted_arena_size(default_size, SLICE, Some(process_limit)), 768 << 20);
-        let between_groups = process_limit + GROUP;
-        assert_eq!(budgeted_arena_size(default_size, SLICE, Some(between_groups)), 768 << 20);
-        let needed = 800 << 20;
-        assert_eq!(budgeted_arena_size(default_size, needed, Some(process_limit)), needed + GROUP);
+    fn a_refused_commit_ahead_still_commits_the_required_slice() {
+        os::init();
+        let size = 2 * GROUP;
+        let start = os::reserve(0, size, false).unwrap();
+        let traits = Traits {
+            is_committed: false,
+            is_pinned: true,
+            is_zero: true,
+            is_exclusive: true,
+        };
+        // SAFETY: this uncommitted mapping is exclusively owned by the arena.
+        let arena = unsafe { Arena::adopt(start, size, traits) }.unwrap();
+        let index = 63;
+        assert!(arena.try_take(index, 1));
+        let mut attempts = Vec::new();
+        assert!(arena.commit_using(index, 1, |start, slices| {
+            assert_eq!(start, arena.start + index * SLICE);
+            assert!(!arena.try_take(index, 1));
+            assert!(!arena.try_take(index + 1, 1));
+            attempts.push(slices);
+            // Simulate the first call changing protections before returning
+            // failure. The retry must still be exactly one slice.
+            let partial = if slices == 1 { 1 } else { 2 };
+            // SAFETY: both attempts access only held slices in the mapping.
+            assert!(unsafe { os::commit(start, partial * SLICE, false) });
+            slices == 1
+        }));
+        assert_eq!(attempts, [1 + COMMIT_AHEAD, 1]);
+        assert!(parts(index, 1).all(|part| arena.uncommitted(part) == 0));
+        assert!(parts(index + 1, COMMIT_AHEAD)
+            .all(|part| arena.uncommitted(part) == part.mask));
+        assert!(!arena.try_take(index, 1));
+        assert!(arena.try_take(index + 1, COMMIT_AHEAD));
+        arena.put_back(index, 1 + COMMIT_AHEAD);
     }
 
     #[test]
-    fn an_ordinary_request_retries_a_smaller_reservation_after_a_denial() {
-        let attempts = core::cell::Cell::new(0);
-        let size = budgeted_arena_size(1 << 30, 2 * SLICE, Some(3 << 30));
-        let result = reserve_with_fallback(size, 2 * SLICE, None, |requested_size, _| {
-            attempts.set(attempts.get() + 1);
-            (requested_size == FALLBACK_SIZE).then_some(requested_size)
-        });
-        assert_eq!(result, Some(FALLBACK_SIZE));
-        assert_eq!(attempts.get(), 2);
-        attempts.set(0);
-        let result = reserve_with_fallback(FALLBACK_SIZE, 2 * SLICE, None, |_, _| {
-            attempts.set(attempts.get() + 1);
-            None::<()>
-        });
-        assert_eq!(result, None);
-        assert_eq!(attempts.get(), 1);
+    fn only_an_unrestricted_unprepared_claim_tries_a_direct_mapping() {
+        let calls = core::cell::Cell::new(0);
+        let direct = || {
+            calls.set(calls.get() + 1);
+            Some(2)
+        };
+        assert_eq!(with_direct_fallback(Some(1), true, direct), Some(1));
+        assert_eq!(with_direct_fallback(None, false, direct), None);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(with_direct_fallback(None, true, direct), Some(2));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(with_direct_fallback(None, true, || None::<u8>), None);
+    }
+
+    #[test]
+    fn commit_ahead_counts_only_successful_slices_and_avoids_redundant_retries() {
+        for (ahead, result, expected_attempts, expected_slices) in [
+            (2, true, &[3][..], 3),
+            (2, false, &[3, 1][..], 0),
+            (0, false, &[1][..], 0),
+        ] {
+            let mut attempts = Vec::new();
+            let committed = commit_with_ahead(1, ahead, |slices| {
+                attempts.push(slices);
+                result
+            });
+            assert_eq!(attempts, expected_attempts);
+            assert_eq!(committed, expected_slices);
+        }
     }
 
     #[test]
@@ -1152,26 +1205,80 @@ mod tests {
     #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn a_purge_gives_back_records_and_bitmaps() {
-        let is_resident = |address: usize| {
-            let start = address / os::page_size() * os::page_size();
-            let (page, mut state) = (core::ptr::without_provenance_mut(start), 0);
-            // SAFETY: the range is one page.
-            assert_eq!(unsafe { libc::mincore(page, 1, &raw mut state) }, 0);
-            state & 1 != 0
+        const CHILD: &str = "XSH_ALLOCATOR_PURGE_RESIDENCY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Other allocator tests can use the same bitmap shelves and
+            // change the process-wide scavenger state. Observe residency in
+            // a process which owns no unrelated allocator test activity.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "arena::tests::a_purge_gives_back_records_and_bitmaps", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output()
+                .expect("start isolated allocator residency test");
+            assert!(
+                output.status.success() && std::string::String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+                "allocator residency subprocess: {}\n{}\n{}",
+                output.status,
+                std::string::String::from_utf8_lossy(&output.stdout),
+                std::string::String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+        // `mincore` cannot tell a purged page from a resident one: when another
+        // process reads this one's memory, as GitHub's hosted runner agent does
+        // through `/proc/<pid>/mem`, the kernel maps the shared zero page into the
+        // purged pages it reads, and `mincore` counts that page as resident. It
+        // holds no memory of this process, and is never mapped exclusively.
+        let pagemap = std::fs::File::open("/proc/self/pagemap").unwrap();
+        let page_size = os::page_size();
+        let entry = |page: usize| {
+            let mut entry = [0; 8];
+            let offset = (page / page_size * size_of::<u64>()) as u64;
+            std::os::unix::fs::FileExt::read_exact_at(&pagemap, &mut entry, offset).unwrap();
+            u64::from_le_bytes(entry)
         };
+        // Bit 63 is "present" and bit 56 "exclusively mapped", as in the kernel's
+        // Documentation/admin-guide/mm/pagemap.rst.
+        let is_present = |page: usize| entry(page) >> 63 == 1;
+        let is_owned = |page: usize| entry(page) >> 56 & 0b1000_0001 == 0b1000_0001;
         let heap = crate::mi_heap_new().unwrap();
         let blocks = (0..8000).map(|_| crate::mi_heap_malloc(heap, 16_000).addr());
         let pages = blocks.map(|it| Page::containing(it).unwrap());
         let places: Vec<_> = pages
             .map(|it| [core::ptr::from_ref(it).addr(), it.words().as_ptr().addr()])
             .collect();
-        let resident =
-            || [0, 1].map(|kind| places.iter().filter(|it| is_resident(it[kind])).count());
-        assert_eq!(resident(), [places.len(); 2]);
+        // A system page has the records of 64 slices, and the bitmaps of many
+        // pages, so count each system page once.
+        let system_pages = [0, 1].map(|kind| {
+            places
+                .iter()
+                .map(|addresses| addresses[kind] / page_size * page_size)
+                .collect::<std::collections::BTreeSet<_>>()
+        });
+        let count = |test: &dyn Fn(usize) -> bool| {
+            system_pages
+                .each_ref()
+                .map(|pages| pages.iter().filter(|&&page| test(page)).count())
+        };
+        let totals = system_pages.each_ref().map(std::collections::BTreeSet::len);
+        assert_eq!(count(&is_owned), totals);
         // SAFETY: the blocks are not used.
         unsafe { crate::mi_heap_destroy(heap) };
         crate::mi_collect(true);
-        let after = resident();
-        assert!(after.iter().all(|&it| it < places.len() / 4), "{after:?}");
+        let owned = count(&is_owned);
+        assert!(
+            owned
+                .iter()
+                .zip(totals)
+                .all(|(&owned, total)| owned < total / 4),
+            "post-purge record/bitmap system pages still owned {owned:?} of {totals:?}, \
+             present {:?}; page size {page_size}, \
+             scavenger {}, purge delay {}, minimum purge size {}, THP {}",
+            count(&is_present),
+            Opt::Scavenger.get(),
+            Opt::PurgeDelay.get(),
+            Opt::MinimalPurgeSize.get(),
+            Opt::AllowThp.get(),
+        );
     }
 }
