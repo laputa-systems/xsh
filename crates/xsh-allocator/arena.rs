@@ -830,11 +830,37 @@ fn search_again_or_grow(only: Option<&'static Arena>, slices: usize) -> Option<T
     // Arenas are never unmapped, so the step has to overtake a buffer that keeps growing.
     let step = (step << (all().count() / 8).min(9)).min(step.max(LARGEST_STEP));
     let size = step.max(needed);
-    let arena = Arena::reserve(size, large_page_size()).or_else(|| {
-        let is_worth_trying = (needed..size).contains(&FALLBACK_SIZE);
-        is_worth_trying.then(|| Arena::reserve(FALLBACK_SIZE, None))?
-    })?;
+    let arena = reserve_with_fallback(size, needed, large_page_size(), Arena::reserve)?;
     Some((arena, arena.take(slices, slices, Want::Any)?))
+}
+
+// Prefer the configured reservation and keep the historical Bun fallback.
+// If both fail, one compact arena can still share the remaining address space
+// among multiple small allocations, rather than mapping every span separately.
+fn reserve_with_fallback<T>(
+    size: usize,
+    needed: usize,
+    large: Option<usize>,
+    mut reserve: impl FnMut(usize, Option<usize>) -> Option<T>,
+) -> Option<T> {
+    if let Some(arena) = reserve(size, large) {
+        return Some(arena);
+    }
+    let fallback_tried = (needed..size).contains(&FALLBACK_SIZE);
+    if fallback_tried && let Some(arena) = reserve(FALLBACK_SIZE, None) {
+        return Some(arena);
+    }
+    let compact = needed.next_multiple_of(GROUP);
+    let previous = if fallback_tried {
+        FALLBACK_SIZE
+    } else {
+        size.next_multiple_of(GROUP)
+    };
+    if compact < previous {
+        reserve(compact, None)
+    } else {
+        None
+    }
 }
 
 /// From `least` to `most` slices. A page that `may_stay_empty` leaves resident slices to those that will fill them.
@@ -995,6 +1021,47 @@ mod tests {
 
     use super::*;
     use std::vec::Vec;
+
+    #[test]
+    fn arena_reservation_can_fall_back_to_one_compact_arena() {
+        let mut attempts = Vec::new();
+        let result = reserve_with_fallback(1 << 30, 2 * SLICE, Some(2 << 20), |size, large| {
+            attempts.push((size, large));
+            (size == GROUP).then_some(size)
+        });
+        assert_eq!(result, Some(GROUP));
+        assert_eq!(
+            attempts,
+            [(1 << 30, Some(2 << 20)), (FALLBACK_SIZE, None), (GROUP, None)],
+        );
+    }
+
+    #[test]
+    fn arena_reservation_does_not_repeat_or_shrink_a_required_mapping() {
+        let mut attempts = Vec::new();
+        let needed = FALLBACK_SIZE + SLICE;
+        assert_eq!(
+            reserve_with_fallback(needed, needed, None, |size, _| {
+                attempts.push(size);
+                None::<()>
+            }),
+            None,
+        );
+        assert_eq!(attempts, [needed]);
+    }
+
+    #[test]
+    fn arena_reservation_keeps_the_successful_preferred_mapping() {
+        let mut attempts = Vec::new();
+        assert_eq!(
+            reserve_with_fallback(8 * GROUP, 2 * SLICE, None, |size, _| {
+                attempts.push(size);
+                Some(size)
+            }),
+            Some(8 * GROUP),
+        );
+        assert_eq!(attempts, [8 * GROUP]);
+    }
 
     #[test]
     fn a_search_skips_no_run_that_fits() {
