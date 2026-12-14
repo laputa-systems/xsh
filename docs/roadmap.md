@@ -270,18 +270,19 @@ or default.
 
 The [P0 runtime slice](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#consumer-owned-static-runtime-p0) reuses this recipe and existing tests for clock/timer, process, descriptor and file workloads; add only named consumer rows. Compare the same XSH revision and backend, isolate the runtime change, and keep the broad speed/size queue and allocator decision separate. No default or tool pin changes.
 
-First add two mixed-path witnesses to the existing consumer check. XSH directly
-pins `laputa-rustix` 1.1.6 and the lock also contains upstream `rustix` 1.1.6.
-Capture the effective backend and auxv feature of each linked package from the
-target build; the lockfile alone does not establish either. Keep raw Linux in
-the normal comparison. Pair a Rustix clock/timer observation with a libc/std
-one, and pass live descriptors between Rustix and std/FFI in the existing
-spawn/redirection/close-and-reuse cases. Keep the same fixtures, codegen and
-features for the musl/Crabc comparison, then replay the same Crabc executable
-on Asterinas. A wrapper-only fault injection is not guest-wide evidence.
-Treat the fixed-C long-double locale bridge, native imports and allocator
-routing as separate runtime edges, not things Rustix replaces. Add no second
-test harness.
+The owned-runtime target is Rustix's typed Linux API routed through the
+[Crabc libc provider](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#consumer-owned-static-runtime-p0) wherever practical, not through raw Linux by
+default. Trial the existing libc backend in the opt-in static build only. XSH
+pins `laputa-rustix` 1.1.6 and also locks upstream `rustix` 1.1.6; prove the
+effective backend and auxv feature for each linked package from the target
+build, plus the link providers. Scope any cfg to target artifacts and keep
+shipping and non-Linux builds unchanged.
+
+Run the same clock/deadline and descriptor handoff/close/reuse witnesses on
+raw + musl, libc + musl, then libc + Crabc on fixed Linux; replay exact
+candidate bytes on Asterinas. Record any remaining raw syscall, vDSO or generic
+`libc::syscall` paths that bypass retained Crabc wrappers. Keep allocator
+and locale changes out of the comparison. Add no second harness.
 
 The [exact static Crabc build `cea5da89…`](https://github.com/laputa-systems/asterinas/blob/c798aeed70a56b3a32ad049fcc2b383c0f0cbf9a/docs/forge-pvh-xsh-consumer.md#exact-crabc-linked-xsh)
 passed startup and SQLite as PID 1 on LLVM, recovered mixed Forge and
