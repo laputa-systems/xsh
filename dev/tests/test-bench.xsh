@@ -175,6 +175,7 @@ test test_hot_process_warning_makes_timing_inconclusive {
 }
 
 test test_preflight_reports_missing_product_for_each_consumer { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: preflight probes products with linux.* primitives"); return }
   let settings = bench.config(repository(ctx)?)?
   let missing = {...settings, binary: p"/missing/xsh", products: p"/missing"}
   let rows = [row for row in bench.registry if row.name in ["consolidation-startup", "stdlib-cold", "tooling-check"]]
@@ -221,7 +222,12 @@ test test_fixture_snapshot_matches_manifest_shape { |ctx|
     r"""{"dir": ["dir", 488], "link": ["link", 511, "dir/file"]}""",
   )?.require(Map[Any])?
   assert snapshot["dir"].require(List[Any])? == expected["dir"].require(List[Any])?
-  assert snapshot["link"].require(List[Any])? == expected["link"].require(List[Any])?
+  let link = snapshot["link"].require(List[Any])?
+  assert link[0].require(Str)? == "link" and link[2].require(Str)? == "dir/file"
+  # macOS gives a symlink the umask's mode, so only Linux pins 0777.
+  if system.uname()?.sysname == "Linux" {
+    assert link == expected["link"].require(List[Any])?
+  }
   let file_entry = snapshot["dir/file"].require(List[Any])?
   assert file_entry[0].require(Str)? == "file" and file_entry[1].require(Int)? == 416
   assert file_entry[2].require(Str)? == hash.sha256(fp"{root}/dir/file")?.hex()

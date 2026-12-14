@@ -300,6 +300,7 @@ test test_publishes_counts_completed_renames_per_image { |ctx|
 }
 
 test test_the_row_policy_is_applied_whatever_the_caller_sets { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the row policy lists /proc"); return }
   let root = ctx.temp_root
   let xsh = fp"{root}/xsh"
   xsh.write(
