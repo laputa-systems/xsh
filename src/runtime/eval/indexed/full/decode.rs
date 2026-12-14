@@ -90,14 +90,16 @@ impl<'a> DecodeContext<'a> {
     ) -> Result<(IrBlockId, FullCursor<'a>), IrVerifyError> {
         let raw = input.raw()?;
         if self.verified {
-            // SAFETY: verified stores authenticate every encoded block id, owner, kind, and payload range.
+            // SAFETY: structure(BlockIds): block ids a verified decoder reads are nonzero.
             let id = unsafe { IrBlockId::from_raw(raw).unwrap_unchecked() };
+            // SAFETY: structure(BlockIds): block ids a verified decoder reads are in bounds of the block column.
             let block = unsafe { *self.store.blocks.get_unchecked(id.index()) };
             debug_assert!(block.owner == super::IR_NONE || block.owner == self.owner);
             debug_assert_eq!(block.flags & super::BLOCK_SEQUENCE_KIND_MASK, expected_flags);
             debug_assert_eq!(block.result, super::IR_NONE);
             return Ok((
                 id,
+                // SAFETY: structure(PayloadRanges): every block payload range lies inside the word table.
                 FullCursor::verified(unsafe { self.store.payload_unchecked(block.instructions) }),
             ));
         }
@@ -299,7 +301,7 @@ impl BorrowCodec for Span {
     fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
         let raw = input.raw()?;
         if context.verified {
-            // SAFETY: verified stores authenticate every encoded location id.
+            // SAFETY: structure(Locations): every payload location id is in bounds of both location columns.
             return Ok(unsafe { context.store.verified_span(raw) });
         }
         context.store.span(raw)
@@ -434,7 +436,7 @@ macro_rules! text_field {
             -> Result<Self::View<'a>, IrVerifyError> {
                 let raw = input.raw()?;
                 if context.verified {
-                    // SAFETY: verified stores authenticate every encoded string id against a UTF-8 pool.
+                    // SAFETY: structure(Strings): every payload string id is in bounds of a UTF-8 string pool.
                     return Ok(unsafe { context.store.verified_string(raw) });
                 }
                 context.store.string(raw)

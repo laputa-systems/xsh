@@ -1469,11 +1469,34 @@ tables. The module cache keeps the signatures, schemes and contracts needed to
 bind exported values.
 
 The prepared cache relies on the cache directory's owner and mode to keep
-images from being substituted. Verification does not detect substitution. It
-guarantees that running any verified program cannot break an evaluator
+images from being substituted. Verification does not detect substitution.
+Every hit runs the structural verifier, which re-establishes each invariant an
+`unsafe` read of prepared IR relies on, so memory safety never depends on cache
+contents. A unit test fails when an `unsafe` site in `src/runtime/eval` names
+no structural invariant. The first hit of an entry image runs the full verifier
+and stores the semantic proof it derives beside the image, bound to the proof
+format, the executable's BLAKE3 and the image's BLAKE3. Later hits check that
+every row, block, statement, instruction, node, branch, arm, lazy row, range and
+string index of that proof lies inside the program and that every slot is below
+the largest slot count of any function or driver step, then install it instead
+of running the full verifier. A refused proof is replaced by the one the hit
+derives, except a proof of another executable or proof format, which stays: two
+executables with one ELF build-id and different bytes share entries and would
+otherwise rewrite them on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
+full verifier on every hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each
+trusted or derived proof with the full verifier's. Module and unit images keep
+the full verifier on every hit. Off Linux no executable digest binds a proof, so
+entry images keep it too.
+
+The full verifier guarantees that running a program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at
-`.require`, and nominal construction. A substituted image can still run a
-different valid program than its source.
+`.require`, and nominal construction. A cache writer can make a trusted hit
+violate the semantic ones. A slot past the frame of the function that owns it
+reaches only a checked read, and nothing checks the proof's nodes and rows for
+cycles, so a forged proof can end in a panic, an abort such as a stack
+overflow, a run that never ends, or a wrong result, all in safe Rust. That
+grants nothing beyond the substitution the writer already has: a substituted
+image can still run a different valid program than its source.
 
 An entry image's command line binds to the parsed entry. It has one command for
 each `cli main` statement, in order, with that statement's span, function name

@@ -345,7 +345,7 @@ impl LiveStream for FileLineStream {
             };
             let slice = &available[..line_end];
             let result = if slice.is_ascii() {
-                // SAFETY: `is_ascii()` guarantees every byte is < 0x80, which is valid UTF-8.
+                // SAFETY: structure(none): reads no prepared IR; is_ascii() guarantees every byte is below 0x80, which is valid UTF-8.
                 Ok(Value::Str(Arc::from(unsafe { std::str::from_utf8_unchecked(slice) })))
             } else {
                 match std::str::from_utf8(slice) {
@@ -406,7 +406,7 @@ impl LiveStream for FileLineStream {
                 };
                 let slice = &available[..line_end];
                 let text = if slice.is_ascii() {
-                    // SAFETY: `is_ascii()` guarantees every byte is < 0x80, which is valid UTF-8.
+                    // SAFETY: structure(none): reads no prepared IR; is_ascii() guarantees every byte is below 0x80, which is valid UTF-8.
                     unsafe { std::str::from_utf8_unchecked(slice) }
                 } else {
                     match std::str::from_utf8(slice) {
@@ -486,6 +486,7 @@ impl LiveStream for FileBytesLineStream {
 }
 
 pub(super) fn platform_arg_max() -> usize {
+    // SAFETY: structure(none): reads no prepared IR; sysconf reads a configuration value and touches no memory of ours.
     let value = unsafe { libc::sysconf(libc::_SC_ARG_MAX) };
     if value > 0 {
         value as usize

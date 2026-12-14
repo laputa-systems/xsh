@@ -80,7 +80,9 @@ pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
 mod module_contract;
 mod prepared_image;
-pub(crate) use prepared_image::{PreparedCliIndex, PreparedImage, PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
+pub(crate) use prepared_image::{
+    ImageProof, PreparedCliIndex, PreparedImage, PreparedImageBytes, PreparedImageSelection, ProofPolicy, SourceDigests, source_digests,
+};
 mod modules;
 mod require;
 mod set;
