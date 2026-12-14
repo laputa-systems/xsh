@@ -749,12 +749,22 @@ test test_nc_unix_datagram_listener_answers_a_client { |ctx|
   }
   defer fp"{socket}".remove()
   let root = test.temp_dir(ctx, name: "nc-unix-dgram")?
-  let server = spawn nc_command(ctx, root, "server", ["-v", "-U", "-u", "-l", "-W", "1", socket], b"back\n")?
+  let server = spawn nc_command(ctx, root, "server", ["-v", "-U", "-u", "-l", "-W", "2", socket], b"back\n")?
   await_text(fp"{root}/server.err", "Bound on")
-  let client = run_nc(ctx, ["-U", "-u", "-q", "2", socket], b"dgram")?
-  assert client.status == 0
-  assert client.stdout == b"back\n"
+
+  let c = linux.net_constants()
+  let peer = linux.socket(c.AF_UNIX, c.SOCK_DGRAM)?
+  defer unix.close_fd(peer)
+  linux.bind(peer, {family: "unix", address: f"@{process.current_pid()?}-nc-dgram"})?
+  linux.connect(peer, {family: "unix", address: socket})?
+  assert linux.sendto(peer, b"dgram")? == 5
+  wait_readable(peer)
+  assert unix.read_fd(peer, 64)? == b"back\n"
+  # The listener must not close before the client consumes the reply:
+  # AppArmor can deny reads from a Unix datagram peer that has closed.
+  assert linux.sendto(peer, b"ack\n")? == 4
+
   let served = finished(root, "server", wait server?)?
   assert served.status == 0
-  assert served.stdout == b"dgram"
+  assert served.stdout == b"dgramack\n"
 }
