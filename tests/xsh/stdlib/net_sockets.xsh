@@ -162,7 +162,7 @@ test test_udp_keeps_datagrams_whole {
   let sender = net.udp_bind("127.0.0.1", 0)?
   var limit = 32KiB
   if system.uname()?.sysname == "Darwin" {
-    let probe = run.capture --text sysctl -n net.inet.udp.maxdgram
+    let probe = run.capture --text /usr/sbin/sysctl -n net.inet.udp.maxdgram
     if probe.status.ok {
       let host_max = probe.stdout.trim().parse_int() ?? limit
       if host_max > 0 and host_max < limit { limit = host_max }

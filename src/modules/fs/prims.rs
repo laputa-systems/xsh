@@ -846,7 +846,7 @@ fn reset_cloned_metadata(path: &Path) -> std::io::Result<()> {
         for name in buffer[..count].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
             let name = std::str::from_utf8(name).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
             match rfs::removexattr(path, name) {
-                Ok(()) | Err(Errno::NOTSUP | Errno::NODATA | Errno::NOENT) => {}
+                Ok(()) | Err(Errno::NOTSUP | Errno::NOATTR | Errno::NODATA | Errno::NOENT) => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -861,16 +861,30 @@ fn reset_cloned_metadata(path: &Path) -> std::io::Result<()> {
     .map_err(Into::into)
 }
 
+/// Clears file flags so a failed staged clone can always be removed.
+#[cfg(target_os = "macos")]
+fn clear_flags(path: &Path) {
+    if let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+        // SAFETY: `name` is a valid NUL-terminated path for the duration of the call.
+        unsafe { libc::chflags(name.as_ptr(), 0); }
+    }
+}
+
 /// `clonefile(2)` creates its destination and refuses an existing one, so
 /// the clone is made under a private name beside the destination and renamed
 /// over it: the destination is never observed partly written. The clone keeps
 /// the destination's mode, as FICLONE does, and takes the caller's ownership.
 /// Unlike FICLONE it replaces the destination's inode and copies the source's
-/// attributes, so its xattrs are cleared and its times reset. A destination
-/// symlink is followed first, as opening it did.
+/// attributes, so flagged sources decline and the clone's xattrs are cleared
+/// and its times reset. A destination symlink is followed first, as opening
+/// it did.
 #[cfg(target_os = "macos")]
 fn clone_replacing(input: &File, output: &File, dest: &Path) -> std::io::Result<()> {
+    use std::os::macos::fs::MetadataExt;
     use std::os::unix::fs::PermissionsExt;
+    if input.metadata()?.st_flags() & !(libc::UF_COMPRESSED as u32) != 0 {
+        return Err(std::io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let target = std::fs::canonicalize(dest)?;
     let name = target
@@ -893,6 +907,7 @@ fn clone_replacing(input: &File, output: &File, dest: &Path) -> std::io::Result<
         std::fs::rename(&temporary, &target)
     })();
     if published.is_err() {
+        clear_flags(&temporary);
         let _ = std::fs::remove_file(&temporary);
     }
     published
