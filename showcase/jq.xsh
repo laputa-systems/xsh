@@ -103,8 +103,8 @@ pure scan_string(chars: List[Str], pos: Int) -> Result[RawStr] {
   Err(jq_err("Unterminated string in JSON"))
 }
 
-# Decode a numeric token to a Float. json.decode collapses integral values to Int
-# (regardless of literal syntax) and keeps only genuinely-fractional values as Float.
+# Decode a numeric token to a Float; json.decode gives Int for a token without a
+# fraction or an exponent.
 pure decode_num(tok: Str) -> Result[Json] {
   match json.decode(tok)? {
     i is Int => Ok(JNum(i.float()))

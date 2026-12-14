@@ -1,11 +1,11 @@
-type LlvmLinesIntegralSummary = {
+type LlvmLinesSummary = {
   filter: Str,
   scope: Str,
   offenders: Int,
   instances: Int,
   duplicated: Int,
   grand_total: Int,
-  pct: Int,
+  pct: Float,
 }
 
 const llvm_lines_capture = r"""LINES PERCENT CUMULATIVE COPIES PERCENT CUMULATIVE FUNCTION
@@ -36,13 +36,13 @@ test test_llvm_lines_repeat_offenders_preserves_text_and_json_reports { |ctx|
   let owned = test.run_script(ctx, source, args: [input, "--sum", "--json"])?
   let {success: owned_succeeded, stderr: owned_failure_details, ..} = owned
   assert owned_succeeded, owned_failure_details
-  let summary = json.decode(owned.stdout)?.require(LlvmLinesIntegralSummary)?
+  let summary = json.decode(owned.stdout)?.require(LlvmLinesSummary)?
   assert summary.scope == "owned"
   assert summary.offenders == 1
   assert summary.instances == 2
   assert summary.duplicated == 60
   assert summary.grand_total == 1000
-  assert summary.pct == 6
+  assert summary.pct == 6.0
 
   let dependencies = test.run_script(
     ctx,
@@ -51,7 +51,7 @@ test test_llvm_lines_repeat_offenders_preserves_text_and_json_reports { |ctx|
   )?
   let {success: dependencies_succeeded, stderr: dependencies_failure_details, ..} = dependencies
   assert dependencies_succeeded, dependencies_failure_details
-  let filtered = json.decode(dependencies.stdout)?.require(LlvmLinesIntegralSummary)?
+  let filtered = json.decode(dependencies.stdout)?.require(LlvmLinesSummary)?
   assert filtered.scope == "all"
   assert filtered.filter == "dependency"
   assert filtered.offenders == 1
@@ -75,8 +75,8 @@ test test_llvm_lines_repeat_offenders_keeps_numeric_failures_and_unknown_totals 
   let unknown = test.run_script(ctx, source, args: [input, "--sum", "--json"])?
   let {success: succeeded, stderr: failure_details, ..} = unknown
   assert succeeded, failure_details
-  let summary = json.decode(unknown.stdout)?.require(LlvmLinesIntegralSummary)?
+  let summary = json.decode(unknown.stdout)?.require(LlvmLinesSummary)?
   assert summary.duplicated == 60
   assert summary.grand_total == -1
-  assert summary.pct == 0
+  assert summary.pct == 0.0
 }

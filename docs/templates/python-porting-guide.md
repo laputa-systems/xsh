@@ -314,9 +314,10 @@ outputs are committed, so the test is `git diff --exit-code` after a run.
 - **Copy runs of plain bytes as slices.** A loop that calls
   `bytes.from_ints([code])` for each byte took 85 s to escape the sed
   transcript; copying unescaped runs with `data[start..index]` took 37 s.
-- **Copy permission bits explicitly.** `shutil.copy` copies the mode, but
-  `Path.copy` does not. Call `chmod` after the copy when Git records the
-  executable bit of the result.
+- **Set the mode when you overwrite.** `Path.copy` gives a new destination the
+  source's permission bits less the umask. `shutil.copy` also copies the mode
+  onto an existing destination and ignores the umask, so call `chmod` after the
+  copy when the result needs exactly the source's bits.
 - **When the pinned oracle cannot run, compare the generators.** Run the old
   and the new generator under the same stand-in for the oracle, for example a
   private mount namespace that binds the case directory at `/fixture`. Equal
@@ -548,9 +549,9 @@ macOS arm64 build; Linux paths ran in a container) taught these lessons.
   registry, trace counts, parsed reports, fake `/proc` trees) over the same
   inputs, including mutated ones, and compare the bytes. One driver found 24 of
   935 resource trees that differed, all with counters above 2^63.
-- **`Int` is 64-bit and `json.decode` folds floats.** `json.decode` turns
-  `1.0` and `1e2` into `Int` and rejects integers beyond i64 (XSH-469), so a
-  port that must read or write what Python's `json` did keeps a Python-faithful
+- **`Int` is 64-bit.** As in Python, `json.decode` reads `1.0` and `1e2` as
+  `Float`, but it rejects integers beyond i64 (XSH-469), so a port that must
+  read or write what Python's `json` did keeps a Python-faithful
   decoder (`results.decode_json`) and encoder (`results.py_dumps`). A counter
   that no longer fits is an incomplete observation, never a silent zero.
 - **Port argparse once.** Usage text, prefix abbreviations, `--` folding and
