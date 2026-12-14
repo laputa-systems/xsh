@@ -574,6 +574,46 @@ macOS arm64 build; Linux paths ran in a container) taught these lessons.
   of imported modules that another lane was editing. Fix by file list and
   review the diff.
 
+## Port a research harness that has recorded runs
+
+`bench/codemode` was a Python harness with a live provider, containers, a
+bootstrap report and runs already on disk (XSH `de70905`, macOS arm64 with the real
+container boundary; no model call was made). The lessons:
+
+- **The recorded outputs are the oracle for pure parts.** Print what the
+  Python `report` wrote for each recorded run into a golden file with a shell
+  redirect (a captured string loses its final newline) and compare the port's
+  bytes with it. `replay.xsh` reruns every recorded run this way.
+- **A fake author turns a live command into a parity run.** Put a fake `pi` first
+  on `HOME/.local/bin` that picks a canned reply per task, run the Python and XSH
+  command on the same arguments with the real containers, and diff the prompts,
+  replies, tool ledgers and stdout. Only timings, container names and run paths
+  differ. A fake that picks its scenario by hashing the task id needs a rule both
+  languages agree on.
+- **Compare file by file, then field by field.** Keys that Python's `json.dumps`
+  wrote in insertion order come out sorted from `json.encode`; build the object
+  with `pyjson.Member` when a recorded file's key order matters, and say where
+  you accepted sorted keys.
+- **Reproduce the random stream, not the statistics.** The bootstrap reseeds
+  `Random(7)` per call; draw `rounds * tasks` floats once and index into them.
+  It is CPU-bound, so a debug-build report of 32 cells takes minutes: test it on
+  a one-condition fixture and prove the multi-condition path on real runs.
+- **Enum variants resolve by the expected type.** Write `let x: T = .Variant`;
+  `T.Variant` often does not parse. Constructor names must be unique per module,
+  `run`, `backoff` and `Record` are reserved or built in, a map literal `{CONST: v}`
+  keys by the word (assign with an index instead), an empty `{}` block is Unit
+  (type an empty `Map[Str]`), and optional struct fields cannot be absent in
+  `require`.
+- **Tests that wait on a real clock become budget tests.** A backoff test that
+  sleeps 60 s is replaced by one whose budget is zero, which asserts the stop
+  path; the sleeping path stays a ticket until the delay is injectable.
+- **Keep what the digests name.** Task fixtures that preregistrations and recorded
+  plans pin by digest stay Python, with their `fixture_host.py`; record the reason
+  in the roadmap rather than porting them.
+- **Retire the parity tools with the reference.** A script whose only job was
+  re-judging with Python (`python_rejudge.py` and its `--judged` mode) goes in the
+  same change as the Python harness, and the commit body records the parity runs.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the
