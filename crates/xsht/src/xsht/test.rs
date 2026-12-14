@@ -475,7 +475,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     cases.sort_unstable_by(|left, right| left.id().cmp(right.id()));
 
     if options.exact
-        && let Some(filter) = options.filters.iter().find(|filter| !cases.iter().any(|case| case.id() == filter.as_str()))
+        && let Some(filter) = options.filters.iter().find(|filter| !cases.iter().any(|case| case.answers_exact_filter(filter)))
     {
         return CliOutput {
             status: 2,
@@ -985,6 +985,17 @@ impl TestCase {
             Self::Invalid { id, .. } => id,
         }
     }
+
+    fn answers_exact_filter(&self, filter: &str) -> bool {
+        match self {
+            Self::Native(case) => case.id == filter,
+            Self::Invalid { id, .. } => id_is_in_file(filter, id),
+        }
+    }
+}
+
+fn id_is_in_file(id: &str, file: &str) -> bool {
+    id.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
 }
 
 #[derive(Clone)]
@@ -1050,7 +1061,7 @@ fn test_id_matches(id: &str, options: &TestOptions) -> bool {
 }
 
 fn exact_set_selects_file(file: &str, options: &TestOptions) -> bool {
-    options.exact_ids.iter().any(|id| id.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+    options.exact_ids.iter().any(|id| id_is_in_file(id, file))
 }
 
 /// Whether a filter can select an ID in `file`, decided before parsing it. IDs
@@ -1065,9 +1076,7 @@ fn test_file_may_match(file: &Path, file_name: &str, options: &TestOptions) -> b
     let mut text = None;
     options.filters.iter().any(|filter| {
         if options.exact {
-            return filter
-                .strip_prefix(file_name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
+            return id_is_in_file(filter, file_name);
         }
         if file_name.contains(filter.as_str()) || file_name.contains(':') {
             return true;
