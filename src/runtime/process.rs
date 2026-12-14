@@ -3226,18 +3226,18 @@ pub fn wait_managed(
         }
         check_cancellation(child.process_group(), &mut cancellation, policy);
         let exit_fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.pid));
-        await_child_exit(exit_fd.iter());
+        await_child_exit(exit_fd.iter(), WAIT_POLL);
     }
 }
 
 #[cfg(target_os = "linux")]
-fn open_child_exit_fd(pid: u32) -> Option<OwnedFd> {
+pub(crate) fn open_child_exit_fd(pid: u32) -> Option<OwnedFd> {
     let pid = rprocess::Pid::from_raw(i32::try_from(pid).ok()?)?;
     rprocess::pidfd_open(pid, rprocess::PidfdFlags::empty()).ok()
 }
 
 #[cfg(target_os = "macos")]
-fn open_child_exit_fd(pid: u32) -> Option<OwnedFd> {
+pub(crate) fn open_child_exit_fd(pid: u32) -> Option<OwnedFd> {
     use rustix::event::kqueue::{Event, EventFilter, EventFlags, ProcessEvents, kevent, kqueue};
 
     let queue = kqueue().ok()?;
@@ -3259,22 +3259,22 @@ fn open_child_exit_fd(pid: u32) -> Option<OwnedFd> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn open_child_exit_fd(_pid: u32) -> Option<OwnedFd> {
+pub(crate) fn open_child_exit_fd(_pid: u32) -> Option<OwnedFd> {
     None
 }
 
-fn await_child_exit<'fd>(exit_fds: impl Iterator<Item = &'fd OwnedFd>) {
+pub(crate) fn await_child_exit<'fd>(exit_fds: impl Iterator<Item = &'fd OwnedFd>, limit: Duration) {
     let mut pollfds: Vec<revent::PollFd<'fd>> = exit_fds
         .map(|fd| revent::PollFd::new(fd, revent::PollFlags::IN))
         .collect();
     if pollfds.is_empty() {
-        std::thread::sleep(WAIT_POLL);
+        std::thread::sleep(limit);
         return;
     }
-    let timeout = revent::Timespec::try_from(WAIT_POLL).expect("WAIT_POLL fits Timespec");
+    let timeout = revent::Timespec::try_from(limit).expect("a wait poll fits Timespec");
     match revent::poll(&mut pollfds, Some(&timeout)) {
         Ok(_) | Err(rustix::io::Errno::INTR) => {}
-        Err(_) => std::thread::sleep(WAIT_POLL),
+        Err(_) => std::thread::sleep(limit),
     }
 }
 
@@ -3849,6 +3849,7 @@ fn wait_children(
                 .zip(exit_fds.iter())
                 .filter(|(started, _)| segment_statuses[started.index].is_none())
                 .filter_map(|(_, exit_fd)| exit_fd.as_ref()),
+            WAIT_POLL,
         );
     }
     policy.process_group_finished(group);
