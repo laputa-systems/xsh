@@ -360,3 +360,126 @@ unix.exec_env(command, environment)?
 """, status: 0)?
   assert unnamed.stdout.trim() == "SigBlk:\t0000000000000000", unnamed.stdout
 }
+
+test test_spawn_places_a_child_in_the_requested_session_and_group {
+  let own_session = process.session_id()?
+  let own_group = process.group_id()?
+
+  let shared = spawn process.command_argv("sleep", ["sleep", "30"], same_group: true)?
+  assert process.session_id(shared.pid)? == own_session
+  assert process.group_id(shared.pid)? == own_group
+  shared.cancel(signal: "KILL", kill_after: 0ms)
+
+  let grouped = spawn process.command_argv("sleep", ["sleep", "30"])?
+  assert process.session_id(grouped.pid)? == own_session
+  assert process.group_id(grouped.pid)? == grouped.pid
+  assert grouped.pid != own_group
+  grouped.cancel(signal: "KILL", kill_after: 0ms)
+
+  let leader = spawn process.command_argv("sleep", ["sleep", "30"], new_session: true)?
+  assert process.session_id(leader.pid)? == leader.pid
+  assert process.group_id(leader.pid)? == leader.pid
+  assert leader.pid != own_session and leader.pid != own_group
+  leader.cancel(signal: "KILL", kill_after: 0ms)
+}
+
+test test_kill_group_on_a_new_session_reaches_its_descendants { |ctx|
+  let root = test.temp_dir(ctx, name: "session-descendants")?
+  let held = fp"{root}/held"
+  let ready = fp"{root}/ready"
+  fs.mkfifo(held, 0o600)
+  fs.mkfifo(ready, 0o600)
+  let reader = unix.open_fd(held, nonblock: true)?
+  defer { let _ = unix.close_fd(reader) }
+  # The shell and the sleep it starts both hold the write end, so end of file
+  # means neither is left.
+  let script = "exec 3>\"$1\"; sleep 30 & echo > \"$2\"; wait"
+  let leader = spawn process.command_argv("sh", ["sh", "-c", script, "sh", held, ready], new_session: true)?
+  assert ready.read_bytes()? == b"\n"
+
+  process.kill_group(leader.pid, "TERM")
+  let status = wait leader?
+  assert status.signal_number()? == 15
+  assert ! unix.poll_fds([{fd: reader, events: ["readable"]}], timeout: 10s)?.is_empty()
+  assert unix.read_fd(reader, 16)?.is_empty()
+}
+
+test test_a_new_session_child_is_owned_by_its_handle_and_scope { |ctx|
+  let leader = spawn process.command_argv("sleep", ["sleep", "30"], new_session: true)?
+  assert leader.detached == false
+  let pid = leader.pid
+  leader.cancel(kill_after: 0ms)
+  test.error_kind(process.kill(pid, signal: "0"), "process-missing")
+
+  let root = test.temp_dir(ctx, name: "session-owner")?
+  let source = r"""proc scoped(pid_file: Path) [process, fs, error] -> Result[Unit] {
+  let child = spawn process.command_argv("sleep", ["sleep", "30"], new_session: true)?
+  pid_file.write(f"{child.pid}")
+  Ok()
+}
+
+on USR1 [process, fs, error] {
+  exit 7
+}
+
+let dropped = fp"ROOT/dropped"
+scoped(dropped)?
+let gone = process.kill(dropped.read_text()?.parse_int()?, signal: "0")
+print ${gone is Err(_)}
+
+let held = spawn process.command_argv("sleep", ["sleep", "30"], new_session: true)?
+fp"ROOT/hook".write(f"{held.pid}")
+process.kill(process.current_pid()?, signal: "USR1")
+time.sleep(10s)?
+"""
+  test.expect(ctx, source.replace("ROOT", with: root.display()), status: 7, stdout: ["true\n"])?
+  let hooked = fp"{root}/hook".read_text()?.parse_int()?
+  test.error_kind(process.kill(hooked, signal: "0"), "process-missing")
+}
+
+# A child starts with these signals at their default actions even when the
+# script ignores them. `ignore_hup` keeps a hangup from reaching it, and SIGPIPE
+# follows the action the script holds.
+test test_spawned_children_start_with_default_dispositions { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""
+process.set_rlimit("core", soft: 0)?
+for name in ["HUP", "INT", "QUIT", "TERM", "PIPE"] {
+  process.set_signal_action(name, "ignore")?
+}
+
+# `sleep` is signaled itself because a shell may ignore SIGQUIT on its own. A
+# spawn returns once the child has exec'd, so the signal meets its final actions.
+for name in ["HUP", "INT", "QUIT", "TERM"] {
+  let child = spawn process.command_argv("sleep", ["sleep", "30"], new_session: true)?
+  process.kill(child.pid, signal: name)
+  let status = wait child?
+  print f"ignored {name} {status.shell_code()?}"
+}
+
+let piped = spawn process.command_argv("sleep", ["sleep", "0.3"])?
+process.kill(piped.pid, signal: "PIPE")
+let kept = wait piped?
+print f"ignored PIPE {kept.shell_code()?}"
+
+let nohup = spawn process.command_argv("sleep", ["sleep", "0.3"], ignore_hup: true)?
+process.kill(nohup.pid, signal: "HUP")
+let survived = wait nohup?
+print f"ignore_hup HUP {survived.shell_code()?}"
+
+process.set_signal_action("PIPE", "default")?
+let reset = spawn process.command_argv("sleep", ["sleep", "30"])?
+process.kill(reset.pid, signal: "PIPE")
+let broken = wait reset?
+print f"default PIPE {broken.shell_code()?}"
+
+let hangup = spawn process.command_argv("sleep", ["sleep", "30"], new_session: true)?
+process.kill_group(hangup.pid, "HUP")
+let hung_up = wait hangup?
+print f"group HUP {hung_up.shell_code()?}"
+""",
+  )?
+  assert output.success, output.stderr
+  assert output.stdout == "ignored HUP 129\nignored INT 130\nignored QUIT 131\nignored TERM 143\nignored PIPE 0\nignore_hup HUP 0\ndefault PIPE 141\ngroup HUP 129\n"
+}

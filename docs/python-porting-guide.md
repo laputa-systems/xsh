@@ -51,6 +51,8 @@ Python wheel independently of the spike.
 | `pathlib.Path`, `TemporaryDirectory`, and `try/finally` | Use `Path`, `p"…"` and `fp"…"`, `tempdir` and `defer`. Host predicates such as `file.exists()?` can fail. Use `write_atomic` for atomic file replacement, not as a substitute for a lock or a lossless config editor. |
 | `subprocess.run(argv, check=True)` or `capture_output=True` | `run` and `run.text` fail on nonzero status by default. Use `run.capture --text` to inspect status and both outputs, and `try run.capture --text` if you also need to handle launch failure in place. Splice a bound argument list with `@argv`; values aren't split or globbed. Use `cd` and `env` scopes for cwd and environment. |
 | Importable library with an `argparse` entry point | Use `pure` for host-independent work, `proc` for effects and `use name` to import a sibling module. Use `cli` when its generated arguments match the old interface; otherwise parse `args` explicitly and test the existing flags, defaults, and usage errors. |
+| `unicodedata.normalize("NFKD", s)`, then dropping `unicodedata.combining` characters | Call `s.nfkd()` (or `nfc`, `nfd`, `nfkc`), then `.remove_combining()`. The tables are Unicode 18, so a recently assigned character can differ from an older Python. |
+| `difflib.get_close_matches(word, names, n, cutoff)` | `word.close_matches(names, limit: n, cutoff: cutoff)`, with the same defaults and results. |
 
 For example, this script validates a decoded list, projects sorted names, and
 passes them to a command without splitting a name that contains a space:
@@ -166,22 +168,19 @@ The repository contract checks in `dev/checks` (campaign slice P2, XSH
 `94e4443` on Linux x86-64; tests in `dev/tests/test-repository-checks.xsh`)
 showed these differences from Python's `re` and `json`:
 
-- **Classes are ASCII.** XSH regexes use regex-lite: `\w`, `\d`, `\s` and
-  `\b` match ASCII only, `(?u)` changes nothing, and `\p{...}` is rejected.
-  Python's `str` patterns are Unicode by default, so `\bfoo` matches in
-  `éfoo` under XSH but not under Python. Source code and test names rarely
-  put a non-ASCII letter next to an identifier, and the checks agreed on the
-  whole tree, but state the difference where it can matter.
-- **There is no lookaround and no backreference.** For a search, replace a
-  lookahead such as `"x"(?=\s*[,)])` with the consumed suffix
-  `"x"\s*[,)]`: the text matches either way. For a count of guarded words,
-  such as `(?<![\w-])mount(?![\w-])`, loop over `text.find(word, start:)`
-  and test the neighboring bytes with `byte_at`. Advance past a rejected
-  match by one character, not by the word, or overlapping candidates such as
-  `aa` in `aaa aa` give a different count.
+- **Classes are ASCII unless the pattern says `(?u)`.** XSH regexes use
+  regex-lite: `\w`, `\d`, `\s` and `\b` match ASCII only, and `\p{...}` is
+  rejected. Python's `str` patterns are Unicode by default, so `\bfoo`
+  matches in `éfoo` under XSH but not under Python. Write `(?u)` at the start
+  of a pattern that needs Python's classes. `(?i)` still folds only ASCII.
+- **Look-around and backreferences work as in Python, and backtrack.** A
+  look-behind has a fixed width. A pattern with either of them can take
+  exponential time, and a search that passes its step limit is a runtime
+  error (`xsht api module:regex` states the limit).
 - **`finditer` with groups is `find`, then `captures`.** `Regex.find` returns
   match spans and text without groups. Run `captures` again on each match's
-  text; a pattern that matched there matches again from its start.
+  text. That sees nothing around the match, so it can miss for a pattern
+  with look-around, `^`, `$` or `\b`.
 - **Put a literal test in front of a pattern over large text.** regex-lite has
   no literal prefilter. Checking that `"name"` occurs with `in` before running
   five patterns over 544 test files cut the inventory check from 6.4 s to 3.2 s
@@ -218,10 +217,9 @@ showed these differences from Python's `re` and `json`:
 - **Own a child's process group without a new session.** A spawned child
   leads its own process group, so `process.kill_group(child.pid, "TERM")`
   stops its descendants, as Python's `start_new_session=True` with
-  `os.killpg` did. Do not set `new_session: true` for this yet: such a child
-  outlives the script when a signal hook exits or the owning scope ends
-  (XSH-424). To relay a child's output while a deadline runs, give it the
-  write end of a FIFO and read the nonblocking read end with
+  `os.killpg` did. Add `new_session: true` when the child must not share the
+  script's controlling terminal. To relay a child's output while a deadline
+  runs, give it the write end of a FIFO and read the nonblocking read end with
   `unix.poll_fds`, as `formal/scripts/fresh.xsh` does.
 
 ## Prove parity before comparing speed
@@ -328,9 +326,10 @@ outputs are committed, so the test is `git diff --exit-code` after a run.
 - **Copy runs of plain bytes as slices.** A loop that calls
   `bytes.from_ints([code])` for each byte took 85 s to escape the sed
   transcript; copying unescaped runs with `data[start..index]` took 37 s.
-- **Copy permission bits explicitly.** `shutil.copy` copies the mode, but
-  `Path.copy` does not. Call `chmod` after the copy when Git records the
-  executable bit of the result.
+- **Set the mode when you overwrite.** `Path.copy` gives a new destination the
+  source's permission bits less the umask. `shutil.copy` also copies the mode
+  onto an existing destination and ignores the umask, so call `chmod` after the
+  copy when the result needs exactly the source's bits.
 - **When the pinned oracle cannot run, compare the generators.** Run the old
   and the new generator under the same stand-in for the oracle, for example a
   private mount namespace that binds the case directory at `/fixture`. Equal
@@ -351,12 +350,12 @@ the pinned test image, the util-linux ones inside private namespaces.
   stdin. `print` buffers when stdout is not a terminal, so the reader waits
   until the script ends. Write the line, then call `io.flush_stdout()`, as
   Python's `print(..., flush=True)` did (`identity_lock.xsh`).
-- **`start_new_session=True` is not `new_session: true`.** Python started a
-  child in a new session so that `os.killpg` could stop it. An XSH `spawn`
-  already leads its own process group, and cancelling the handle or leaving
-  its scope signals that group. `new_session: true` and `detach: true` detach
-  the child instead: `cancel` succeeds without signalling it, and it outlives
-  the script. `identity_keeper.xsh` spawns its command without either.
+- **`start_new_session=True` is `new_session: true`.** The child calls
+  `setsid`, and its handle still owns it: `process.kill_group(child.pid, ...)`
+  reaches its descendants, and cancelling the handle or leaving its scope
+  signals the group. Use `detach: true` for a child that must outlive the
+  script. Python's `signal.SIG_DFL` in `preexec_fn` needs no counterpart,
+  because an XSH child starts with default signal actions.
 - **Return 128 + N after cleanup.** To exit as a Python signal handler did,
   call `unix.signal_setup(["TERM", "INT", "HUP"])`, poll the child with
   `process.wait_timeout`, and return `128 + N` when `unix.take_signals()`
@@ -382,8 +381,39 @@ the pinned test image, the util-linux ones inside private namespaces.
 - **Keep what must stay narrow.** When one scenario needs a host call that XSH
   lacks, move the others to XSH and leave the Python with that scenario only,
   naming its ticket: `syslog_sender.py` now only passes descriptors
-  (XSH-406). A kept TLS server is probed with `net.request` and
-  `ca_certificate:` instead of a second Python process (XSH-407).
+  (XSH-406). `net.listen` and `net.udp_bind` are IP sockets: they replace a
+  Python TCP or UDP peer, not a Unix socket that carries descriptors.
+  `tls_accept` on an accepted `TcpConnection` replaces a Python TLS server.
+  Probe a TLS peer with `net.request` and `ca_certificate:`, not with a second
+  Python process.
+- **Set a process name by executing a link.** `prctl(PR_SET_NAME)` has no XSH
+  call, but the kernel takes `comm` from the last component of the executed
+  path. `lslocks-comm-keeper.xsh` links the xsh binary under the requested
+  bytes in a private directory, executes the link with `unix.exec`, removes
+  the directory in the second run and asserts `/proc/self/comm`. A name holds
+  at most 15 bytes and no NUL or slash.
+- **Clear the dumpable flag with a UID round trip.** `PR_SET_DUMPABLE 0` has no
+  XSH call, but the kernel resets the flag to `fs.suid_dumpable` whenever the
+  effective UID changes. `unix.set_resuid(real: null, effective: 65534, saved:
+  null)` and back does it for a root fixture. To see the flag, read
+  `/proc/PID/fd/N` from a root process that lacks `CAP_SYS_PTRACE`, as both
+  have lost it (`setpriv --bounding-set=-sys_ptrace`): it is readable only
+  while the target is dumpable. A reader in a user namespace is refused either
+  way, so it does not show the flag.
+- **A fixture's blocking wait must poll.** `unix.read_fd` retries on EINTR, so
+  a TERM sent during it waits for the read, and the `defer` that unmounts waits
+  too. Loop on `unix.poll_fd(fd, ["readable"], timeout_ms: 200)` and read when
+  it reports. `unix.close_fd` refuses descriptors 0 to 2; give standard input
+  back with `unix.dup_fd(saved, 0)` before the mounts under it go.
+- **Script `main` takes `Str` and `Path` parameters.** A `proc main(n: Int)`
+  fails the check ("fixed parameter of this type cannot bind script
+  arguments"); take `Str` and convert with `as Int`.
+- **Run a Python fixture's twin in a privileged container.** Build the Linux
+  products with `cargo build --target aarch64-unknown-linux-musl` in the pinned
+  image, run both keepers on the same arguments and compare the ready line
+  after dropping the pid. The native tests need the private namespaces:
+  `unshare --mount --ipc --pid --fork --mount-proc` with `XSH_UTIL_LINUX_PRIVATE=1`
+  and the three `XSH_UTIL_LINUX_PARENT_*` variables, then `xsht test`.
 ## Port a container adapter with leases and signals
 The util-linux acceptance adapter (`dev/util-linux/check.xsh` over
 `dev/util_linux.xsh` and `dev/leases.xsh`, campaign slice P5) ran containers
@@ -436,6 +466,216 @@ Linux x86_64.
   of cases. A native test file is found only under a `test_roots` entry in
   `xsht-config.ini`, and every `.xsh` file under that entry must be a test, so
   give tests their own directory beside fixture scripts.
+
+## Port a benchmark harness that pipes and times products
+The compression shootout and backend drivers
+(`dev/performance/compression/{shootout,backend}.xsh`, campaign slice P7d)
+launch products on one pinned CPU, pipe input through them and decode every
+output independently. They were ported with XSH 0.0.1 on Linux x86_64.
+- **Feed a pipe through a FIFO.** `subprocess.run(input=data)` gave the child
+  a pipe. `run.capture` takes stdin only from a path (XSH-460), so write the
+  bytes to a file, make a FIFO with `fs.mkfifo`, `spawn run dd if=$file
+  of=$fifo` and capture the product with `< $fifo`; the product still reads a
+  pipe. Never redirect a `spawn` into a FIFO from the script itself: the
+  parent opens the FIFO and blocks, deaf to TERM (XSH-461). Let the child
+  shell open it (`sh -c 'exec > "$1"; ...' sh $fifo`).
+- **Pin the thread, not the child.** `os.sched_setaffinity` in a `preexec_fn`
+  becomes `process.set_affinity(0, [cpu])` around the launch: children
+  inherit the calling thread's mask. Restore the previous mask after the
+  child, and leave readiness checks unpinned (`core_bench.pin_cpu` and
+  `unpin`).
+- **Replace the Python oracle with an independent tool, then show what
+  changed.** Python's `gzip` and `zlib` were both the decoder and the size
+  reference. GNU `gzip -d` decodes, and `gzip -6 -n` replaces the reference
+  stream; its sizes differ from zlib level 6 by up to one percent, which moves
+  the size budgets, so the README says so. Reproduce the recorded result on
+  something that does not depend on the change: here the per-file report was
+  byte-identical on both archived evidence sets, and 45 recorded compressed
+  streams and 98 of 106 recorded backend artifacts kept their SHA-256.
+- **Rebuild formats by hand when Python wrote them.** `tarfile` produced the
+  held-out package; the port writes each ustar header itself (mode `0000644`,
+  size `%011o`, a six-digit checksum, NUL and space, 512-byte padding and
+  10240-byte records) and checks the archive's SHA-256 against the pinned
+  manifest. A manifest beside the module cannot be found from the module
+  (XSH-464), so it became a constant.
+- **Keep a harness importable for its tests.** A signal hook makes a file an
+  entry script, so the shootout's campaign lives in `campaign.xsh` and
+  `shootout.xsh` holds only the INT, TERM, HUP and QUIT hooks (130, 143, 129,
+  131). A cancelled run still removes its `tempdir`.
+- **`try { f() }` does not propagate.** Without `?` the block's value is the
+  `Result`, so `try { f() } is Err(_)` is false even when `f` fails
+  (XSH-462). Write `try { f()? }`.
+
+## Port repository tools that CI and scripts call
+
+Lessons from porting the device-number, mutation, jq scoreboard,
+copied-product smoke and locale metadata tools (macOS host, Python 3.12).
+
+- **Run the Python first.** The copied-product smoke tool already failed on
+  the current release archive: its sidecar format, the extra
+  `core/applets.json` member and the timing line that `xsht check` prints on
+  stderr had all moved on. Port the tool to what the packager makes today,
+  and say in the commit that the original no longer passed.
+- **A test root holds only tests.** Every `.xsh` under a root in
+  `xsht-config.ini` is run as a test, so a tool that lived beside its test
+  (`showcase/tests/jq-score.py`) moves to `dev/` or `tools/` and the test
+  imports it. Export the procs the tests need and keep `proc main` thin.
+- **Stand in for the product with a PATH script.** A `docker` stub that logs
+  its arguments and answers from canned files proves parity with the Python
+  (identical call logs, identical reports) and lets the native test run with
+  no daemon. Write the stub as an `r"""` constant: a `$name` in a plain
+  string is read as interpolation. Pass the exit status through a file when
+  the stub must fail on demand.
+- **Render ordered JSON by hand.** `json.encode(pretty: true)` sorts keys and
+  Python's `json.dumps(indent=2)` keeps insertion order, so a report or
+  committed data file that must stay byte-identical is written field by
+  field. Check it by regenerating the committed file and running `git diff`.
+- **Resolve script-relative paths before `cd`.** `ctx.file.parent()` is
+  relative to the launch directory; inside `cd (root) { ... }` it points
+  nowhere. Call `.resolve()?` first.
+- **Compare numbers as doubles when the reference does.** jq-style equality
+  treats `1000000000000000002` and `1000000000000000000` as the same value,
+  so the port converts both sides with `Int.float()` before comparing.
+- **Keep a Python file when it needs FFI or runs where xsh does not.** The
+  kmod OID-table generator and signature test call libcrypto and libkmod
+  through `ctypes`, and the Docker stage that runs them has no xsh. A shell
+  replacement is fine when it is a few lines (`tar -xJOf` in place of a
+  tarfile helper in `scripts/setup-dev`).
+- **`.require(T)` needs the `?` first.** `json.decode(text).require(T)` on
+  the `Result` itself always fails (XSH-397); write
+  `json.decode(text)?.require(T)` and wrap it in `try { ... }` when the
+  caller handles the failure.
+
+## Port a harness family with its tests
+
+`dev/performance` held one Python module per harness, their unittest files
+and shell adapters that called them. The last of it (XSH `060d0d7`,
+macOS arm64 build; Linux paths ran in a container) taught these lessons.
+
+- **Find the importers before you delete.** The Python modules imported each
+  other in process (`check` into `focused`, `core_trace`, `owned_case`;
+  `results` into `workloads`), so the leaf harnesses go first. Gate cases
+  that ran `python3 -m unittest` become native test cases listed beside the
+  XSH sources they cover, and a changed-path test asserts each mapping.
+- **Dump both sides as JSON and diff them.** For each module, write a small
+  Python driver and an XSH driver that print the same structure (workload
+  registry, trace counts, parsed reports, fake `/proc` trees) over the same
+  inputs, including mutated ones, and compare the bytes. One driver found 24 of
+  935 resource trees that differed, all with counters above 2^63.
+- **`Int` is 64-bit.** As in Python, `json.decode` reads `1.0` and `1e2` as
+  `Float`, but it rejects integers beyond i64 (XSH-469), so a port that must
+  read or write what Python's `json` did keeps a Python-faithful
+  decoder (`results.decode_json`) and encoder (`results.py_dumps`). A counter
+  that no longer fits is an incomplete observation, never a silent zero.
+- **Port argparse once.** Usage text, prefix abbreviations, `--` folding and
+  the order of errors are part of the CLI. Three lanes each wrote a parser
+  (XSH-472): start from `dev/performance/cli_options.xsh`.
+- **A test that patches Python internals has no behavior left.** Map each
+  `unittest.mock.patch` to an injected hook, a fake executable first on `PATH`
+  (docker, `perf-gate-ready`, `flock`) or a fake `/proc` tree, and say which
+  tests were dropped because they pinned `pthread_sigmask` or Popen pipes.
+- **Replace a Python driver embedded in a container by an XSH driver.** The
+  container mounts the `xsh` binary read-only, runs the driver file and prints
+  one JSON row; add `--tmpfs /tmp` when the container is `--read-only` and the
+  driver uses `fs.tempdir`. A cached Linux toolchain can predate the checkout, so
+  say what the container run did and did not cover.
+- **A test that needs an external corpus skips with its reason.** The frozen
+  view adapter takes about 21 minutes and needs a Laputa checkout and Linux
+  file modes; its native test skips elsewhere and names the missing input. Its
+  five Python scenarios share one setup, because the script writes to a fixed
+  scratch path and concurrent native tests would overwrite each other.
+- **`xsht lint --fix` follows imports.** Run on one file, it also rewrote hunks
+  of imported modules that another lane was editing. Fix by file list and
+  review the diff.
+
+## Port a benchmark driver that launches containers and compares binaries
+
+The consolidation runner and preparer and the stdlib-port runner and parity
+check (`dev/performance/{consolidation,stdlib}_*.xsh`, campaign slice P8; XSH
+`780e54e`, macOS arm64 build, Linux checked in the pinned test image) taught
+these lessons.
+
+- **A driver that compares two binaries is not an oracle.** `parity.py` and
+  `run.py` ran two xsh builds against each other, so both port. A file that
+  runs CPython as the subject (`bench/consolidation/python/*`) stays Python;
+  say so in the roadmap and the README.
+- **Launch the container runner with `env -i`.** `env:` on a command only
+  overlays the parent's environment (XSH-478), and the benchmark measures a
+  clean one.
+- **Mount one directory, so import file-relative.** The container mounts
+  `dev/performance` read-only at `/harness`, so the in-container module uses
+  `use cli_options as options` while tests import `performance.X`.
+- **Capture with a FIFO and `poll_fds`; keep chunks in a list.** Repeated
+  `bytes.concat` in the read loop is quadratic; push chunks and join once.
+- **There is no rusage for a spawned child.** `cpu_ns` and `max_rss_bytes`
+  are null (XSH-476); say so in the report's `resource_scope` and the commit.
+- **Reserved words and small spellings.** `run` is reserved, so name the
+  module `harness` or the function `launch`. A `const` cannot call a
+  constructor: return a list from a `pure fn`. Map literals take no `name:`
+  puns. A raw triple string cannot end with a quote. `Float` has no sort
+  (XSH-470), so keep a short insertion sort for medians. `f"{x:.2f}"` is
+  rejected: use `Float.format` and pad with `:>N`. Build a multi-line
+  string with a list and `join("\n")`.
+- **`Path.exists()` before `is_file()`.** A missing path is an error, not
+  false (XSH-421). `Path.resolve()` of a missing path also fails (XSH-477).
+- **Do not branch on `Any == false`.** It failed the compile with
+  `compact.indexed-build` (XSH-475); read the value into a `Bool?` first.
+- **Test host orchestration with a fake `docker` first on `PATH`.** The
+  fake logs its argv and prints canned output, so a native test asserts the
+  exact docker calls, the effects tar and the parsed rounds. Real containers
+  prove only the part the fake cannot: say which kernel limits remained (Docker
+  Desktop cannot bind-mount `/proc/modules`).
+- **Show parity by diffing the JSON, then mask the clock.** Run the Python and
+  XSH drivers on the same inputs, `cmp` the result files, and for timing
+  runs compare keys, types, sample orders and verdicts instead of values. The
+  XSH spawn measured about 2 ms slower on both sides of a comparison.
+- **Symlink modes depend on the mount.** A test that pins a symlink's mode
+  passes on a Linux disk and fails on macOS and on a virtiofs mount, in Python
+  and XSH alike. Run it with `TMPDIR=/tmp` in the container.
+- **Drop tests that pin Python internals.** `Popen` and `pthread_sigmask`
+  tests become real-signal tests of the entry (INT 130, TERM 143).
+- **`xsht lint --fix` is safe on your own new files.** Give it the file list
+  and review the diff.
+
+## Port a research harness that has recorded runs
+
+`bench/codemode` was a Python harness with a live provider, containers, a
+bootstrap report and runs already on disk (XSH `de70905`, macOS arm64 with the real
+container boundary; no model call was made). The lessons:
+
+- **The recorded outputs are the oracle for pure parts.** Print what the
+  Python `report` wrote for each recorded run into a golden file with a shell
+  redirect (a captured string loses its final newline) and compare the port's
+  bytes with it. `replay.xsh` reruns every recorded run this way.
+- **A fake author turns a live command into a parity run.** Put a fake `pi` first
+  on `HOME/.local/bin` that picks a canned reply per task, run the Python and XSH
+  command on the same arguments with the real containers, and diff the prompts,
+  replies, tool ledgers and stdout. Only timings, container names and run paths
+  differ. A fake that picks its scenario by hashing the task id needs a rule both
+  languages agree on.
+- **Compare file by file, then field by field.** Keys that Python's `json.dumps`
+  wrote in insertion order come out sorted from `json.encode`; build the object
+  with `pyjson.Member` when a recorded file's key order matters, and say where
+  you accepted sorted keys.
+- **Reproduce the random stream, not the statistics.** The bootstrap reseeds
+  `Random(7)` per call; draw `rounds * tasks` floats once and index into them.
+  It is CPU-bound, so a debug-build report of 32 cells takes minutes: test it on
+  a one-condition fixture and prove the multi-condition path on real runs.
+- **Enum variants resolve by the expected type.** Write `let x: T = .Variant`;
+  `T.Variant` often does not parse. Constructor names must be unique per module,
+  `run`, `backoff` and `Record` are reserved or built in, a map literal `{CONST: v}`
+  keys by the word (assign with an index instead), an empty `{}` block is Unit
+  (type an empty `Map[Str]`), and optional struct fields cannot be absent in
+  `require`.
+- **Tests that wait on a real clock become budget tests.** A backoff test that
+  sleeps 60 s is replaced by one whose budget is zero, which asserts the stop
+  path; the sleeping path stays a ticket until the delay is injectable.
+- **Keep what the digests name.** Task fixtures that preregistrations and recorded
+  plans pin by digest stay Python, with their `fixture_host.py`; record the reason
+  in the roadmap rather than porting them.
+- **Retire the parity tools with the reference.** A script whose only job was
+  re-judging with Python (`python_rejudge.py` and its `--judged` mode) goes in the
+  same change as the Python harness, and the commit body records the parity runs.
 
 ## How to update this guide
 

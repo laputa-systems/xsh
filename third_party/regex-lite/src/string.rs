@@ -4,7 +4,7 @@ use alloc::{
 };
 
 use crate::{
-    error::Error,
+    error::{BacktrackLimitExceeded, Error},
     hir::{self, Hir},
     int::NonMaxUsize,
     interpolate,
@@ -937,6 +937,103 @@ impl Regex {
         }
         new.push_str(&haystack[last_match..]);
         Cow::Owned(new)
+    }
+}
+
+/// Searches that report a backtracking limit. A pattern with look-around or
+/// backreferences needs these: its searches can give up, and every other
+/// method of [`Regex`] panics when one does. For any other pattern they are
+/// the infallible method and never fail.
+impl Regex {
+    /// Returns true if the pattern has look-around or backreferences, so that
+    /// its searches backtrack.
+    pub fn is_backtracking(&self) -> bool {
+        self.pikevm.nfa().is_backtracking()
+    }
+
+    /// [`Regex::is_match`], reporting the backtracking limit.
+    pub fn try_is_match(
+        &self,
+        haystack: &str,
+    ) -> Result<bool, BacktrackLimitExceeded> {
+        if !self.is_backtracking() {
+            return Ok(self.is_match(haystack));
+        }
+        let mut cache = self.pool.get();
+        self.pikevm.try_search(
+            &mut cache,
+            haystack.as_bytes(),
+            0,
+            haystack.len(),
+            true,
+            &mut [],
+        )
+    }
+
+    /// [`Regex::captures_read`], reporting the backtracking limit.
+    pub fn try_captures_read<'h>(
+        &self,
+        locs: &mut CaptureLocations,
+        haystack: &'h str,
+    ) -> Result<Option<Match<'h>>, BacktrackLimitExceeded> {
+        if !self.is_backtracking() {
+            return Ok(self.captures_read(locs, haystack));
+        }
+        let mut cache = self.pool.get();
+        let matched = self.pikevm.try_search(
+            &mut cache,
+            haystack.as_bytes(),
+            0,
+            haystack.len(),
+            false,
+            &mut locs.0,
+        )?;
+        Ok(locs
+            .get(0)
+            .filter(|_| matched)
+            .map(|(start, end)| Match::new(haystack, start, end)))
+    }
+
+    /// [`Regex::captures`], reporting the backtracking limit.
+    pub fn try_captures<'h>(
+        &self,
+        haystack: &'h str,
+    ) -> Result<Option<Captures<'h>>, BacktrackLimitExceeded> {
+        let mut slots = self.capture_locations();
+        let matched = self.try_captures_read(&mut slots, haystack)?.is_some();
+        Ok(matched.then(|| Captures {
+            haystack,
+            slots,
+            pikevm: Arc::clone(&self.pikevm),
+        }))
+    }
+
+    /// [`Regex::replace_all`] with a replacement string, reporting the
+    /// backtracking limit.
+    pub fn try_replace_all<'h>(
+        &self,
+        haystack: &'h str,
+        replacement: &str,
+    ) -> Result<Cow<'h, str>, BacktrackLimitExceeded> {
+        if !self.is_backtracking() {
+            return Ok(self.replace_all(haystack, replacement));
+        }
+        let mut matches = self.captures_iter(haystack);
+        let mut new = String::new();
+        let mut last_match = None;
+        while let Some(captures) = matches.try_next()? {
+            let found = captures.get(0).expect("group 0 spans every match");
+            new.push_str(&haystack[last_match.unwrap_or(0)..found.start()]);
+            captures.expand(replacement, &mut new);
+            last_match = Some(found.end());
+        }
+        Ok(match last_match {
+            None => Cow::Borrowed(haystack),
+            Some(end) => {
+                new.push_str(&haystack[end..]);
+                Cow::Owned(new)
+            }
+        })
     }
 }
 
@@ -2208,6 +2305,16 @@ pub struct Matches<'r, 'h> {
     it: pikevm::FindMatches<'r, 'h>,
 }
 
+impl<'r, 'h> Matches<'r, 'h> {
+    /// The next match, reporting the backtracking limit.
+    pub fn try_next(
+        &mut self,
+    ) -> Result<Option<Match<'h>>, BacktrackLimitExceeded> {
+        let found = self.it.try_next()?;
+        Ok(found.map(|(s, e)| Match::new(self.haystack, s, e)))
+    }
+}
+
 impl<'r, 'h> Iterator for Matches<'r, 'h> {
     type Item = Match<'h>;
 
@@ -2244,6 +2351,20 @@ pub struct CaptureMatches<'r, 'h> {
     haystack: &'h str,
     re: &'r Regex,
     it: pikevm::CapturesMatches<'r, 'h>,
+}
+
+impl<'r, 'h> CaptureMatches<'r, 'h> {
+    /// The next match, reporting the backtracking limit.
+    pub fn try_next(
+        &mut self,
+    ) -> Result<Option<Captures<'h>>, BacktrackLimitExceeded> {
+        let found = self.it.try_next()?;
+        Ok(found.map(|slots| Captures {
+            haystack: self.haystack,
+            slots: CaptureLocations(slots),
+            pikevm: Arc::clone(&self.re.pikevm),
+        }))
+    }
 }
 
 impl<'r, 'h> Iterator for CaptureMatches<'r, 'h> {

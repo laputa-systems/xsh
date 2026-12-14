@@ -132,6 +132,9 @@ pub enum Type {
     FsLock,
     SshSession,
     SqliteDb,
+    TcpListener,
+    TcpConnection,
+    UdpSocket,
     Unit,
     Tag(Name),
     Optional(Box<Type>),
@@ -675,7 +678,9 @@ impl std::ops::Deref for ModuleType {
 pub enum ModuleExportType {
     Value { ty: Type, optional: bool },
     Callable { kind: CallableKind, sig: CallableType, optional: bool },
-    /// A quantified callable whose scheme is authenticated against its child module.
+    /// A quantified callable whose scheme is authenticated against its child
+    /// module. Its scheme is not part of the export type: `field_type` gives
+    /// only `Type::Function(kind)`.
     GenericCallable { kind: CallableKind, optional: bool },
 }
 
@@ -698,6 +703,9 @@ impl ModuleExportType {
         }
     }
 
+    /// The type of the export as a module field. Every export has one, so
+    /// this is always `Some`: a value's type, or `Type::Function(kind)` for a
+    /// callable or a generic callable, whose signature or scheme it omits.
     pub fn field_type(&self) -> Option<Type> {
         match self {
             Self::Value { ty, .. } => Some(ty.clone()),
@@ -921,7 +929,7 @@ impl Type {
             | Self::Str | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::ErasedRecord
             | Self::DynamicModule | Self::Status | Self::EnvPathList | Self::Error | Self::ErrorFamily(_)
             | Self::ErrorVariant { .. } | Self::ErrorFacet(_) | Self::ProcessError | Self::Function(_) | Self::SchemeCallable(_)
-            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::Unit | Self::Tag(_) => {}
+            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::Unit | Self::Tag(_) => {}
         }
     }
 
@@ -1177,6 +1185,9 @@ impl Type {
             BuiltinTypeName::FsLock => Self::FsLock,
             BuiltinTypeName::SshSession => Self::SshSession,
             BuiltinTypeName::SqliteDb => Self::SqliteDb,
+            BuiltinTypeName::TcpListener => Self::TcpListener,
+            BuiltinTypeName::TcpConnection => Self::TcpConnection,
+            BuiltinTypeName::UdpSocket => Self::UdpSocket,
             BuiltinTypeName::Result => Self::Result(Box::new(Self::Unknown), Box::new(Self::Error)),
             BuiltinTypeName::Unit => Self::Unit,
             BuiltinTypeName::RelPath => Self::rel_path(),
@@ -1215,6 +1226,9 @@ impl Type {
             Self::FsLock => Some(BuiltinTypeName::FsLock),
             Self::SshSession => Some(BuiltinTypeName::SshSession),
             Self::SqliteDb => Some(BuiltinTypeName::SqliteDb),
+            Self::TcpListener => Some(BuiltinTypeName::TcpListener),
+            Self::TcpConnection => Some(BuiltinTypeName::TcpConnection),
+            Self::UdpSocket => Some(BuiltinTypeName::UdpSocket),
             Self::Result(_, _) => Some(BuiltinTypeName::Result),
             Self::Unit => Some(BuiltinTypeName::Unit),
             Self::BuiltinParameter(_)
@@ -1810,6 +1824,9 @@ impl Type {
             Self::FsLock => Some("FsLock".to_string()),
             Self::SshSession => Some("SshSession".to_string()),
             Self::SqliteDb => Some("SqliteDb".to_string()),
+            Self::TcpListener => Some("TcpListener".to_string()),
+            Self::TcpConnection => Some("TcpConnection".to_string()),
+            Self::UdpSocket => Some("UdpSocket".to_string()),
             Self::Tag(name) => Some(name.to_string()),
             Self::Optional(inner) => Some(format!("{}?", inner.annotation_source()?)),
             Self::Union(members) => Some(format!(
@@ -1910,6 +1927,9 @@ impl fmt::Display for Type {
             Self::FsLock => write!(f, "FsLock"),
             Self::SshSession => write!(f, "SshSession"),
             Self::SqliteDb => write!(f, "SqliteDb"),
+            Self::TcpListener => write!(f, "TcpListener"),
+            Self::TcpConnection => write!(f, "TcpConnection"),
+            Self::UdpSocket => write!(f, "UdpSocket"),
             Self::Unit => write!(f, "Unit"),
             Self::Tag(name) => {
                 let identity = name.as_str();

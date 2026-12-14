@@ -1,0 +1,143 @@
+# case, denied effect@expression
+
+create_then_pull	-
+proc stamped(value: Int) [time] -> Int { value + 2 }
+stream finite() { yield stamped(5) }
+proc exercise() [time] -> Int {
+  let items = finite()
+  var total = 0
+  without time {
+    for value in items { total += value }
+  }
+  total
+}
+assert exercise() == 7
+
+creation_requires_time	time@finite()
+proc stamped(value: Int) [time] -> Int { value + 2 }
+stream finite() { yield stamped(5) }
+proc exercise() [] -> Int { let _ = finite(); 0 }
+
+creation_inside_without	time@finite()
+proc stamped(value: Int) [time] -> Int { value + 2 }
+stream finite() { yield stamped(5) }
+proc exercise() [time] -> Int {
+  without time {
+    let _ = finite()
+  }
+  0
+}
+
+known_infallible_alias	-
+stream plain() { yield 7 }
+proc exercise() [] -> Int {
+  let items = plain()
+  let alias = items
+  var total = 0
+  for value in alias { total += value }
+  total
+}
+assert exercise() == 7
+
+known_raised_value_captured	-
+stream included(value: Result[Int]) { yield value? }
+proc exercise() [error] -> Int {
+  let failed: Result[Int] = try { assert false, "stored"; 7 }
+  let items = included(failed)
+  let captured: Result[Int] = try {
+    for value in items { let _ = value }
+    0
+  }
+  if let Err(failure) = captured {
+    if "stored" in failure.message { 7 } else { 0 }
+  } else {
+    0
+  }
+}
+assert exercise() == 7
+
+parameter_pull_requires_error	error@items
+proc exercise(items: Stream[Int]) [] -> Result[Int] {
+  var total = 0
+  for value in items { total += value }
+  Ok(total)
+}
+
+parameter_pull_captured	-
+stream plain() { yield 7 }
+proc exercise(items: Stream[Int]) [] -> Int {
+  let computed: Result[Int] = try {
+    var total = 0
+    for value in items { total += value }
+    total
+  }
+  computed ?? 0
+}
+assert exercise(plain()) == 7
+
+parameter_delegation_requires_error	error@items
+stream delegate(items: Stream[Int]) [] -> Stream[Int] { yield @items }
+
+delegated_stream_creation_captured	-
+stream plain() { yield 7 }
+stream delegate(items: Stream[Int]) -> Stream[Int] { yield @items }
+proc exercise() [] -> Int {
+  let computed: Result[Int] = try {
+    let items = delegate(plain())
+    var total = 0
+    for value in items { total += value }
+    total
+  }
+  computed ?? 0
+}
+assert exercise() == 7
+
+pure_callback_direct	-
+proc stamped(value: Int) [time] -> Int { value + 2 }
+proc callback(value: Int) -> Int { stamped(value) }
+pure increment(value: Int) -> Int { value + 1 }
+proc invoke(action, value) { action(value) }
+proc relay(action, value) { invoke(action, value)? }
+proc exercise() [] -> Int { let value = invoke(increment, 5); value ?? 0 }
+assert exercise() == 6
+
+relay_requires_its_own_error	error@relay(increment, 5)
+proc stamped(value: Int) [time] -> Int { value + 2 }
+proc callback(value: Int) -> Int { stamped(value) }
+pure increment(value: Int) -> Int { value + 1 }
+proc invoke(action, value) { action(value) }
+proc relay(action, value) { invoke(action, value)? }
+proc exercise() [] -> Int { let _ = relay(increment, 5); 0 }
+
+relay_requires_selected_effects	time@relay(callback, 5)|error@relay(callback, 5)
+proc stamped(value: Int) [time] -> Int { value + 2 }
+proc callback(value: Int) -> Int { stamped(value) }
+pure increment(value: Int) -> Int { value + 1 }
+proc invoke(action, value) { action(value) }
+proc relay(action, value) { invoke(action, value)? }
+proc exercise() [] -> Int { let _ = relay(callback, 5); 0 }
+
+relay_covered	-
+proc stamped(value: Int) [time] -> Int { value + 2 }
+proc callback(value: Int) -> Int { stamped(value) }
+pure increment(value: Int) -> Int { value + 1 }
+proc invoke(action, value) { action(value) }
+proc relay(action, value) { invoke(action, value)? }
+proc exercise() [time, error] -> Int { relay(callback, 5)? }
+assert exercise() == 7
+
+stream_creation_specializes_callback	time@forwarded(stamped, 5)
+proc stamped(value: Int) [time] -> Int { value + 2 }
+pure increment(value: Int) -> Int { value + 1 }
+stream forwarded(action, value) { yield action(value) }
+proc exercise() [] -> Int { let _ = forwarded(stamped, 5); 0 }
+
+stream_pull_without_infallible_origin	error@items
+proc stamped(value: Int) [time] -> Int { value + 2 }
+pure increment(value: Int) -> Int { value + 1 }
+stream forwarded(action, value) { yield action(value) }
+proc exercise() [] -> Result[Int] {
+  let items = forwarded(increment, 5)
+  for value in items { let _ = value }
+  Ok(0)
+}

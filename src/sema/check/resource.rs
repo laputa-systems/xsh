@@ -374,6 +374,9 @@ impl Analyzer<'_> {
             Type::FsLock => ManagedResource::FsLock,
             Type::SshSession => ManagedResource::SshSession,
             Type::SqliteDb => ManagedResource::SqliteDb,
+            Type::TcpListener => ManagedResource::TcpListener,
+            Type::TcpConnection => ManagedResource::TcpConnection,
+            Type::UdpSocket => ManagedResource::UdpSocket,
             _ => return None,
         };
         if resource == ManagedResource::Stream {

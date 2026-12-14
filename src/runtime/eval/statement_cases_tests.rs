@@ -47,3 +47,24 @@ fn production_matches_lean_statement_cases() {
     }
     assert_eq!(count, 14);
 }
+
+#[test]
+fn production_matches_lean_ordinary_scope_contexts() {
+    let program = include_str!("../../../formal/tests/spec/ordinary_scopes.xsh");
+    let observations = include_str!("../../../formal/corpora/OrdinaryScopeCases.txt");
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ordinary_scopes.xsh");
+    std::fs::write(&path, format!("{program}\n{observations}")).unwrap();
+
+    let output = run_script(RunOptions {
+        script: path.to_str().unwrap().to_owned(),
+        args: Vec::new(),
+        coverage_trace_dir: None,
+    });
+    assert_eq!(
+        output.status,
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

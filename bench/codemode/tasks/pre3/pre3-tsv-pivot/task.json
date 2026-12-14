@@ -1,0 +1,39 @@
+{
+  "id": "pre3-tsv-pivot",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "file-transformation",
+    "input-failures"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Pivot the tab-separated file `/work/metrics.tsv` into the wide CSV file `/work/wide.csv`.\n\nThe input is text. Lines are separated by `\\n`; the text after the last `\\n` is a line when it is not empty. The first line must be exactly `date`, a tab, `metric`, a tab and `value`. Every later line of zero characters is ignored. Every other later line is a row and must have exactly three fields separated by tabs: a date written as four digits, `-`, two digits, `-` and two digits (nothing more is checked); a metric of at least one character (spaces, commas and double quotes are ordinary characters in it); and a value that is an optional `-`, one or more digits, and optionally a `.` followed by one or more digits. A value is kept as the text written: `0.50` stays `0.50`.\n\nIf the first line is wrong (an empty file included) or any row is not valid, print a message to standard error, print nothing to standard output, leave everything under `/work` exactly as it was, and exit with status 2.\n\nOtherwise two rows with the same date and the same metric agree when their value texts are identical and conflict when they differ. If any pair of rows conflicts, print to standard error one line `conflict DATE METRIC` for each conflicting date and metric (once, however many rows they have), in ascending byte order of the whole line and nothing else; print nothing to standard output, leave everything under `/work` exactly as it was, and exit with status 4.\n\nOtherwise write `/work/wide.csv`, replacing it if it exists and leaving no other new file under `/work`. Its first record is `date` followed by every metric that occurs, each once, in ascending byte order. Then comes one record for each distinct date, in ascending order, holding the date and, for each metric column, the value for that date and metric, or an empty field when there is none. Write each record as CSV text followed by `\\n`; a field that contains a comma or a double quote is enclosed in double quotes, with each double quote inside it doubled. Print `D dates, M metrics` (decimal numbers) to standard output, nothing to standard error, and exit with status 0. When there are no rows, the file holds only the record `date`, and the line printed is `0 dates, 0 metrics`.",
+  "variants": [
+    "public",
+    "dupes",
+    "conflict",
+    "quoted",
+    "malformed"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Str.split",
+    "method:Path.read_text",
+    "language:core.regex-literals",
+    "method:Regex.matches",
+    "method:Map.get",
+    "method:Map.set",
+    "api:csv.encode",
+    "method:Path.write_atomic",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

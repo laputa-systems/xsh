@@ -1,0 +1,10 @@
+err[check.conversion]: no conversion from Str to Duration
+  /task/main.xsh:42:15
+    let limit = f"{tool.timeout_ms}ms" as Duration
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `as` does not convert Str to Duration
+
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:58:14
+            if older(reported, tool.min)? {
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

@@ -78,7 +78,8 @@ pub const NUMBER_LITERAL_MODULE: &str = "formal/Xsh/Syntax/Grammar/NumberLiteral
 
 /// The spans of the Rust parser and checker that `NumberLiteral.lean`
 /// defines, like `LEXER_SPANS`.
-pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 7] = [
+pub const NUMBER_LITERAL_SPANS: [(&str, &str, &str); 8] = [
+    ("src/syntax/arena.rs", "const ARENA_ABSENT:", "const ARENA_RUN_FORM_FLAG:"),
     ("src/syntax/node.rs", "/// The digits of a size literal", "    pub fn write(&self, output: &mut String) {"),
     ("src/syntax/node.rs", "impl FloatLiteral {", "    pub fn write(&self, output: &mut String) {"),
     ("src/syntax/node.rs", "pub enum DurationUnit {", "    pub fn write(&self, output: &mut String) {"),
@@ -528,7 +529,7 @@ mod tests {
             let rust = &rendered[from..rendered.ceil_char_boundary((at + 80).min(rendered.len()))];
             let lean = &written[written.floor_char_boundary(from.min(written.len()))..written.ceil_char_boundary((at + 80).min(written.len()))];
             panic!(
-                "src/syntax/grammar/productions.rs or operators.rs differs from {PRODUCTIONS_MODULE}; after `lake build Xsh.Syntax.Grammar.Productions`, run `lean --run formal/scripts/ExportGrammar.lean`. Keep the definition in the constructor form it uses.\nRust: {rust}\nLean: {lean}"
+                "src/syntax/grammar/productions.rs or operators.rs differs from {PRODUCTIONS_MODULE}; regenerate them with `cargo dev grammar` (after a merge too). Keep the definition in the constructor form it uses.\nRust: {rust}\nLean: {lean}"
             );
         }
     }

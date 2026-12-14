@@ -13,6 +13,7 @@ use rustix::fs::{
 };
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, LazyLock};
+use xsh_registry::errors::ErrorFacet;
 
 static K_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("path"));
 static K_NAME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name"));
@@ -67,7 +68,7 @@ static FS_ENTRY_SHAPE: LazyLock<RecordShape> = LazyLock::new(|| {
 use std::ffi::{CString, OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use xsh_root::{OpenOptions as RootOpenOptions, Root};
 
@@ -83,7 +84,7 @@ pub(crate) use xattr::{xattr_get, xattr_list, xattr_remove, xattr_set};
 pub(crate) use prims::chmod as chmod_path;
 pub(crate) use prims::{
     CopyFile, Policy, SetTimes, TimeRequest, copy_file as copy_file_with, data_ranges, dev_major, dev_minor,
-    link, makedev, mknod, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat, stat_root_entry,
+    fd_stat, file_kind, link, makedev, mknod, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat, stat_root_entry,
     statvfs_record, umask,
 };
 
@@ -2131,9 +2132,18 @@ pub fn gitroot(start: PathBuf, span: Span) -> Result<PathBuf, RuntimeError> {
 }
 
 pub(crate) fn executable(path: PathBuf, span: Span) -> Result<bool, RuntimeError> {
-    let metadata = std::fs::symlink_metadata(&path)
-        .map_err(|error| RuntimeError::host("fs-executable", &error).with_span(span))?;
-    Ok(metadata.file_type().is_file() && metadata.permissions().mode() & 0o111 != 0)
+    match std::fs::metadata(&path) {
+        Ok(metadata) => Ok(metadata.is_file() && mode_executable(metadata.mode() as i64)),
+        Err(error) if is_unresolvable_link(&path, &error) => Ok(false),
+        Err(error) => Err(RuntimeError::host("fs-executable", &error).with_span(span)),
+    }
+}
+
+fn is_unresolvable_link(path: &Path, error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+    ) && std::fs::symlink_metadata(path).is_ok_and(|entry| entry.file_type().is_symlink())
 }
 
 pub(crate) fn copy_file(
@@ -2173,6 +2183,7 @@ fn copy_file_unnamed(
         .create(true)
         .create_new(!overwrite)
         .truncate(overwrite)
+        .mode(source_metadata.mode() & 0o777)
         .open(&dest)
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))?;
     std::io::copy(&mut input, &mut output)
@@ -3043,7 +3054,11 @@ pub(crate) fn lock_path(
         (false, false) => FlockOperation::LockExclusive,
     };
     if let Err(error) = rfs::flock(&file, operation) {
-        Err(RuntimeError::host("fs-lock", &error).with_span(span))
+        let mut failure = RuntimeError::host("fs-lock", &error).with_span(span);
+        if nonblocking && std::io::Error::from(error).kind() == std::io::ErrorKind::WouldBlock {
+            failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
+        }
+        Err(failure)
     } else {
         Ok(file)
     }

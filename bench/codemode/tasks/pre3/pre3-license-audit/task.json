@@ -1,0 +1,66 @@
+{
+  "id": "pre3-license-audit",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "bounded-parallel-work",
+    "json"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Audit the licenses of a package catalog. `/work/allowed.txt` lists the allowed license identifiers, one per line. Ignore blank lines, lines that start with `#`, and the spaces and tabs around an identifier. A license is allowed only when its text equals a listed identifier exactly, letter case included.\n\nThe catalog is paged. Read it with `packages_page` (`svc.packagesPage` in TypeScript): ask for page 1, then page 2, and so on, and stop after the first page whose `more` is false. The catalog never has more than 20 pages, and a page can hold no names at all. The catalog shifts while you read it, so a package name can appear on more than one page; treat each distinct name once.\n\nLook up the license of every distinct package once with `licenses_get` (`svc.licensesGet`), passing its name. Lookups are slow, so run them concurrently: never more than 4 in flight at a time, and while more than 4 lookups are still waiting to start, 4 should be in flight. Do not retry a lookup, and never look up a name twice.\n\nA package is a violation when its lookup succeeded and its `license` is `null` or is not allowed. A package whose lookup failed, for any reason, is unchecked: it is neither a violation nor fine.\n\nPrint one line to standard output: a JSON object `{\"violations\": [{\"name\": NAME, \"license\": LICENSE}, ...], \"unchecked\": [NAME, ...]}`. `LICENSE` is the license text, or `null`. Both lists are sorted by name in byte order. Exit with status 0 when both lists are empty, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "wide",
+    "clean"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Page": {
+      "type": "{names: List[Str], more: Bool}",
+      "doc": "One page of the package catalog. `more` is false on the last page."
+    },
+    "License": {
+      "type": "{name: Str, license: Str?}",
+      "doc": "A package's declared license text, or null when it declares none."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "packages.page",
+      "effect": "read",
+      "input": {
+        "page": "Int"
+      },
+      "output": "Page",
+      "description": "Reads one page of the package catalog. Pages are numbered from 1."
+    },
+    {
+      "id": "licenses.get",
+      "effect": "read",
+      "input": {
+        "name": "Str"
+      },
+      "output": "License",
+      "description": "Looks up one package's declared license."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Str.starts_with",
+    "language:core.membership",
+    "language:stream.par-map",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

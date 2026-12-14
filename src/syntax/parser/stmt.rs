@@ -412,7 +412,7 @@ impl<'a> Parser<'a> {
             self.diagnostics.push(diagnostic);
             ArenaTypeDefBody::TagUnion(variants)
         } else {
-            ArenaTypeDefBody::Alias(self.parse_type_expr(arena)?)
+            ArenaTypeDefBody::Alias(self.parse_declared_type_expr(arena)?)
         };
         // `range` is a word only here, directly after an aliased type.
         let bounds = if matches!(body, ArenaTypeDefBody::Alias(_)) && self.at_ident("range") {
@@ -1017,11 +1017,13 @@ impl<'a> Parser<'a> {
         self.bump();
         let target = self.parse_binding_target_arena_only("expected binding name", arena)?;
         let ty = if self.consume(TokenKindMatch::Colon).is_some() {
-            Some(self.parse_type_expr(arena)?)
+            Some(self.parse_declared_type_expr(arena)?)
         } else {
             None
         };
-        self.expect(TokenKindMatch::Equals, "expected `=` in binding");
+        if !self.take_split_type_close(super::SplitTypeClose::Equals) {
+            self.expect(TokenKindMatch::Equals, "expected `=` in binding");
+        }
         let initializer = self.parse_expr_or_run_arena_only(arena)?;
         let end = self.expect_terminator();
         if constant {
@@ -1145,7 +1147,12 @@ impl<'a> Parser<'a> {
             };
             let (annotation, default_id, end) =
                 if self.consume(TokenKindMatch::Colon).is_some() {
-                    let Some(annotation) = self.parse_type_expr(arena) else {
+                    let annotation = if context == ParameterAnnotationContext::CallableDeclaration {
+                        self.parse_declared_type_expr(arena)
+                    } else {
+                        self.parse_type_expr(arena)
+                    };
+                    let Some(annotation) = annotation else {
                         break;
                     };
                     let (default_id, end) = if self.consume(TokenKindMatch::Equals).is_some() {
@@ -1325,7 +1332,7 @@ impl<'a> Parser<'a> {
             None
         };
         let (return_ty, return_ty_defaulted) = if self.consume(TokenKindMatch::Arrow).is_some() {
-            (self.parse_type_expr(arena)?, false)
+            (self.parse_declared_type_expr(arena)?, false)
         } else if proc_def {
             (result_unit_type_expr(arena, self.current_span()), true)
         } else {
@@ -1381,7 +1388,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKindMatch::RParen, "expected `)` after parameters");
         let effects = self.parse_effect_list();
         let (return_ty, return_ty_defaulted) = if self.consume(TokenKindMatch::Arrow).is_some() {
-            (self.parse_type_expr(arena)?, false)
+            (self.parse_declared_type_expr(arena)?, false)
         } else {
             (arena.push_named_type_expr(Name::intern("Unit"), self.current_span()), true)
         };
@@ -1841,12 +1848,16 @@ impl<'a> Parser<'a> {
                 keyword,
                 "a newline before `else` ends the `if` statement",
             ));
+            diagnostic = diagnostic.with_note(
+                "the rule: a newline ends the `if` statement at its `}`, and no statement begins with `else`",
+            );
             if self.source[gap.range()].trim().is_empty() {
-                diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
-                    gap,
-                    "join `else` to the closing `}`",
-                    " ",
-                ));
+                let closing = self.previous_span();
+                let joined = format!("{} {}", &self.source[closing.range()], &self.source[keyword.range()]);
+                diagnostic = diagnostic.with_edit(
+                    self.source,
+                    FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined),
+                );
             }
             self.diagnostics.push(diagnostic);
             for _ in 0..offset {
@@ -1961,7 +1972,7 @@ impl<'a> Parser<'a> {
             return Some(());
         }
         let value = self.parse_expr_or_run_arena_only(arena)?;
-        if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+        if self.at_postfix_guard() {
             let inner = arena.push_return(Some(value), self.span(start, self.previous_end()));
             return self.parse_guarded_stmt_arena_only(start, inner, arena);
         }
@@ -1994,7 +2005,7 @@ impl<'a> Parser<'a> {
     ) -> Option<()> {
         self.bump();
         let status = self.parse_expr_id_arena_only(arena)?;
-        if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+        if self.at_postfix_guard() {
             let inner = arena.push_exit(status, self.span(start, self.previous_end()));
             return self.parse_guarded_stmt_arena_only(start, inner, arena);
         }
@@ -2070,7 +2081,7 @@ impl<'a> Parser<'a> {
     ) -> Option<()> {
         self.bump();
         if !is_break {
-            if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+            if self.at_postfix_guard() {
                 let inner = arena.push_continue(self.span(start, self.previous_end()));
                 return self.parse_guarded_stmt_arena_only(start, inner, arena);
             }
@@ -2088,7 +2099,7 @@ impl<'a> Parser<'a> {
             return Some(());
         }
         let value = self.parse_expr_id_arena_only(arena)?;
-        if self.at_keyword(Keyword::When) || self.at_keyword(Keyword::Unless) {
+        if self.at_postfix_guard() {
             let inner = arena.push_break(Some(value), self.span(start, self.previous_end()));
             return self.parse_guarded_stmt_arena_only(start, inner, arena);
         }

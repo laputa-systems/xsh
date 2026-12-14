@@ -311,6 +311,7 @@ test test_product_binds_bytes_and_mode { |ctx|
 }
 
 test test_command_confines_mounts_and_selects_only_two_ids {
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let argv = plan.command(
     image,
     p"/fixture/laputa",
@@ -368,6 +369,7 @@ test test_command_confines_mounts_and_selects_only_two_ids {
 }
 
 test test_every_case_selects_only_its_exact_ids {
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let selections: Map[List[Str]] = {
     "laputa/kbuild/discovery": [
       "packages/linux/tests/main.xsh::test_kbuild_discovers_configured_obj_y_dirs_and_objects",
@@ -450,6 +452,7 @@ test test_every_case_selects_only_its_exact_ids {
 }
 
 test test_pm_reuse_selects_only_the_exact_reuse_count_case {
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let laputa = p"/fixture/laputa"
   let metadata = p"/fixture/git"
   let xsh = p"/fixture/bin/xsh"
@@ -488,6 +491,7 @@ test test_pm_reuse_selects_only_the_exact_reuse_count_case {
 }
 
 test test_pm_reuse_binds_xshi_before_and_after_container_execution { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "reuse")?
   set_scenario(fixture, 0, recorded: 0, events: event_stream(plan.PM_REUSE_IDS)?)
   let outcome = run_fixture(ctx, fixture, case: plan.PM_REUSE_CASE, expected: ["owner-source", "laputa-source"])?
@@ -510,6 +514,7 @@ test test_pm_reuse_binds_xshi_before_and_after_container_execution { |ctx|
 }
 
 test test_cli_passes_the_selected_laputa_case_to_the_shared_runner { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "cli")?
   let fake_bin = fp"{fixture.base}/fake-bin"
   fake_bin.mkdir()
@@ -591,6 +596,7 @@ test test_cli_refuses_incomplete_command_lines { |ctx|
 }
 
 test test_fake_container_preserves_failure_and_rejects_changed_source { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "verdicts")?
   let failed = only(plan.IDS[0], "failed")
   let runner_failure: Any = {kind: "runner_failure", detail: "runner"}
@@ -668,6 +674,7 @@ test test_json_events_reconcile_exact_scope {
 }
 
 test test_cleanup_failure_preserves_observed_child_failure { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let verdicts = [
     CleanupRow(workload: 1, evidence: null, expected: 1),
     CleanupRow(workload: null, evidence: "failed", expected: 1),
@@ -722,6 +729,7 @@ test test_cleanup_failure_preserves_observed_child_failure { |ctx|
 }
 
 test test_selection_source_change_prevents_container_launch { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "selection")?
   match run_fixture(ctx, fixture, expected: ["original", "laputa-source"]) {
     Ok(_) => test.fail("a run whose source changed since selection was launched")
@@ -734,6 +742,7 @@ test test_selection_source_change_prevents_container_launch { |ctx|
 }
 
 test test_image_must_resolve_to_itself_without_volumes { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "image")?
   fp"{fixture.scenario}/image-id".write("sha256:bbbb\n")
   match run_fixture(ctx, fixture) {
@@ -755,6 +764,7 @@ test test_image_must_resolve_to_itself_without_volumes { |ctx|
 }
 
 test test_linked_worktree_mounts_git_common_directory_read_only { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let base = test.temp_dir(ctx, name: "worktree")?.resolve()?
   let checkout = fp"{base}/checkout"
   git_init(checkout)
@@ -782,6 +792,7 @@ test test_docker_launch_status_is_not_an_xsht_failure { |ctx|
 }
 
 test test_product_mutation_after_workload_makes_success_incomplete { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "mutation")?
   set_scenario(fixture, 0, recorded: 0, events: event_stream(plan.IDS)?, hook: f"printf changed > '{fixture.xsh}'")
   let outcome = run_fixture(ctx, fixture)?
@@ -822,6 +833,7 @@ test test_kbuild_interrupted_evidence_is_bound_to_its_exact_id { |ctx|
 }
 
 test test_incomplete_runner_status_keeps_observed_failed_case { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "incomplete")?
   let failed = only(plan.IDS[0], "failed")
   let truncated = event_stream(plan.IDS, outcomes: failed, status: null)? + "{\"truncated\""
@@ -847,6 +859,7 @@ test test_incomplete_runner_status_keeps_observed_failed_case { |ctx|
 }
 
 test test_killed_container_keeps_failure_and_bare_130_is_incomplete { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "killed")?
   for row in [KilledRow("failed", 1), KilledRow("cancelled", 130)] {
     let outcome = row.outcome
@@ -866,6 +879,7 @@ test test_killed_container_keeps_failure_and_bare_130_is_incomplete { |ctx|
 }
 
 test test_signal_cancels_the_run_and_lifts_a_proven_quarantine { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let fixture = make_fixture(ctx, "signal")?
   set_scenario(fixture, 0, hook: "sleep 30")
   let script = fp"{ctx.file.parent().parent()}/performance/laputa_plan.xsh".resolve()?
@@ -940,6 +954,7 @@ test test_event_reader_rejects_fifo_and_oversize_without_blocking { |ctx|
 }
 
 test test_container_entrypoint_records_actual_child_completion { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the plan reads /proc/self/status"); return }
   let status = fp"{test.temp_dir(ctx, name: "entrypoint")?}/status"
   let argv = plan.command(image, p"/laputa", p"/git", p"/xsh", p"/xsht", p"/scratch")?
   let position = [index for index in range(argv.len()) if argv[index] == "-c"][0]

@@ -1,6 +1,7 @@
 pub(crate) mod archive;
 pub(crate) mod bytes;
 pub(crate) mod cli;
+pub(crate) mod close_matches;
 pub(crate) mod codec;
 pub(crate) mod compression;
 pub(crate) mod cpu;
@@ -16,6 +17,7 @@ pub mod json;
 pub(crate) mod linux;
 pub(crate) mod mime;
 pub(crate) mod net;
+pub(crate) mod net_socket;
 pub(crate) mod numeric;
 pub(crate) mod locale;
 pub(crate) mod patch;

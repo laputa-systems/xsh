@@ -1,0 +1,38 @@
+{
+  "id": "pre2-tree-diff",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "file-inventory",
+    "paths",
+    "small-reusable-script"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Compare the directory trees `/work/a` and `/work/b` and report how `/work/b` differs from `/work/a`. The program takes no arguments and changes nothing.\n\nAn entry of a tree is a regular file or a symbolic link at any depth below its root, hidden names included. Directories are entered but are not entries themselves: an empty directory is nothing, and a directory matters only through the entries below it. Never follow a symbolic link, whether it points to a file, to a directory, or nowhere. An entry is named by its path relative to its root, with `/` between components.\n\nThe content of a regular file is its bytes; two files are equal when their SHA-256 digests are equal, whatever their sizes, modes or modification times. The content of a symbolic link is the text of its target exactly as stored, not resolved or normalized, so two links with the same target text are equal even when they lead to different files. A regular file and a symbolic link are never equal.\n\nReport one line for every path that names an entry in only one of the two trees or in both with different content: `+ PATH` when only `/work/b` has it, `- PATH` when only `/work/a` has it, and `~ PATH` when both have it with different content. Paths that are equal in both trees are not reported. Print the lines to standard output ordered by the whole path text in byte order, not component by component. Exit with status 0 when nothing is reported and with status 4 when at least one line is.\n\nWhen either `/work/a` or `/work/b` is not a directory, print a message to standard error, print nothing to standard output, and exit with status 2.",
+  "variants": [
+    "public",
+    "edges",
+    "identical",
+    "missing"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.walk",
+    "method:Path.readlink",
+    "method:Path.read_bytes",
+    "method:Bytes.sha256",
+    "method:Path.strip_prefix",
+    "method:Path.is_dir",
+    "language:core.comprehensions",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:crypto",
+    "node:fs"
+  ]
+}

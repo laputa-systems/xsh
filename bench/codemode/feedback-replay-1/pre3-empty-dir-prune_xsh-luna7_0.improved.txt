@@ -1,0 +1,15 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:20:29
+          let child_removed = visit(entry.path, child_rel, protected, false, dry_run)?
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call has type Bool, not Result
+note: `visit` is declared `proc visit(dir: Path, rel: Str, inherited_protection: Bool, is_root: Bool, dry_run: Bool) -> Bool` at line 1; a proc's failures propagate to its caller on their own, so a call to it (including this recursive one) has type Bool
+help: drop the `?`: `let child_removed = visit(entry.path, child_rel, protected, false, dry_run)`
+
+err[check.unresolved-proc-command]: unresolved proc command `entry_path_placeholder`
+  /task/main.xsh:35:9
+          entry_path_placeholder
+          ^^^^^^^^^^^^^^^^^^^^^^ unresolved proc command
+note: XSH never looks up commands on PATH implicitly; run an external program with `run entry_path_placeholder ...`
+note: a bare word in statement position is a command call; no proc, function or variable named `entry_path_placeholder` is declared in this file
+help: if it names an external program, write `run entry_path_placeholder`; otherwise replace the line with a call to a proc or function that exists
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

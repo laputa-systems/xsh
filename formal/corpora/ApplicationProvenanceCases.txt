@@ -1,0 +1,111 @@
+# case, error, kind, return origin, invocation sites, observed types
+
+direct-quantified-identity	-	pure	formal		Int;Str
+pure probe(value) { value }
+let observed_0 = probe(8)
+let observed_1 = probe("word")
+assert observed_0 == 8
+assert observed_1 == "word"
+
+direct-identity-alias	-	pure	formal		Str;Int
+pure probe(value) { let binding_0 = value; binding_0 }
+let observed_0 = probe("word")
+let observed_1 = probe(8)
+assert observed_0 == "word"
+assert observed_1 == 8
+
+named-clients-text-first	-	pure	application	payload	Str;Int
+pure punctuate(payload: Str) -> Str { payload + "!" }
+pure increment(payload: Int) -> Int { payload + 1 }
+pure probe(action, value) { action(payload: value) }
+let observed_0 = probe(punctuate, "word")
+let observed_1 = probe(increment, 8)
+assert observed_0 == "word!"
+assert observed_1 == 9
+
+named-clients-int-first	-	pure	application	payload	Int;Str
+pure increment(payload: Int) -> Int { payload + 1 }
+pure punctuate(payload: Str) -> Str { payload + "!" }
+pure probe(action, value) { action(payload: value) }
+let observed_0 = probe(increment, 8)
+let observed_1 = probe(punctuate, "word")
+assert observed_0 == 9
+assert observed_1 == "word!"
+
+positional-application-alias	-	pure	application	-	Str;Int
+pure punctuate(payload: Str) -> Str { payload + "!" }
+pure increment(payload: Int) -> Int { payload + 1 }
+pure probe(action, value) { let binding_0 = action(value); binding_0 }
+let observed_0 = probe(punctuate, "word")
+let observed_1 = probe(increment, 8)
+assert observed_0 == "word!"
+assert observed_1 == 9
+
+proc-client-selects-envelope	-	proc	application	-+	Result[Int, Error];Result[Str, Error];Result[Int, Str]
+pure increment(payload: Int) -> Int { payload + 1 }
+pure success(payload: Str) -> Result[Str] { Ok(payload) }
+pure failure(payload: Int) -> Result[Int, Str] { let _ = payload; Err("stored") }
+proc probe(action, value) { action(value) }
+let observed_0 = probe(increment, 8)
+let observed_1 = probe(success, "word")
+let observed_2 = probe(failure, 8)
+assert observed_0 == Ok(9)
+assert observed_1 == Ok("word")
+assert observed_2 == Err("stored")
+
+proc-named-application	-	proc	application	payload+	Result[Int, Str];Result[Str, Error]
+pure failure(payload: Int) -> Result[Int, Str] { let _ = payload; Err("stored") }
+pure success(payload: Str) -> Result[Str] { Ok(payload) }
+proc probe(action, value) { action(payload: value) }
+let observed_0 = probe(failure, 8)
+let observed_1 = probe(success, "word")
+assert observed_0 == Err("stored")
+assert observed_1 == Ok("word")
+
+proc-result-alias	-	proc	application	-+	Result[Int, Str];Result[Str, Error]
+pure failure(payload: Int) -> Result[Int, Str] { let _ = payload; Err("stored") }
+pure success(payload: Str) -> Result[Str] { Ok(payload) }
+proc probe(action, value) { let binding_0 = action(value); binding_0 }
+let observed_0 = probe(failure, 8)
+let observed_1 = probe(success, "word")
+assert observed_0 == Err("stored")
+assert observed_1 == Ok("word")
+
+proc-branch-agreement	-	proc	application	-+,-+	Result[Int, Str];Result[Int, Str];Result[Str, Error];Result[Str, Error]
+pure failure(payload: Int) -> Result[Int, Str] { let _ = payload; Err("stored") }
+pure success(payload: Str) -> Result[Str] { Ok(payload) }
+proc probe(action, value, flag: Bool) { if flag { action(value) } else { let binding_0 = action(value); binding_0 } }
+let observed_0 = probe(failure, 8, true)
+let observed_1 = probe(failure, 8, false)
+let observed_2 = probe(success, "word", false)
+let observed_3 = probe(success, "word", true)
+assert observed_0 == Err("stored")
+assert observed_1 == Err("stored")
+assert observed_2 == Ok("word")
+assert observed_3 == Ok("word")
+
+proc-applied-result-keeps-envelope	-	proc	application	-+	Result[Int, Str]
+pure identity(payload: Result[Int, Str]) -> Result[Int, Str] { payload }
+proc probe(action, value) { action(value) }
+let stored: Result[Int, Str] = Err("stored")
+let observed_0 = probe(identity, stored)
+assert observed_0 == Err("stored")
+
+proc-formal-result-stays-data	-	proc	formal	-	Result[Result[Int, Str], Error]
+pure identity(payload: Result[Int, Str]) -> Result[Int, Str] { payload }
+proc probe(action, value) { let _ = action(value); value }
+let stored: Result[Int, Str] = Err("stored")
+let observed_0 = probe(identity, stored)
+assert observed_0 == Ok(Err("stored"))
+
+wrong-callback-label	check.callable-mismatch	pure	application	payload	-
+pure increment(other: Int) -> Int { other + 1 }
+pure probe(action, value) { action(payload: value) }
+let observed_0 = probe(increment, 8)
+let _ = observed_0
+
+wrong-callback-input	check.callable-mismatch	pure	application	-	-
+pure increment(payload: Int) -> Int { payload + 1 }
+pure probe(action, value) { action(value) }
+let observed_0 = probe(increment, "word")
+let _ = observed_0

@@ -12,6 +12,11 @@ use crate::syntax::arena::{
 };
 use std::sync::Arc;
 
+/// A method call on a `Result` receiver reaches the held value unless `Result` itself defines the method.
+pub(crate) fn result_method_unwraps(name: &str) -> bool {
+    api_spec().method_overloads(MethodReceiver::Result, name).is_none()
+}
+
 pub(super) struct ReusedCallInstance {
     callable: Arc<crate::sema::schemes::CallableScheme>,
     instantiated: crate::sema::constraints::InstantiatedScheme,
@@ -876,6 +881,19 @@ impl Checker {
                 }
             }
             let base_ty = self.check_expr_arena(arena, source, base, None);
+            // A method call on a `Result` propagates its failure as `?.` does.
+            let base_ty = if base_ty.is_result() && !base_ty.contains_inference() && result_method_unwraps(&name.as_str()) {
+                let held = self.check_propagation(&base_ty, span);
+                if matches!(held, Type::Optional(_)) {
+                    self.error(
+                        span,
+                        "Result propagation leaves an Optional receiver; guard the next hop explicitly",
+                        DiagnosticCode::CheckOptionalMethod,
+                    );
+                    return Type::Unknown;
+                }
+                held
+            } else { base_ty };
             let guarded_base = match arena.arena.expr_kind(base) {
                 ArenaExprKind::NullSafeField { .. }
                 | ArenaExprKind::Index { guarded: true, .. }

@@ -64,7 +64,7 @@ test test_checker_rejects_command_position_contract_violations { |ctx|
     },
     {
       source: "proc bad() [process] -> Unit { run.status false ? }\n",
-      code: "check.try-context",
+      code: "check.effect-violation",
     },
     {
       source: "let b = b\"x\"\nrun echo (b) ?\n",

@@ -167,7 +167,9 @@ test test_invoke_reports_effects_status_and_exactly_the_given_environment { |ctx
   assert observed.stderr == b"oops" and observed.status == 3 and !observed.timed_out
   assert observed.effects.keys() == ["changed", "link", "made"]
   assert observed.effects.get("made")? == "absent -> dir 493"
-  assert observed.effects.get("link")? == "absent -> link 511 kept"
+  # macOS gives a symlink the umask's mode, so only Linux pins 0777.
+  let link_mode = if system.uname()?.sysname == "Linux" { 511 } else { 493 }
+  assert observed.effects.get("link")? == f"absent -> link {link_mode} kept"
   assert observed.effects.get("changed")?.starts_with("file 420 ")
   let signalled = frontend.invoke(["/bin/sh", "-c", "kill -TERM $$"], cwd, {}, 60)?
   assert signalled.status == -15 and signalled.effects.is_empty()

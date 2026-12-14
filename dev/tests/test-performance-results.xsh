@@ -612,5 +612,7 @@ test test_json_parity_details_follow_python [error] {
   assert results.rounded_ns(0.0000000015) == 2
   assert results.rounded_ns(0.25) == 250000000
   assert results.py_splitlines("a\r\nb\x0bc\u{2028}d\n") == ["a", "b", "c", "d"]
+  assert results.py_splitlines_keepends("a\r\nb\x0bc\u{2028}d\ne") == ["a\r\n", "b\x0b", "c\u{2028}", "d\n", "e"]
+  assert results.py_splitlines_keepends("").is_empty() and results.py_splitlines_keepends("\n\n") == ["\n", "\n"]
   assert results.py_path("./a//b/") == "a/b"
 }

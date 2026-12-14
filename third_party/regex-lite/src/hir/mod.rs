@@ -148,6 +148,7 @@ pub(crate) struct Flags {
     ///
     /// This is the `x` flag.
     pub(crate) ignore_whitespace: bool,
+    pub(crate) unicode: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,6 +169,8 @@ pub(crate) enum HirKind {
     Capture(Capture),
     Concat(Vec<Hir>),
     Alternation(Vec<Hir>),
+    Lookaround(Lookaround),
+    Backref { group: u32, case_insensitive: bool },
 }
 
 impl Hir {
@@ -208,7 +211,7 @@ impl Hir {
     }
 
     fn fail() -> Hir {
-        let kind = HirKind::Class(Class { ranges: vec![] });
+        let kind = HirKind::Class(Class::new([]));
         Hir {
             kind,
             is_start_anchored: false,
@@ -308,6 +311,61 @@ impl Hir {
         }
     }
 
+    fn lookaround(lookaround: Lookaround) -> Hir {
+        let static_explicit_captures_len = if lookaround.negate {
+            Some(0)
+        } else {
+            lookaround.sub.static_explicit_captures_len
+        };
+        Hir {
+            kind: HirKind::Lookaround(lookaround),
+            is_start_anchored: false,
+            is_match_empty: true,
+            static_explicit_captures_len,
+        }
+    }
+
+    fn backref(group: u32, case_insensitive: bool) -> Hir {
+        Hir {
+            kind: HirKind::Backref { group, case_insensitive },
+            is_start_anchored: false,
+            is_match_empty: true,
+            static_explicit_captures_len: Some(0),
+        }
+    }
+
+    /// The number of characters every match consumes, if they all consume the
+    /// same number.
+    fn fixed_width(&self) -> Option<usize> {
+        match self.kind {
+            HirKind::Empty | HirKind::Look(_) | HirKind::Lookaround(_) => {
+                Some(0)
+            }
+            HirKind::Char(_) | HirKind::Class(_) => Some(1),
+            HirKind::Backref { .. } => None,
+            HirKind::Repetition(ref rep) => {
+                let width = rep.sub.fixed_width()?;
+                if width == 0 {
+                    Some(0)
+                } else if rep.max == Some(rep.min) {
+                    width.checked_mul(usize::try_from(rep.min).ok()?)
+                } else {
+                    None
+                }
+            }
+            HirKind::Capture(ref cap) => cap.sub.fixed_width(),
+            HirKind::Concat(ref subs) => subs
+                .iter()
+                .try_fold(0usize, |sum, sub| sum.checked_add(sub.fixed_width()?)),
+            HirKind::Alternation(ref subs) => {
+                let width = subs.first()?.fixed_width()?;
+                subs.iter()
+                    .all(|sub| sub.fixed_width() == Some(width))
+                    .then_some(width)
+            }
+        }
+    }
+
     fn concat(mut subs: Vec<Hir>) -> Hir {
         if subs.is_empty() {
             Hir::empty()
@@ -375,7 +433,9 @@ impl HirKind {
             HirKind::Empty
             | HirKind::Char(_)
             | HirKind::Class(_)
-            | HirKind::Look(_) => &[],
+            | HirKind::Look(_)
+            | HirKind::Backref { .. } => &[],
+            HirKind::Lookaround(Lookaround { ref sub, .. }) => from_ref(sub),
             HirKind::Repetition(Repetition { ref sub, .. }) => from_ref(sub),
             HirKind::Capture(Capture { ref sub, .. }) => from_ref(sub),
             HirKind::Concat(ref subs) => subs,
@@ -387,6 +447,8 @@ impl HirKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Class {
     pub(crate) ranges: Vec<ClassRange>,
+    pub(crate) predicates: Vec<PredicateItem>,
+    pub(crate) negated: bool,
 }
 
 impl Class {
@@ -394,7 +456,11 @@ impl Class {
     /// in any order or may even overlap. They will be automatically
     /// canonicalized.
     fn new<I: IntoIterator<Item = ClassRange>>(ranges: I) -> Class {
-        let mut class = Class { ranges: ranges.into_iter().collect() };
+        let mut class = Class {
+            ranges: ranges.into_iter().collect(),
+            predicates: vec![],
+            negated: false,
+        };
         class.canonicalize();
         class
     }
@@ -416,6 +482,11 @@ impl Class {
     /// For all `x` where `x` is any element, if `x` was in this set, then it
     /// will not be in this set after negation.
     fn negate(&mut self) {
+        if !self.predicates.is_empty() {
+            self.negated = !self.negated;
+            return;
+        }
+
         const MIN: char = '\x00';
         const MAX: char = char::MAX;
 
@@ -575,6 +646,62 @@ impl ClassRange {
     }
 }
 
+/// A Unicode character class that is tested rather than listed as ranges.
+/// Each matches what `str.isdecimal`, `str.isspace` or `str.isalnum` (plus
+/// `_`) accepts in CPython, which is what its `re` module uses. Letters and
+/// numbers are those of Unicode 16; CPython's own version may assign more.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Predicate {
+    Digit,
+    Space,
+    Word,
+}
+
+impl Predicate {
+    pub(crate) fn matches(self, ch: char) -> bool {
+        use unicode_general_category::GeneralCategory as Category;
+
+        match self {
+            Predicate::Digit => {
+                unicode_general_category::get_general_category(ch)
+                    == Category::DecimalNumber
+            }
+            Predicate::Space => {
+                ch.is_whitespace() || ('\x1C'..='\x1F').contains(&ch)
+            }
+            Predicate::Word => {
+                ch == '_'
+                    || matches!(
+                        unicode_general_category::get_general_category(ch),
+                        Category::UppercaseLetter
+                            | Category::LowercaseLetter
+                            | Category::TitlecaseLetter
+                            | Category::ModifierLetter
+                            | Category::OtherLetter
+                            | Category::DecimalNumber
+                            | Category::LetterNumber
+                            | Category::OtherNumber
+                    )
+            }
+        }
+    }
+}
+
+/// One `\d`, `\s` or `\w` inside a class, or its negation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PredicateItem {
+    pub(crate) predicate: Predicate,
+    pub(crate) negated: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Lookaround {
+    /// The width a look-behind steps back, `None` for a look-ahead.
+    pub(crate) behind: Option<usize>,
+    pub(crate) negate: bool,
+    pub(crate) sub: Box<Hir>,
+}
+
 /// The high-level intermediate representation for a look-around assertion.
 ///
 /// An assertion match is always zero-length. Also called an "empty match."
@@ -628,6 +755,12 @@ pub(crate) enum Look {
     /// matches a position at either the end of the haystack or where the
     /// following character is not a word character.
     WordEndHalf = 1 << 11,
+    WordUnicode = 1 << 12,
+    WordNegateUnicode = 1 << 13,
+    WordStartUnicode = 1 << 14,
+    WordEndUnicode = 1 << 15,
+    WordStartHalfUnicode = 1 << 16,
+    WordEndHalfUnicode = 1 << 17,
 }
 
 impl Look {
@@ -691,8 +824,42 @@ impl Look {
                     at < haystack.len() && utf8::is_word_byte(haystack[at]);
                 !word_after
             }
+            WordUnicode => {
+                unicode_word_before(haystack, at)
+                    != unicode_word_after(haystack, at)
+            }
+            WordNegateUnicode => {
+                unicode_word_before(haystack, at)
+                    == unicode_word_after(haystack, at)
+            }
+            WordStartUnicode => {
+                !unicode_word_before(haystack, at)
+                    && unicode_word_after(haystack, at)
+            }
+            WordEndUnicode => {
+                unicode_word_before(haystack, at)
+                    && !unicode_word_after(haystack, at)
+            }
+            WordStartHalfUnicode => !unicode_word_before(haystack, at),
+            WordEndHalfUnicode => !unicode_word_after(haystack, at),
         }
     }
+}
+
+fn unicode_word_before(haystack: &[u8], at: usize) -> bool {
+    let mut start = at;
+    while start > 0 {
+        start -= 1;
+        if haystack[start] & 0xC0 != 0x80 {
+            break;
+        }
+    }
+    start < at && unicode_word_after(&haystack[..at], start)
+}
+
+fn unicode_word_after(haystack: &[u8], at: usize) -> bool {
+    let (ch, len) = utf8::decode_lossy(&haystack[at..]);
+    len > 0 && Predicate::Word.matches(ch)
 }
 
 /// The high-level intermediate representation of a repetition operator.
@@ -774,7 +941,9 @@ impl Drop for Hir {
             HirKind::Empty
             | HirKind::Char(_)
             | HirKind::Class(_)
-            | HirKind::Look(_) => return,
+            | HirKind::Look(_)
+            | HirKind::Backref { .. } => return,
+            HirKind::Lookaround(ref x) if x.sub.kind.subs().is_empty() => return,
             HirKind::Capture(ref x) if x.sub.kind.subs().is_empty() => return,
             HirKind::Repetition(ref x) if x.sub.kind.subs().is_empty() => {
                 return
@@ -790,7 +959,11 @@ impl Drop for Hir {
                 HirKind::Empty
                 | HirKind::Char(_)
                 | HirKind::Class(_)
-                | HirKind::Look(_) => {}
+                | HirKind::Look(_)
+                | HirKind::Backref { .. } => {}
+                HirKind::Lookaround(ref mut x) => {
+                    stack.push(mem::replace(&mut x.sub, Hir::empty()));
+                }
                 HirKind::Capture(ref mut x) => {
                     stack.push(mem::replace(&mut x.sub, Hir::empty()));
                 }

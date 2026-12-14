@@ -258,6 +258,11 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             "trim"
             | "lower"
             | "upper"
+            | "nfc"
+            | "nfd"
+            | "nfkc"
+            | "nfkd"
+            | "remove_combining"
             | "reverse"
             | "lines"
             | "words"
@@ -280,6 +285,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             "byte_at" => arg_count == 1,
             "percent_decode" => arg_count <= 1,
             "byte_slice" | "find" => arg_count == 1 || arg_count == 2,
+            "close_matches" => (1..=3).contains(&arg_count),
             _ => false,
         },
         Type::Bytes => match name.as_str().as_str() {
@@ -298,7 +304,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::Status => match name.as_str().as_str() {
-            "exited" | "signaled" | "exit_code" | "signal_number" | "shell_code" => arg_count == 0,
+            "exited" | "signaled" | "exit_code" | "signal_number" | "shell_code" | "usage" => arg_count == 0,
             "exited_with" => arg_count == 1,
             _ => false,
         },

@@ -7,7 +7,8 @@ publish = false
 autotests = false
 
 [features]
-default = ["native-tests"]
+default = ["allocator-bun", "native-tests"]
+allocator-bun = ["xsh/allocator-bun"]
 native-tests = ["xsh/native-tests", "xsh/ssh", "xsh-registry/native-tests"]
 
 [dependencies]

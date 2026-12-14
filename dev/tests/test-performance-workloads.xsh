@@ -1,9 +1,12 @@
+use performance.consolidation_fixtures as fixtures
 use performance.measure
+use performance.results
 use performance.workloads
 
 # Native port of the workload cases in dev/performance/test_check.py
 # (CohortTests) and test_focused.py (the frozen cohort selection), plus real
-# workload runs and a real syscall trace with the checkout's binaries.
+# workload runs and a real syscall trace with the checkout's binaries, and the
+# places where the port reads or writes JSON as Python's `json` module did.
 
 const original_names = [
   "startup-trivial",
@@ -111,20 +114,9 @@ proc rejected(rows: List[Map[Any]], detail: Str, segments: List[Int]? = null) [e
   }
 }
 
-test test_frozen_constants_match_their_python_sources { |ctx|
-  let root = fs.cwd()?
-  let fixtures = fp"{root}/bench/consolidation/fixtures.py"
-  if fixtures.exists() {
-    let text = fixtures.read_text()?
-    assert "PACKAGE_ROW_SHAPES = (2048, 4096, 8192)\n" in text
-    assert "DEMANDING_PACKAGE_ROW_SHAPES = (16384, 32768, 65536)\n" in text
-  }
-
-  let fresh = fp"{root}/dev/performance/fresh_source.py"
-  if fresh.exists() {
-    assert "ENVIRONMENT = {'XSH_PREPARED_CACHE': 'off'}" in fresh.read_text()?
-  }
-
+test test_frozen_constants_match_their_owners { |ctx|
+  assert fixtures.PACKAGE_ROW_SHAPES == workloads.PACKAGE_ROW_SHAPES
+  assert fixtures.DEMANDING_PACKAGE_ROW_SHAPES == workloads.DEMANDING_PACKAGE_ROW_SHAPES
   let expected_environment: Map[Str] = {XSH_PREPARED_CACHE: "off"}
   assert workloads.FRESH_SOURCE_ENVIRONMENT == expected_environment
   let environment = workloads.workload_environment(ctx.temp_root)
@@ -381,7 +373,7 @@ test test_trace_records_read_only_complete_ordered_traces { |ctx|
   let good = trace_text([root_event, exit_event, summary(3)])?
   let file = fp"{ctx.temp_root}/good.jsonl"
   file.write(good)
-  assert workloads.trace_records(file)?.len() == 3
+  assert results.trace_records(file)?.len() == 3
   let bad_cases = [
     good.trim(),
     trace_text([root_event, exit_event])?,
@@ -394,11 +386,16 @@ test test_trace_records_read_only_complete_ordered_traces { |ctx|
   for text in bad_cases {
     let bad = fp"{ctx.temp_root}/bad.jsonl"
     bad.write(text)
-    assert workloads.trace_records(bad) is Err(_), text
+    assert results.trace_records(bad) is Err(_), text
   }
 }
 
 test test_a_real_syscall_trace_counts_its_helpers { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("xsht trace --syscalls is only supported on Linux")
+    return
+  }
+
   let root = fs.cwd()?
   let script = fp"{root}/dev/performance/fixtures/core-cases/spawn.xsh"
   return unless script.exists()
@@ -419,7 +416,7 @@ test test_a_real_syscall_trace_counts_its_helpers { |ctx|
   ]
   let traced = measure.launch(argv, root, {}, [], 120s, ctx.temp_root)?
   assert traced.status == 0, traced.stderr.utf8() ?? ""
-  let counts = workloads.trace_counts(workloads.trace_records(file)?)?
+  let counts = workloads.trace_counts(results.trace_records(file)?)?
   assert counts.subprocesses == 3
   assert counts.syscalls > 0
 }
@@ -526,16 +523,19 @@ proc fake_invoke(
   measured: Bool,
   useful_prefix: Bytes,
 ) [fs, process, env, time, error, io] -> Result[Map[Any], Error] {
-  let root = directory.parent().parent()
+  let _ = directory
+  let root = fp"{env.get("FAKE_COHORT_ROOT")?}"
   let settings = settings_of(root)?
   let log = fp"{root}/calls.jsonl"
   let previous = if log.exists() { log.read_text()? } else { "" }
+  let report = fp"{root}/report.json"
   let call: Map[Any] = {
     argv: argv,
     measured: measured,
     prefix: useful_prefix as Str,
     timeout: timeout,
     home: environment["HOME"],
+    report_size: if report.exists() { fs.stat(report, follow_symlinks: false)?.size } else { -1 },
   }
   log.write(previous + json.encode(call)? + "\n")
   let diagnostic = value_of(settings, "diagnostic") == true
@@ -576,7 +576,7 @@ proc fake_equivalent(row: Map[Any], expected: Bytes) [fs, process, env, time, er
   Ok(value_of(row, "stdout_base64") == expected.base64())
 }
 
-# bench/consolidation/run.py's `equivalent`: exit 0, no timeout, the exact
+# `equivalent` of dev/performance/consolidation_harness.xsh: exit 0, no timeout, the exact
 # stdout, and no stderr or effects.
 proc run_equivalent(row: Map[Any], expected: Bytes) [fs, process, env, time, error, io] -> Result[Bool, Error] {
   let stdout = value_of(row, "stdout_base64").require(Str)?.base64_decode()?
@@ -609,7 +609,7 @@ proc fake_snapshot() [fs, process, env, time, error, io] -> Result[Any, Error] {
   Ok({memory_peak: "8192"})
 }
 
-proc run_fake_cohort(root: Path, settings: Map[Any]) [fs, process, env, time, error, io] {
+proc run_fake_cohort(root: Path, settings: Map[Any], scratch: Path? = null) [fs, net, process, env, time, error, io] {
   fp"{root}/fake.json".write(json.encode(settings)?)
   let cases = [
     workloads.Workload(
@@ -636,7 +636,7 @@ proc run_fake_cohort(root: Path, settings: Map[Any]) [fs, process, env, time, er
       root,
       fp"{root}/xsh",
       fp"{root}/xsht",
-      fp"{root}/work",
+      scratch ?? fp"{root}/work",
       fp"{root}/report.json",
       fake_invoke,
       fake_equivalent,
@@ -669,13 +669,19 @@ test test_frozen_sample_counts_and_completion_remain_distinct_from_attribution {
   }
 
   let entry = report["summary"].require(Map[Any])?["xsh/cold"].require(Map[Any])?
-  assert entry["samples"] == 1 and entry["max_rss_bytes"] == 4096 and entry["median_cpu_ns"] == 7
-  # Python's statistics.median of an even count is a float; json.decode
-  # reads 7.0 back as an Int, so the published text is checked.
+  assert entry["samples"] == 1 and entry["max_rss_bytes"] == 4096 and entry["median_cpu_ns"] == 7.0
+  # Python's statistics.median of an even count is a float.
   assert "\"median_cpu_ns\": 7.0," in fp"{root}/report.json".read_text()?
   assert entry["cpu_range_ns"] == [7, 7] and entry["first_useful_stdout_range_ns"] == [3, 3]
   assert report["timed_batch_cgroup_before"] == report["timed_batch_cgroup_after"]
   assert fp"{root}/calls.jsonl".read_text()?.split("\n").len() == 4 + samples.len() + 1
+  # The report is published once per round, not once per sample: the sampler
+  # sees fewer than one report size in ten calls.
+  let sizes = [
+    json.decode(line)?.require(Map[Any])?["report_size"].require(Int)?
+    for line in fp"{root}/calls.jsonl".read_lines()?
+  ]
+  assert sizes.to_set().len() < samples.len() / 10, f"{sizes.to_set().len()} publications"
 }
 
 test test_wrong_output_and_absent_cpu_retain_failed_sample_without_completion { |ctx|
@@ -707,7 +713,12 @@ test test_failed_finalization_does_not_replace_wrong_output { |ctx|
   }
 }
 
-proc run_diagnostic(root: Path, name: Str, settings: Map[Any]) [fs, process, env, time, error, io] {
+proc run_diagnostic(
+  root: Path,
+  name: Str,
+  settings: Map[Any],
+  scratch: Path? = null,
+) [fs, net, process, env, time, error, io] {
   fp"{root}/fake.json".write(json.encode(set_field(settings, "diagnostic", true))?)
   let case = workloads.Workload(
     name: "helper",
@@ -723,7 +734,7 @@ proc run_diagnostic(root: Path, name: Str, settings: Map[Any]) [fs, process, env
       root,
       fp"{root}/xsh",
       fp"{root}/xsht",
-      fp"{root}/{name}",
+      scratch ?? fp"{root}/{name}",
       fp"{root}/{name}.json",
       fake_invoke,
       run_equivalent,
@@ -790,4 +801,133 @@ test test_diagnostic_output_status_effects_and_helper_mismatch_reject { |ctx|
     assert report["complete"] == false and report["attribution_complete"] == false
     assert ! helper_entry(report)?["observations"].require(List[Any])?.is_empty()
   }
+}
+
+type Counted = {text: Str, count: Int}
+
+test test_expected_records_count_lines_and_json_values_as_python_does { |ctx|
+  let fixtures_root = ctx.temp_root
+  fake_fixtures(fixtures_root)
+  # Python's bytes.splitlines ends a line at \n, \r\n or a lone \r; len() of a
+  # decoded JSON object counts its keys and of a string its characters.
+  let directory_cases = [
+    Counted("a\rb\rc", 3),
+    Counted("a\r\r\nb\n", 3),
+    Counted("a\n\rb\r\n", 3),
+    Counted("one\n\n", 2),
+    Counted("\r", 1),
+    Counted("x", 1),
+    Counted("", 0),
+  ]
+  for item in directory_cases {
+    fp"{fixtures_root}/2048/expected/directory".write(item.text)
+    let cases = workloads.frozen_workloads(fixtures_root, p"/source", selected: ["directory-n"])?
+    assert workloads.expected_records(cases[0])? == item.count, item.text
+  }
+
+  let json_cases = [
+    Counted("[1, 2, 3]\n", 3),
+    Counted("{\"a\": 1, \"b\": 2}\n", 2),
+    Counted("\"abc\"\n", 3),
+    Counted("[]\n", 0),
+  ]
+  for item in json_cases {
+    fp"{fixtures_root}/2048/expected/json".write(item.text)
+    let cases = workloads.frozen_workloads(fixtures_root, p"/source", selected: ["json-n"])?
+    assert workloads.expected_records(cases[0])? == item.count, item.text
+  }
+
+  for text in ["5\n", "null\n", "{bad\n"] {
+    fp"{fixtures_root}/2048/expected/json".write(text)
+    let cases = workloads.frozen_workloads(fixtures_root, p"/source", selected: ["json-n"])?
+    assert workloads.expected_records(cases[0]) is Err(_), text
+  }
+}
+
+test test_integral_floats_are_not_integers_in_a_trace {
+  # Python's `type(value) is int` refuses 1.0, so the trace reader of
+  # `results` keeps it a Float.
+  let floated = results.decode_json("{\"type\": \"syscall.summary\", \"syscall_count\": 1.0}", true)?.require(Map[Any])?
+  assert rejected([floated], "syscall attribution unavailable")
+  let start = results.decode_json(
+    "{\"kind\": \"run.start\", \"event_id\": 1.0, \"payload\": {\"type\": \"run.start\", \"target\": {\"display\": \"x\", \"hex\": \"78\"}, \"argv\": [], \"cwd\": {\"display\": \"x\", \"hex\": \"78\"}, \"env\": []}}",
+    true,
+  )?.require(Map[Any])?
+  assert rejected([start, run_end(2, 1, 19), summary(1)], "helper attribution unavailable")
+}
+
+test test_pipeline_enter_accepts_a_row_that_the_python_faithful_decoder_built {
+  # A row with a fraction takes the decoder's own object builder; its payload
+  # must still be the `{"type": "none"}` object.
+  let enter = results.decode_json(
+    "{\"kind\": \"pipeline.enter\", \"event_id\": 3, \"payload\": {\"type\": \"none\"}, \"seconds\": 0.5}",
+    true,
+  )?.require(Map[Any])?
+  let exit: Map[Any] = {
+    kind: "pipeline.exit",
+    event_id: 6,
+    parent_event_id: 3,
+    payload: {type: "pipeline.end", error: null, status: ok_status()},
+  }
+  let counts = workloads.trace_counts(
+    [enter, segment_end(4, 0, 19), segment_end(5, 1, 20), exit, summary(17)],
+    expected_pipeline_segments: [2],
+  )?
+  assert counts.syscalls == 17 and counts.subprocesses == 2
+  let other = results.decode_json(
+    "{\"kind\": \"pipeline.enter\", \"event_id\": 3, \"payload\": {\"type\": \"other\"}, \"seconds\": 0.5}",
+    true,
+  )?.require(Map[Any])?
+  assert rejected([other, summary(1)], "pipeline lifecycle is not reconciled", segments: [2])
+}
+
+test test_published_report_is_python_json_text { |ctx|
+  # A resumed report keeps its floats, and the text is what `json.dumps` with
+  # `ensure_ascii` writes: escaped non-ASCII, `7.0`, `1e-05`, `1e+16`.
+  let root = ctx.temp_root
+  fp"{root}/first.json".write(
+    r"""{"schema": 1, "samples": [], "parity": [], "attribution": {}, "summary": {"xsh/old": {"median_cpu_ns": 7.0, "small": 1e-5, "large": 1e16, "ratio": 0.25}}, "note": "caf\u00e9 \ud83d\ude00"}""",
+  )
+  run_diagnostic(root, "first", {})
+  let text = fp"{root}/first.json".read_text()?
+  for line in [
+    "      \"large\": 1e+16,",
+    "      \"median_cpu_ns\": 7.0,",
+    "      \"ratio\": 0.25,",
+    "      \"small\": 1e-05",
+    "  \"note\": \"caf\\u00e9 \\ud83d\\ude00\",",
+  ] {
+    assert f"{line}\n" in text, line
+  }
+
+  let report = read_report(fp"{root}/first.json")?
+  assert report["attribution_complete"] == true and "xsh/old" in report["summary"].require(Map[Any])?
+}
+
+test test_scratch_must_not_exist_and_its_parents_are_created { |ctx|
+  let root = ctx.temp_root
+  run_diagnostic(root, "first", {}, scratch: fp"{root}/deep/er/work")
+  assert fp"{root}/deep/er/work/helper/home".exists()?
+  let taken = fp"{root}/taken"
+  taken.mkdir()
+  fp"{taken}/marker".write("kept")
+  match run_diagnostic(root, "second", {}, scratch: taken) {
+    Ok(_) => test.fail("an existing scratch directory was reused")
+    Err(failure) => assert failure.message == f"[Errno 17] File exists: '{taken}'", failure.message
+  }
+
+  assert fp"{taken}/marker".read_text()? == "kept"
+}
+
+test test_demanding_fixtures_preserve_row_and_tree_outputs { |ctx|
+  let root = fp"{ctx.temp_root}/16384"
+  fixtures.generate(root, 16384)
+  assert json.decode(fp"{root}/index.json".read_text()?)?.require(List[Any])?.len() == 16385
+  assert json.decode(fp"{root}/expected/json".read_text()?)?.require(List[Any])?.len() == 16386
+  let listed = fp"{root}/expected/directory".read_bytes()?.lines().len()
+  assert listed == fixtures.snapshot(fp"{root}/tree")?.len()
+  var actual = fixtures.snapshot(root)?
+  actual = actual.remove("manifest.json")
+  let manifest = json.decode(fp"{root}/manifest.json".read_text()?)?
+  assert json.encode(manifest)? == json.encode(actual)?
 }

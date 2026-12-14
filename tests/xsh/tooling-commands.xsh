@@ -123,7 +123,7 @@ test test_help_topic_uses_the_generated_command_catalog {
 test test_test_help_lists_parallelism_option {
   let help = run.capture --text "xsht" test --help
   assert help.status.exited_with(0), help.stderr
-  assert "xsht test [OPTIONS] [FILTER]" in help.stdout, help.stdout
+  assert "xsht test [OPTIONS] [FILTER...]" in help.stdout, help.stdout
   assert "--jobs N" in help.stdout, help.stdout
   assert "--api" in help.stdout, help.stdout
   assert "--examples" not in help.stdout, help.stdout

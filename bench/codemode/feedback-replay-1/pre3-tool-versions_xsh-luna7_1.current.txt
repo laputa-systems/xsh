@@ -1,0 +1,12 @@
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:10:38
+      let left = if i < actual.len() { actual[i] as Int } else { 0 }
+                                       ^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:11:41
+      let right = if i < required.len() { required[i] as Int } else { 0 }
+                                          ^^^^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+xsht check: 1 file in 0.03s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

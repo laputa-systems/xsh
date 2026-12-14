@@ -58,14 +58,17 @@ impl Root {
     /// Unlike [`Root::open_dir`], this returns a readable descriptor. Requiring
     /// a directory during the confined open also prevents blocking on a FIFO.
     pub fn open_readable_dir(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = path.as_ref();
+        self.open_readable_dir_with(path.as_ref(), Resolve::Beneath)
+    }
+
+    fn open_readable_dir_with(&self, path: &Path, resolve: Resolve) -> io::Result<File> {
         let c_path = relative_path_to_cstring(path)?;
         match platform::open_file(
             self.fd.as_fd(),
             &c_path,
             libc::O_RDONLY | libc::O_DIRECTORY,
             0,
-            Resolve::Beneath,
+            resolve,
         ) {
             Ok(directory) => Ok(directory),
             Err(error)

@@ -358,6 +358,7 @@
         "reject:tokens:[\"Self\",\"::\",\"FsLock\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"SshSession\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"SqliteDb\",\"(\",\"_\",\")\"]",
+        "reject:tokens:[\"Self\",\"::\",\"NetSocket\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"Stream\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"Callable\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"Error\",\"(\",\"_\",\")\"]",
@@ -419,7 +420,10 @@
         "FsRoot|type=tokens:[\"Type\",\"::\",\"FsRoot\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"FsCloseRoot\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"FsCloseRootIfOpen\",\")\"]",
         "FsLock|type=tokens:[\"Type\",\"::\",\"FsLock\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"FsUnlock\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"Unlock\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"FsUnlockIfHeld\",\")\"]",
         "SshSession|type=tokens:[\"Type\",\"::\",\"SshSession\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"SshClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"SshCloseIfOpen\",\")\"]",
-        "SqliteDb|type=tokens:[\"Type\",\"::\",\"SqliteDb\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"SqliteClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"SqliteCloseIfOpen\",\")\"]"
+        "SqliteDb|type=tokens:[\"Type\",\"::\",\"SqliteDb\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"SqliteClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"SqliteCloseIfOpen\",\")\"]",
+        "TcpListener|type=tokens:[\"Type\",\"::\",\"TcpListener\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]",
+        "TcpConnection|type=tokens:[\"Type\",\"::\",\"TcpConnection\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]",
+        "UdpSocket|type=tokens:[\"Type\",\"::\",\"UdpSocket\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]"
       ]
     },
     "syntax.arena.ArenaArmSpelling": {
@@ -1307,7 +1311,10 @@
         "SshSession:\"SshSession\"",
         "RelPath:\"RelPath\"",
         "Result:\"Result\"",
-        "SqliteDb:\"SqliteDb\""
+        "SqliteDb:\"SqliteDb\"",
+        "TcpListener:\"TcpListener\"",
+        "TcpConnection:\"TcpConnection\"",
+        "UdpSocket:\"UdpSocket\""
       ]
     },
     "types.indexed": {
@@ -1360,7 +1367,10 @@
         "FsLock",
         "SchemeCallable",
         "SshSession",
-        "SqliteDb"
+        "SqliteDb",
+        "TcpListener",
+        "TcpConnection",
+        "UdpSocket"
       ]
     },
     "types.lowered": {
@@ -1387,6 +1397,9 @@
         "FsLock",
         "SshSession",
         "SqliteDb",
+        "TcpListener",
+        "TcpConnection",
+        "UdpSocket",
         "Stream",
         "Function(tokens:[\"CallableKind\"])",
         "SchemeCallable",
@@ -1407,16 +1420,16 @@
       "derivation": "TypeTag and TypeKey variants, pool fields, payload-classification helpers, and type interning layout are parsed from Rust.",
       "boundary": "Records the current pool encoding and classification source; it does not establish a verified round trip or semantic preservation.",
       "items": [
-        "TypeTag=Any,Null,Bool,Int,Float,Duration,Str,Bytes,Digest,Regex,Path,List,Map,Stream,Record,Module,Result,Status,EnvPathList,Error,ErrorFamily,ErrorVariant,ErrorFacet,ProcessError,Function,Command,ProcessHandle,NetJob,FsRoot,Unit,Tag,Optional,UInt,ErasedRecord,DynamicModule,ExactModule,Union,Callable,Validated,Nominal,Set,Bounded,FsLock,SchemeCallable,SshSession,SqliteDb",
-        "payload-buckets=no_payload:Any,ErasedRecord,DynamicModule,Null,Bool,Int,UInt,Float,Duration,Str,Bytes,Digest,Regex,Path,Status,EnvPathList,Error,ProcessError,Command,ProcessHandle,NetJob,FsRoot,FsLock,SshSession,SqliteDb,Unit;one_type:List,Stream,Optional,Set;one_name:ErrorFamily,ErrorFacet,Tag;other:Map,Record,Module,Result,ErrorVariant,Function,ExactModule,Union,Callable,Validated,Nominal,Bounded,SchemeCallable",
+        "TypeTag=Any,Null,Bool,Int,Float,Duration,Str,Bytes,Digest,Regex,Path,List,Map,Stream,Record,Module,Result,Status,EnvPathList,Error,ErrorFamily,ErrorVariant,ErrorFacet,ProcessError,Function,Command,ProcessHandle,NetJob,FsRoot,Unit,Tag,Optional,UInt,ErasedRecord,DynamicModule,ExactModule,Union,Callable,Validated,Nominal,Set,Bounded,FsLock,SchemeCallable,SshSession,SqliteDb,TcpListener,TcpConnection,UdpSocket",
+        "payload-buckets=no_payload:Any,ErasedRecord,DynamicModule,Null,Bool,Int,UInt,Float,Duration,Str,Bytes,Digest,Regex,Path,Status,EnvPathList,Error,ProcessError,Command,ProcessHandle,NetJob,FsRoot,FsLock,SshSession,SqliteDb,TcpListener,TcpConnection,UdpSocket,Unit;one_type:List,Stream,Optional,Set;one_name:ErrorFamily,ErrorFacet,Tag;other:Map,Record,Module,Result,ErrorVariant,Function,ExactModule,Union,Callable,Validated,Nominal,Bounded,SchemeCallable",
         "TypeKey=Scalar(tokens:[\"TypeTag\"]),Unary(tokens:[\"TypeTag\"],tokens:[\"TypeId\"]),Pair(tokens:[\"TypeTag\"],tokens:[\"TypeId\"],tokens:[\"TypeId\"]),Named(tokens:[\"TypeTag\"],tokens:[\"Name\"]),NamedPair(tokens:[\"TypeTag\"],tokens:[\"Name\"],tokens:[\"Name\"]),Aggregate(tokens:[\"TypeTag\"],tokens:[\"ShapeId\"],tokens:[\"Box\",\"<\",\"[\",\"u32\",\"]\",\">\"]),Union(tokens:[\"Box\",\"<\",\"[\",\"u32\",\"]\",\">\"]),Callable(tokens:[\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\"],tokens:[\"SignatureId\"]),SchemeCallable(tokens:[\"u32\"]),Function(tokens:[\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\"]),Validated(tokens:[\"u32\"],tokens:[\"TypeId\"]),Nominal(tokens:[\"Name\"],tokens:[\"TypeId\"]),Bounded(tokens:[\"i64\"],tokens:[\"i64\"],tokens:[\"TypeId\"])",
         "SemanticPools{scheme_callable_owner:tokens:[\"crate\",\"::\",\"sema\",\"::\",\"scheme_callable\",\"::\",\"SchemeCallableOwner\"],scheme_callable_count:tokens:[\"u32\"],type_tags:tokens:[\"Vec\",\"<\",\"TypeTag\",\">\"],type_data:tokens:[\"Vec\",\"<\",\"IrData\",\">\"],type_extra:tokens:[\"Vec\",\"<\",\"u32\",\">\"],signature_data:tokens:[\"Vec\",\"<\",\"IrData\",\">\"],signature_extra:tokens:[\"Vec\",\"<\",\"u32\",\">\"],shapes:tokens:[\"Vec\",\"<\",\"IrRange\",\">\"],shape_fields:tokens:[\"Vec\",\"<\",\"Name\",\">\"]}",
-        "TypeTag::has_no_payloadtokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"Any\",\"|\",\"Self\",\"::\",\"ErasedRecord\",\"|\",\"Self\",\"::\",\"DynamicModule\",\"|\",\"Self\",\"::\",\"Null\",\"|\",\"Self\",\"::\",\"Bool\",\"|\",\"Self\",\"::\",\"Int\",\"|\",\"Self\",\"::\",\"UInt\",\"|\",\"Self\",\"::\",\"Float\",\"|\",\"Self\",\"::\",\"Duration\",\"|\",\"Self\",\"::\",\"Str\",\"|\",\"Self\",\"::\",\"Bytes\",\"|\",\"Self\",\"::\",\"Digest\",\"|\",\"Self\",\"::\",\"Regex\",\"|\",\"Self\",\"::\",\"Path\",\"|\",\"Self\",\"::\",\"Status\",\"|\",\"Self\",\"::\",\"EnvPathList\",\"|\",\"Self\",\"::\",\"Error\",\"|\",\"Self\",\"::\",\"ProcessError\",\"|\",\"Self\",\"::\",\"Command\",\"|\",\"Self\",\"::\",\"ProcessHandle\",\"|\",\"Self\",\"::\",\"NetJob\",\"|\",\"Self\",\"::\",\"FsRoot\",\"|\",\"Self\",\"::\",\"FsLock\",\"|\",\"Self\",\"::\",\"SshSession\",\"|\",\"Self\",\"::\",\"SqliteDb\",\"|\",\"Self\",\"::\",\"Unit\",\")\",\"}\"]",
+        "TypeTag::has_no_payloadtokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"Any\",\"|\",\"Self\",\"::\",\"ErasedRecord\",\"|\",\"Self\",\"::\",\"DynamicModule\",\"|\",\"Self\",\"::\",\"Null\",\"|\",\"Self\",\"::\",\"Bool\",\"|\",\"Self\",\"::\",\"Int\",\"|\",\"Self\",\"::\",\"UInt\",\"|\",\"Self\",\"::\",\"Float\",\"|\",\"Self\",\"::\",\"Duration\",\"|\",\"Self\",\"::\",\"Str\",\"|\",\"Self\",\"::\",\"Bytes\",\"|\",\"Self\",\"::\",\"Digest\",\"|\",\"Self\",\"::\",\"Regex\",\"|\",\"Self\",\"::\",\"Path\",\"|\",\"Self\",\"::\",\"Status\",\"|\",\"Self\",\"::\",\"EnvPathList\",\"|\",\"Self\",\"::\",\"Error\",\"|\",\"Self\",\"::\",\"ProcessError\",\"|\",\"Self\",\"::\",\"Command\",\"|\",\"Self\",\"::\",\"ProcessHandle\",\"|\",\"Self\",\"::\",\"NetJob\",\"|\",\"Self\",\"::\",\"FsRoot\",\"|\",\"Self\",\"::\",\"FsLock\",\"|\",\"Self\",\"::\",\"SshSession\",\"|\",\"Self\",\"::\",\"SqliteDb\",\"|\",\"Self\",\"::\",\"TcpListener\",\"|\",\"Self\",\"::\",\"TcpConnection\",\"|\",\"Self\",\"::\",\"UdpSocket\",\"|\",\"Self\",\"::\",\"Unit\",\")\",\"}\"]",
         "TypeTag::has_one_typetokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"List\",\"|\",\"Self\",\"::\",\"Stream\",\"|\",\"Self\",\"::\",\"Optional\",\"|\",\"Self\",\"::\",\"Set\",\")\",\"}\"]",
         "TypeTag::has_one_nametokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"ErrorFamily\",\"|\",\"Self\",\"::\",\"ErrorFacet\",\"|\",\"Self\",\"::\",\"Tag\",\")\",\"}\"]",
         "intern_typetokens:[\"{\",\"let\",\"Some\",\"(\",\"node\",\")\",\"=\",\"SharedTypeNode\",\"::\",\"of\",\"(\",\"ty\",\")\",\"else\",\"{\",\"return\",\"self\",\".\",\"intern_type_structure\",\"(\",\"pools\",\",\",\"ty\",\")\",\";\",\"}\",\";\",\"let\",\"address\",\"=\",\"node\",\".\",\"address\",\"(\",\")\",\";\",\"if\",\"let\",\"Some\",\"(\",\"(\",\"_\",\",\",\"id\",\")\",\")\",\"=\",\"self\",\".\",\"shared_types\",\".\",\"get\",\"(\",\"&\",\"address\",\")\",\"{\",\"return\",\"Ok\",\"(\",\"*\",\"id\",\")\",\";\",\"}\",\"let\",\"id\",\"=\",\"self\",\".\",\"intern_type_structure\",\"(\",\"pools\",\",\",\"ty\",\")\",\"?\",\";\",\"self\",\".\",\"shared_types\",\".\",\"insert\",\"(\",\"address\",\",\",\"(\",\"node\",\",\",\"id\",\")\",\")\",\";\",\"Ok\",\"(\",\"id\",\")\",\"}\"]",
         "verify_type_rawtokens:[\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"from_raw\",\"(\",\"raw\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"id\",\".\",\"index\",\"(\",\")\",\">=\",\"pools\",\".\",\"type_tags\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"if\",\"before\",\".\",\"is_some_and\",\"(\",\"|\",\"before\",\"|\",\"id\",\".\",\"index\",\"(\",\")\",\">=\",\"before\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type child does not precede its owning type\\\"\",\",\",\")\",\")\",\";\",\"}\",\"Ok\",\"(\",\"id\",\")\",\"}\"]",
-        "to_type_innertokens:[\"{\",\"budget\",\".\",\"enter\",\"(\",\"depth\",\")\",\"?\",\";\",\"let\",\"tag\",\"=\",\"self\",\".\",\"type_tag\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"data\",\"=\",\"self\",\".\",\"type_data\",\"[\",\"id\",\".\",\"index\",\"(\",\")\",\"]\",\";\",\"Ok\",\"(\",\"match\",\"tag\",\"{\",\"TypeTag\",\"::\",\"Any\",\"=>\",\"Type\",\"::\",\"Any\",\",\",\"TypeTag\",\"::\",\"ErasedRecord\",\"=>\",\"Type\",\"::\",\"ErasedRecord\",\",\",\"TypeTag\",\"::\",\"DynamicModule\",\"=>\",\"Type\",\"::\",\"DynamicModule\",\",\",\"TypeTag\",\"::\",\"Null\",\"=>\",\"Type\",\"::\",\"Null\",\",\",\"TypeTag\",\"::\",\"Bool\",\"=>\",\"Type\",\"::\",\"Bool\",\",\",\"TypeTag\",\"::\",\"Int\",\"=>\",\"Type\",\"::\",\"Int\",\",\",\"TypeTag\",\"::\",\"UInt\",\"=>\",\"Type\",\"::\",\"UInt\",\",\",\"TypeTag\",\"::\",\"Float\",\"=>\",\"Type\",\"::\",\"Float\",\",\",\"TypeTag\",\"::\",\"Duration\",\"=>\",\"Type\",\"::\",\"Duration\",\",\",\"TypeTag\",\"::\",\"Str\",\"=>\",\"Type\",\"::\",\"Str\",\",\",\"TypeTag\",\"::\",\"Bytes\",\"=>\",\"Type\",\"::\",\"Bytes\",\",\",\"TypeTag\",\"::\",\"Digest\",\"=>\",\"Type\",\"::\",\"Digest\",\",\",\"TypeTag\",\"::\",\"Regex\",\"=>\",\"Type\",\"::\",\"Regex\",\",\",\"TypeTag\",\"::\",\"Path\",\"=>\",\"Type\",\"::\",\"Path\",\",\",\"TypeTag\",\"::\",\"List\",\"=>\",\"Type\",\"::\",\"List\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Map\",\"=>\",\"Type\",\"::\",\"Map\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Stream\",\"=>\",\"Type\",\"::\",\"Stream\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Set\",\"=>\",\"Type\",\"::\",\"Set\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Record\",\"=>\",\"{\",\"let\",\"(\",\"names\",\",\",\"raw_types\",\")\",\"=\",\"self\",\".\",\"record_fields\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"raw\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"raw_types\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\")\",\"{\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Record\",\"(\",\"fields\",\".\",\"into\",\"(\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Module\",\"|\",\"TypeTag\",\"::\",\"ExactModule\",\"=>\",\"{\",\"let\",\"shape\",\"=\",\"ShapeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module shape id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"names\",\"=\",\"self\",\".\",\"shape_fields\",\"(\",\"shape\",\")\",\"?\",\";\",\"let\",\"start\",\"=\",\"data\",\".\",\"rhs\",\"as\",\"usize\",\";\",\"let\",\"len\",\"=\",\"names\",\".\",\"len\",\"(\",\")\",\".\",\"checked_mul\",\"(\",\"2\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"exports\",\"=\",\"self\",\".\",\"type_extra\",\".\",\"get\",\"(\",\"start\",\"..\",\"start\",\"+\",\"len\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload is out of bounds\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"export\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"exports\",\".\",\"as_chunks\",\"::\",\"<\",\"2\",\">\",\"(\",\")\",\".\",\"0\",\")\",\"{\",\"let\",\"value\",\"=\",\"match\",\"ModuleExportHeader\",\"::\",\"decode\",\"(\",\"export\",\"[\",\"0\",\"]\",\")\",\"?\",\"{\",\"ModuleExportHeader\",\"::\",\"Value\",\"{\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Value\",\"{\",\"ty\",\":\",\"self\",\".\",\"to_type_child\",\"(\",\"export\",\"[\",\"1\",\"]\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"SignatureId\",\"::\",\"from_raw\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module callable signature id is invalid\\\"\",\")\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"GenericCallable\",\"{\",\"optional\",\"}\",\"=>\",\"{\",\"let\",\"kind\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"generic module callable kind is invalid\\\"\",\")\",\")\",\"?\",\";\",\"ModuleExportType\",\"::\",\"GenericCallable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"}\",\"}\",\";\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"value\",\")\",\";\",\"}\",\"Type\",\"::\",\"Module\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleType\",\"{\",\"exports\",\":\",\"fields\",\",\",\"exact\",\":\",\"tag\",\"==\",\"TypeTag\",\"::\",\"ExactModule\",\",\",\"origin\",\":\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleOrigin\",\"::\",\"Unknown\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Result\",\"=>\",\"Type\",\"::\",\"Result\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Status\",\"=>\",\"Type\",\"::\",\"Status\",\",\",\"TypeTag\",\"::\",\"EnvPathList\",\"=>\",\"Type\",\"::\",\"EnvPathList\",\",\",\"TypeTag\",\"::\",\"Error\",\"=>\",\"Type\",\"::\",\"Error\",\",\",\"TypeTag\",\"::\",\"ErrorFamily\",\"=>\",\"{\",\"Type\",\"::\",\"ErrorFamily\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"ErrorVariant\",\"=>\",\"Type\",\"::\",\"ErrorVariant\",\"{\",\"family\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\",\",\"variant\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\",\",\"}\",\",\",\"TypeTag\",\"::\",\"ErrorFacet\",\"=>\",\"Type\",\"::\",\"ErrorFacet\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"ProcessError\",\"=>\",\"Type\",\"::\",\"ProcessError\",\",\",\"TypeTag\",\"::\",\"Function\",\"=>\",\"Type\",\"::\",\"Function\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"function kind is invalid\\\"\",\")\",\")\",\"?\",\")\",\",\",\"TypeTag\",\"::\",\"SchemeCallable\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"semantic scheme callable has invalid reserved data\\\"\",\")\",\")\",\";\",\"}\",\"Type\",\"::\",\"SchemeCallable\",\"(\",\"self\",\".\",\"scheme_callable_id\",\"(\",\"data\",\".\",\"lhs\",\")\",\"?\",\")\",\"}\",\"TypeTag\",\"::\",\"Callable\",\"=>\",\"{\",\"Type\",\"::\",\"Callable\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"TypedCallable\",\"{\",\"kind\",\":\",\"self\",\".\",\"typed_callable_kind\",\"(\",\"id\",\")\",\"?\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"self\",\".\",\"typed_callable_signature\",\"(\",\"id\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\",\",\")\",\"?\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Command\",\"=>\",\"Type\",\"::\",\"Command\",\",\",\"TypeTag\",\"::\",\"ProcessHandle\",\"=>\",\"Type\",\"::\",\"ProcessHandle\",\",\",\"TypeTag\",\"::\",\"NetJob\",\"=>\",\"Type\",\"::\",\"NetJob\",\",\",\"TypeTag\",\"::\",\"FsRoot\",\"=>\",\"Type\",\"::\",\"FsRoot\",\",\",\"TypeTag\",\"::\",\"FsLock\",\"=>\",\"Type\",\"::\",\"FsLock\",\",\",\"TypeTag\",\"::\",\"SshSession\",\"=>\",\"Type\",\"::\",\"SshSession\",\",\",\"TypeTag\",\"::\",\"SqliteDb\",\"=>\",\"Type\",\"::\",\"SqliteDb\",\",\",\"TypeTag\",\"::\",\"Unit\",\"=>\",\"Type\",\"::\",\"Unit\",\",\",\"TypeTag\",\"::\",\"Tag\",\"=>\",\"Type\",\"::\",\"Tag\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Optional\",\"=>\",\"{\",\"Type\",\"::\",\"Optional\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Validated\",\"=>\",\"{\",\"let\",\"validation\",\"=\",\"Validation\",\"::\",\"from_code\",\"(\",\"data\",\".\",\"rhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type names no validation\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"validation\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type has a base its validation rejects\\\"\",\")\",\"}\",\")\",\"?\",\",\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Nominal\",\"=>\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"Validation\",\"::\",\"Nominal\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\")\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"nominal type is not over a record type\\\"\",\")\",\")\",\"?\",\",\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Bounded\",\"=>\",\"{\",\"let\",\"(\",\"low\",\",\",\"high\",\")\",\"=\",\"self\",\".\",\"bounds\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"range\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"validated\",\"::\",\"IntRange\",\"::\",\"new\",\"(\",\"low\",\",\",\"high\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type admits no value\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"bounded\",\"(\",\"range\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type has a base its bounds do not fit\\\"\",\")\",\"}\",\")\",\"?\",\"}\",\"TypeTag\",\"::\",\"Union\",\"=>\",\"{\",\"let\",\"mut\",\"members\",\"=\",\"Vec\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"raw\",\"in\",\"self\",\".\",\"union_members\",\"(\",\"id\",\")\",\"?\",\"{\",\"members\",\".\",\"push\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"*\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Union\",\"(\",\"members\",\")\",\"}\",\"}\",\")\",\"}\"]",
+        "to_type_innertokens:[\"{\",\"budget\",\".\",\"enter\",\"(\",\"depth\",\")\",\"?\",\";\",\"let\",\"tag\",\"=\",\"self\",\".\",\"type_tag\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"data\",\"=\",\"self\",\".\",\"type_data\",\"[\",\"id\",\".\",\"index\",\"(\",\")\",\"]\",\";\",\"Ok\",\"(\",\"match\",\"tag\",\"{\",\"TypeTag\",\"::\",\"Any\",\"=>\",\"Type\",\"::\",\"Any\",\",\",\"TypeTag\",\"::\",\"ErasedRecord\",\"=>\",\"Type\",\"::\",\"ErasedRecord\",\",\",\"TypeTag\",\"::\",\"DynamicModule\",\"=>\",\"Type\",\"::\",\"DynamicModule\",\",\",\"TypeTag\",\"::\",\"Null\",\"=>\",\"Type\",\"::\",\"Null\",\",\",\"TypeTag\",\"::\",\"Bool\",\"=>\",\"Type\",\"::\",\"Bool\",\",\",\"TypeTag\",\"::\",\"Int\",\"=>\",\"Type\",\"::\",\"Int\",\",\",\"TypeTag\",\"::\",\"UInt\",\"=>\",\"Type\",\"::\",\"UInt\",\",\",\"TypeTag\",\"::\",\"Float\",\"=>\",\"Type\",\"::\",\"Float\",\",\",\"TypeTag\",\"::\",\"Duration\",\"=>\",\"Type\",\"::\",\"Duration\",\",\",\"TypeTag\",\"::\",\"Str\",\"=>\",\"Type\",\"::\",\"Str\",\",\",\"TypeTag\",\"::\",\"Bytes\",\"=>\",\"Type\",\"::\",\"Bytes\",\",\",\"TypeTag\",\"::\",\"Digest\",\"=>\",\"Type\",\"::\",\"Digest\",\",\",\"TypeTag\",\"::\",\"Regex\",\"=>\",\"Type\",\"::\",\"Regex\",\",\",\"TypeTag\",\"::\",\"Path\",\"=>\",\"Type\",\"::\",\"Path\",\",\",\"TypeTag\",\"::\",\"List\",\"=>\",\"Type\",\"::\",\"List\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Map\",\"=>\",\"Type\",\"::\",\"Map\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Stream\",\"=>\",\"Type\",\"::\",\"Stream\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Set\",\"=>\",\"Type\",\"::\",\"Set\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Record\",\"=>\",\"{\",\"let\",\"(\",\"names\",\",\",\"raw_types\",\")\",\"=\",\"self\",\".\",\"record_fields\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"raw\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"raw_types\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\")\",\"{\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Record\",\"(\",\"fields\",\".\",\"into\",\"(\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Module\",\"|\",\"TypeTag\",\"::\",\"ExactModule\",\"=>\",\"{\",\"let\",\"shape\",\"=\",\"ShapeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module shape id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"names\",\"=\",\"self\",\".\",\"shape_fields\",\"(\",\"shape\",\")\",\"?\",\";\",\"let\",\"start\",\"=\",\"data\",\".\",\"rhs\",\"as\",\"usize\",\";\",\"let\",\"len\",\"=\",\"names\",\".\",\"len\",\"(\",\")\",\".\",\"checked_mul\",\"(\",\"2\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"exports\",\"=\",\"self\",\".\",\"type_extra\",\".\",\"get\",\"(\",\"start\",\"..\",\"start\",\"+\",\"len\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload is out of bounds\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"export\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"exports\",\".\",\"as_chunks\",\"::\",\"<\",\"2\",\">\",\"(\",\")\",\".\",\"0\",\")\",\"{\",\"let\",\"value\",\"=\",\"match\",\"ModuleExportHeader\",\"::\",\"decode\",\"(\",\"export\",\"[\",\"0\",\"]\",\")\",\"?\",\"{\",\"ModuleExportHeader\",\"::\",\"Value\",\"{\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Value\",\"{\",\"ty\",\":\",\"self\",\".\",\"to_type_child\",\"(\",\"export\",\"[\",\"1\",\"]\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"SignatureId\",\"::\",\"from_raw\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module callable signature id is invalid\\\"\",\")\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"GenericCallable\",\"{\",\"optional\",\"}\",\"=>\",\"{\",\"let\",\"kind\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"generic module callable kind is invalid\\\"\",\")\",\")\",\"?\",\";\",\"ModuleExportType\",\"::\",\"GenericCallable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"}\",\"}\",\";\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"value\",\")\",\";\",\"}\",\"Type\",\"::\",\"Module\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleType\",\"{\",\"exports\",\":\",\"fields\",\",\",\"exact\",\":\",\"tag\",\"==\",\"TypeTag\",\"::\",\"ExactModule\",\",\",\"origin\",\":\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleOrigin\",\"::\",\"Unknown\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Result\",\"=>\",\"Type\",\"::\",\"Result\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Status\",\"=>\",\"Type\",\"::\",\"Status\",\",\",\"TypeTag\",\"::\",\"EnvPathList\",\"=>\",\"Type\",\"::\",\"EnvPathList\",\",\",\"TypeTag\",\"::\",\"Error\",\"=>\",\"Type\",\"::\",\"Error\",\",\",\"TypeTag\",\"::\",\"ErrorFamily\",\"=>\",\"{\",\"Type\",\"::\",\"ErrorFamily\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"ErrorVariant\",\"=>\",\"Type\",\"::\",\"ErrorVariant\",\"{\",\"family\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\",\",\"variant\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\",\",\"}\",\",\",\"TypeTag\",\"::\",\"ErrorFacet\",\"=>\",\"Type\",\"::\",\"ErrorFacet\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"ProcessError\",\"=>\",\"Type\",\"::\",\"ProcessError\",\",\",\"TypeTag\",\"::\",\"Function\",\"=>\",\"Type\",\"::\",\"Function\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"function kind is invalid\\\"\",\")\",\")\",\"?\",\")\",\",\",\"TypeTag\",\"::\",\"SchemeCallable\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"semantic scheme callable has invalid reserved data\\\"\",\")\",\")\",\";\",\"}\",\"Type\",\"::\",\"SchemeCallable\",\"(\",\"self\",\".\",\"scheme_callable_id\",\"(\",\"data\",\".\",\"lhs\",\")\",\"?\",\")\",\"}\",\"TypeTag\",\"::\",\"Callable\",\"=>\",\"{\",\"Type\",\"::\",\"Callable\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"TypedCallable\",\"{\",\"kind\",\":\",\"self\",\".\",\"typed_callable_kind\",\"(\",\"id\",\")\",\"?\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"self\",\".\",\"typed_callable_signature\",\"(\",\"id\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\",\",\")\",\"?\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Command\",\"=>\",\"Type\",\"::\",\"Command\",\",\",\"TypeTag\",\"::\",\"ProcessHandle\",\"=>\",\"Type\",\"::\",\"ProcessHandle\",\",\",\"TypeTag\",\"::\",\"NetJob\",\"=>\",\"Type\",\"::\",\"NetJob\",\",\",\"TypeTag\",\"::\",\"FsRoot\",\"=>\",\"Type\",\"::\",\"FsRoot\",\",\",\"TypeTag\",\"::\",\"FsLock\",\"=>\",\"Type\",\"::\",\"FsLock\",\",\",\"TypeTag\",\"::\",\"SshSession\",\"=>\",\"Type\",\"::\",\"SshSession\",\",\",\"TypeTag\",\"::\",\"SqliteDb\",\"=>\",\"Type\",\"::\",\"SqliteDb\",\",\",\"TypeTag\",\"::\",\"TcpListener\",\"=>\",\"Type\",\"::\",\"TcpListener\",\",\",\"TypeTag\",\"::\",\"TcpConnection\",\"=>\",\"Type\",\"::\",\"TcpConnection\",\",\",\"TypeTag\",\"::\",\"UdpSocket\",\"=>\",\"Type\",\"::\",\"UdpSocket\",\",\",\"TypeTag\",\"::\",\"Unit\",\"=>\",\"Type\",\"::\",\"Unit\",\",\",\"TypeTag\",\"::\",\"Tag\",\"=>\",\"Type\",\"::\",\"Tag\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Optional\",\"=>\",\"{\",\"Type\",\"::\",\"Optional\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Validated\",\"=>\",\"{\",\"let\",\"validation\",\"=\",\"Validation\",\"::\",\"from_code\",\"(\",\"data\",\".\",\"rhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type names no validation\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"validation\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type has a base its validation rejects\\\"\",\")\",\"}\",\")\",\"?\",\",\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Nominal\",\"=>\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"Validation\",\"::\",\"Nominal\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\")\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"nominal type is not over a record type\\\"\",\")\",\")\",\"?\",\",\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Bounded\",\"=>\",\"{\",\"let\",\"(\",\"low\",\",\",\"high\",\")\",\"=\",\"self\",\".\",\"bounds\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"range\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"validated\",\"::\",\"IntRange\",\"::\",\"new\",\"(\",\"low\",\",\",\"high\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type admits no value\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"bounded\",\"(\",\"range\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type has a base its bounds do not fit\\\"\",\")\",\"}\",\")\",\"?\",\"}\",\"TypeTag\",\"::\",\"Union\",\"=>\",\"{\",\"let\",\"mut\",\"members\",\"=\",\"Vec\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"raw\",\"in\",\"self\",\".\",\"union_members\",\"(\",\"id\",\")\",\"?\",\"{\",\"members\",\".\",\"push\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"*\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Union\",\"(\",\"members\",\")\",\"}\",\"}\",\")\",\"}\"]",
         "SemanticPools::verifytokens:[\"{\",\"if\",\"self\",\".\",\"type_tags\",\".\",\"len\",\"(\",\")\",\"!=\",\"self\",\".\",\"type_data\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type tag and data columns have different lengths\\\"\",\",\",\")\",\")\",\";\",\"}\",\"for\",\"shape\",\"in\",\"&\",\"self\",\".\",\"shapes\",\"{\",\"if\",\"shape\",\".\",\"bounds\",\"(\",\"self\",\".\",\"shape_fields\",\".\",\"len\",\"(\",\")\",\")\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"shape field range is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"for\",\"index\",\"in\",\"0\",\"..\",\"self\",\".\",\"signature_data\",\".\",\"len\",\"(\",\")\",\"{\",\"let\",\"id\",\"=\",\"SignatureId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"payload\",\"=\",\"self\",\".\",\"signature_payload\",\"(\",\"id\",\")\",\"?\",\";\",\"if\",\"payload\",\".\",\"len\",\"(\",\")\",\"<\",\"3\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature payload ended early\\\"\",\")\",\")\",\";\",\"}\",\"verify_type_raw\",\"(\",\"self\",\",\",\"payload\",\"[\",\"0\",\"]\",\",\",\"None\",\")\",\"?\",\";\",\"let\",\"effects\",\"=\",\"signature_effect_count\",\"(\",\"payload\",\")\",\"?\",\";\",\"let\",\"params\",\"=\",\"payload\",\"[\",\"2\",\"]\",\"as\",\"usize\",\";\",\"let\",\"expected\",\"=\",\"3usize\",\".\",\"checked_add\",\"(\",\"effects\",\")\",\".\",\"and_then\",\"(\",\"|\",\"len\",\"|\",\"len\",\".\",\"checked_add\",\"(\",\"params\",\".\",\"checked_mul\",\"(\",\"3\",\")\",\"?\",\")\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"payload\",\".\",\"len\",\"(\",\")\",\"!=\",\"expected\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature parameter count does not match payload\\\"\",\",\",\")\",\")\",\";\",\"}\",\"if\",\"payload\",\"[\",\"1\",\"]\",\"!=\",\"IR_NONE\",\"&&\",\"payload\",\"[\",\"3\",\"..\",\"3\",\"+\",\"effects\",\"]\",\".\",\"iter\",\"(\",\")\",\".\",\"any\",\"(\",\"|\",\"effect\",\"|\",\"*\",\"effect\",\">\",\"EffectCode\",\"::\",\"Io\",\"as\",\"u32\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature effect is invalid\\\"\",\")\",\")\",\";\",\"}\",\"for\",\"param\",\"in\",\"payload\",\"[\",\"3\",\"+\",\"effects\",\"..\",\"]\",\".\",\"as_chunks\",\"::\",\"<\",\"3\",\">\",\"(\",\")\",\".\",\"0\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"param\",\"[\",\"1\",\"]\",\",\",\"None\",\")\",\"?\",\";\",\"if\",\"param\",\"[\",\"2\",\"]\",\"&\",\"!\",\"(\",\"PARAM_DEFAULTED\",\"|\",\"PARAM_REST\",\")\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature parameter flags are invalid\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"for\",\"(\",\"index\",\",\",\"(\",\"tag\",\",\",\"data\",\")\",\")\",\"in\",\"self\",\".\",\"type_tags\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"self\",\".\",\"type_data\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\")\",\".\",\"enumerate\",\"(\",\")\",\"{\",\"if\",\"tag\",\".\",\"has_no_payload\",\"(\",\")\",\"{\",\"if\",\"data\",\"!=\",\"IrData\",\"::\",\"ZERO\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"scalar type has nonzero data\\\"\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"if\",\"tag\",\".\",\"has_one_type\",\"(\",\")\",\"{\",\"let\",\"inner\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"unary type has invalid data\\\"\",\")\",\")\",\";\",\"}\",\"if\",\"tag\",\"==\",\"TypeTag\",\"::\",\"Set\",\"&&\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"inner\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Str\",\"|\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\"|\",\"TypeTag\",\"::\",\"Bool\",\"|\",\"TypeTag\",\"::\",\"Bytes\",\"|\",\"TypeTag\",\"::\",\"Path\",\"|\",\"TypeTag\",\"::\",\"Duration\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"Set element type is not an ordered scalar domain\\\"\",\",\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"if\",\"tag\",\".\",\"has_one_name\",\"(\",\")\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"named type has invalid data\\\"\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"match\",\"tag\",\"{\",\"TypeTag\",\"::\",\"Map\",\"|\",\"TypeTag\",\"::\",\"Result\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"rhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"tag\",\"==\",\"TypeTag\",\"::\",\"Map\",\"{\",\"let\",\"key\",\"=\",\"TypeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"expect\",\"(\",\"\\\"verified key type id\\\"\",\")\",\";\",\"if\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"key\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Str\",\"|\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\"|\",\"TypeTag\",\"::\",\"Bool\",\"|\",\"TypeTag\",\"::\",\"Bytes\",\"|\",\"TypeTag\",\"::\",\"Path\",\"|\",\"TypeTag\",\"::\",\"Duration\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"Map key type is not an ordered scalar domain\\\"\",\",\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"ErrorVariant\",\"=>\",\"{\",\"}\",\"TypeTag\",\"::\",\"Validated\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"self\",\".\",\"to_type\",\"(\",\"id\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Nominal\",\"=>\",\"{\",\"let\",\"base\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"self\",\".\",\"type_tags\",\"[\",\"base\",\".\",\"index\",\"(\",\")\",\"]\",\"!=\",\"TypeTag\",\"::\",\"Record\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"nominal type is not over a record type\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"Bounded\",\"=>\",\"{\",\"let\",\"base\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"base\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type is not over an integer type\\\"\",\",\",\")\",\")\",\";\",\"}\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"self\",\".\",\"to_type\",\"(\",\"id\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Union\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"members\",\"=\",\"self\",\".\",\"union_members\",\"(\",\"id\",\")\",\"?\",\";\",\"if\",\"members\",\".\",\"len\",\"(\",\")\",\"<\",\"2\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union type has fewer than two members\\\"\",\")\",\")\",\";\",\"}\",\"for\",\"(\",\"position\",\",\",\"raw\",\")\",\"in\",\"members\",\".\",\"iter\",\"(\",\")\",\".\",\"enumerate\",\"(\",\")\",\"{\",\"let\",\"member\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"*\",\"raw\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"member\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Null\",\"|\",\"TypeTag\",\"::\",\"Optional\",\"|\",\"TypeTag\",\"::\",\"Stream\",\"|\",\"TypeTag\",\"::\",\"Union\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union member type cannot be a member of a union\\\"\",\",\",\")\",\")\",\";\",\"}\",\"if\",\"members\",\"[\",\"..\",\"position\",\"]\",\".\",\"contains\",\"(\",\"raw\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union type repeats a member\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"Record\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"(\",\"_\",\",\",\"fields\",\")\",\"=\",\"self\",\".\",\"record_fields\",\"(\",\"id\",\")\",\"?\",\";\",\"for\",\"raw\",\"in\",\"fields\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"*\",\"raw\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"Module\",\"|\",\"TypeTag\",\"::\",\"ExactModule\",\"=>\",\"{\",\"let\",\"shape\",\"=\",\"ShapeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module shape id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"fields\",\"=\",\"self\",\".\",\"shape_fields\",\"(\",\"shape\",\")\",\"?\",\";\",\"let\",\"start\",\"=\",\"data\",\".\",\"rhs\",\"as\",\"usize\",\";\",\"let\",\"len\",\"=\",\"fields\",\".\",\"len\",\"(\",\")\",\".\",\"checked_mul\",\"(\",\"2\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"end\",\"=\",\"start\",\".\",\"checked_add\",\"(\",\"len\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload range overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"exports\",\"=\",\"self\",\".\",\"type_extra\",\".\",\"get\",\"(\",\"start\",\"..\",\"end\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload is out of bounds\\\"\",\")\",\")\",\"?\",\";\",\"for\",\"export\",\"in\",\"exports\",\".\",\"as_chunks\",\"::\",\"<\",\"2\",\">\",\"(\",\")\",\".\",\"0\",\"{\",\"match\",\"ModuleExportHeader\",\"::\",\"decode\",\"(\",\"export\",\"[\",\"0\",\"]\",\")\",\"?\",\"{\",\"ModuleExportHeader\",\"::\",\"GenericCallable\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"generic module callable kind is invalid\\\"\",\")\",\")\",\"?\",\";\",\"}\",\"ModuleExportHeader\",\"::\",\"Value\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"export\",\"[\",\"1\",\"]\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"}\",\"ModuleExportHeader\",\"::\",\"Callable\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"let\",\"signature\",\"=\",\"SignatureId\",\"::\",\"from_raw\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module export signature id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"signature\",\".\",\"index\",\"(\",\")\",\">=\",\"self\",\".\",\"signature_data\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module export signature id is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"Function\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"||\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"function marker kind is invalid\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"SchemeCallable\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"semantic scheme callable has invalid reserved data\\\"\",\")\",\")\",\";\",\"}\",\"self\",\".\",\"scheme_callable_id\",\"(\",\"data\",\".\",\"lhs\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Callable\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"signature\",\"=\",\"self\",\".\",\"typed_callable_signature\",\"(\",\"id\",\")\",\"?\",\";\",\"self\",\".\",\"typed_callable_kind\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"count\",\"=\",\"self\",\".\",\"signature_param_count\",\"(\",\"signature\",\")\",\"?\",\";\",\"let\",\"mut\",\"defaulted\",\"=\",\"false\",\";\",\"for\",\"param\",\"in\",\"0\",\"..\",\"count\",\"{\",\"let\",\"(\",\"_\",\",\",\"ty\",\",\",\"flags\",\")\",\"=\",\"self\",\".\",\"signature_param\",\"(\",\"signature\",\",\",\"param\",\")\",\"?\",\";\",\"if\",\"flags\",\"&\",\"PARAM_REST\",\"!=\",\"0\",\"{\",\"if\",\"param\",\"+\",\"1\",\"!=\",\"count\",\"||\",\"flags\",\"&\",\"PARAM_DEFAULTED\",\"!=\",\"0\",\"||\",\"self\",\".\",\"list_item_type_id\",\"(\",\"ty\",\")\",\"?\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"typed callable rest parameter has an invalid layout\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"else\",\"if\",\"flags\",\"&\",\"PARAM_DEFAULTED\",\"!=\",\"0\",\"{\",\"defaulted\",\"=\",\"true\",\";\",\"}\",\"else\",\"if\",\"defaulted\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"typed callable required parameter follows a default\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"_\",\"=>\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type tag has no verification schema\\\"\",\")\",\")\",\",\",\"}\",\"}\",\"Ok\",\"(\",\"(\",\")\",\")\",\"}\"]"
       ]
     },
@@ -1483,6 +1496,9 @@
         "FsLock",
         "SshSession",
         "SqliteDb",
+        "TcpListener",
+        "TcpConnection",
+        "UdpSocket",
         "Unit",
         "Optional(tokens:[\"Box\",\"<\",\"Type\",\">\"])",
         "Union(tokens:[\"Vec\",\"<\",\"Type\",\">\"])",
@@ -1548,6 +1564,9 @@
         "FsLock",
         "SshSession",
         "SqliteDb",
+        "TcpListener",
+        "TcpConnection",
+        "UdpSocket",
         "Unit",
         "Tag(tokens:[\"Name\"])",
         "Optional(tokens:[\"Box\",\"<\",\"Type\",\">\"])",
@@ -1586,6 +1605,7 @@
         "FsLock(tokens:[\"Box\",\"<\",\"FsLockValue\",\">\"])",
         "SshSession(tokens:[\"SshSessionValue\"])",
         "SqliteDb(tokens:[\"SqliteDbValue\"])",
+        "NetSocket(tokens:[\"Box\",\"<\",\"NetSocketValue\",\">\"])",
         "Stream(tokens:[\"Box\",\"<\",\"StreamValue\",\">\"])",
         "Callable(tokens:[\"CallableValue\"])",
         "Error(tokens:[\"Box\",\"<\",\"Value\",\">\"])",
@@ -1643,6 +1663,7 @@
         "FsLock(tokens:[\"Box\",\"<\",\"FsLockValue\",\">\"])",
         "SshSession(tokens:[\"SshSessionValue\"])",
         "SqliteDb(tokens:[\"SqliteDbValue\"])",
+        "NetSocket(tokens:[\"Box\",\"<\",\"NetSocketValue\",\">\"])",
         "Unit",
         "Tag{type_name:tokens:[\"Name\"],name:tokens:[\"Arc\",\"<\",\"str\",\">\"],fields:tokens:[\"Vec\",\"<\",\"Value\",\">\"],wire:tokens:[\"Option\",\"<\",\"Arc\",\"<\",\"crate\",\"::\",\"sema\",\"::\",\"wire_enums\",\"::\",\"WireEnumMapping\",\">\",\">\"]}"
       ]
@@ -2225,6 +2246,7 @@
         "UnixControllingTty",
         "UnixOpenFd",
         "UnixFdInfo",
+        "UnixFdStat",
         "UnixSetFdFlags",
         "UnixPollFd",
         "UnixPollFds",
@@ -2304,6 +2326,12 @@
         "TextLower",
         "TextIsEmpty",
         "TextUpper",
+        "TextNfc",
+        "TextNfd",
+        "TextNfkc",
+        "TextNfkd",
+        "TextRemoveCombining",
+        "TextCloseMatches",
         "TextDelete",
         "TextSqueeze",
         "TextReverse",
@@ -2343,7 +2371,9 @@
         "TimeBoottime",
         "TimeClockResolution",
         "TimeFormat",
+        "TimeFormatMs",
         "TimeToCalendar",
+        "TimeToCalendarMs",
         "TimeFromCalendar",
         "TimeSleep",
         "TimeMillis",
@@ -2404,6 +2434,7 @@
         "StatusExitCode",
         "StatusSignalNumber",
         "StatusShellCode",
+        "StatusUsage",
         "ProcessHandleCancel",
         "NetJobWait",
         "NetJobCancel",
@@ -2421,6 +2452,18 @@
         "SqliteInTransaction",
         "SqliteClose",
         "SqliteCloseIfOpen",
+        "NetListen",
+        "NetConnect",
+        "NetTcpAccept",
+        "NetTcpRecv",
+        "NetTcpSend",
+        "NetTcpShutdown",
+        "NetTcpTlsAccept",
+        "NetUdpBind",
+        "NetUdpSendTo",
+        "NetUdpRecvFrom",
+        "NetSocketClose",
+        "NetSocketCloseIfOpen",
         "TextPercentDecode",
         "FsLockIdentity",
         "NetDownloadAt"
@@ -3812,6 +3855,132 @@
     }
   ],
   "fragment_roots": [
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.result_context_preserves_success",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.result_context_preserves_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The Result context method returns the same successful payload.",
+      "boundary": "Ordinary Result values; the test observes a local typed result."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.context_preserves_nominal_payload_and_cause",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.context_preserves_nominal_payload_and_cause",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Appending a frame preserves the nominal error family, variant, kind, payload and cause.",
+      "boundary": "A finite nominal error observation checked in the production interpreter."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.nested_ctx_spans_follow_unwind",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.nested_ctx_spans_follow_unwind",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An escaping error receives the inner region range before the outer region range.",
+      "boundary": "The Lean model is given source ranges. Production replay checks exact byte ranges and source identity."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.returned_err_retains_existing_frames",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.returned_err_retains_existing_frames",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result returned as data keeps its existing frames when leaving the ctx body.",
+      "boundary": "A completed value with a nominal Err payload."
+    },
+    {
+      "id": "fragment.Xsh.Results.Diagnostics.public_result_reports_exact_written_range",
+      "module": "Xsh.Results.Diagnostics",
+      "declaration": "Xsh.Results.Diagnostics.public_result_reports_exact_written_range",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The written public Result diagnostic selects the full type range and insertion point when its error type is omitted.",
+      "boundary": "The finite checker comparison uses exported signatures, written bindings and aliases, and a module contract."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.inferred_payload_iff_fields",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.inferred_payload_iff_fields",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A nested projection succeeds exactly when both required fields occur with the selected payload type.",
+      "boundary": "Concrete closed-client record lookup in the connected type model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.additional_prefix_fields_preserve_payload",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.additional_prefix_fields_preserve_payload",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Distinct extra fields at both levels preserve the selected payload type.",
+      "boundary": "Nested row projection with explicit name distinctness."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.peer_requirements_match_checked_type",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.peer_requirements_match_checked_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A single payload type agrees with all resolved peer requirements exactly when each passes the result check.",
+      "boundary": "An equation over resolved requirements. Component discovery and type solving are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.fixed_forwarding_keeps_payload",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.fixed_forwarding_keeps_payload",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A fixed self or mutual countdown with agreeing bases returns the same forwarded payload.",
+      "boundary": "Natural countdown for a fixed component; finite native replay exercises small concrete calls."
+    },
+    {
+      "id": "fragment.Xsh.Calls.QuantifiedRows.recursive_proc_wraps_selected_type",
+      "module": "Xsh.Calls.QuantifiedRows",
+      "declaration": "Xsh.Calls.QuantifiedRows.recursive_proc_wraps_selected_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The ordinary recursive proc exposes the selected scalar in its checked Result envelope.",
+      "boundary": "The fragment supplies the selected success type and uses the default Error domain."
+    },
+    {
+      "id": "fragment.Xsh.Effects.ProducerCallback.pull_effect_is_only_error",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.pull_effect_is_only_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Pulling can contribute only an escaping error, determined by the supplied origin and capture.",
+      "boundary": "Finite effect-site judgment given source provenance. The judgment takes Rust origin analysis as an input."
+    },
+    {
+      "id": "fragment.Xsh.Effects.ProducerCallback.capture_leaves_creation_check",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.capture_leaves_creation_check",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Capturing a pull error leaves the earlier producer creation check unchanged.",
+      "boundary": "Composition of the finite creation and pull checks, with capture around the pull."
+    },
+    {
+      "id": "fragment.Xsh.Effects.ProducerCallback.known_infallible_pull",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.known_infallible_pull",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A retained producer contract without error yields no pull effect.",
+      "boundary": "Finite effect judgment for a resolved producer, independent of its item type or runtime representation."
+    },
+    {
+      "id": "fragment.Xsh.Effects.ProducerCallback.unary_callback_specializes_to_union",
+      "module": "Xsh.Effects.ProducerCallback",
+      "declaration": "Xsh.Semantics.Effects.ProducerCallback.unary_callback_specializes_to_union",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Specializing one resolved finite callback unions its effects with the forwarder body effects.",
+      "boundary": "One fully used callback slot. The corpus checks applications and denials with synthetic time and ordinary error."
+    },
     {
       "id": "fragment.Xsh.Runtime.traceKind_spellings_distinct",
       "module": "Xsh.Runtime.CodeFacts",
@@ -11436,6 +11605,33 @@
       "boundary": "The theorem concerns the Lean type model. The typing corpus checks finite ordinary checker witnesses."
     },
     {
+      "id": "fragment.Xsh.Typing.StatementPosition.ordinary_statement_verdicts",
+      "module": "Xsh.Typing.StatementPosition",
+      "declaration": "Xsh.Typing.StatementPosition.ordinary_statement_verdicts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The statement judgment distinguishes discard, propagation, rejected values, script status, and the discardable success of a call.",
+      "boundary": "The judgment takes a checked position and type class. The Lean-emitted corpus compares finite checker diagnostics and script outcomes against production."
+    },
+    {
+      "id": "fragment.Xsh.Typing.ResultControl.capture_uses_payload",
+      "module": "Xsh.Typing.ResultControl",
+      "declaration": "Xsh.Typing.ResultControl.capture_uses_payload",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An explicit question applied to a Result inside a capture is admitted and yields the success type.",
+      "boundary": "The judgment takes an established static capture context and leaves capture error joins and runtime selection to separate models."
+    },
+    {
+      "id": "fragment.Xsh.Typing.ResultControl.concrete_result_control_verdicts",
+      "module": "Xsh.Typing.ResultControl",
+      "declaration": "Xsh.Typing.ResultControl.concrete_result_control_verdicts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Concrete assertion, fallback, and explicit propagation cases distinguish admissibility, handler diagnostics, and compatible error widening.",
+      "boundary": "Operands and contexts are checked inputs. The Lean-emitted corpus compares finite diagnostics and expression types to the production checker."
+    },
+    {
       "id": "fragment.Xsh.Typing.Assignability.size_membersOf",
       "module": "Xsh.Typing.Assignability",
       "declaration": "Xsh.Typing.Assignability.size_membersOf",
@@ -11451,7 +11647,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "Every Lean value type fits itself under the assignability relation fits.",
-      "boundary": "This is a property of the Lean definition. The Rust checker's agreement with it is checked only on the pairs of the typing corpus; recovery types, SqliteDb and module origins are outside the Lean type language."
+      "boundary": "This is a property of the Lean definition. The Rust checker's agreement with it is checked only on the pairs of the typing corpus; recovery types, SqliteDb, the socket types and module origins are outside the Lean type language."
     },
     {
       "id": "fragment.Xsh.Typing.Assignability.nonEmpty_fits_base",
@@ -15774,6 +15970,573 @@
       "boundary": "The Rust cross-check runs the paired sources. These finite examples do not prove parser correspondence or general runtime refinement."
     },
     {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.assert_true_skips_message",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.assert_true_skips_message",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A successful assertion continues in the frame left by its condition and skips its message.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.assert_false_evaluates_message",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.assert_false_evaluates_message",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A false assertion evaluates its message from the frame left by its condition and raises in the frame left by its message.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.result_fallback_completion",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.result_fallback_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The projected completion for a Result with an ordinary call tail agrees with the abstract fallback evaluator.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.integer_optional_fallback",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.integer_optional_fallback",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A present integer Optional skips the call tail and a null Optional evaluates it in the frame left by the operand.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.fallback_handler_error",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.fallback_handler_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result fallback handler receives the original error through its named binder or implicit item.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.captured_question_completion",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.captured_question_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Explicit propagation inside a capture agrees with the abstract try-boundary result for both success and failure.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.question_result_function_error",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.question_result_function_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An identity-embedded error from explicit propagation becomes the Err of the selected Result function.",
+      "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Typing.GuardControl.loop_target_boundary",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.loop_target_boundary",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A loop target search reaches the closest ordinary loop and stops at the current callable boundary.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Typing.GuardControl.guard_exit_branches",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.guard_exit_branches",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A dynamic conditional leaves only when both arms leave, and a statically false condition uses its false arm.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Typing.GuardControl.guard_outermost_binding",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.guard_outermost_binding",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The guard binding selects its payload from the outer Optional or Result wrapper.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Typing.GuardControl.guard_bindings_stay_in_own_region",
+      "module": "Xsh.Typing.GuardControl",
+      "declaration": "Xsh.Typing.GuardControl.guard_bindings_stay_in_own_region",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The success binding and failure parameter are checked in separate continuations.",
+      "boundary": "The rules take checked types and the ordinary lexical flow fragment. The Lean-emitted corpus covers finite production checker cases."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.guard_selects_outer_wrapper",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.guard_selects_outer_wrapper",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Guard evaluation keeps a nested payload selected by the outer wrapper.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.guard_binding_continuation",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.guard_binding_continuation",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Guard success extends the surrounding frame with an immutable binding and failure enters the else block without that binding.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.guard_handler_original_error",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.guard_handler_original_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A named Result guard handler receives the original error on failure.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.GuardControl.loop_consumes_its_transfer",
+      "module": "Xsh.Proofs.Core.GuardControl",
+      "declaration": "Xsh.Proofs.Core.GuardControl.loop_consumes_its_transfer",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An ordinary loop consumes break or advances on continue, and a value loop supplies its break payload.",
+      "boundary": "The law concerns Core evaluation with a given checked operand or iteration outcome. The finite native and library replays compare production observations."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.CountedRange.equal_bounds",
+      "module": "Xsh.Iteration.CountedRange",
+      "declaration": "Xsh.Iteration.CountedRange.equal_bounds",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Equal bounds produce an empty item sequence.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.CountedRange.absolute_distance",
+      "module": "Xsh.Iteration.CountedRange",
+      "declaration": "Xsh.Iteration.CountedRange.absolute_distance",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A finite range contains one item per unit of distance between its bounds.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.status_truth_uses_success",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.status_truth_uses_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Status condition reads the checked value's success flag.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.ordinary_conditions_admit_status",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.ordinary_conditions_admit_status",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Status is admissible as an ordinary condition while assert, Boolean operands and implicit Result[Status] are excluded.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.signed_exit_truth",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.signed_exit_truth",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A synthetic exit Status is true for exit code zero and false for nonzero exit codes.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.finite_item_projection_survives_result",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.finite_item_projection_survives_result",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Wrapping a finite Map, Str or Bytes source in Result preserves the loop item type.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.FiniteControl.finite_replay_reads_source_once",
+      "module": "Xsh.Iteration.FiniteControl",
+      "declaration": "Xsh.Iteration.FiniteControl.finite_replay_reads_source_once",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "One evaluation supplies the finite snapshot whose visit order survives rebinding during execution.",
+      "boundary": "Bounded status and collection values. Finite checker and runtime witnesses compare ordinary control and snapshots. Synthetic Status values replay without executing processes. Stream, host resources and general control propagation are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Iteration.CountedRange.exclusive_end",
+      "module": "Xsh.Iteration.CountedRange",
+      "declaration": "Xsh.Iteration.CountedRange.exclusive_end",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every ordinal in the finite range excludes its end bound.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.identity_instances_are_independent",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.identity_instances_are_independent",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The inferred pure identity scheme specializes independently at two client types.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.alias_keeps_application_site",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.alias_keeps_application_site",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An immutable alias of a callback result retains the application's site.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.discarded_application_leaves_formal_provenance",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.discarded_application_leaves_formal_provenance",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Discarding a callback result retains the invocation requirement while the formal remains the return source.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.agreeing_branches_retain_both_sites",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.agreeing_branches_retain_both_sites",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An agreeing pair of callback branches retains both application sites.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.ApplicationProvenance.same_result_type_completes_by_origin",
+      "module": "Xsh.Calls.ApplicationProvenance",
+      "declaration": "Xsh.Calls.ApplicationProvenance.same_result_type_completes_by_origin",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A proc wraps a formal Result as data and preserves the same Result type when it came from a selected callback.",
+      "boundary": "Rank-1 fragment with one value formal and an optional fixed unary callback whose selected instance is effect-free. Finite source replay checks production schemes, types and values. Recursive inference, mixed-source joins and propagated errors are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.optional_constructor_uses_present_context",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.optional_constructor_uses_present_context",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Ok and Err take the present Result context from an expected optional Result.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.err_retains_contextual_success",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.err_retains_contextual_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A compatible Err retains the expected success type and its actual error payload type.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.resolved_error_precedes_default",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.resolved_error_precedes_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Resolved constructor error evidence takes precedence over the general Error default.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.leading_dot_uses_expected_family",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.leading_dot_uses_expected_family",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A declared leading-dot variant is selected from an expected error family through an optional Result.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.inferred_outer_error_normalizes",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.inferred_outer_error_normalizes",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An inferred proc's outer general Error result normalizes a text payload to the propagated diagnostic.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.outer_boundary_preserves_typed_and_nested_errors",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.outer_boundary_preserves_typed_and_nested_errors",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Authored and inferred narrow error domains keep their text payloads and an inner Result stored as data remains unchanged.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.ContextualConstruction.structured_error_is_preserved",
+      "module": "Xsh.Results.ContextualConstruction",
+      "declaration": "Xsh.Results.ContextualConstruction.structured_error_is_preserved",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Normalization preserves the values of nominal and already structured diagnostics.",
+      "boundary": "Ordinary checked constructors and closed proc return types with finite scalar and record witnesses. The corpus checks constructor and call types and native values and messages. General deferred constraint solving, effect joins and mixed inferred Result applications are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.join_keeps_variant",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.join_keeps_variant",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Joining the same variant retains that specific nominal variant type.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.sibling_errors_join_to_family",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.sibling_errors_join_to_family",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Two distinct variants from one nominal family join to that family.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.unrelated_errors_join_to_error",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.unrelated_errors_join_to_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Variants of unrelated nominal families join to the general Error type.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.family_contract_accepts_own_variant",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.family_contract_accepts_own_variant",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored family error contract accepts a result error from that family's variant.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.plain_return_leaves_application_error",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.plain_return_leaves_application_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A plain completion with the same success type adds no error to a checked application completion.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.mixed_scalar_base_result_keeps_outer_envelope",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.mixed_scalar_base_result_keeps_outer_envelope",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A mixed scalar formal and base-Error Result callback agree on the enclosing Result; a plain value is wrapped and an application failure keeps its identity.",
+      "boundary": "The checked callback has the base Error domain. Finite source fixtures replay both success routes and a nominal failure through production. Narrower callback error domains and general effect inference are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.capture_preserves_nested_success",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.capture_preserves_nested_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Capture wraps a Result tail as data and retains captured nominal failures on the outside.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.OrdinaryJoins.returning_application_preserves_nominal_value",
+      "module": "Xsh.Results.OrdinaryJoins",
+      "declaration": "Xsh.Results.OrdinaryJoins.returning_application_preserves_nominal_value",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked application failure preserves its nominal value while the same Result supplied as data is wrapped.",
+      "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The written source entries form the trace prefix ahead of selected default events.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.rest_splice_preserves_existing_then_supplied",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.rest_splice_preserves_existing_then_supplied",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A compatible splice appends its items to an already reached rest slot in list order.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.splice_cannot_fill_a_remaining_fixed_slot",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.splice_cannot_fill_a_remaining_fixed_slot",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bound splice cannot fill an unoccupied fixed slot, including on the named-spread route.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.supplied_field_skips_default",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.supplied_field_skips_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A visible record field filling the fixed slot suppresses its default event.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.VariadicLayout.flat_literal_fills_fixed_then_rest",
+      "module": "Xsh.Calls.VariadicLayout",
+      "declaration": "Xsh.Calls.VariadicLayout.flat_literal_fills_fixed_then_rest",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A two-item positional Int literal fills the remaining fixed Int slot before the final rest slot, with one source event.",
+      "boundary": "Direct checked calls with finite typed lists and records and one final rest parameter. The generated corpus checks production types and diagnostics and replays finite values and traces. Quantified relations, storage, resources and effect joins are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.missing_slot_uses_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A single omitted fixed parameter with a checked default takes that default.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.labelled_value_overrides_default",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.labelled_value_overrides_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A compatible labelled argument occupies its parameter slot and suppresses the default.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.formal_result_remains_data",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.formal_result_remains_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A proc data completion retains a substituted Result as the payload of a new outer Ok.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Calls.OrdinaryInvocation.checked_result_keeps_envelope",
+      "module": "Xsh.Calls.OrdinaryInvocation",
+      "declaration": "Xsh.Calls.OrdinaryInvocation.checked_result_keeps_envelope",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked Result completion retains its success and error types and preserves either Result branch.",
+      "boundary": "Models fixed slots after signature selection and ordinary completion modes after body checking. The corpus checks finite source typing and production runtime values. Scheme inference, argument evaluation order, effectful propagation, and dynamic dispatch are outside this fragment."
+    },
+    {
+      "id": "fragment.Xsh.Typing.OrdinaryIteration.list_item_projection",
+      "module": "Xsh.Typing.OrdinaryIteration",
+      "declaration": "Xsh.Typing.OrdinaryIteration.list_item_projection",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked List and a Result-wrapped List have the same item type.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Typing.OrdinaryIteration.range_positional_bounds",
+      "module": "Xsh.Typing.OrdinaryIteration",
+      "declaration": "Xsh.Typing.OrdinaryIteration.range_positional_bounds",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A positional Int bound selects the builtin range and a named Int bound is rejected.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.list_snapshot_projection",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.list_snapshot_projection",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Direct and Result-wrapped lists project the same ordered payload as the abstract list snapshot.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.result_error_skips_iterations",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.result_error_skips_iterations",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result error from a named source leaves before any body executes and raises the original error.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.result_list_iterates_snapshot",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.result_list_iterates_snapshot",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A successful Result-wrapped named source supplies its ordered list to the loop.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.continue_uses_saved_suffix",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.continue_uses_saved_suffix",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Continuing from a body uses its resulting frame and the remainder of the captured sequence.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryIteration.counted_range_bounds_thread",
+      "module": "Xsh.Proofs.Core.OrdinaryIteration",
+      "declaration": "Xsh.Proofs.Core.OrdinaryIteration.counted_range_bounds_thread",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A direct counted range takes the second bound in the frame produced by the first bound.",
+      "boundary": "This is a fragment of the Lean model. The checker and parser-exported native corpora compare finite observations for direct List and range loops. Stream ownership and host allocation are outside the fragment."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.nested_context_order_before_capture",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.nested_context_order_before_capture",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Nested annotation appends the inner label followed by the outer label before try captures the same raised error.",
+      "boundary": "Core equation for already-produced outcomes, with abstract context frames that omit source spans."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.captured_error_data_stays_nested",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.captured_error_data_stays_nested",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Annotation leaves a returned Err value intact, and try wraps that value in Ok.",
+      "boundary": "Core equation for an already-produced Result value."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.retry_uses_unwound_attempt_frame",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.retry_uses_unwound_attempt_frame",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unfiltered retry receives the failed attempt's unwound frame, and exhaustion preserves the same error and frame.",
+      "boundary": "Core equation for one retry decision given an already-unwound attempt. Delay evaluation and timekeeping are outside this equation."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.OrdinaryScopes.parsed_scope_observations",
+      "module": "Xsh.Proofs.Core.OrdinaryScopes",
+      "declaration": "Xsh.Proofs.Core.OrdinaryScopes.parsed_scope_observations",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The parser-exported cases have the final attempt error with both labels, and the error returned as data has no labels.",
+      "boundary": "Finite Lean evaluation and native replay over local values, nominal assertion errors, and zero retry delays."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.Exits.script_exit",
       "module": "Xsh.Proofs.Core.Exits",
       "declaration": "Xsh.Proofs.Core.Exits.script_exit",
@@ -17345,11 +18108,11 @@
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "fa3527a89b9050c43d51c2e5b6d004648e4024569305bceae221a029f2b576e5"
+          "sha256": "9abc4b4ee45dd446cc8148c6a27d16c2b10796ea3dbd4d7fdfa64761e545f60a"
         },
         {
-          "path": "dev/verify/aeneas/mutate.py",
-          "sha256": "3c59274b37a2cf2665ab21e65436fe947986b44dd29863951647674b07294abb"
+          "path": "dev/verify/aeneas/mutate.xsh",
+          "sha256": "f0c85d941a115ba9b486d065d4a2caafdc4b13fb66223c9a46678086b3adf69a"
         },
         {
           "path": "dev/verify/aeneas/slice/Cargo.lock",
@@ -17593,11 +18356,11 @@
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "fa3527a89b9050c43d51c2e5b6d004648e4024569305bceae221a029f2b576e5"
+          "sha256": "9abc4b4ee45dd446cc8148c6a27d16c2b10796ea3dbd4d7fdfa64761e545f60a"
         },
         {
-          "path": "dev/verify/aeneas/mutate.py",
-          "sha256": "3c59274b37a2cf2665ab21e65436fe947986b44dd29863951647674b07294abb"
+          "path": "dev/verify/aeneas/mutate.xsh",
+          "sha256": "f0c85d941a115ba9b486d065d4a2caafdc4b13fb66223c9a46678086b3adf69a"
         },
         {
           "path": "dev/verify/aeneas/slice/Cargo.lock",

@@ -38,7 +38,7 @@ use xsh::process::{cancellation_escalated_signal, cancellation_requested_signal,
 
 #[derive(Clone, Debug)]
 pub(crate) struct TestOptions {
-    pub(crate) filter: Option<String>,
+    pub(crate) filters: Vec<String>,
     pub(crate) list: bool,
     pub(crate) list_json: bool,
     pub(crate) exact: bool,
@@ -106,6 +106,9 @@ fn route_witness_config() -> Result<Option<RouteWitnessConfig>, String> {
 enum TestTerminal { Passed, Failed, Skipped, TimedOut, Cancelled, NotExecuted }
 
 impl TestTerminal {
+    /// Every outcome, in the order of the final summary's counts.
+    const ALL: [Self; 6] = [Self::Passed, Self::Failed, Self::Skipped, Self::TimedOut, Self::Cancelled, Self::NotExecuted];
+
     fn name(self) -> &'static str {
         match self {
             Self::Passed => "passed", Self::Failed => "failed", Self::Skipped => "skipped",
@@ -197,6 +200,14 @@ struct TestRunLedger {
     finished: bool,
 }
 
+/// The `event` of each schema-1 test lifecycle record, in stream order.
+const RUN_STARTED: &str = "run_started";
+const CASE_STARTED: &str = "case_started";
+const CASE_FINISHED: &str = "case_finished";
+const RUN_FINISHED: &str = "run_finished";
+#[cfg(test)]
+const EVENT_KINDS: [&str; 4] = [RUN_STARTED, CASE_STARTED, CASE_FINISHED, RUN_FINISHED];
+
 fn json_string(value: impl Into<String>) -> xsh::host::json::Value {
     xsh::host::json::Value::from(value.into())
 }
@@ -223,7 +234,7 @@ impl TestRunLedger {
         };
         let selected = cases.keys().cloned().map(json_string).collect::<xsh::host::json::Value>();
         let mut ledger = Self { run_id: run_id.to_owned(), cases, output, finished: false };
-        ledger.emit("run_started", [("selected", selected), ("workers", json_number(workers as u64))])?;
+        ledger.emit(RUN_STARTED, [("selected", selected), ("workers", json_number(workers as u64))])?;
         Ok(ledger)
     }
 
@@ -254,7 +265,7 @@ impl TestRunLedger {
         let state = self.cases.get_mut(id).ok_or_else(|| format!("unselected test started: {id}"))?;
         if !matches!(state, CaseLifecycle::Pending) { return Err(format!("test started more than once: {id}")); }
         *state = CaseLifecycle::Running;
-        self.emit("case_started", [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])
+        self.emit(CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])
     }
 
     fn finish(&mut self, id: &str, outcome: &TestOutcome) -> Result<(), String> {
@@ -275,7 +286,7 @@ impl TestRunLedger {
             return Err(format!("test has an invalid terminal transition: {id}"));
         }
         *state = CaseLifecycle::Finished(terminal);
-        self.emit("case_finished", [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
+        self.emit(CASE_FINISHED, [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
     }
 
     fn settle(&mut self, reason: &str) -> Result<(), String> {
@@ -314,9 +325,8 @@ impl TestRunLedger {
             _ => {}
         }
         self.finished = true;
-        let counts = [TestTerminal::Passed, TestTerminal::Failed, TestTerminal::Skipped, TestTerminal::TimedOut, TestTerminal::Cancelled, TestTerminal::NotExecuted]
-            .into_iter().zip(counts).map(|(terminal, count)| (terminal.name(), json_number(count)));
-        self.emit("run_finished", [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
+        let counts = TestTerminal::ALL.into_iter().zip(counts).map(|(terminal, count)| (terminal.name(), json_number(count)));
+        self.emit(RUN_FINISHED, [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
     }
 }
 
@@ -341,7 +351,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         return output;
     }
     if let Some(path) = &options.exact_ids_file {
-        if options.filter.is_some() || options.exact || !options.exact_ids.is_empty() {
+        if !options.filters.is_empty() || options.exact || !options.exact_ids.is_empty() {
             return test_input_error("`--exact-ids-file` cannot combine with FILTER, `--exact`, or `--exact-id`".into());
         }
         let text = match read_exact_ids_file(path) {
@@ -365,7 +375,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             options.exact_ids.push(id.to_owned());
         }
     }
-    if options.exact && options.filter.is_none() {
+    if options.exact && options.filters.is_empty() {
         return CliOutput {
             status: 2,
             stdout: Vec::new(),
@@ -375,7 +385,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         };
     }
 
-    if !options.exact_ids.is_empty() && (options.filter.is_some() || options.exact) {
+    if !options.exact_ids.is_empty() && (!options.filters.is_empty() || options.exact) {
         return test_input_error("`--exact-id` cannot combine with FILTER or `--exact`".into());
     }
     if options.list && options.list_json {
@@ -464,8 +474,8 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     }
     cases.sort_unstable_by(|left, right| left.id().cmp(right.id()));
 
-    if options.exact && cases.is_empty()
-        && let Some(filter) = options.filter.as_deref()
+    if options.exact
+        && let Some(filter) = options.filters.iter().find(|filter| !cases.iter().any(|case| case.answers_exact_filter(filter)))
     {
         return CliOutput {
             status: 2,
@@ -975,6 +985,17 @@ impl TestCase {
             Self::Invalid { id, .. } => id,
         }
     }
+
+    fn answers_exact_filter(&self, filter: &str) -> bool {
+        match self {
+            Self::Native(case) => case.id == filter,
+            Self::Invalid { id, .. } => id_is_in_file(filter, id),
+        }
+    }
+}
+
+fn id_is_in_file(id: &str, file: &str) -> bool {
+    id.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
 }
 
 #[derive(Clone)]
@@ -1033,18 +1054,14 @@ fn registered_test_declaration(program: &ArenaProgram, id: StmtId) -> Option<Fun
 
 fn test_id_matches(id: &str, options: &TestOptions) -> bool {
     if !options.exact_ids.is_empty() { return options.exact_ids.iter().any(|selected| selected == id); }
-    let Some(filter) = &options.filter else {
+    if options.filters.is_empty() {
         return true;
-    };
-    if options.exact {
-        id == filter
-    } else {
-        id.contains(filter)
     }
+    options.filters.iter().any(|filter| if options.exact { id == filter } else { id.contains(filter.as_str()) })
 }
 
 fn exact_set_selects_file(file: &str, options: &TestOptions) -> bool {
-    options.exact_ids.iter().any(|id| id.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+    options.exact_ids.iter().any(|id| id_is_in_file(id, file))
 }
 
 /// Whether a filter can select an ID in `file`, decided before parsing it. IDs
@@ -1053,21 +1070,22 @@ fn test_file_may_match(file: &Path, file_name: &str, options: &TestOptions) -> b
     if !options.exact_ids.is_empty() {
         return exact_set_selects_file(file_name, options);
     }
-    let Some(filter) = &options.filter else {
-        return true;
-    };
-    if options.exact {
-        return filter
-            .strip_prefix(file_name)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
-    }
-    if file_name.contains(filter.as_str()) || file_name.contains(':') {
+    if options.filters.is_empty() {
         return true;
     }
-    match filter.split_once(':') {
-        Some((before_separator, _)) => file_name.ends_with(before_separator),
-        None => fs::read_to_string(file).map_or(true, |text| text.contains(filter.as_str())),
-    }
+    let mut text = None;
+    options.filters.iter().any(|filter| {
+        if options.exact {
+            return id_is_in_file(filter, file_name);
+        }
+        if file_name.contains(filter.as_str()) || file_name.contains(':') {
+            return true;
+        }
+        match filter.split_once(':') {
+            Some((before_separator, _)) => file_name.ends_with(before_separator),
+            None => text.get_or_insert_with(|| fs::read_to_string(file).ok()).as_deref().is_none_or(|text| text.contains(filter.as_str())),
+        }
+    })
 }
 
 fn test_file_matches(
@@ -1626,11 +1644,11 @@ fn run_native_test(
     route_witness_output_dir: Option<&Path>,
     cancellation: TestCancellation,
 ) -> TestOutcome {
-    let temp_root = std::env::temp_dir().join(format!(
+    let mut temp_root = std::env::temp_dir().join(format!(
         "xsh-test-{run_id}-{index}-{}",
         sanitize_test_id(&case.name)
     ));
-    if let Err(err) = fs::create_dir_all(&temp_root) {
+    if let Err(err) = fs::create_dir_all(&temp_root).and_then(|()| temp_root.canonicalize()).map(|resolved| temp_root = resolved) {
         return TestOutcome {
             kind: TestOutcomeKind::Failed(format!(
                 "failed to create temp root '{}': {err}",
@@ -2581,7 +2599,7 @@ mod tests {
     }
 
     fn runner_options() -> super::TestOptions {
-        super::TestOptions { filter: None, list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
+        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
             nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }
@@ -2648,6 +2666,23 @@ mod tests {
         assert_eq!(normalized.status, 130);
         assert_eq!(normalized.stdout, [1]);
         assert_eq!(normalized.stderr, [2]);
+    }
+
+    /// `xsht help test` names every lifecycle event, every outcome and the
+    /// exact-IDs file limit the runner enforces.
+    #[test]
+    fn test_help_names_the_event_schema_and_limits() {
+        let help = crate::xsht::help::command_help("test").expect("test help");
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for kind in super::EVENT_KINDS {
+            assert!(help.contains(&format!("`{kind}`")), "test help lacks event {kind}");
+        }
+        for terminal in super::TestTerminal::ALL {
+            assert!(help.contains(&format!("`{}`", terminal.name())), "test help lacks outcome {}", terminal.name());
+        }
+        let mib = super::EXACT_IDS_FILE_MAX_BYTES / (1024 * 1024);
+        assert_eq!(mib * 1024 * 1024, super::EXACT_IDS_FILE_MAX_BYTES);
+        assert!(help.contains(&format!("at most {mib} MiB")), "test help lacks the exact-IDs file limit");
     }
 
     #[test]

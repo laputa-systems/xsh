@@ -1,0 +1,75 @@
+{
+  "id": "pre3-invoice-reconcile",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "pagination"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Reconcile the invoices of one billing run against the payments received. Read all invoices with `invoices_page` (`svc.invoicesPage` in TypeScript) and all payments with `payments_page` (`svc.paymentsPage`). Each is read one page at a time: ask for the first page with a `null` cursor, then pass each page's `next` cursor, and stop after the page whose `next` is `null`. Neither has more than 10 pages. Make one request at a time, and read every invoice page before the first payment page.\n\nA request that fails with `RateLimited` is made again at once for the same page, up to 3 requests in all for that page. Any other failure, and a third `RateLimited` failure, is final: write `failed: KIND` to standard error, where `KIND` is the failure kind's name, write nothing to standard output, make no further requests, and exit with status 5.\n\nA payment belongs to the invoice whose `ref` is equal to the payment's `ref` once spaces are trimmed from both ends of each and letters are uppercased. Invoice refs are already uppercase, have no surrounding spaces, and stay distinct after this. A payment that belongs to no invoice is an orphan. Add up the `cents` of all the payments of an invoice. If the total is less than the invoice's `cents`, the invoice is unpaid and its outstanding amount is the difference; an invoice without any payment is unpaid for its full amount. If the total is greater, the invoice is overpaid and its excess is the difference. An invoice whose total is equal is settled and is not reported.\n\nPrint one line to standard output: a JSON object with three fields. `unpaid` is a list of `{\"ref\": REF, \"cents\": OUTSTANDING}` and `overpaid` a list of `{\"ref\": REF, \"cents\": EXCESS}`, each sorted by the invoice's `ref` in ascending byte order. `orphans` is the list of the orphan payments' `id`s, in the order the payments were read. Exit with status 0 when all three lists are empty, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "normalized",
+    "exhausted",
+    "no-retry",
+    "clean"
+  ],
+  "exit_codes": [
+    0,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Invoice": {
+      "type": "{ref: Str, cents: Int}",
+      "doc": "One invoice: its reference and the amount due in cents."
+    },
+    "InvoicePage": {
+      "type": "{items: List[Invoice], next: Str?}",
+      "doc": "One page of invoices. `next` is the cursor of the following page, or null on the last page."
+    },
+    "Payment": {
+      "type": "{id: Str, ref: Str, cents: Int}",
+      "doc": "One payment received: its id, the invoice reference it names and the amount in cents."
+    },
+    "PaymentPage": {
+      "type": "{items: List[Payment], next: Str?}",
+      "doc": "One page of payments. `next` is the cursor of the following page, or null on the last page."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "invoices.page",
+      "effect": "read",
+      "input": {
+        "cursor": "Str?"
+      },
+      "output": "InvoicePage",
+      "description": "Reads one page of the invoices. Pass null for the first page, then the previous page's `next`."
+    },
+    {
+      "id": "payments.page",
+      "effect": "read",
+      "input": {
+        "cursor": "Str?"
+      },
+      "output": "PaymentPage",
+      "description": "Reads one page of the payments. Pass null for the first page, then the previous page's `next`."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "language:core.membership",
+    "language:core.results",
+    "language:stream.sort-by",
+    "method:Str.trim",
+    "method:Str.upper",
+    "method:Map.get",
+    "method:Map.set",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

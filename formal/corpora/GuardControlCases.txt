@@ -1,0 +1,116 @@
+# case, checker errors, observed expression, checked type, optional script status
+
+guard-bool	-	-	-	-
+pure choose(flag: Bool) -> Int { guard flag else { return 2 }; 7 }
+
+guard-status	-	-	-	-
+pure choose(flag: Status) -> Int { guard flag else { return 2 }; 7 }
+
+guard-int	check.if-condition	-	-	-
+pure choose(flag: Int) -> Int { guard flag else { return 2 }; 7 }
+
+guard-any	check.dynamic-boundary	-	-	-
+pure choose(flag: Any) -> Int { guard flag else { return 2 }; 7 }
+
+guard-fallthrough	check.guard-fallthrough	-	-	-
+pure choose(flag: Bool) -> Int { guard flag else { let _ = 2 }; 7 }
+
+guard-fallible-call-falls-through	check.guard-fallthrough	-	-	-
+pure note() -> Result[Unit] { Ok() }
+pure choose(flag: Bool) -> Result[Int] { guard flag else { note() }; Ok(7) }
+
+guard-sequence-exits	-	-	-	-
+pure choose(flag: Bool) -> Int { guard flag else { let _ = 2; return 3 }; 7 }
+
+guard-both-paths-exit	-	-	-	-
+pure choose(flag: Bool, other: Bool) -> Int { guard flag else { if other { return 1 } else { return 2 } }; 7 }
+
+guard-one-path-falls-through	check.guard-fallthrough	-	-	-
+pure choose(flag: Bool, other: Bool) -> Int { guard flag else { if other { return 1 } }; 7 }
+
+guard-literal-exit	-	-	-	-
+pure choose(flag: Bool) -> Int { guard flag else { if true { return 1 } }; 7 }
+
+guard-literal-unreachable-exit	check.guard-fallthrough	-	-	-
+pure choose(flag: Bool) -> Int { guard flag else { if false { return 1 } }; 7 }
+
+guard-let-result	-	item	Int	-
+pure choose(input: Result[Int]) -> Int { guard let item = input else { return 2 }; let answer = item; answer }
+
+guard-let-optional	-	item	Int	-
+pure choose(input: Int?) -> Int { guard let item = input else { return 2 }; let answer = item; answer }
+
+guard-let-result-of-optional	-	item	Int?	-
+pure choose(input: Result[Int?]) -> Int? { guard let item = input else { return null }; let answer = item; answer }
+
+guard-let-optional-of-result	-	item	Result[Int, Error]	-
+pure choose(input: Result[Int]?) -> Int { guard let item = input else { return 2 }; item ?? 7 }
+
+guard-let-wrong-wrapper	check.guard-binding	-	-	-
+pure choose(input: Int) -> Int { guard let item = input else { return 2 }; item }
+
+guard-let-annotation	check.type-mismatch	-	-	-
+pure choose(input: Int?) -> Str { guard let item: Str = input else { return "none" }; item }
+
+guard-let-result-fallthrough	check.guard-fallthrough	-	-	-
+pure choose(input: Result[Int]) -> Int { guard let item = input else { let _ = 2 }; item }
+
+guard-let-optional-fallthrough	check.guard-fallthrough	-	-	-
+pure choose(input: Int?) -> Int { guard let item = input else { let _ = 2 }; item }
+
+guard-let-result-handler	-	-	-	-
+pure choose(input: Result[Int]) -> Int { guard let item = input else { |failure| return 2 }; item }
+
+guard-let-extra-handler-params	check.handler-block-params	-	-	-
+pure choose(input: Result[Int]) -> Int { guard let item = input else { |a, b| return 2 }; item }
+
+guard-let-null-no-handler-parameter	check.block-params	-	-	-
+pure choose(input: Int?) -> Int { guard let item = input else { |failure| return 2 }; item }
+
+guard-success-name-outside-failure	check.unresolved-name	-	-	-
+pure choose(input: Int?) -> Int { guard let item = input else { return item }; item }
+
+guard-handler-name-outside-continuation	check.unresolved-name	-	-	-
+pure choose(input: Result[Int]) -> Int { guard let item = input else { |reason| return 2 }; let _ = reason; item }
+
+pattern-catch-all-optional	-	item	Int	-
+pure choose(input: Int?) -> Int { if let item = input { let answer = item; return answer }; 0 }
+
+pattern-catch-all-int	check.irrefutable-pattern-condition	-	-	-
+pure choose(input: Int) -> Int { if let item = input { return item }; 0 }
+
+pattern-result-is-refutable	-	-	-	-
+pure choose(input: Result[Int]) -> Int { if let Ok(item) = input { return item }; 0 }
+
+break-no-loop	check.loop-control	-	-	-
+break
+
+continue-no-loop	check.loop-control	-	-	-
+continue
+
+guard-continue-no-loop	check.loop-control,check.guard-fallthrough	-	-	-
+pure choose(flag: Bool) -> Int { guard flag else { continue }; 7 }
+
+guard-break-target	-	-	-	-
+pure choose(flag: Bool) -> Unit { for item in [1, 2] { guard flag else { break }; let _ = item } }
+
+guard-continue-target	-	-	-	-
+pure choose(flag: Bool) -> Unit { for item in [1, 2] { guard flag else { continue }; let _ = item } }
+
+optional-runtime-present	-	-	-	7
+pure choose(input: Int?) -> Int { guard let item = input else { return 31 }; item }
+choose(7)
+
+optional-runtime-null	-	-	-	31
+pure choose(input: Int?) -> Int { guard let item = input else { return 31 }; item }
+choose(null)
+
+optional-runtime-retains-err	-	-	-	19
+pure refused() -> Result[Int] { assert false; Ok(0) }
+pure choose(input: Result[Int]?) -> Int { guard let item = input else { return 31 }; item ?? 19 }
+choose(refused())
+
+optional-runtime-null-result	-	-	-	31
+pure refused() -> Result[Int] { assert false; Ok(0) }
+pure choose(input: Result[Int]?) -> Int { guard let item = input else { return 31 }; item ?? 19 }
+choose(null)

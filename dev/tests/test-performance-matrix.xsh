@@ -4,6 +4,7 @@
 # archive assertions against representative mutants, and the Laputa
 # provenance check against a synthetic Laputa tree, since no checkout is
 # available here.
+use performance.inference_measurement as measurement
 use performance.matrix
 
 const MUTANTS = "dev/performance/oracle_mutants"
@@ -19,6 +20,17 @@ const RG = """rg() {
 """
 
 type Plan = {nodes: List[Any]}
+
+pure observation(stdout: Bytes) -> measurement.ProcessRow {
+  measurement.ProcessRow(status: 0, timed_out: false, stdout:, stderr: b"", effects: {})
+}
+
+proc refusal(outcome: Result[Any, Error]) -> Str {
+  match outcome {
+    Ok(_) => "accepted"
+    Err(problem) => problem.message
+  }
+}
 
 proc failure(result: Result[matrix.Checked, Error]) -> Str {
   match result {
@@ -36,8 +48,13 @@ proc fake_laputa(ctx: TestContext, name: Str) [fs, error] -> Result[Path, Error]
     fp"{laputa}/{dir}".mkdir()
   }
 
-  for file in ["pm/execute.xsh", "pm/root.xsh", "packages/linux/kbuild.xsh",
-    "packages/linux/kbuild-archive-analysis-worker.xsh", "profiles/qemu-tinyland-ghostty.xsh"] {
+  for file in [
+    "pm/execute.xsh",
+    "pm/root.xsh",
+    "packages/linux/kbuild.xsh",
+    "packages/linux/kbuild-archive-analysis-worker.xsh",
+    "profiles/qemu-tinyland-ghostty.xsh",
+  ] {
     fp"{laputa}/{file}".write(f"# {file}\n")
   }
 
@@ -58,11 +75,120 @@ proc fake_laputa(ctx: TestContext, name: Str) [fs, error] -> Result[Path, Error]
   laputa
 }
 
-# These oracles still belong to Python callers in the workload and inference
-# lanes. Exercise their actual implementations on both good and mutant inputs.
-test test_python_owned_oracles_reject_mutants {
-  let result = run.capture --text python3 -B -m unittest dev.performance.test_matrix
-  assert result.status.ok, result.stderr
+# The service oracle is Laputa's Python source, kept verbatim as a fixture,
+# so the matrix can compare it with `bench/scenario.py`. Python is its
+# subject, not a tool, so this reads the fixture and evaluates the
+# conjunction it returns: every conjunct is one of `SIDE.get('key'[, N])`
+# compared with `== N`, `== 'text'`, `== notified`, `> N` or `is True`. A
+# conjunct of any other shape fails the test rather than passing silently.
+type Facts = {pid: Int?, desired: Str?, ready: Bool?, state: Str?}
+
+pure fact(facts: Facts, key: Str) -> Any {
+  match key {
+    "pid" => facts.pid
+    "desired" => facts.desired
+    "ready" => facts.ready
+    "state" => facts.state
+    else => null
+  }
+}
+
+# The fixture's `return (...)` expression, split into its conjuncts.
+pure oracle_conjuncts(source: Str) -> List[Str] {
+  let body = source.split("return (")[1].split("\n\n")[0].trim()
+  let expression = body.replace("\n", with: " ").trim()
+  let inner = expression.byte_slice(0, length: expression.byte_len() - 1)
+  [part.trim() for part in inner.split(" and ") if ! part.trim().is_empty()]
+}
+
+# Whether `conjunct` holds for the two facts and the notified pid.
+pure holds(conjunct: Str, before: Facts, after: Facts, notified: Int) -> Result[Bool, Error] {
+  var operator = ""
+  for candidate in [" == ", " > ", " is "] {
+    if candidate in conjunct and operator.is_empty() { operator = candidate }
+  }
+
+  guard ! operator.is_empty() else { fail f"unsupported service oracle conjunct: {conjunct}" }
+  let sides = conjunct.split(operator)
+  guard sides.len() == 2 else { fail f"unsupported service oracle conjunct: {conjunct}" }
+  let call = sides[0]
+  let facts = if call.starts_with("before.get(") {
+    before
+  } else if call.starts_with("after.get(") {
+    after
+  } else {
+    fail f"unsupported service oracle conjunct: {conjunct}"
+  }
+
+  let arguments = call.replace("before.get(", with: "")
+    .replace("after.get(", with: "")
+    .replace(")", with: "")
+    .split(", ")
+  let key = arguments[0].replace("'", with: "")
+  var actual: Any = fact(facts, key)
+  if arguments.len() == 2 and actual == null { actual = arguments[1] as Int }
+  let wanted = sides[1]
+  match operator {
+    " is " => {
+      guard wanted == "True" else { fail f"unsupported service oracle conjunct: {conjunct}" }
+      Ok(actual == true)
+    }
+    " > " => Ok(actual.require(Int)? > wanted as Int)
+    else => {
+      if wanted == "notified" {
+        Ok(actual == notified)
+      } else if wanted.starts_with("'") {
+        Ok(actual == wanted.replace("'", with: ""))
+      } else {
+        Ok(actual == wanted as Int)
+      }
+    }
+  }
+}
+
+pure service_oracle(source: Str, before: Facts, after: Facts, notified: Int) -> Result[Bool, Error] {
+  for conjunct in oracle_conjuncts(source) {
+    return Ok(false) when ! holds(conjunct, before, after, notified)
+  }
+
+  Ok(true)
+}
+
+test test_service_oracle_rejects_stale_pid { |_|
+  let source = fp"{fs.cwd()?}/{MUTANTS}/service_oracle.py".read_text()?
+  assert oracle_conjuncts(source).len() == 6
+  let before = Facts(pid: 0, desired: "down", ready: null, state: null)
+  let after = Facts(pid: 42, desired: null, ready: true, state: "running")
+  assert service_oracle(source, before, after, 42)?
+  assert ! service_oracle(source, before, after, 41)?
+  # Each conjunct is load-bearing: dropping any one condition is caught.
+  assert ! service_oracle(source, {...before, pid: 7}, after, 42)?
+  assert ! service_oracle(source, {...before, desired: "up"}, after, 42)?
+  assert ! service_oracle(source, before, {...after, pid: 0}, 0)?
+  assert ! service_oracle(source, before, {...after, ready: false}, 42)?
+  assert ! service_oracle(source, before, {...after, state: "stopped"}, 42)?
+}
+
+test test_service_oracle_evaluator_fails_loudly_on_an_unknown_conjunct { |_|
+  let unknown = "def service_oracle(before, after, notified):\n    return (before.get('pid') in (0, 1) and after.get('pid') == notified)\n"
+  match service_oracle(
+    unknown,
+    Facts(pid: 0, desired: null, ready: null, state: null),
+    Facts(pid: 1, desired: null, ready: null, state: null),
+    1,
+  ) {
+    Ok(_) => assert false, "an unsupported conjunct was accepted"
+    Err(error) => assert "unsupported service oracle conjunct" in error.message
+  }
+}
+
+# The mutant the Python test also fed the inference check: a wrong result.
+test test_inference_output_rejects_wrong_result { |_|
+  let good = measurement.validate_output(observation(b"64\n"), b"64\n")?
+  assert good.status == 0 and good.stdout_bytes == 3
+  assert refusal(measurement.validate_output(observation(b"63\n"), b"64\n")).starts_with(
+    "inference output/status/effects mismatch",
+  )
 }
 
 test test_matrix_references_and_family_coverage { |_|

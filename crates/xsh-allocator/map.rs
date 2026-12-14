@@ -83,22 +83,35 @@ fn add(address: usize, wants_direct: bool) -> Option<&'static Page> {
     let number = address >> REGION_SHIFT;
     let _guard = LOCK.lock();
     if find(address).is_none() {
-        let bit = 1 << (number % DIRECT_REGIONS);
-        let records = if wants_direct && DIRECT_TAKEN.get() & bit == 0 {
-            DIRECT_TAKEN.set(DIRECT_TAKEN.get() | bit);
-            &DIRECT[number % DIRECT_REGIONS]
-        } else {
-            meta::zeroed()?
-        };
-        let (bucket, next) = (&REGIONS[number % BUCKETS], Link::none());
-        next.set(bucket.get());
-        bucket.set(Some(meta::store(Region {
-            number,
-            records,
-            next,
-        })?));
+        let slot = number % DIRECT_REGIONS;
+        let bucket = &REGIONS[number % BUCKETS];
+        let region = create_with_direct_slot(&DIRECT_TAKEN, 1 << slot, wants_direct, |direct| {
+            let records = if direct { &DIRECT[slot] } else { meta::zeroed()? };
+            let next = Link::none();
+            next.set(bucket.get());
+            meta::store(Region { number, records, next })
+        })?;
+        bucket.set(Some(region));
     }
     find(address)
+}
+
+// The caller serializes slot updates. Keep the direct slot available if
+// creating the region record fails, and claim it before publishing the region.
+#[inline]
+fn create_with_direct_slot<T>(
+    taken: &AtomicU64,
+    bit: u64,
+    wants_direct: bool,
+    create: impl FnOnce(bool) -> Option<T>,
+) -> Option<T> {
+    let previous = taken.get();
+    let direct = wants_direct && previous & bit == 0;
+    let region = create(direct)?;
+    if direct {
+        taken.set(previous | bit);
+    }
+    Some(region)
 }
 
 /// Any of them can change or end while the caller looks at it.
@@ -109,4 +122,27 @@ pub(crate) fn pages() -> impl Iterator<Item = &'static Page> {
         .flat_map(chain)
         .flat_map(|region| region.records);
     records.filter(|record| record.is_page())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_slot_stays_available_until_region_creation_succeeds() {
+        let taken = AtomicU64::new(0b001);
+        let bit = 0b010;
+        assert_eq!(create_with_direct_slot(&taken, bit, true, |direct| {
+            assert!(direct);
+            None::<()>
+        }), None);
+        assert_eq!(taken.get(), 0b001);
+
+        assert_eq!(create_with_direct_slot(&taken, bit, false, Some), Some(false));
+        assert_eq!(taken.get(), 0b001);
+        assert_eq!(create_with_direct_slot(&taken, bit, true, Some), Some(true));
+        assert_eq!(taken.get(), 0b011);
+        assert_eq!(create_with_direct_slot(&taken, bit, true, Some), Some(false));
+        assert_eq!(taken.get(), 0b011);
+    }
 }

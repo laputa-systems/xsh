@@ -1,0 +1,19 @@
+err[parse.expected-token]: expected `]` after list type
+  /task/main.xsh:114:29
+  var fillable: List[svc.Point> = []
+                              ^ expected `]` after list type
+note: the list type `List[svc.Point` is closed with `>`; a type argument list is closed with `]`
+help: `var fillable: List[svc.Point] = []`
+
+err[parse.expected-token]: expected `=` in binding
+  /task/main.xsh:114:29
+  var fillable: List[svc.Point> = []
+                              ^ expected `=` in binding
+note: follows from 114:29; once `>` is replaced by `]` the binding parses
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:114:29
+  var fillable: List[svc.Point> = []
+                              ^ expected expression
+note: follows from 114:29 as well
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

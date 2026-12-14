@@ -513,16 +513,18 @@ impl ProducerPrefixContext<'_> {
             parents: &self.evidence.parents, statements: &self.evidence.statements, children: &self.evidence.children, siblings: &self.evidence.siblings }
     }
 
-    pub(in crate::runtime::eval::indexed::full) fn runtime_list_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        Ok(self.runtime_tested_read_type(decoder, instruction)?.filter(|ty| matches!(ty, Type::List(_))))
+    pub(in crate::runtime::eval::indexed::full) fn runtime_list_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, read: &Type) -> Result<Option<Type>, IrVerifyError> {
+        Ok(self.runtime_tested_read_type(decoder, instruction, read)?.filter(|ty| matches!(ty, Type::List(_))))
     }
 
-    pub(in crate::runtime::eval::indexed::full) fn runtime_tested_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        Ok(self.tested_read_type(decoder, instruction, &Type::Any)?.filter(|ty| !is_nominal_error_type(ty)))
+    pub(in crate::runtime::eval::indexed::full) fn runtime_tested_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, read: &Type) -> Result<Option<Type>, IrVerifyError> {
+        if read != &Type::Any { return Ok(None); }
+        Ok(self.tested_read_type(decoder, instruction, read)?.filter(|ty| !is_nominal_error_type(ty)))
     }
 
-    fn tested_error_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        Ok(self.tested_read_type(decoder, instruction, &Type::Any)?.filter(is_nominal_error_type))
+    fn tested_error_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, read: &Type) -> Result<Option<Type>, IrVerifyError> {
+        if read != &Type::Any { return Ok(None); }
+        Ok(self.tested_read_type(decoder, instruction, read)?.filter(is_nominal_error_type))
     }
 
     pub(in crate::runtime::eval::indexed::full) fn validated_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, declared: &Type) -> Result<Option<Type>, IrVerifyError> {
@@ -766,7 +768,7 @@ impl ProducerPrefixContext<'_> {
         let mut work = self.evidence.work.borrow_mut();
         let ty = decoder.store.semantic.to_type_with_budget(ty, &mut work.semantic_types)?;
         ensure_closed_type(&ty)?;
-        if is_nominal_error_type(&ty) || super::runtime_complete_value_check_type(&ty, &mut work, 0)? { Ok(Some(ty)) } else { Ok(None) }
+        if is_nominal_error_type(&ty) || super::runtime_complete_check_type(&ty, &mut work, 0, false, Some(stored))? { Ok(Some(ty)) } else { Ok(None) }
     }
 
     fn exact_runtime_kind(ty: &Type, work: &mut SchemeInstantiationBudget) -> Result<Option<super::super::LoweredType>, IrVerifyError> {
@@ -2998,7 +3000,19 @@ pub(super) struct ProducerProof<'a> {
     budget: SchemeInstantiationBudget,
 }
 
+#[cfg(test)]
+type ProofProbe = Box<dyn for<'p> FnOnce(&mut ProducerProof<'p>) -> Result<(), IrVerifyError>>;
+
+#[cfg(test)]
+thread_local! {
+    // Runs once against the next producer proof before its obligations, so a test can observe
+    // what one derivation raises in isolation from the obligations that would also cover it.
+    static PROOF_PROBE: RefCell<Option<ProofProbe>> = const { RefCell::new(None) };
+}
+
 pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerRequests) -> Result<Vec<(u32, super::super::ExecutableOwner, Arc<Type>)>, IrVerifyError> {
+    #[cfg(test)]
+    if let Some(probe) = PROOF_PROBE.with(|probe| probe.borrow_mut().take()) { probe(&mut proof)?; }
     let store = proof.store;
     let index = proof.index;
     if index.demand == crate::runtime::eval::ProducerDemand::Absent
@@ -3993,11 +4007,18 @@ impl<'a> ProducerProof<'a> {
                         self.slot(decoder.owner, instruction, slot, Arc::clone(ty))?;
                         return Ok(Some(Arc::clone(ty)));
                     }
-                    let Some(id) = decoder.checked_slot_type(slot)? else {
-                        return match initial {
-                            Some(initial) => self.inductive_storage_type(decoder, instruction, declaration, slot, initial),
-                            None => Ok(None),
-                        };
+                    let id = match decoder.checked_slot_type(slot)? {
+                        Some(id) => id,
+                        None => {
+                            if let Some(initial) = initial
+                                && let Some(ty) = self.inductive_storage_type(decoder, instruction, declaration, slot, initial)?
+                            { return Ok(Some(ty)); }
+                            // A top-level block local's retained checked type has no producer authority of
+                            // its own; it is only the hypothesis that the Slot obligation below proves
+                            // against every writer of the binding.
+                            let Some(id) = decoder.driver_temporary_slot_type(slot)? else { return Ok(None) };
+                            id
+                        }
                     };
                     let ty = self.contract_type(id)?;
                     if ty.contains_any() { return Ok(None); }
@@ -4591,7 +4612,7 @@ impl<'a> ProducerProof<'a> {
             schema::ExprView::ValueBlock { mut body, .. } => {
                 return match decoder.checked_value_block_result(&mut body)? {
                     super::super::CheckedValueBlockResult::Tail(tail) => {
-                        self.need_context(decoder, tail)
+                        self.yielded_value_type(decoder, tail)
                     }
                     super::super::CheckedValueBlockResult::Unit => {
                         Ok(Some(Arc::new(Type::Unit)))
@@ -4821,6 +4842,17 @@ impl<'a> ProducerProof<'a> {
         Ok(self.need_context(decoder, base.raw() as usize)?.is_some_and(|base| base.unvalidated() == &Type::ErasedRecord))
     }
 
+    fn yielded_value_type(&mut self, decoder: &FullDecoder<'a>, value: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        let Some(ty) = self.need_context(decoder, value)? else { return Ok(None) };
+        if let Type::Optional(payload) = ty.as_ref()
+            && self.optional_read_is_narrowed(decoder, value, &ty)?
+        {
+            self.budget.charge_clone(payload)?;
+            return Ok(Some(Arc::new((**payload).clone())));
+        }
+        Ok(Some(ty))
+    }
+
     fn need_context(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
         if let Some(ty) = self.declared_type(decoder, instruction)? {
             let read = self.declared_read_type(decoder, instruction, ty)?;
@@ -4842,7 +4874,7 @@ impl<'a> ProducerProof<'a> {
     fn declared_read_type(&self, decoder: &FullDecoder<'a>, instruction: usize, declared: Arc<Type>) -> Result<Arc<Type>, IrVerifyError> {
         if declared.as_ref() == &Type::Any
             && let Some(prefix) = &decoder.producer_prefix
-            && let Some(narrowed) = prefix.runtime_tested_read_type(decoder, instruction)?
+            && let Some(narrowed) = prefix.runtime_tested_read_type(decoder, instruction, &declared)?
         { return Ok(Arc::new(narrowed)); }
         if matches!(declared.as_ref(), Type::Union(_))
             && let Some(prefix) = &decoder.producer_prefix
@@ -6303,11 +6335,11 @@ impl<'a> ProducerProof<'a> {
                 } else { match actual.unvalidated() {
                     Type::Any | Type::Union(_) => self.declared_read_type(&decoder, instruction, Arc::clone(actual))?.as_ref() == container
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {
-                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction)?.as_ref() == Some(container),
+                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction, actual.unvalidated())?.as_ref() == Some(container),
                             None => false,
                         }
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {
-                            Some(prefix) => prefix.tested_error_read_type(&decoder, instruction)?.is_some_and(|tested| tested.matches_expected(container)),
+                            Some(prefix) => prefix.tested_error_read_type(&decoder, instruction, actual.unvalidated())?.is_some_and(|tested| tested.matches_expected(container)),
                             None => false,
                         },
                     Type::Int | Type::UInt | Type::Path | Type::List(_) if matches!(container, Type::Validated(_)) => match &decoder.producer_prefix {
@@ -6392,7 +6424,10 @@ impl<'a> ProducerProof<'a> {
                         && let Some(stored) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
                         && !same_type(&stored, &expected)
                     {
-                        if !decoder.checked_declared_type_matches_narrowed_fact_with(instruction, (slot, Vec::new()), &stored, &expected, &mut |amount| self.budget.charge(amount))? {
+                        let index = &self.index;
+                        if !decoder.checked_declared_type_matches_narrowed_fact_with_optional_proof((slot, Vec::new()), &stored, &expected,
+                            &mut |target, payload, charge| index.owners[&decoder.owner].optional_path_read_is_narrowed(&decoder, instruction, target, payload, binding, decoder.producer_prefix.as_ref(), None, charge),
+                            &mut |amount| self.budget.charge(amount))? {
                             return Err(IrVerifyError::new("ground producer read has no authenticated narrowed storage view"));
                         }
                         return self.binding_slot(owner, binding, slot, stored);
@@ -7436,11 +7471,12 @@ impl<'a> ProducerProof<'a> {
     }
 
     fn run_capture_error_policy<'view>(&mut self, operands: super::super::decode::RunOperandsView<'view>) -> Result<(bool, bool), IrVerifyError> {
-        self.budget.charge(1 + operands.options.len())?;
+        self.budget.charge(1 + operands.options.len() + operands.tail.len())?;
         let spliced = matches!(operands.target.kind, super::super::decode::RunArgKindView::Splice(_) | super::super::decode::RunArgKindView::SingleOrSplice(_));
-        let mut accepts = false;
-        for option in operands.options { accepts |= matches!(option?, super::super::decode::RunOptionView::Accept(_)); }
-        Ok((spliced, accepts))
+        let mut fallible = false;
+        for option in operands.options { fallible |= matches!(option?, super::super::decode::RunOptionView::Accept(_) | super::super::decode::RunOptionView::Timeout(_)); }
+        for operand in operands.tail { fallible |= matches!(operand?, super::super::decode::RunTailOperandView::Redirection(_)); }
+        Ok((spliced, fallible))
     }
 
     fn captured_pipeline_errors(&mut self, decoder: &FullDecoder<'a>, instruction: usize, errors: &mut Vec<Type>, skipped: &mut BTreeSet<usize>) -> Result<(), IrVerifyError> {
@@ -8152,7 +8188,7 @@ impl<'a> ProducerProof<'a> {
                     };
                     if let (Some(actual), Some(expected)) = (types.get(&value), expected.get(&name))
                         && !self.checked_record_field_fits(decoder, value, actual, expected)? {
-                            if !self.contextual_list_argument(decoder, value, expected)? { return Err(IrVerifyError::new("checked record field disagrees with its contract")); }
+                            if !self.contextual_list_argument(decoder, value, expected)? && !self.branch_verified_record_field(value, actual, expected) { return Err(IrVerifyError::new("checked record field disagrees with its contract")); }
                             self.budget.charge_clone(expected)?;
                             self.expression(decoder.owner, value, Arc::new(expected.clone()), false);
                         }
@@ -8177,6 +8213,11 @@ impl<'a> ProducerProof<'a> {
         }
         if !unresolved.is_empty() { return Err(IrVerifyError::new("checked record field has no producer contract")); }
         Ok(true)
+    }
+
+    fn branch_verified_record_field(&self, value: usize, actual: &Type, expected: &Type) -> bool {
+        matches!(self.store.tags[value], FullTag::ExprIf | FullTag::ExprPatternIf | FullTag::ExprMatch | FullTag::ExprStrMatch | FullTag::ExprTagMatch)
+            && matches!(actual.unvalidated(), Type::Optional(payload) if payload.matches_expected(expected))
     }
 
     fn checked_optional_payload_source(source: &Type, checked: &Type) -> bool {
@@ -8731,7 +8772,7 @@ impl<'a> ProducerProof<'a> {
         self.expression_with_fact(decoder.owner, receiver, Arc::clone(&receiver_type), false, receiver_fact);
         let receiver_type = if receiver_type.as_ref() == &Type::Any
             && let Some(prefix) = &decoder.producer_prefix
-            && let Some(tested) = prefix.runtime_tested_read_type(decoder, receiver)?
+            && let Some(tested) = prefix.runtime_tested_read_type(decoder, receiver, &receiver_type)?
         {
             self.budget.charge_clone(&tested)?;
             Arc::new(tested)
@@ -9227,7 +9268,7 @@ impl<'a> ProducerProof<'a> {
         if let Some(item) = source.iteration_item_type() { return Ok(Some(item)); }
         if source == &Type::Any {
             let Some(prefix) = &decoder.producer_prefix else { return Ok(None) };
-            let Some(ty) = prefix.runtime_list_read_type(decoder, instruction)? else { return Ok(None) };
+            let Some(ty) = prefix.runtime_list_read_type(decoder, instruction, source)? else { return Ok(None) };
             self.budget.charge_clone(&ty)?;
             return Ok(ty.iteration_item_type());
         }
@@ -9844,6 +9885,17 @@ fn map_literal_takes_contract(tag: FullTag, declared: &Type, expected: &Type) ->
         && matches!(expected.unvalidated(), Type::Map(_, _))
 }
 
+#[test]
+fn map_literal_contract_requires_literal_source_and_map_types() {
+    let map = Type::Map(Box::new(Type::Str), Box::new(Type::Int));
+    let dynamic_map = Type::Map(Box::new(Type::Str), Box::new(Type::Any));
+
+    assert!(map_literal_takes_contract(FullTag::ExprMapLiteral, &map, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprParam, &map, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprMapLiteral, &Type::Int, &dynamic_map));
+    assert!(!map_literal_takes_contract(FullTag::ExprMapLiteral, &map, &Type::Int));
+}
+
 fn optional_aggregate_payload(expected: &Type) -> &Type {
     match expected {
         Type::Optional(payload) if matches!(payload.as_ref(), Type::List(_) | Type::Map(_, _) | Type::Record(_)) => payload,
@@ -9866,6 +9918,49 @@ fn is_nominal_error_type(ty: &Type) -> bool {
 #[cfg(test)]
 mod declared_producer_fact_tests {
     use super::*;
+
+    #[test]
+    fn a_block_local_retained_type_raises_its_own_slot_obligation() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let source = "pure transient(e: Error) -> Bool { e.message == \"busy\" }\n\
+pure fetch(n: Int) -> Result[Int] { Ok(n) }\n\
+if true {\n\
+  var result = fetch(1)\n\
+  match result {\n\
+    Err(e) => { if transient(e) { result = fetch(2) } }\n\
+    else => {}\n\
+  }\n\
+}\n";
+            let program = super::super::super::noncompletion_tests::checked_program("block-local-slot-obligation.xsh", source);
+            let observed = Rc::new(RefCell::new(None));
+            let sink = Rc::clone(&observed);
+            PROOF_PROBE.with(|probe| *probe.borrow_mut() = Some(Box::new(move |proof: &mut ProducerProof<'_>| {
+                for step in 0..proof.store.driver_steps.len() {
+                    let owner = driver_owner(step).unwrap();
+                    if !proof.index.owners.contains_key(&owner) { continue; }
+                    let decoder = proof.owner(owner)?;
+                    for instruction in decoder.instruction_range.clone() {
+                        if proof.store.tags[instruction] != FullTag::StmtMatch { continue; }
+                        let schema::StmtView::Match { value, .. } = decoder.statement_view(instruction)? else { unreachable!() };
+                        let read = value.raw() as usize;
+                        let schema::ExprView::Param(slot) = decoder.expression_view(read)? else { continue };
+                        let binding = proof.binding(owner, read, slot)?;
+                        assert!(matches!(binding, ProducerBinding::ScopedDeclaration(_, _)));
+                        assert!(!proof.slots.contains_key(&(owner, binding)));
+                        let derived = proof.slot_context_type(&decoder, read, slot)?;
+                        *sink.borrow_mut() = Some((derived, proof.slots.get(&(owner, binding)).cloned()));
+                        return Ok(());
+                    }
+                }
+                Ok(())
+            })));
+            super::super::super::FullVerifier::verify(&program).unwrap();
+            let expected = Type::Result(Box::new(Type::Int), Box::new(Type::Error));
+            let (derived, raised) = observed.borrow_mut().take().expect("the probe found the block-local match subject");
+            assert_eq!(derived.as_deref(), Some(&expected));
+            assert_eq!(raised.unwrap_or_default().iter().map(|ty| ty.as_ref().clone()).collect::<Vec<_>>(), vec![expected]);
+        }).unwrap().join().unwrap();
+    }
 
     #[test]
     fn stream_read_proofs_reuse_the_same_work_budget() {

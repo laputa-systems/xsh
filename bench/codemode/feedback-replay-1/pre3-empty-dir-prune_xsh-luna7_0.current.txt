@@ -1,0 +1,11 @@
+err[check.try-result]: `?` can be applied only to Result values
+  /task/main.xsh:20:29
+          let child_removed = visit(entry.path, child_rel, protected, false, dry_run)?
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `?` can be applied only to Result values
+
+err[check.unresolved-proc-command]: unresolved proc command `entry_path_placeholder`
+  /task/main.xsh:35:9
+          entry_path_placeholder
+          ^^^^^^^^^^^^^^^^^^^^^^ unresolved proc command
+note: XSH never looks up commands on PATH implicitly; run an external program with `run entry_path_placeholder ...`
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

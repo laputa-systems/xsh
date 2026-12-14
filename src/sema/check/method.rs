@@ -464,6 +464,27 @@ impl Checker {
                 self.schema_expectation_for_expr(arena, base),
             );
         }
+        let socket_receiver = match base_ty {
+            Type::TcpListener => Some(MethodReceiver::TcpListener),
+            Type::TcpConnection => Some(MethodReceiver::TcpConnection),
+            Type::UdpSocket => Some(MethodReceiver::UdpSocket),
+            _ => None,
+        };
+        if let Some(receiver) = socket_receiver {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                receiver,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
         if base_ty == Type::SqliteDb {
             return self.check_registered_method_arena(
                 arena,
@@ -647,7 +668,17 @@ impl Checker {
         receiver_schema: Option<crate::sema::constants::SchemaExpectation>,
     ) -> Type {
         let Some(overloads) = api_spec().method_overloads(receiver, name) else {
-            self.report_unknown_method(receiver, receiver_ty, name, span, unknown_code);
+            let nested = match (receiver_ty, &call_source) {
+                (Type::Result(..), HostCallSource::Expression(call)) => match arena.arena.expr_kind(*call) {
+                    crate::syntax::arena::ArenaExprKind::Call { callee, .. } => match arena.arena.expr_kind(callee) {
+                        crate::syntax::arena::ArenaExprKind::Field { base, .. } => self.nested_result_tail_read(arena, base),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.report_unknown_method(receiver, receiver_ty, name, span, unknown_code, nested.as_ref());
             return Type::Unknown;
         };
         let family = overloads.first().and_then(|method| api_spec().method_family_id(receiver, name, method));
@@ -1006,6 +1037,7 @@ impl Checker {
         name: &str,
         span: Span,
         code: DiagnosticCode,
+        nested: Option<&super::types::NestedResultTail>,
     ) {
         let mut diagnostic = Diagnostic::error(format!("unknown method `{name}` on {receiver_ty}"))
             .with_code(code)
@@ -1041,6 +1073,9 @@ impl Checker {
                 ));
                 candidates.clear();
             }
+        }
+        if let Some(nested) = nested {
+            diagnostic = nested.attach(diagnostic);
         }
         if !candidates.is_empty() {
             diagnostic = diagnostic.with_note(format!(

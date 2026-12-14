@@ -1,0 +1,483 @@
+use std::io::{self, ErrorKind};
+use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::collections::BTreeMap;
+
+use super::{
+    Arc, ControlFlow, Duration, Evaluator, Instant, LoweredValue, NativeArgumentValues,
+    RuntimeError, RuntimeOp, Span, lowered_bool_arg_or, lowered_duration_arg, lowered_int_arg, lowered_result_err_value,
+    lowered_result_ok, lowered_str_arg_owned,
+};
+use crate::modules::net::{SocketFailure, socket_error};
+use crate::modules::net_socket::{self, Connection, NetSocket, Readiness, Step};
+use crate::runtime::value::{NetEndpoint, NetSocketValue};
+use crate::symbol::Name;
+
+const WAIT_SLICE: Duration = Duration::from_millis(20);
+const MAX_READ: usize = 1 << 20;
+const MAX_DATAGRAM: usize = 1 << 16;
+
+/// How a cancellable wait on a socket ended.
+enum Waited<T> {
+    Ready(T),
+    TimedOut,
+    Failed(io::Error),
+}
+
+fn deadline(value: Option<&LoweredValue>, operation: &str, span: Span) -> Result<Option<Instant>, RuntimeError> {
+    value
+        .map(|value| {
+            let duration = lowered_duration_arg(Some(value.clone()), operation, span)?;
+            Ok(Instant::now().checked_add(Duration::from_millis(duration.millis)))
+        })
+        .transpose()
+        .map(Option::flatten)
+}
+
+fn port(value: Option<LoweredValue>, operation: &str, span: Span) -> Result<u16, RuntimeError> {
+    let port = lowered_int_arg(value, operation, span)?;
+    u16::try_from(port).map_err(|_| {
+        RuntimeError::new("invalid-argument", format!("{operation} port {port} is not between 0 and 65535"))
+            .with_span(span)
+    })
+}
+
+fn failed(operation: &str, failure: SocketFailure, error: impl std::fmt::Display, span: Span) -> LoweredValue {
+    lowered_result_err_value(socket_error(failure, format!("{operation}: {error}"), span))
+}
+
+fn closed(operation: &str, span: Span) -> LoweredValue {
+    failed(operation, SocketFailure::Closed, "the socket is closed", span)
+}
+
+impl Evaluator {
+    pub(super) fn eval_lowered_net_socket(
+        &mut self, op: RuntimeOp, mut values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        self.service_pending_signal(span)?;
+        let value = match op {
+            RuntimeOp::NetListen => self.net_listen(&mut values, span)?,
+            RuntimeOp::NetConnect => self.net_connect(&mut values, span)?,
+            RuntimeOp::NetTcpAccept => self.net_tcp_accept(&values, span)?,
+            RuntimeOp::NetTcpRecv => self.net_tcp_recv(&values, span)?,
+            RuntimeOp::NetTcpSend => self.net_tcp_send(&values, span)?,
+            RuntimeOp::NetTcpShutdown => self.net_tcp_shutdown(&values, span)?,
+            RuntimeOp::NetTcpTlsAccept => self.net_tcp_tls_accept(&values, span)?,
+            RuntimeOp::NetUdpBind => self.net_udp_bind(&values, span)?,
+            RuntimeOp::NetUdpSendTo => self.net_udp_send_to(&values, span)?,
+            RuntimeOp::NetUdpRecvFrom => self.net_udp_recv_from(&values, span)?,
+            RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => {
+                match self.socket_index(values.first()).and_then(|index| self.take_host_capability(index)) {
+                    Some(_) => lowered_result_ok(LoweredValue::Unit),
+                    None if op == RuntimeOp::NetSocketCloseIfOpen => lowered_result_ok(LoweredValue::Unit),
+                    None => closed("close", span),
+                }
+            }
+            _ => unreachable!("socket operation expected"),
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
+    fn net_listen(&mut self, values: &mut NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let port = port(values.pop(), "net.listen", span)?;
+        let host = lowered_str_arg_owned(values.pop(), "", "net.listen", span)?;
+        let addresses = match net_socket::resolve(&host, port) {
+            Ok(addresses) => addresses,
+            Err(error) => return Ok(failed("net.listen", SocketFailure::Resolve, error, span)),
+        };
+        let bound = net_socket::listen(&addresses)
+            .and_then(|listener| Ok((listener.local_addr()?, listener)));
+        Ok(match bound {
+            Ok((local, listener)) => {
+                self.own_socket(NetSocket::TcpListener(listener), NetEndpoint::TcpListener { local })
+            }
+            Err(error) => failed("net.listen", SocketFailure::Io, error, span),
+        })
+    }
+
+    fn net_connect(&mut self, values: &mut NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let timeout = if values.len() > 2 { values.pop() } else { None };
+        let port = port(values.pop(), "net.connect", span)?;
+        let host = lowered_str_arg_owned(values.pop(), "", "net.connect", span)?;
+        let addresses = match net_socket::resolve(&host, port) {
+            Ok(addresses) => addresses,
+            Err(error) => return Ok(failed("net.connect", SocketFailure::Resolve, error, span)),
+        };
+        let deadline = deadline(timeout.as_ref(), "net.connect", span)?;
+        let mut refusal = io::Error::new(ErrorKind::AddrNotAvailable, "the name has no address");
+        for address in addresses {
+            let stream = match net_socket::connect_start(address) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    refusal = error;
+                    continue;
+                }
+            };
+            match self.wait_socket(deadline, span, |_, slice| {
+                if !net_socket::wait_ready(&stream, Readiness::Write, slice)? {
+                    return Ok(None);
+                }
+                net_socket::connect_result(&stream)?;
+                Ok(Some(()))
+            })? {
+                Waited::Ready(()) => return Ok(self.own_connection(stream, address, "net.connect", span)),
+                Waited::TimedOut => {
+                    return Ok(failed("net.connect", SocketFailure::ConnectTimeout, format!("{address}: timed out"), span));
+                }
+                Waited::Failed(error) => refusal = error,
+            }
+        }
+        Ok(failed("net.connect", SocketFailure::Connect, format!("{host}:{port}: {refusal}"), span))
+    }
+
+    fn net_tcp_accept(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("accept", span));
+        };
+        let deadline = deadline(values.get(1), "accept", span)?;
+        let accepted = self.wait_socket(deadline, span, |evaluator, slice| {
+            let NetSocket::TcpListener(listener) = evaluator.socket(index)? else {
+                return Err(ErrorKind::NotConnected.into());
+            };
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    stream.set_nonblocking(true)?;
+                    Ok(Some((stream, peer)))
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    net_socket::wait_ready(listener, Readiness::Read, slice)?;
+                    Ok(None)
+                }
+                Err(error) if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted) => Ok(None),
+                Err(error) => Err(error),
+            }
+        })?;
+        Ok(match accepted {
+            Waited::Ready((stream, peer)) => self.own_connection(stream, peer, "accept", span),
+            Waited::TimedOut => failed("accept", SocketFailure::Timeout, "no connection arrived in time", span),
+            Waited::Failed(error) => failed("accept", SocketFailure::Io, error, span),
+        })
+    }
+
+    fn net_tcp_recv(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let max_bytes = lowered_int_arg(values.get(1).cloned(), "recv", span)?;
+        let max_bytes = usize::try_from(max_bytes).ok().filter(|max| *max > 0).ok_or_else(|| {
+            RuntimeError::new("invalid-argument", "recv max_bytes must be positive").with_span(span)
+        })?;
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("recv", span));
+        };
+        let deadline = deadline(values.get(2), "recv", span)?;
+        let mut buffer = vec![0; max_bytes.min(MAX_READ)];
+        let read = self.wait_socket(deadline, span, |evaluator, slice| {
+            evaluator.attempt_connection(index, slice, |connection| connection.recv(&mut buffer))
+        })?;
+        Ok(match read {
+            Waited::Ready(count) => {
+                buffer.truncate(count);
+                lowered_result_ok(LoweredValue::Bytes(buffer.as_slice().into()))
+            }
+            Waited::TimedOut => failed("recv", SocketFailure::Timeout, "no bytes arrived in time", span),
+            Waited::Failed(error) => failed("recv", SocketFailure::Io, error, span),
+        })
+    }
+
+    fn net_tcp_send(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let data = match values.get(1) {
+            Some(value) => super::lowered_bytes_arg(value, "send", span)?.to_vec(),
+            None => return Err(RuntimeError::new("arity", "send expected data").with_span(span)),
+        };
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("send", span));
+        };
+        let deadline = deadline(values.get(2), "send", span)?;
+        let mut sent = 0;
+        let written = self.wait_socket(deadline, span, |evaluator, slice| {
+            evaluator.attempt_connection(index, slice, |connection| connection.send(&data, &mut sent))
+        })?;
+        Ok(match written {
+            Waited::Ready(()) => lowered_result_ok(LoweredValue::Unit),
+            Waited::TimedOut => failed("send", SocketFailure::Timeout, format!("sent {sent} of {} bytes", data.len()), span),
+            Waited::Failed(error) => failed("send", SocketFailure::Io, error, span),
+        })
+    }
+
+    fn net_tcp_shutdown(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let how = match values.get(1) {
+            None => Shutdown::Write,
+            Some(LoweredValue::Tag(tag)) if tag.type_name == Name::intern(xsh_registry::enums::NET_SHUTDOWN) => {
+                match tag.name.as_ref() {
+                    "Read" => Shutdown::Read,
+                    "Write" => Shutdown::Write,
+                    "Both" => Shutdown::Both,
+                    _ => return Err(RuntimeError::new("type-error", "unknown net.Shutdown variant").with_span(span)),
+                }
+            }
+            Some(_) => return Err(RuntimeError::new("type-error", "shutdown expected net.Shutdown").with_span(span)),
+        };
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("shutdown", span));
+        };
+        let ended = match self.connection(index).and_then(|connection| connection.shutdown(how)) {
+            Ok(Step::Done(())) => Waited::Ready(()),
+            Ok(Step::Blocked(_)) => self.wait_socket(None, span, |evaluator, slice| {
+                evaluator.attempt_connection(index, slice, |connection| connection.shutdown(how))
+            })?,
+            Err(error) => Waited::Failed(error),
+        };
+        Ok(match ended {
+            Waited::Ready(()) => lowered_result_ok(LoweredValue::Unit),
+            Waited::TimedOut => failed("shutdown", SocketFailure::Timeout, "the connection was not shut down in time", span),
+            Waited::Failed(error) => failed("shutdown", SocketFailure::Io, error, span),
+        })
+    }
+
+    #[cfg(feature = "net")]
+    fn net_tcp_tls_accept(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let (Some(cert_chain), Some(key)) = (values.get(1), values.get(2)) else {
+            return Err(RuntimeError::new("arity", "tls_accept expected cert_chain and key").with_span(span));
+        };
+        let cert_chain = self.host_path(&super::lowered_path_arg(cert_chain.clone(), "tls_accept", span)?);
+        let key = self.host_path(&super::lowered_path_arg(key.clone(), "tls_accept", span)?);
+        let deadline = deadline(values.get(3), "tls_accept", span)?;
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("tls_accept", span));
+        };
+        let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key) {
+            Ok(credentials) => credentials,
+            Err(error) => return Ok(lowered_result_err_value(crate::modules::net::runtime_error(error, span))),
+        };
+        let stream = match self.connection(index) {
+            Ok(Connection::Plain(stream)) => stream.try_clone(),
+            Ok(Connection::Tls(_)) => {
+                return Ok(failed("tls_accept", SocketFailure::Tls, "the connection already uses TLS", span));
+            }
+            Err(error) => Err(error),
+        };
+        let session = match stream {
+            Ok(stream) => credentials.accept(stream),
+            Err(error) => return Ok(failed("tls_accept", SocketFailure::Io, error, span)),
+        };
+        let session = match session {
+            Ok(session) => session,
+            Err(error) => return Ok(lowered_result_err_value(crate::modules::net::runtime_error(error, span))),
+        };
+        if let Err(error) = self.replace_connection(index, Connection::Tls(Box::new(session))) {
+            return Ok(failed("tls_accept", SocketFailure::Io, error, span));
+        }
+        let shaken = self.wait_socket(deadline, span, |evaluator, slice| {
+            evaluator.attempt_connection(index, slice, |connection| match connection {
+                Connection::Tls(session) => Ok(session.handshake()?.into()),
+                Connection::Plain(_) => Err(ErrorKind::NotConnected.into()),
+            })
+        });
+        if !matches!(shaken, Ok(Waited::Ready(()))) {
+            self.take_host_capability(index);
+        }
+        Ok(match shaken? {
+            Waited::Ready(()) => lowered_result_ok(LoweredValue::Unit),
+            Waited::TimedOut => failed("tls_accept", SocketFailure::Timeout, "the handshake did not finish in time", span),
+            Waited::Failed(error) => match error.kind() {
+                ErrorKind::InvalidData => failed("tls_accept", SocketFailure::Tls, error, span),
+                ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => failed(
+                    "tls_accept", SocketFailure::Io, "the client closed the connection during the handshake", span,
+                ),
+                _ => failed("tls_accept", SocketFailure::Io, error, span),
+            },
+        })
+    }
+
+    #[cfg(not(feature = "net"))]
+    fn net_tcp_tls_accept(&mut self, _values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        Ok(failed("tls_accept", SocketFailure::Tls, "network support is disabled in this build", span))
+    }
+
+    fn net_udp_bind(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let host = lowered_str_arg_owned(values.first().cloned(), "", "net.udp_bind", span)?;
+        let port = port(values.get(1).cloned(), "net.udp_bind", span)?;
+        let interface = values
+            .get(2)
+            .map(|value| lowered_str_arg_owned(Some(value.clone()), "", "net.udp_bind", span))
+            .transpose()?;
+        let broadcast = lowered_bool_arg_or(values.get(3).cloned(), false, "net.udp_bind", span)?;
+        let addresses = match net_socket::resolve(&host, port) {
+            Ok(addresses) => addresses,
+            Err(error) => return Ok(failed("net.udp_bind", SocketFailure::Resolve, error, span)),
+        };
+        let bound = net_socket::udp_bind(&addresses, interface.as_deref(), broadcast)
+            .and_then(|socket| Ok((socket.local_addr()?, socket)));
+        Ok(match bound {
+            Ok((local, socket)) => self.own_socket(NetSocket::Udp(socket), NetEndpoint::UdpSocket { local }),
+            Err(error) => failed("net.udp_bind", SocketFailure::Io, error, span),
+        })
+    }
+
+    fn net_udp_send_to(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let data = match values.get(1) {
+            Some(value) => super::lowered_bytes_arg(value, "send_to", span)?.to_vec(),
+            None => return Err(RuntimeError::new("arity", "send_to expected data").with_span(span)),
+        };
+        let host = lowered_str_arg_owned(values.get(2).cloned(), "", "send_to", span)?;
+        let port = port(values.get(3).cloned(), "send_to", span)?;
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("send_to", span));
+        };
+        let addresses = match net_socket::resolve(&host, port) {
+            Ok(addresses) => addresses,
+            Err(error) => return Ok(failed("send_to", SocketFailure::Resolve, error, span)),
+        };
+        let local = match self.datagram_socket(index).and_then(UdpSocket::local_addr) {
+            Ok(local) => local,
+            Err(error) => return Ok(failed("send_to", SocketFailure::Io, error, span)),
+        };
+        let Some(address) = addresses.into_iter().find(|address| address.is_ipv4() == local.is_ipv4()) else {
+            return Ok(failed("send_to", SocketFailure::Resolve, format!("{host} has no address of the socket's family"), span));
+        };
+        let sent = self.wait_socket(None, span, |evaluator, slice| {
+            let socket = evaluator.datagram_socket(index)?;
+            match socket.send_to(&data, address) {
+                Ok(count) => Ok(Some(count)),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    net_socket::wait_ready(socket, Readiness::Write, slice)?;
+                    Ok(None)
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+                Err(error) => Err(error),
+            }
+        })?;
+        Ok(match sent {
+            Waited::Ready(count) => lowered_result_ok(LoweredValue::Int(count as i64)),
+            Waited::TimedOut => failed("send_to", SocketFailure::Timeout, "the datagram was not sent in time", span),
+            Waited::Failed(error) => failed("send_to", SocketFailure::Io, format!("{address}: {error}"), span),
+        })
+    }
+
+    fn net_udp_recv_from(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("recv_from", span));
+        };
+        let deadline = deadline(values.get(1), "recv_from", span)?;
+        let mut buffer = vec![0; MAX_DATAGRAM];
+        let received = self.wait_socket(deadline, span, |evaluator, slice| {
+            let socket = evaluator.datagram_socket(index)?;
+            match socket.recv_from(&mut buffer) {
+                Ok(received) => Ok(Some(received)),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    net_socket::wait_ready(socket, Readiness::Read, slice)?;
+                    Ok(None)
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+                Err(error) => Err(error),
+            }
+        })?;
+        Ok(match received {
+            Waited::Ready((count, sender)) => lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
+                (Arc::from("data"), LoweredValue::Bytes(buffer[..count].into())),
+                (Arc::from("host"), LoweredValue::Str(sender.ip().to_string().into())),
+                (Arc::from("port"), LoweredValue::Int(i64::from(sender.port()))),
+            ])))),
+            Waited::TimedOut => failed("recv_from", SocketFailure::Timeout, "no datagram arrived in time", span),
+            Waited::Failed(error) => failed("recv_from", SocketFailure::Io, error, span),
+        })
+    }
+
+    /// Repeats `attempt`, which blocks for no longer than the slice it is
+    /// given, until it yields a value or `deadline` passes. Signals,
+    /// cancellation and `within` deadlines end the wait between attempts.
+    fn wait_socket<T>(
+        &mut self,
+        deadline: Option<Instant>,
+        span: Span,
+        mut attempt: impl FnMut(&mut Self, Duration) -> io::Result<Option<T>>,
+    ) -> Result<Waited<T>, RuntimeError> {
+        self.network_wait_depth += 1;
+        let waited = loop {
+            if let Err(error) = self.service_pending_signal(span).and_then(|()| self.blocking_wait_abort(span)) {
+                break Err(error);
+            }
+            let slice = deadline.map_or(WAIT_SLICE, |at| at.saturating_duration_since(Instant::now()).min(WAIT_SLICE));
+            match attempt(self, slice) {
+                Ok(Some(value)) => break Ok(Waited::Ready(value)),
+                Ok(None) if deadline.is_some_and(|at| Instant::now() >= at) => break Ok(Waited::TimedOut),
+                Ok(None) => {}
+                Err(error) => break Ok(Waited::Failed(error)),
+            }
+        };
+        self.network_wait_depth -= 1;
+        waited
+    }
+
+    fn own_socket(&mut self, socket: NetSocket, endpoint: NetEndpoint) -> LoweredValue {
+        let id = self.push_host_capability(super::super::HostCapability::Socket(socket));
+        lowered_result_ok(LoweredValue::NetSocket(Box::new(NetSocketValue {
+            id, owner: Arc::clone(&self.resource_owner), endpoint,
+        })))
+    }
+
+    fn own_connection(&mut self, stream: TcpStream, peer: SocketAddr, operation: &str, span: Span) -> LoweredValue {
+        match stream.local_addr() {
+            Ok(local) => self.own_socket(
+                NetSocket::TcpConnection(Connection::Plain(stream)), NetEndpoint::TcpConnection { local, peer },
+            ),
+            Err(error) => failed(operation, SocketFailure::Io, error, span),
+        }
+    }
+
+    /// The slot of a socket this evaluator still holds open.
+    fn socket_index(&self, value: Option<&LoweredValue>) -> Option<usize> {
+        let Some(LoweredValue::NetSocket(handle)) = value else {
+            return None;
+        };
+        if !Arc::ptr_eq(&handle.owner, &self.resource_owner) {
+            return None;
+        }
+        let index = usize::try_from(handle.id.checked_sub(1)?).ok()?;
+        self.socket(index).is_ok().then_some(index)
+    }
+
+    fn socket(&self, index: usize) -> io::Result<&NetSocket> {
+        match self.host_capabilities.get(index) {
+            Some(Some(super::super::OwnedHostCapability { value: super::super::HostCapability::Socket(socket), .. })) => Ok(socket),
+            _ => Err(io::Error::new(ErrorKind::NotConnected, "the socket is closed")),
+        }
+    }
+
+    fn connection(&mut self, index: usize) -> io::Result<&mut Connection> {
+        match self.host_capabilities.get_mut(index) {
+            Some(Some(super::super::OwnedHostCapability {
+                value: super::super::HostCapability::Socket(NetSocket::TcpConnection(connection)), ..
+            })) => Ok(connection),
+            _ => Err(io::Error::new(ErrorKind::NotConnected, "the socket is closed")),
+        }
+    }
+
+    #[cfg(feature = "net")]
+    fn replace_connection(&mut self, index: usize, replacement: Connection) -> io::Result<()> {
+        *self.connection(index)? = replacement;
+        Ok(())
+    }
+
+    /// One nonblocking `call` on a connection, followed by a wait of at most
+    /// `slice` for the direction it is blocked on.
+    fn attempt_connection<T>(
+        &mut self,
+        index: usize,
+        slice: Duration,
+        call: impl FnOnce(&mut Connection) -> io::Result<Step<T>>,
+    ) -> io::Result<Option<T>> {
+        let connection = self.connection(index)?;
+        match call(connection)? {
+            Step::Done(value) => Ok(Some(value)),
+            Step::Blocked(readiness) => {
+                net_socket::wait_ready(connection.socket(), readiness, slice)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn datagram_socket(&self, index: usize) -> io::Result<&UdpSocket> {
+        match self.socket(index)? {
+            NetSocket::Udp(socket) => Ok(socket),
+            NetSocket::TcpListener(_) | NetSocket::TcpConnection(_) => Err(ErrorKind::NotConnected.into()),
+        }
+    }
+}

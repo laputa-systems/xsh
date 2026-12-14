@@ -160,6 +160,26 @@ test test_fs_write_atomic_keeps_plain_write_modes { |ctx|
   assert atomic.metadata()?.mode % 512 == 0o751
 }
 
+test test_path_copy_gives_a_new_destination_the_source_mode { |ctx|
+  let root = test.temp_dir(ctx, name: "fs-copy-mode")?
+  let umask = fs.umask()?
+  for mode in [0o755, 0o600, 0o4751] {
+    let source = fp"{root}/source-{mode}"
+    let dest = fp"{root}/dest-{mode}"
+    source.write("#!/bin/sh\n", mode:)
+    source.copy(to: dest)
+    let copied = dest.metadata()?.mode % 4096
+    assert copied == (mode % 512).clear_bits(umask), f"{mode}: {copied}"
+  }
+
+  # An existing destination keeps its own mode, as cp does.
+  let existing = fp"{root}/existing"
+  existing.write("old", mode: 0o640)
+  fp"{root}/source-{0o755}".copy(to: existing, overwrite: true)
+  assert existing.read_text()? == "#!/bin/sh\n"
+  assert existing.metadata()?.mode % 4096 == 0o640.clear_bits(umask)
+}
+
 # The parameter keeps the post-close operation on the runtime error path.
 proc assert_closed_temp_root_rejects_host_path(root: FsRoot) [fs] {
   test.error_kind(root.host_path(), "fs-root")
@@ -1001,6 +1021,24 @@ test test_fs_lock_identity_matches_open_directory { |ctx|
   let alias = lock
   fs.unlock(lock)
   test.error_kind(fs.lock_identity(alias), "fs-lock", message: "lock handle is not active")
+}
+
+test test_fs_lock_nonblocking_distinguishes_contention_from_path_errors { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-contention")?
+  let path = fp"{dir}/held"
+  let held = fs.lock(path)?
+  let busy = fs.lock(path, nonblocking: true)
+  assert busy is Err(is WouldBlock)
+  if let Err(error) = busy {
+    assert error is HostIo
+    assert error.errno != null
+  }
+  let missing = fs.lock(fp"{dir}/missing/lock", nonblocking: true)
+  assert missing is Err(is NotFound)
+  assert ! (missing is Err(is WouldBlock))
+  fs.unlock(held)
+  let again = fs.lock(path, nonblocking: true)?
+  fs.unlock(again)
 }
 
 test test_fs_lock_directory_contends_on_the_directory { |ctx|

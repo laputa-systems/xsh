@@ -6,6 +6,8 @@ use super::{
     lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
     path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command,
 };
+use crate::runtime::process::{WAIT_POLL, await_child_exit, open_child_exit_fd};
+use std::os::fd::OwnedFd;
 
 impl Evaluator {
     pub(super) fn eval_lowered_process_which_values(
@@ -129,6 +131,7 @@ impl Evaluator {
             }
         };
 
+        let exit_fds = self.exit_fds(handles.iter().map(|handle| handle.id));
         loop {
             for (index, handle) in handles.iter().enumerate() {
                 let Some(live) = self.process_handles.get_mut(&handle.id) else {
@@ -176,7 +179,7 @@ impl Evaluator {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Null)));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            await_any_exit(exit_fds.as_deref(), deadline);
         }
     }
 
@@ -195,6 +198,7 @@ impl Evaluator {
             }
         };
 
+        let exit_fds = self.exit_fds(handles.iter().map(|handle| handle.id));
         loop {
             let mut completed = Vec::new();
             let mut completed_ids = rustc_hash::FxHashSet::default();
@@ -315,7 +319,26 @@ impl Evaluator {
                 )));
             }
 
-            std::thread::sleep(Duration::from_millis(1));
+            await_any_exit(exit_fds.as_deref(), None);
         }
+    }
+}
+
+impl Evaluator {
+    /// One exit descriptor per child, or `None` when some child has none to wait on.
+    fn exit_fds(&self, ids: impl Iterator<Item = u64>) -> Option<Vec<OwnedFd>> {
+        ids.map(|id| self.process_handles.get(&id).and_then(|live| open_child_exit_fd(live.child.pid))).collect()
+    }
+}
+
+/// Returns as soon as one of the children exits, so a caller does not learn of it a poll late,
+/// or at `until`. Without a descriptor for every child it polls each millisecond instead.
+fn await_any_exit(exit_fds: Option<&[OwnedFd]>, until: Option<Instant>) {
+    match exit_fds {
+        Some(exit_fds) => {
+            let limit = until.map_or(WAIT_POLL, |until| until.saturating_duration_since(Instant::now()).min(WAIT_POLL));
+            await_child_exit(exit_fds.iter(), limit);
+        }
+        None => std::thread::sleep(Duration::from_millis(1)),
     }
 }

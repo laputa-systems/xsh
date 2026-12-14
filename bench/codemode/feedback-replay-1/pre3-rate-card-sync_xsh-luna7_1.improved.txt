@@ -1,0 +1,36 @@
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:118:3
+    "updated": updated,
+    ^^^^^^^^^ write the label bare
+note: write `updated: updated`
+note: the rule: in a `{...}` literal an identifier label is written bare; quotes are only for labels that are not identifiers, and `json.encode` still writes the key "updated"
+help: `updated: updated`, or the pun `updated` since the local has the same name
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:119:3
+    "skipped": skipped,
+    ^^^^^^^^^ write the label bare
+note: write `skipped: skipped`
+note: same as 118:3; the JSON key stays "skipped"
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:120:3
+    "batches": successful_batches,
+    ^^^^^^^^^ write the label bare
+note: write `batches: successful_batches`
+note: same as 118:3; the JSON key stays "batches"
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:121:3
+    "version": version,
+    ^^^^^^^^^ write the label bare
+note: write `version: version`
+note: same as 118:3; the JSON key stays "version"
+
+err[parse.quoted-field-label]: a field label that is an identifier is written without quotes
+  /task/main.xsh:122:3
+    "failed": failed
+    ^^^^^^^^ write the label bare
+note: write `failed: failed`
+note: same as 118:3; the JSON key stays "failed"
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

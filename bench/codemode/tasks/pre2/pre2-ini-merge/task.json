@@ -1,0 +1,39 @@
+{
+  "id": "pre2-ini-merge",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "configuration-update",
+    "small-reusable-script",
+    "resource-handling"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Merge `/work/override.ini` onto `/work/base.ini` and write the result to `/work/merged.ini`. Both are INI-style text files whose lines all end with `\\n`; either may be empty. In each file every setting comes after a header, no section name repeats, and no key repeats within a section; every section of `override.ini` has at least one setting.\n\nA line, trimmed of leading and trailing spaces and tabs, is: blank when empty; a comment when it starts with `#` or `;`; a header when it starts with `[` and ends with `]` with a non-empty name between the brackets, trimmed (the section name); a setting when it contains `=` and its key, the trimmed text before the first `=`, is not empty (its value is the trimmed text after the first `=`, possibly empty); otherwise malformed. A setting belongs to the closest header above it.\n\nIf either file has a malformed line, check `base.ini` before `override.ini`, print `FILE:LINE: MESSAGE` to standard error for the first malformed line found (`FILE` is `base.ini` or `override.ini`, `LINE` its 1-based number, `MESSAGE` any text), print nothing to standard output, change nothing in `/work`, and exit with status 2.\n\nOtherwise start from the lines of `base.ini` and apply the sections of `override.ini` in file order, setting by setting. All other lines of `base.ini` stay as they are.\n- If `base.ini` has the section and the key in it, the line stays exactly as it is when the value is the same, and otherwise becomes `KEY = VALUE` (`KEY =` for an empty value).\n- If it has the section but not the key, add the line `KEY = VALUE` right after the last non-blank line of the section (a section ends at the next header or the end of the file).\n- If it lacks the section, append at the end a blank line, the header line `[NAME]`, and all the section's settings as `KEY = VALUE` lines in file order.\n\nWrite the merged text to `/work/merged.ini` atomically: a reader sees either its old content or the complete new text. Leave no other file in `/work`, and write it even when the text equals `base.ini`. Then print `updated=U added=A sections=S`: the numbers of lines of `base.ini` replaced, of settings added to sections `base.ini` already had, and of sections appended. Exit with status 0.",
+  "variants": [
+    "public",
+    "tricky",
+    "empty",
+    "bad-base",
+    "bad-override"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Str.split",
+    "method:Str.starts_with",
+    "method:Str.byte_slice",
+    "method:Path.write_atomic",
+    "language:core.exit",
+    "language:core.membership",
+    "language:stream.any"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

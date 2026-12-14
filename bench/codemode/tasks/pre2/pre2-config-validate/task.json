@@ -1,0 +1,38 @@
+{
+  "id": "pre2-config-validate",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "json",
+    "validation",
+    "directory-scan"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "`/work/configs` holds service configuration files. The configs are the regular files directly inside `/work/configs` whose names end in `.json` (hidden names included, and the ending is lowercase); every other entry there, directories and files in subdirectories included, is ignored. Check every config and report what is wrong with it. Change nothing under `/work`.\n\nGo through the configs in ascending byte order of their file names. The problems of a config are named by the codes below.\n\n- `invalid-json`: the file's text is not one valid JSON document. No other problem is reported for such a file.\n- `not-an-object`: the document is valid JSON but is not an object. No other problem is reported for such a file.\n\nFor a document that is an object, with the fields `name`, `port`, `replicas` and `tags` (other fields are allowed and ignored):\n\n- `name-missing`: there is no `name`. `name-invalid`: `name` is present but is not a string that starts with a lowercase letter `a` to `z` followed by at most 31 characters, each a lowercase letter, a digit or `-`.\n- `name-duplicate`: `name` is valid in the sense above and an earlier config in the order above has the same valid `name`, whatever other problems that earlier config has. Only the later configs get this problem.\n- `port-missing`: there is no `port`. `port-type`: `port` is present but is not an integer (strings, booleans, `null`, lists, objects and numbers with a fractional part are not integers). `port-range`: `port` is an integer below 1 or above 65535.\n- `replicas` is optional. `replicas-type`: it is present but is not an integer, as for `port`. `replicas-range`: it is an integer below 1 or above 10.\n- `tags` is optional. `tags-invalid`: it is present but is not a list whose items are all strings (an empty list is fine).\n\nPrint to standard output one line `FILE: CODE` for every problem of every config, where `FILE` is the file's name: configs in the order above, and the codes of one config in ascending byte order of the code, each code at most once. Then print the line `checked N configs, M invalid`, where `N` is the number of configs and `M` the number of configs that have at least one problem. Exit with status 4 when `M` is above 0, and with status 0 otherwise.",
+  "variants": [
+    "public",
+    "bounds",
+    "files",
+    "clean"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "method:Path.read_text",
+    "api:json.decode",
+    "method:Map.get",
+    "language:core.schema-validation",
+    "language:core.regex-literals",
+    "method:Regex.matches",
+    "language:stream.sort-by",
+    "language:stream.sort",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

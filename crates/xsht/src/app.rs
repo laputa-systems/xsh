@@ -1,11 +1,11 @@
 use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
-    AnnotationPolicy, AnnotationSelection, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
+    AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
     api_command, ast_script, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
     highlight_script, lint_files_timed, refactor_scripts, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
-use crate::xsht::help::{command_help as generated_command_help, root_help};
+use crate::xsht::help::{command_help as generated_command_help, root_help, topic_help};
 use crate::xsht::test::{TestOptions, test_scripts};
 #[cfg(feature = "native-tests")]
 use crate::xsht::test::install_test_cancellation_signal_handlers;
@@ -67,8 +67,9 @@ pub fn main() -> ExitCode {
             paths,
             annotation_selection,
             summary,
+            format,
         }) => finish_timed("check", |timings| {
-            check_paths_timed(&paths, annotation_selection, summary, timings)
+            check_paths_timed(&paths, annotation_selection, summary, format, timings)
         }),
         Ok(Command::Fmt { files, check }) => finish_command(|| format_files(&files, check)),
         Ok(Command::Lint {
@@ -126,6 +127,7 @@ enum Command {
         paths: Vec<String>,
         annotation_selection: Option<AnnotationSelection>,
         summary: bool,
+        format: CheckFormat,
     },
     Fmt {
         files: Vec<String>,
@@ -275,10 +277,11 @@ fn parse_help(args: &[String]) -> Result<Command, String> {
     match args {
         [] => Ok(Command::Help(root_help())),
         [flag] if flag == "-h" || flag == "--help" => Ok(Command::Help(command_help_text("help"))),
-        [command] => help_for_command(command)
+        [name] => help_for_command(name)
+            .or_else(|| topic_help(name))
             .map(Command::Help)
-            .ok_or_else(|| format!("unknown help topic '{command}'")),
-        _ => Err("`xsht help` accepts at most one command".to_string()),
+            .ok_or_else(|| format!("unknown command or help topic '{name}'")),
+        _ => Err("`xsht help` accepts at most one command or topic".to_string()),
     }
 }
 
@@ -309,8 +312,8 @@ fn parse_check(args: &[String]) -> Result<Command, String> {
     parse_command("check", args, |parsed| {
         match (parsed.value("--compare-with"), parsed.value("--candidate-root")) {
             (Some(original_root), Some(candidate_root)) => {
-                if parsed.flag("--summary") || !parsed.occurrences("--annotate").is_empty() {
-                    return Err("`--compare-with` cannot be combined with `--annotate` or `--summary`".into());
+                if parsed.flag("--summary") || !parsed.occurrences("--annotate").is_empty() || parsed.value("--format").is_some() {
+                    return Err("`--compare-with` cannot be combined with `--annotate`, `--format` or `--summary`".into());
                 }
                 if parsed.positionals.is_empty() {
                     return Err("`--compare-with` requires candidate entry paths".into());
@@ -332,9 +335,18 @@ fn parse_check(args: &[String]) -> Result<Command, String> {
                     .map_err(|message| format!("invalid `xsht check --annotate`: {message}"))?,
             )),
         };
+        if parsed.occurrences("--format").len() > 1 {
+            return Err("`xsht check --format` may be given once".into());
+        }
+        let format = match parsed.value("--format") {
+            None | Some("text") => CheckFormat::Text,
+            Some("json") => CheckFormat::Json,
+            Some(other) => return Err(format!("`xsht check --format` must be text or json, not `{other}`")),
+        };
         Ok(Command::Check {
             summary: parsed.flag("--summary"),
             annotation_selection,
+            format,
             paths: parsed.positionals,
         })
     })
@@ -388,11 +400,7 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         if api && !coverage {
             return Err("`--api` requires `--cov`".to_string());
         }
-        let mut positionals = parsed.positionals.iter();
-        let filter = positionals.next().cloned();
-        if positionals.next().is_some() {
-            return Err("`xsht test` accepts at most one FILTER".to_string());
-        }
+        let filters = parsed.positionals.clone();
         let list = parsed.flag("--list");
         let list_json = parsed.flag("--list-json");
         if list && list_json {
@@ -400,11 +408,11 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         }
         let exact = parsed.flag("--exact");
         let exact_ids = parsed.values("--exact-id").into_iter().map(str::to_owned).collect::<Vec<_>>();
-        if !exact_ids.is_empty() && (filter.is_some() || exact) {
+        if !exact_ids.is_empty() && (!filters.is_empty() || exact) {
             return Err("`--exact-id` cannot combine with FILTER or `--exact`".to_string());
         }
         let exact_ids_file = parsed.value("--exact-ids-file").map(std::path::PathBuf::from);
-        if exact_ids_file.is_some() && (filter.is_some() || exact || !exact_ids.is_empty()) {
+        if exact_ids_file.is_some() && (!filters.is_empty() || exact || !exact_ids.is_empty()) {
             return Err("`--exact-ids-file` cannot combine with FILTER, `--exact`, or `--exact-id`".to_string());
         }
         let events_jsonl = parsed.value("--events-jsonl").map(std::path::PathBuf::from);
@@ -414,12 +422,12 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         if list_json && events_jsonl.is_some() {
             return Err("`--events-jsonl` cannot combine with `--list-json`".to_string());
         }
-        if exact && filter.is_none() {
+        if exact && filters.is_empty() {
             return Err("`--exact` requires FILTER".to_string());
         }
         Ok(Command::Test {
             options: TestOptions {
-                filter,
+                filters,
                 list,
                 list_json,
                 exact,
@@ -878,6 +886,16 @@ mod tests {
             };
             assert_eq!(Some(text), generated_command_help(command.name));
         }
+        for topic in commands::TOPICS {
+            let parsed = parse_tool(vec!["help".to_string(), topic.name.to_string()])
+                .unwrap_or_else(|error| panic!("`xsht help {}`: {error}", topic.name));
+            let Command::Help(text) = parsed else {
+                panic!("`xsht help {}` did not print help", topic.name);
+            };
+            assert_eq!(Some(text), topic_help(topic.name));
+        }
+        assert!(parse_tool(vec!["help".to_string(), "nope".to_string()]).is_err());
+        assert!(parse_tool(vec!["config".to_string()]).is_err());
     }
 
     #[test]
@@ -889,7 +907,7 @@ mod tests {
         };
         assert!(options.force_frames);
         assert!(options.exact);
-        assert_eq!(options.filter.as_deref(), Some("selected-test"));
+        assert_eq!(options.filters, ["selected-test"]);
         assert!(
             !generated_command_help("test")
                 .expect("test command help")

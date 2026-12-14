@@ -37,14 +37,26 @@ def barePathDiagnostic? (atOperand : Bool) (before tail : String) : Option (Nat 
   let trimmed := ((line.toList.dropWhile isUnicodeWhitespace).reverse.dropWhile isUnicodeWhitespace).reverse
   return (before.utf8ByteSize, before.utf8ByteSize + path.utf8ByteSize, "write `" ++ String.ofList trimmed ++ "`")
 
-/-- Applied at a checked binding or alias, with the module inventory and scope supplied by resolution. -/
-def shadowsStandardModule (name : String) (standard root : Bool) : Bool :=
-  if name == "args" then root else name != "error" && standard
+/-- A binding or parameter, or a declared type, function, variant or module alias. -/
+inductive NameSite where
+  | binding | declaration
+  deriving DecidableEq
+
+/-- Applied where a name is declared, with the module inventory and scope supplied by resolution.
+A binding may take a standard module's name; `readsStandardModule` rejects the reads through it. -/
+def shadowsStandardModule (site : NameSite) (name : String) (standard root : Bool) : Bool :=
+  if name == "args" then root else site == .declaration && name != "error" && standard
+
+/-- Applied at `name.member` where resolution finds a binding named `name`. `function` says the
+standard module `name` defines `member`; every member of `env` is a variable. The rejection
+labels the read and the binding. -/
+def readsStandardModule (name : String) (function : Bool) : Bool :=
+  name != "error" && (name == "env" || function)
 
 /-- The final segment of a resolved user module determines whether an alias is required. -/
 def missingModuleAlias (last : String) (hasAlias : Bool) : Bool :=
   !hasAlias && last.contains '-'
 
-def namesAndPathsRustDigest : String := "c0a4159c5c97ac9306855a338927189a680002f2e8d07216cf63155157844220"
+def namesAndPathsRustDigest : String := "46b7fb02a415f371c0d3da287ef3b9e92fdc1356b5d8726729f30422940fb69d"
 
 end Xsh.Syntax.Grammar

@@ -1,0 +1,39 @@
+{
+  "id": "pre3-sql-split",
+  "split": "pre3",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "resource-handling",
+    "small-reusable-script"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Split the SQL dump `/work/dump.sql` into one file per table in the directory `/work/tables`. The dump is UTF-8 text. Every `;` that is not inside a single-quoted string ends a statement. A string starts at a `'` and ends at the next `'`, and may span lines; a doubled `''` inside a string is just two more quote characters of the same kind, so it never ends a statement either. The dump has no comments and no other quoting.\n\nA statement's text runs from its first character that is not whitespace up to and including its `;`. It is a table statement when that text starts, ignoring letter case, with `CREATE TABLE` (optionally followed by `IF NOT EXISTS`) or with `INSERT INTO`, with one or more whitespace characters (spaces, tabs, newlines) between its words, and then one or more whitespace characters and a table name: the longest run of letters, digits and `_` that follows (anything after the name does not matter). Table names are used exactly as written. Every other statement is skipped.\n\nThe dump is malformed if it ends inside a string, or if anything other than whitespace follows its last `;`. Then print one line to standard error, starting with `dump.sql:`, print nothing to standard output, change nothing in `/work`, and exit with status 2.\n\nOtherwise write one file `/work/tables/NAME.sql` for each table that has at least one table statement. It holds every table statement of that table, in the order they appear in the dump, each exactly as its text appears in the dump and followed by one `\\n`. Create `/work/tables` if it does not exist, even when no file is written. Write each file atomically: a reader of a file that already exists sees either its old content or its complete new content, never a mixture. Replace a file that already exists. Leave no other file in `/work/tables`, and leave the files there that are not written alone.\n\nThen print `tables=T statements=S skipped=K` to standard output: the number of files written, the number of table statements written, and the number of skipped statements. Exit with status 0.",
+  "variants": [
+    "public",
+    "mixed",
+    "empty",
+    "bad-string",
+    "bad-tail"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Path.read_text",
+    "method:Path.mkdir",
+    "method:Path.write_atomic",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

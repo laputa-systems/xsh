@@ -1,0 +1,55 @@
+err[check.redundant-parens]: parentheses do not change how this expression parses
+  /task/main.xsh:142:18
+          offset = (parts[9] as Int) * 60 + (parts[10] as Int)
+                   ^^^^^^^^^^^^^^^^^ remove these parentheses
+help: remove the parentheses -> parts[9] as Int
+note: `as` binds tighter than `*` and `+`, so `parts[9] as Int * 60` already means `(parts[9] as Int) * 60`; this line is top-level script code, where a failing `as` is allowed
+help: the whole line: `offset = parts[9] as Int * 60 + parts[10] as Int`
+
+err[check.redundant-parens]: parentheses do not change how this expression parses
+  /task/main.xsh:142:43
+          offset = (parts[9] as Int) * 60 + (parts[10] as Int)
+                                            ^^^^^^^^^^^^^^^^^^ remove these parentheses
+help: remove the parentheses -> parts[10] as Int
+note: same as 142:18; `... + parts[10] as Int` already converts before adding
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:30:16
+      let year = parts[1] as Int
+                 ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: the enclosing function is declared `pure parse_bound(text: Str) -> Int?` at line 25; it is `pure` and does not return a Result, so a failed conversion has nowhere to go
+help: convert without failing and return null on bad text: `guard let year = parts[1].parse_int() else { return null }`; or declare the function `proc parse_bound(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:31:17
+      let month = parts[2] as Int
+                  ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 30:16 (`parse_bound`, line 25)
+help: convert without failing and return null on bad text: `guard let month = parts[2].parse_int() else { return null }`; or declare the function `proc parse_bound(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:32:15
+      let day = parts[3] as Int
+                ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 30:16 (`parse_bound`, line 25)
+help: convert without failing and return null on bad text: `guard let day = parts[3].parse_int() else { return null }`; or declare the function `proc parse_bound(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:33:16
+      let hour = parts[4] as Int
+                 ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 30:16 (`parse_bound`, line 25)
+help: convert without failing and return null on bad text: `guard let hour = parts[4].parse_int() else { return null }`; or declare the function `proc parse_bound(...)` so the failure propagates to its caller
+
+err[check.try-context]: `?` requires a Result-returning context
+  /task/main.xsh:34:18
+      let minute = parts[5] as Int
+                   ^^^^^^^^^^^^^^^ `?` requires a Result-returning context
+note: `as` fails the enclosing function when the conversion fails, as `?` does
+note: same function as 30:16 (`parse_bound`, line 25)
+help: convert without failing and return null on bad text: `guard let minute = parts[5].parse_int() else { return null }`; or declare the function `proc parse_bound(...)` so the failure propagates to its caller
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

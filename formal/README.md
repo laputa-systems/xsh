@@ -863,14 +863,15 @@ Statements:
 
 Expressions:
 
-- regex patterns outside the `Values.Regex` subset (the `x` flag, `\b{...}`
+- regex patterns outside the `Values.Regex` subset (the `x` and `u` flags,
+  look-around, backreferences, `\b{...}`
   boundaries, POSIX and negated Perl classes inside brackets) and invalid
   ones, whose `regex.compile` `Err` the model does not tell apart (P);
   `regex.compile` of a pattern in the subset is `Ok` of it, and a regex
   literal in the subset (literals and escapes, hex code points included,
   `.`, bracket and ASCII Perl classes, ranges with escaped ends, `^`, `$`,
   `\A`, `\z`, `\b`, `\<`, `\>`, groups, named groups, alternation, greedy
-  and lazy repetition, and the `i`, `m`, `s`, `U`, `R` and `u` flags, a flag
+  and lazy repetition, and the `i`, `m`, `s`, `U` and `R` flags and `-u`, a flag
   group's flags holding to the end of its group and `i` folding each class
   span's ASCII letters once, as regex-lite does) evaluates, and its `matches`, `find`,
   `captures` and `replace(with:)` follow a leftmost-first backtracking
@@ -2546,8 +2547,12 @@ fallbacks, including their trace and statement coverage.
 
 ## Spec cases
 
-The spec cases define the values and expressions of the reference (SPEC 4.2
-to 4.5, 6.2 to 6.11) by example, with Lean computing each expected result.
+Lean computes expected results for the spec cases. The
+[result-control cases](tests/spec/result_control.xsh) observe values, local
+write order and assertion failure kinds. The
+[Core proofs](Xsh/Proofs/Core/ResultControl.lean) establish model laws from
+evaluated operands. The generated native tests compare the corresponding
+finite cases against the production runtime.
 A case file, [`tests/spec/<file>.xsh`](tests/spec), is an XSH program; each
 top-level `let case_*` or `const case_*` binding is one case, and the
 statements before it are its setup. Every case file passes `xsht check` and

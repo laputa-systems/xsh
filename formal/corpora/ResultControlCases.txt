@@ -1,0 +1,144 @@
+# case, checker errors, observed expression, checked type
+
+assert-bool	-	-	-
+assert true
+
+assert-message	-	-	-
+assert false, "example"
+
+assert-int	check.assert-condition	-	-
+assert 1
+
+assert-optional	check.assert-condition	-	-
+proc inspect(value: Bool?) [error] -> Unit { assert value }
+
+assert-any	check.dynamic-boundary	-	-
+proc inspect(value: Any) [error] -> Unit { assert value }
+
+assert-result	check.assert-condition	-	-
+pure data() -> Result[Bool] { Ok(true) }
+assert data()
+
+assert-bad-message	check.assert-message	-	-
+assert true, 1
+
+assert-both-invalid	check.assert-condition,check.assert-message	-	-
+assert 1, 2
+
+assert-pure-result	-	-	-
+pure inspect() -> Result[Unit] { assert true; Ok() }
+
+assert-pure-value	-	-	-
+pure inspect() -> Int { assert true; 2 }
+
+assert-captured	-	-	-
+pure inspect() -> Bool { let outcome: Result[Unit] = try { assert false }; outcome is Err(_) }
+
+assert-proc-missing-effect	check.effect-violation	-	-
+proc inspect() [] -> Result[Unit] { assert true; Ok() }
+
+assert-error-incompatible	check.try-error	-	-
+error LocalError = Bad(message: Str)
+error OtherError = Wrong(message: Str)
+pure inspect() -> Result[Unit, OtherError] { assert true; Ok() }
+
+fallback-result	-	data() ?? 2	Int
+pure data() -> Result[Int] { Ok(1) }
+let selected = data() ?? 2
+
+fallback-optional	-	data ?? 2	Int
+pure retrieve(data: Int?) -> Int { data ?? 2 }
+
+fallback-fitting-right	-	data ?? default	Int
+pure retrieve(data: Result[Int], default: UInt) -> Int { data ?? default }
+
+fallback-bare	-	1 ?? 2	Int
+let selected = 1 ?? 2
+
+fallback-bare-mismatch	check.type-mismatch	-	-
+let selected = 1 ?? "bad"
+
+handler-plain	-	failure	Error
+let selected = 1 ?? { |failure| failure.message.byte_len() }
+
+fallback-mismatch	check.type-mismatch	-	-
+pure data() -> Result[Int] { Ok(1) }
+let selected = data() ?? "bad"
+
+handler-named	-	failure	LocalError
+error LocalError = Bad(message: Str)
+error OtherError = Wrong(message: Str)
+pure data() -> Result[Str, LocalError] { Ok("ok") }
+let selected = data() ?? { |failure| failure.message }
+
+handler-implicit	-	data() ?? { .message }	Str
+error LocalError = Bad(message: Str)
+error OtherError = Wrong(message: Str)
+pure data() -> Result[Str, LocalError] { Ok("ok") }
+let selected = data() ?? { .message }
+
+handler-discarded-error	-	data() ?? { |_| false }	Bool
+pure data() -> Result[Bool] { Ok(true) }
+let selected = data() ?? { |_| false }
+
+handler-missing-parameter	check.fallback-block-params	-	-
+let selected = Ok(1) ?? { 2 }
+
+handler-extra-parameter	check.fallback-block-params	-	-
+let selected = Ok(1) ?? { |a, b| 2 }
+
+handler-optional	check.fallback-block-result	-	-
+let data: Str? = null
+let selected = data ?? { |_| "empty" }
+
+handler-mismatched-tail	check.type-mismatch,check.type-mismatch	-	-
+let selected = Ok(1) ?? { |_| "bad" }
+
+question-script-result	-	data()?	Int
+pure data() -> Result[Int] { Ok(1) }
+let selected = data()?
+
+question-plain-value	-	1?	Int
+let selected = 1?
+
+question-pure-plain-value	-	data?	Int
+pure retrieve(data: Int) -> Int { data? }
+
+question-optional	check.try-result	-	-
+let data: Int? = null
+let selected = data?
+
+question-any	check.dynamic-boundary	-	-
+let data: Any = 1
+let selected = data?
+
+question-pure-value	-	-	-
+pure retrieve(data: Result[Int]) -> Int { data? }
+
+question-pure-result	-	data?	Int
+pure retrieve(data: Result[Int]) -> Result[Int] { let selected = data?; Ok(selected) }
+
+question-error-widens	-	data?	Int
+error LocalError = Bad(message: Str)
+error OtherError = Wrong(message: Str)
+pure retrieve(data: Result[Int, LocalError]) -> Result[Int, Error] { let selected = data?; Ok(selected) }
+
+question-error-incompatible	check.try-error	-	-
+error LocalError = Bad(message: Str)
+error OtherError = Wrong(message: Str)
+pure retrieve(data: Result[Int, LocalError]) -> Result[Int, OtherError] { let selected = data?; Ok(selected) }
+
+question-proc-error	-	data?	Int
+proc retrieve(data: Result[Int]) [error] -> Int { data? }
+
+question-proc-missing-effect	check.effect-violation	-	-
+proc retrieve(data: Result[Int]) [] -> Result[Int] { let selected = data?; Ok(selected) }
+
+question-proc-missing-context-and-effect	check.effect-violation	-	-
+proc retrieve(data: Result[Int]) [] -> Int { data? }
+
+question-capture	-	data?	Int
+pure retrieve(data: Result[Int]) -> Int { let outcome = try { data? }; outcome ?? 0 }
+
+question-handler-no-capture	-	-	-
+pure retrieve(data: Result[Int], other: Result[Int]) -> Int { data ?? { |_| other? } }

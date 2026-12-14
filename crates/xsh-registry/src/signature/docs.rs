@@ -16,6 +16,9 @@ pub fn associated_module_functions(
 ) -> &'static [(&'static str, &'static str)] {
     match receiver {
         MethodReceiver::Map => &[("map", "empty")],
+        MethodReceiver::TcpListener => &[("net", "listen")],
+        MethodReceiver::TcpConnection => &[("net", "connect")],
+        MethodReceiver::UdpSocket => &[("net", "udp_bind")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -47,6 +50,9 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
         MethodReceiver::SqliteDb => "SqliteDb",
+        MethodReceiver::TcpListener => "TcpListener",
+        MethodReceiver::TcpConnection => "TcpConnection",
+        MethodReceiver::UdpSocket => "UdpSocket",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -196,7 +202,7 @@ fn module_docs(module: &str) -> ApiDocs {
         "record" => ("Record inspection helpers.", ""),
         "regex" => (
             "Regex compilation, matching, captures, and replacement.",
-            "Regex syntax is the common Rust regex surface without Unicode property classes. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
+            "Regex syntax is the common Rust regex surface without Unicode property classes, plus look-around (?=...), (?!...), (?<=...) and (?<!...) and backreferences \\1 and (?P=name) with CPython re behavior: a look-behind has a fixed width, and a reference to a group that did not match fails. \\d, \\s, \\w and \\b are ASCII; under the (?u) flag they mean what CPython re means for str (letters and numbers as of Unicode 16), while (?i) folds only ASCII. A pattern without look-around or backreferences searches in time linear in pattern size times text length. One with either backtracks, which can take exponential time: each search may take 1000000 steps plus 200 per byte of text, after which the call fails with a runtime error instead of answering. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
         ),
         "shlex" => (
             "POSIX-like shell word rendering helpers.",
@@ -205,7 +211,7 @@ fn module_docs(module: &str) -> ApiDocs {
         "system" => ("Host system identity records.", ""),
         "test" => (
             "Native XSH test assertions, temp resources, and host-effect mocks.",
-            "Use native tests for focused XSH behavior coverage.",
+            "Use native tests for focused XSH behavior coverage. A test file's imports and module bindings are evaluated once per file, before its first test, and each test then runs in a fresh evaluator started from that state, with its own captured stdout and stderr, environment, mocks, call log and temporary root (ctx.temp_root, removed after the test). Under coverage tracing the module bindings are evaluated again for each test. A test passes when its body returns Ok. It fails when the body propagates an Err, including a failed assert, or raises a runtime diagnostic; an Err of kind test-skip, which test.skip returns, reports it as skipped.",
         ),
         "template" => (
             "Text templates for configuration files and generated documents.",
@@ -344,12 +350,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "read") => Some((
             "Reads one JSON document from a path.",
-            "Successful parsing returns Any; require a schema before trusting fields.",
+            "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "file", "dynamic"],
         )),
         ("json", "decode") => Some((
             "Parses one JSON document from UTF-8 text.",
-            "Successful parsing returns Any; require a schema before trusting fields.",
+            "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "utf8", "dynamic"],
         )),
         ("json", "write") => Some((
@@ -399,7 +405,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; nonblocking acquisition reports contention as data.",
+            "An existing directory is locked directly; a missing path is created as a file. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; contention during nonblocking acquisition returns Err(is WouldBlock) and keeps the host errno. Path open and other failures do not acquire this facet.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((
@@ -509,7 +515,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("ssh", "connect") => Some((
             "Connects, verifies the host key, and authenticates one SSH user.",
-            "Options: host, port, user, timeout_ms; exactly one of host_key (a SHA256 fingerprint) or known_hosts (a Path); exactly one of key (an unencrypted Ed25519 OpenSSH key file) or agent (the agent socket Path) with agent_identity (the SHA256 fingerprint of the Ed25519 identity to sign with). Unknown, changed, revoked and malformed trust fail before authentication. The agent is used only to sign and is never forwarded. The returned SshSession is an opaque owned handle that no program can build, show or serialise; close it or let its scope release it. timeout_ms bounds peer silence, and connecting, authenticating and each key exchange also have a whole-operation deadline (30 seconds or timeout_ms if longer); signals end them as SshError.Canceled.",
+            "Options: host, port, user, timeout_ms; exactly one of host_key (a SHA256 fingerprint) or known_hosts (a Path); exactly one of key (an unencrypted Ed25519 OpenSSH key file) or agent (the agent socket Path) with agent_identity (the SHA256 fingerprint of the Ed25519 identity to sign with). timeout_ms defaults to 10000. Options and trust material are checked before any connection is made; unknown, changed, revoked and malformed trust fail before any credential is read or the agent is contacted, and known_hosts is never written. A key file readable by group or others, not a regular file, or larger than 64 KiB is SshError.Key. The agent is asked only to sign for agent_identity and is never forwarded. The returned SshSession is an opaque owned handle that no program can build, show or serialise; close it or let its scope release it. timeout_ms bounds peer silence, and connecting, authenticating and each key exchange also have a whole-operation deadline (30 seconds or timeout_ms if longer); signals end them as SshError.Canceled.",
             &["ssh", "connect", "trust", "session"],
         )),
         ("ssh", "connect_all") => Some((
@@ -519,7 +525,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("ssh", "exec") => Some((
             "Runs one remote command string over an SSH session.",
-            "Returns the exit code, signal, missing-completion flag, and captured stdout and stderr; a returned result means the command was submitted. A nonzero exit or signal is a result; a channel closed without either has missing = true and exit_code -1, never zero. Options: timeout_ms (whole command; none means only cancellation ends a silent command), max_output (applied to each captured stream; a stream sent to a file is not captured and not limited), env (a Record of Str values sent as SSH env requests before the command; servers accept only the names they allow, commonly LANG and LC_*, and a refused one is SshError.Rejected with the command not run), stdin (Bytes), stdin_path, stdout_path, stderr_path; when both stdin and stdin_path are given the bytes are sent first and then the file, so a framing header can precede a streamed payload. After any failure the session is unusable. An SshError carries certainty: ssh.Certainty.NotSubmitted means retrying is safe, ssh.Certainty.Submitted means the command may have run.",
+            "Returns the exit code, signal, missing-completion flag, and captured stdout and stderr; a returned result means the command was submitted. A nonzero exit or signal is a result; a channel closed without either has missing = true and exit_code -1, never zero. Options: timeout_ms (whole command; none means only cancellation ends a silent command; a timed-out command is sent no signal), max_output (default 16 MiB, applied to each captured stream; a stream sent to a file is not captured and not limited), env (a Record of Str values sent as SSH env requests before the command; servers accept only the names they allow, commonly LANG and LC_*, and a refused one is SshError.Rejected with the command not run), stdin (Bytes), stdin_path, stdout_path, stderr_path; when both stdin and stdin_path are given the bytes are sent first and then the file, so a framing header can precede a streamed payload. A command string containing NUL is SshError.Options. A signal cancels a running command as SshError.Canceled: the client sends it TERM and waits up to 2 seconds for its exit report, which does not prove the command stopped. One command runs per session; another call while it runs is SshError.Busy and is never queued. A failure found before the request starts on the connection (invalid options or env names, NUL, SshError.Busy, SshError.Local for a path option that cannot be opened) leaves the session usable. Any failure after that, SshError.Rejected included, leaves it unusable: ssh.info reports usable = false and later calls fail with SshError.Unusable and ssh.Certainty.NotSubmitted. An SshError carries certainty: ssh.Certainty.NotSubmitted means retrying is safe, ssh.Certainty.Submitted means the command may have run.",
             &["ssh", "exec", "remote", "stream"],
         )),
         ("ssh", "info") => Some((
@@ -534,8 +540,23 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("ssh", "close") => Some((
             "Closes an SSH session.",
-            "Closing is explicit release; the owning scope closes a session that is still open. Closing the connection does not prove that remote descendants ended.",
+            "Closing is explicit release; the owning scope closes a session that is still open. Fails with SshError.Busy while a command runs on the session and SshError.Session once it is closed. Closing the connection does not prove that remote descendants ended.",
             &["ssh", "session", "cleanup"],
+        )),
+        ("net", "listen") => Some((
+            "Listens for TCP connections and returns an owned TcpListener.",
+            "host is an IP address or a name, and the listener is reachable only through the address it binds: use 127.0.0.1 or ::1 for loopback, 0.0.0.0 or :: to accept from the network. port 0 picks a free port; listener.port and listener.host report the address bound. The socket is opened with SO_REUSEADDR. The scope that receives the listener closes it, as does listener.close(). Failure is a NetError: Dns for a name that does not resolve, Io when no resolved address can be bound.",
+            &["net", "tcp", "server", "ownership"],
+        )),
+        ("net", "connect") => Some((
+            "Opens a TCP connection and returns an owned TcpConnection.",
+            "host is an IP address or a name; each resolved address is tried in order until one connects. timeout bounds the whole call after name resolution and fails with NetError.ConnectTimeout; without it the host's own connect timeout applies. A refused or unreachable destination is NetError.Connect. The scope that receives the connection closes it, as does connection.close().",
+            &["net", "tcp", "client", "ownership"],
+        )),
+        ("net", "udp_bind") => Some((
+            "Binds a UDP socket and returns an owned UdpSocket.",
+            "host is an IP address or a name: 0.0.0.0 or :: receives on every interface, and port 0 picks a free port that socket.port reports. interface restricts the socket to one network interface by name (SO_BINDTODEVICE on Linux, IP_BOUND_IF on macOS). broadcast: true sets SO_BROADCAST, which sending to a broadcast address needs, as for Wake-on-LAN. The scope that receives the socket closes it, as does socket.close(). Failure is a NetError: Dns for a name that does not resolve, Io when the socket cannot be set up or bound.",
+            &["net", "udp", "broadcast", "ownership"],
         )),
         ("net", "validate_root_bundle") => Some((
             "Validate a PEM certificate bundle without changing trust.",
@@ -947,8 +968,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "executable" | "world_writable" | "sticky" | "setuid" | "setgid" | "owner_executable"
             | "group_executable" | "other_executable",
         ) => Some((
-            "Inspects one permission bit on a filesystem path.",
-            "The result is metadata observed at the time of the call and does not change the path.",
+            "Tests permission bits of a mode.",
+            "The argument is a mode Int, such as the mode field of an FsEntry; nothing is looked up, so whoever read the mode decided whether a symbolic link was followed. metadata, ls and walk entries describe a link itself, whose own mode is not that of its target and on Linux has every execute bit set: check kind before trusting the bits, or use Path.executable.",
             &["filesystem", "permissions", "metadata"],
         )),
         ("fs", "du") => Some((
@@ -1058,7 +1079,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "copy_file") => Some((
             "Copies file, FIFO, or device bytes with sparse and reflink control.",
-            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null. It copies by FICLONE, copy_file_range, or read and write. reflink defaults to never and sparse to auto; sparse always also turns zero blocks into holes, and physical allocation around holes depends on the filesystem. Equal source and destination identities are refused before any truncation, and force never overrides overwrite: false. On macOS automatic cloning and copy_file_range offloading are not attempted, so reflink_error and offload_error are null.",
+            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts or volumes, ENOTSUP where the filesystem cannot clone) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null. It copies by FICLONE (clonefile on macOS), copy_file_range, or read and write. reflink defaults to never and sparse to auto; sparse always also turns zero blocks into holes, and physical allocation around holes depends on the filesystem. Equal source and destination identities are refused before any truncation, and force never overrides overwrite: false. On macOS reflink clones with clonefile(2): the clone is made under a private name beside the destination and renamed over it, so the destination keeps its mode but gets a new inode, a symlink destination is followed, and the source's extended attributes are carried over; a clone needs a regular source and destination on one APFS volume. copy_file_range offloading is not attempted there, so offload_error is null.",
             &["filesystem", "copy", "sparse"],
         )),
         ("fs", "fsync") => Some((
@@ -1480,7 +1501,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "command_argv") => Some((
             "Builds a command plan from an executable and argv list.",
-            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session.",
+            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session. A spawned child otherwise leads its own process group, and optional new_session runs setsid in the child so that it also leads a new session; its handle still owns it, so cancel and scope exit signal its group. Only detach releases a child from its handle. Every child starts with the default actions for HUP, INT, QUIT, TERM, USR1, USR2, ALRM, TSTP, TTIN, TTOU, XCPU, and XFSZ even when the script ignores them; optional ignore_hup starts it ignoring HUP instead, and PIPE follows the action process.set_signal_action holds.",
             &["process", "argv", "plan"],
         )),
         ("process", "run") => Some((
@@ -1730,47 +1751,51 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("test", "skip") => Some((
             "Skips the current native XSH test.",
-            "Skipped tests are reported separately from passes and failures by the harness.",
+            "Returns an Err of kind test-skip; a test whose body propagates it is reported as skipped, separately from passes and failures.",
             &["test", "native-tests", "control-flow"],
         )),
         ("test", "timeout") => Some((
             "Sets the current native XSH test's time limit.",
-            "The limit counts from the test's start and replaces the run's `xsht test --timeout` limit unless the run disabled timeouts; a test that overruns it is canceled and reported as a timeout failure.",
+            "Each test runs under a time limit counted from its start: the run's `xsht test --timeout` limit (120s by default; 0 or none disables timeouts), or the limit this call sets, which replaces it unless the run disabled timeouts. On overrun the test's next evaluation checkpoint raises a canceled error, so its defers and other cleanup run, and the process groups it started are signaled to stop. A test that does not unwind within a grace period has its cancellation forced. Either way it is reported as a timeout failure.",
             &["test", "native-tests", "timeout"],
         )),
         ("test", "temp_path" | "temp_dir" | "temp_file") => Some((
             "Creates a test-owned temporary path or resource.",
-            "The returned resource belongs to the test scope and must be cleaned up or retained intentionally.",
+            "The path is under ctx.temp_root, which the harness removes after the test.",
             &["test", "temporary", "native-tests"],
         )),
         ("test", "mock") => Some((
             "Installs a scoped host-effect mock for a native XSH test.",
-            "The mock is active only for its lexical test scope and must match the operation boundary declared by the test.",
+            "Only these operations consult mocks: dns.lookup, dns.resolve_host, dns.reverse, dns.nameservers, net.start, net.request, net.request_many, net.download, net.download_many and net.upload; a mock for any other op is never used. A call matches a mock when every field of `matcher` equals the call's argument record, recursively, so a matcher is a partial record. Each mock answers at most `times` calls (default 1; fewer than 1 fails with test-mock), the first matching mock with calls left answers, and `result` must match the operation's return type. When an operation has mocks and none matches, the call fails with test-unmatched-mock; operations without mocks reach the real host. Mocks last for the rest of the test.",
             &["test", "mock", "native-tests"],
         )),
         ("test", "calls") => Some((
             "Reads recorded calls from a native-test mock.",
-            "Call records describe the completed mock scope and are not a substitute for asserting the returned behavior.",
+            "Only calls to operations that have mocks are recorded, matched or not. Call records are not a substitute for asserting the returned behavior.",
             &["test", "mock", "native-tests"],
         )),
         ("test", "linux_fake") => Some((
             "Replaces the `linux` module with fixed results for the rest of a native XSH test.",
-            "The fake never touches the host, logs each call as a JSON line to the `log` setting, and also covers scripts the test runs through `test.run_script` and `test.run_xsh`.",
+            "The fake covers the rest of the test and the scripts it runs through `test.run_script` and `test.run_xsh`. Only the test harness installs it: no environment variable or xsh option enables it. Settings are `log`, `root_device`, `sysctl_value`, `file_attrs_flags`, `file_version`, `file_project` (a u32), `hwclock_epoch_ms`, `storage_fixture`, `netlink_fixture` and `network_replay`. Values are Str, Int or Path; an unknown setting or another value type fails with test-linux-fake. With `log` set, each faked call appends a JSON line with its `op` and its arguments as string fields, except byte fields, which are arrays of byte values: `linux.mount` logs `source` and a Path query to `linux.modinfo` logs `path` that way. A log that cannot be written raises linux-fake-log. The IPC observation functions (posix_semaphore_value, posix_message_queue_messages and system_v_semaphore_element) return linux-ipc-observation without writing a log entry. umount, the blockdev functions, fstrim, fsfreeze, block_signatures, wipe_block_signatures, namespaces, run_in_namespaces and run_confined fail with linux-fake-unsupported. Some functions still reach the host under the fake: socket primitives other than the netlink ones below, the capability and privilege functions, and storage_candidates. \
+`storage_fixture` names a JSON Lines file of recorded device exchanges that answers the storage transport: under the fake no storage function reads its descriptor. The file is re-read on every call and the first matching line answers it. A command with no matching line, or a storage call under a fake with no fixture, fails with linux-storage-fake, so a test cannot reach a device by accident. A line that is not a JSON object, has a missing or unknown `op`, an unknown field or a binary field that is not base64 text is reported with its line number. Each line's `op` is one of these. `sg_io`: request `cdb`, `direction` (none, from_device or to_device; default none) and `data_len` or `data_out`; response `status`, `host_status`, `driver_status`, `sense`, `data` and `resid`, each defaulting to zero or empty, with `resid` defaulting to the length a from_device reply fell short by. `nvme_admin`: request `opcode`, which a line needs to match anything, `nsid` and `cdw10` through `cdw15` (default 0), `direction`, and `data_len` or `data_out`; response `status`, `result` and `data`, defaulting to zero or empty. `nvme_namespace_id`: response `nsid`. `cdb`, `data_out`, `sense` and `data` are base64 text. A line with `errno` fails the matching call with that kernel errno, as a real ioctl would, even when it also has response fields. The call log records each storage call by function name and `fd`, before validation, so it includes calls the function then refused. \
+`netlink_fixture` names a JSON Lines file of recorded netlink exchanges. With it, genl_family_id, netlink_open and netlink_route_request never reach the kernel, and netlink_request, recvfrom, setsockopt_int and set_socket_timeout are answered from the file for the descriptors netlink_open returned under the fake (anonymous in-memory files that unix.close_fd releases). Any other descriptor takes the real path, and without the setting every netlink call does. The file is re-read on every call and the first matching line answers. A call that matches no line fails with linux-netlink-fake; a line with an unknown field or a `payload` that is not base64 text is reported with its line number. Each line's `op` is one of these. `genl_family`: request `name`; response `id` or `errno`. `netlink_request`: request `protocol`, `type`, `flags`, `cmd` (the first payload byte, the generic-netlink command) and `payload` (the exact request bytes), each matched only when present; response `replies`, a list of {type, flags, payload} data messages whose DONE or acknowledgement framing is implied and whose sequence number is the request's (1 when the request's is 0), or `errno` to fail the request as a negative NLMSG_ERROR would. `netlink_route_request`: request `type`, `flags` (as sent, including NLM_F_REQUEST and NLM_F_ACK) and `payload`, each matched only when present; response `datagrams`, the base64 reply datagrams of which the call reads the first, or `errno` to fail it with that operating-system error. No socket is opened: the request carries sequence 1 and port id 4242, so a reply validates only when it does too, and a line without datagrams fails the call with ETIMEDOUT. `netlink_event`: `type`, `flags` (default 0), `payload` and an optional multicast group id `group`. recvfrom on a fake socket returns the events in file order as whole netlink datagrams, skipping those of groups the socket has not joined (with NETLINK_ADD_MEMBERSHIP through setsockopt_int, or the legacy group mask of netlink_open, where bit n is group n+1); a line with no `group` reaches every socket. A line with `errno` instead of `payload` fails the receive at that position, and after the last event a receive fails with EAGAIN. `payload` is base64 text. The call log records genl_family_id with `name`, netlink_open with `protocol` and `groups`, netlink_request with `fd`, `type`, `flags` and base64 `payload`, netlink_route_request with `type`, `flags`, `payload`, `sequence` and `port_id`, recvfrom with `fd`, setsockopt with `fd`, `level`, `option` and `value`, and set_socket_timeout with `fd` and `timeout_ms`, so a test asserts exactly which requests a script sent. \
+`network_replay` names a JSON Lines file that replaces the canned linux.network_dump and the netlink fixture with an ordered script of observations, one line per call: `network_dump` or `netlink_route_request`. Calls must arrive in line order. A `network_dump` line must give `links`, `addresses`, `routes` and `rules`, each the base64 reply datagrams of that dump (sequence 1 to 4, port id 4242) or an operating-system error number that fails the dump. The datagrams go through the decoder of a live dump, so a reply cut short is Truncated or Malformed, a missing terminator is ETIMEDOUT with state limited, an error number of 1 or 13 is a permission denial, and a dump the kernel marked interrupted is reported interrupted, without the live retry. A `netlink_route_request` line takes the optional `type`, `flags` and `payload` checks and the `datagrams` or `errno` reply of the fixture line of that name. netlink_open, netlink_request, genl_family_id, recvfrom, setsockopt_int and set_socket_timeout fail with linux-netlink-replay on any descriptor. A call that is not the next line, a request that fails a check, or a call past the last line fails with linux-netlink-replay. A script run under the fake that ends with lines unconsumed exits non-zero with a linux-netlink-replay message on stderr; the test body itself is not checked for unconsumed lines.",
             &["test", "native-tests", "linux"],
         )),
         ("test", "unix_fake") => Some((
             "Replaces the host-touching `unix` entries with fixed results for the rest of a native XSH test.",
-            "Covers process groups, PID 1 events, tty, identity, hostname, and exec; `kill_all` and `uptime_seconds` still reach the host. Each faked call logs a JSON line to the `log` setting, and the fake also covers scripts the test runs through `test.run_script` and `test.run_xsh`.",
+            "The fake covers the rest of the test and the scripts it runs through `test.run_script` and `test.run_xsh`, and like `test.linux_fake` only the test harness installs it. The faked entries are tty, tty_attrs, set_tty_attrs, id, set_hostname, exec, exec_env, pid1_setup, wait_pid1_event, reap_child_events, notify_ready, notify_close, spawn_process_group, spawn_process_group_log, spawn_logged_process_group, spawn_with_tty, kill_process_group and shutdown_process_groups. Every other entry still reaches the host, including kill_all, uptime_seconds, daemon_start, connect_stream, poll_fds, signal_setup, take_signals, the credential setters, the descriptor operations, the other tty helpers, read_utmp and load_average. Settings are `log`, `replay`, `tty`, `event_kind`, `signal`, `pid`, `child_pid`, `status_kind`, `status_code` and `ready`; the value settings choose what faked entries report. Values are Str, Int or Path; an unknown setting or another value type fails with test-unix-fake. Each faked call appends a JSON line to `log`, and a log that cannot be written raises unix-fake-log. \
+`replay` names a text file that replaces the fixed values with an ordered, complete, redacted script, one line per expected faked call: `OP [KEY=VALUE]... [?KEY=VALUE]...`. Plain pairs are the results the call reports (any setting except `log` and `replay`); `?` pairs must equal the call's logged field, and a check of a field the call does not log fails. The operation name, keys and values use [A-Za-z0-9_.,-] and at most 32 bytes, so paths, hostnames and free text are refused. A duplicate key and a file with no observations are refused. Blank lines and lines starting with # are skipped. A missing file, and replay combined with another value setting in either order, fail with test-unix-fake. Calls must arrive in line order: a call that is not the next line, a mismatched check, a missing result, or a call past the last line fails with unix-fake-replay. tty needs `tty`, notify_ready needs `ready`, reap_child_events needs `child_pid` (and `status_kind` and `status_code` when it is not 0), and wait_pid1_event needs `event_kind` (and `pid`, `status_kind` and `status_code` for child or children events, `signal` for signal events); other results fall back to the fixed defaults. Under replay, kill_all, daemon_start, connect_stream, poll_fds, signal_setup, take_signals and uptime_seconds fail with unix-fake-replay instead of reaching the host. A script run under the fake that ends with lines unconsumed exits non-zero; the test body itself is not checked for unconsumed lines.",
             &["test", "native-tests", "unix"],
         )),
         ("test", "run_script" | "run_xsh" | "run_xsht_trace") => Some((
             "Runs a nested XSH or tracing fixture from a native test.",
-            "The nested process receives explicit arguments and its status/output remain test data for assertions.",
+            "The nested process receives explicit arguments and its status/output remain test data for assertions. While `test.linux_fake` or `test.unix_fake` is installed, run_script and run_xsh run the script under the same fake, run_xsh refuses xsh options, and run_xsht_trace fails because test fakes do not cover xsht trace runs.",
             &["test", "native-tests", "process"],
         )),
         ("test", "expect") => Some((
             "Runs a nested XSH script and requires its exit status and output fragments.",
-            "Runs the script as `test.run_script` does. A status other than `status`, or a `stderr` or `stdout` fragment the captured text does not contain, fails the test with every mismatch and the script's whole output; otherwise the output record is returned for further assertions. The record is discardable: `test.expect(...)?` is a statement.",
+            "Runs the script as `test.run_script` does, with the same `args`, `env`, `stdin` and `name` arguments. `status` is required (0 for success); `stderr` and `stdout` list fragments the captured text must contain and default to none. A status other than `status`, or a fragment the captured text does not contain, is a failed assertion whose message names every mismatch and then gives the script's status, stdout and stderr in full; otherwise the output record of `test.run_script` is returned for further assertions. The record is discardable: `test.expect(...)?` is a statement.",
             &["test", "native-tests", "process"],
         )),
         ("template", "render") => Some((
@@ -1780,7 +1805,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("time", "now") => Some((
             "Reads the current wall-clock time.",
-            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use it for display and calendar decisions only.",
+            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use time.format_ms for text or time.to_calendar_ms for calendar fields. The unsuffixed conversion functions expect nanoseconds.",
             &["time", "clock", "host-state"],
         )),
         ("time", "monotonic") => Some((
@@ -1798,7 +1823,17 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Uses the process TZ and system timezone rules unless utc is true. Supports strftime directives plus nanoseconds (%N), epoch seconds (%s), quarter (%q), and colon timezone offsets. Format widths and total output are limited to 65536 bytes; embedded NUL and non-UTF-8 output are errors.",
             &["time", "calendar", "timezone"],
         )),
+        ("time", "format_ms") => Some((
+            "Formats an epoch millisecond timestamp as calendar text.",
+            "Accepts the milliseconds returned by time.now. Uses the same timezone, directives, and output limits as time.format. The %N directive renders millisecond precision with six trailing zeroes at its default width.",
+            &["time", "calendar", "timezone"],
+        )),
         ("time", "to_calendar") => Some(("Converts a Unix nanosecond timestamp into calendar fields.", "utc false selects the host local timezone. weekday uses Sunday zero and offset_seconds is the UTC offset. Native calendar conversion errors remain Result data.", &["time", "calendar"])),
+        ("time", "to_calendar_ms") => Some((
+            "Converts a Unix millisecond timestamp into calendar fields.",
+            "Accepts the milliseconds returned by time.now. Uses the same fields and timezone selection as time.to_calendar. The nanosecond field represents the millisecond remainder in nanoseconds.",
+            &["time", "calendar", "timezone"],
+        )),
         ("time", "from_calendar") => Some((
             "Converts typed calendar fields to nanoseconds since the Unix epoch.",
             "Month is 1 through 12; day is validated against the month and leap year. Hour, minute and second default to zero. Local TZ and DST rules apply unless utc is true; impossible dates and missing DST hours are rejected. Ambiguous DST hours follow the host calendar library. The signed Int nanosecond range is approximately 1677 through 2262. By default, nonexistent local times and invalid calendar fields fail. normalize true explicitly permits libc calendar normalization, including DST gaps.",
@@ -1999,8 +2034,13 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "fd_info") => Some((
             "Reads a descriptor's access mode, status flags and identity.",
-            "Returns access as read, write or read_write, flags using the open_fd vocabulary, and device and inode from fstat.",
+            "Returns access as read, write or read_write, flags using the open_fd vocabulary, and the fs.stat kind, device and inode from fstat, so a standard stream's type needs no path lookup through /dev/fd.",
             &["unix", "fd", "host-resource"],
+        )),
+        ("unix", "fd_stat") => Some((
+            "Reads complete metadata for an open descriptor.",
+            "Returns the same record as fs.stat, from fstat of the descriptor itself, so a file, directory, pipe or socket needs no path and cannot be swapped by a rename between open and stat. Paths under /dev/fd are no substitute: on macOS they report the fdesc device and a mode derived from the open flags.",
+            &["unix", "fd", "metadata", "host-resource"],
         )),
         ("unix", "set_fd_flags") => Some((
             "Sets descriptor status flags by name.",
@@ -2298,7 +2338,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "executable") => Some((
             "Checks a filesystem property for a path.",
-            "The result describes the host at lookup time; permission and other lookup failures remain errors. It does not follow a symbolic link in the last component: a link is not executable whatever it names. A missing path fails with kind fs-executable.",
+            "True for a regular file with any execute bit set. It follows symbolic links, as test -x does, so a link answers for what it names; a dangling link and a link loop are false. Unlike test -x it reads the mode bits and does not ask whether this process may execute the file. The result describes the host at lookup time; permission and other lookup failures remain errors. A missing path fails with kind fs-executable. is_dir, is_file, is_symlink and metadata do not follow a link in the last component.",
             &["path", "filesystem", "metadata"],
         )),
         ("Path", "is_dir" | "is_file" | "is_symlink") => Some((
@@ -2363,7 +2403,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "copy") => Some((
             "Copies a path to an explicit destination.",
-            "Overwrite behavior is explicit and filesystem failures remain errors. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
+            "Overwrite behavior is explicit and filesystem failures remain errors. A new destination gets the source's permission bits less the umask, as fs.copy_file does without a mode; an existing destination keeps its own mode. Setuid, setgid and sticky bits are not copied. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "copy"],
         )),
         ("Path", "rename") => Some((
@@ -2638,6 +2678,21 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Case conversion follows Unicode text rules and returns a new Str value.",
             &["text", "unicode", "transform"],
         )),
+        ("Str", "nfc" | "nfd" | "nfkc" | "nfkd") => Some((
+            "Normalizes text to the Unicode form the method names.",
+            "Returns a new Str in Normalization Form C, D, KC or KD, from Unicode 18 tables. nfc() and nfd() preserve canonical equivalence; nfkc() and nfkd() also replace compatibility characters such as ligatures, circled digits and full-width letters, which loses the distinction. ASCII text is returned unchanged.",
+            &["text", "unicode", "normalize", "transform"],
+        )),
+        ("Str", "remove_combining") => Some((
+            "Drops combining marks.",
+            "Removes every character whose canonical combining class is not zero, as filtering on Python's unicodedata.combining() does. Apply nfd() or nfkd() first to strip accents from precomposed letters. Spacing and enclosing marks with combining class zero are kept, including many vowel signs of Indic scripts.",
+            &["text", "unicode", "normalize", "accent", "slug"],
+        )),
+        ("Str", "close_matches") => Some((
+            "Lists the candidates that are most similar to the text.",
+            "Returns what Python's difflib.get_close_matches returns for the text as word: candidates whose SequenceMatcher ratio is at least cutoff (default 0.6), best first and at most limit (default 3, Python's n). Either option may be given alone: a lone Int is the limit and a lone Float the cutoff. Equal scores are ordered by descending text, repeated candidates are kept, comparison is by code point and case-sensitive, and for a word of 200 characters or more its frequent characters cannot start a match. A limit below 1 or a cutoff outside 0.0 to 1.0 is an error. Comparing one candidate takes time at least proportional to the product of the two lengths, unless length and character counts already rule it out.",
+            &["text", "similarity", "suggestion", "search"],
+        )),
         ("Str", "delete" | "squeeze" | "reverse") => Some((
             "Transforms text characters.",
             "The method returns a new value and applies its character policy without changing byte data in place.",
@@ -2788,6 +2843,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The comparison applies only to normal exits; signaled statuses remain distinct.",
             &["process", "status-data", "comparison"],
         )),
+        ("Status", "usage") => Some((
+            "Reports the CPU time and peak memory of the finished command.",
+            "user_ns and system_ns are CPU time in nanoseconds, with microsecond resolution. max_rss_bytes is the largest resident set, in bytes on every platform. The figures include the descendants the command waited for; a pipeline adds the CPU times of its segments and takes the largest resident set. On Linux the kernel also counts the interpreter's memory against a command it starts, so max_rss_bytes is never below the interpreter's resident size at that moment, and may reflect its earlier peak; it measures the command only when the command is the larger of the two. A status without usage fails: the command never started, or the status came from a unix module child event.",
+            &["process", "status-data", "resource"],
+        )),
         ("Status", "shell_code") => Some((
             "Reports a status the way a shell does: the exit code, or 128 plus the signal.",
             "A status whose command never started fails; the value is pure data over the completed status.",
@@ -2837,6 +2897,56 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Consumes an owned network job and returns its buffered response.",
             "A wait consumes every terminal result, including an error, so aliases cannot observe it again.",
             &["net", "http", "ownership", "wait"],
+        )),
+        ("UdpSocket", "send_to") => Some((
+            "Sends data as one datagram and returns the bytes sent.",
+            "host is resolved to an address of the socket's family. Delivery is not acknowledged. Sending to a broadcast address needs a socket bound with broadcast: true.",
+            &["net", "udp", "write", "broadcast"],
+        )),
+        ("UdpSocket", "recv_from") => Some((
+            "Waits for one datagram and returns it with its sender.",
+            "The whole datagram is returned in data, so nothing is cut off. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "udp", "read"],
+        )),
+        ("UdpSocket", "close") => Some((
+            "Closes the socket.",
+            "A second close fails with NetError.Io.",
+            &["net", "udp", "ownership", "cleanup"],
+        )),
+        ("TcpListener", "accept") => Some((
+            "Waits for the next connection and returns it as an owned TcpConnection.",
+            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait.",
+            &["net", "tcp", "server"],
+        )),
+        ("TcpListener", "close") => Some((
+            "Closes the listening socket.",
+            "Connections already accepted stay open. A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
+        )),
+        ("TcpConnection", "recv") => Some((
+            "Receives up to max_bytes bytes, waiting until some arrive.",
+            "Returns as soon as any bytes are available, so one call need not return a whole message. An empty result means the peer finished sending. max_bytes must be positive; one call returns at most 1 MiB. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "tcp", "read"],
+        )),
+        ("TcpConnection", "send") => Some((
+            "Sends all of data on the connection.",
+            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Sending on a connection the peer has closed fails with NetError.Io.",
+            &["net", "tcp", "write"],
+        )),
+        ("TcpConnection", "shutdown") => Some((
+            "Ends one or both directions without releasing the connection.",
+            "how defaults to .Write, which lets the peer receive end of stream while this side keeps receiving.",
+            &["net", "tcp", "shutdown"],
+        )),
+        ("TcpConnection", "tls_accept") => Some((
+            "Takes the server side of a TLS handshake on the connection.",
+            "cert_chain is a PEM file of certificates, the server's own first, and key is the PEM private key of that certificate. After success recv, send, shutdown and close work as before and carry TLS; no client certificate is requested. recv returns an empty result when the client ends the TLS session, and fails with NetError.Io when the connection closes without that. A file that cannot be read or used fails with NetError.Credentials and leaves the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Tls when either side refuses it, NetError.Io when the client leaves during it, and NetError.Timeout when timeout passes.",
+            &["net", "tcp", "tls", "server"],
+        )),
+        ("TcpConnection", "close") => Some((
+            "Closes the connection.",
+            "A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
         )),
         ("NetJob", "cancel") => Some((
             "Cancels and consumes an owned network job.",

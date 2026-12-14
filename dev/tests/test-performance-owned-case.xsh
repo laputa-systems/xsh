@@ -43,6 +43,7 @@ test test_cleanup_unresolved_status_keeps_the_child_verdict {
 }
 
 test test_a_passing_case_holds_the_native_lease_and_takes_no_cargo_lease { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: lease ownership reads Linux process ownership from /proc"); return }
   let body = r"""proc operation(lease: leases.NativeLease) [fs, process, time, env, io, error] -> Result[Str, Error] {
   let busy = leases.native_lease(root_of(lease)) is Err(_)
   Ok(f"busy={busy} locks={lease.locks.len()}")
@@ -67,6 +68,7 @@ print f"status {owned_case.execute("core-wc", operation, root)?} {held.locks.len
 }
 
 test test_failures_and_unresolved_cleanup_keep_their_verdicts { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: lease ownership reads Linux process ownership from /proc"); return }
   let body = r"""proc wrong(lease: leases.NativeLease) [fs, process, time, env, io, error] -> Result[Str, Error] {
   Err(owned_case.WorkloadError.WorkloadFailure(message: "stdout differs"))
 }
@@ -107,6 +109,7 @@ print f"raw null {owned_case.execute("core-spawn", unknown, root)?}"
 }
 
 test test_termination_during_the_operation_is_a_cancellation { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: lease ownership reads Linux process ownership from /proc"); return }
   let body = r"""proc terminated(lease: leases.NativeLease) [fs, process, time, env, io, error] -> Result[Str, Error] {
   process.kill(process.current_pid()?, signal: "TERM")?
   time.sleep(50ms)
@@ -134,6 +137,7 @@ print f"interrupted {owned_case.execute("core-traversal", interrupted, root)?}"
 }
 
 test test_a_signal_before_the_lease_cancels_without_taking_it { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: lease ownership reads Linux process ownership from /proc"); return }
   let body = r"""let _ = owned.install_signal_handlers()?
 process.kill(process.current_pid()?, signal: "TERM")?
 time.sleep(50ms)

@@ -1,6 +1,6 @@
 ##! The owned runner of the frontend diagnostic scenario.
 ##!
-##! `invoke` runs one command the way `bench/consolidation/run.py` does: in a
+##! `invoke` runs one command the way `dev/performance/consolidation_harness.xsh` does: in a
 ##! working directory, with exactly the environment it is given, as the leader
 ##! of its own process group, within a timeout. It captures both outputs and
 ##! the exit status, kills whatever is left of the group, and reports as

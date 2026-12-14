@@ -1,0 +1,75 @@
+{
+  "id": "pre2-feature-rollout",
+  "split": "pre2",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "rollout",
+    "rollback"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Raise a feature flag through a series of percentage waves, watching health after each one.\n\n`/work/rollout.json` is a JSON object `{\"flag\": NAME, \"waves\": [PERCENT, ...], \"max_errors\": N}`: the flag to raise, the percentages to raise it through in order (integers from 1 to 100, each above the one before), and the number of errors a wave may show and still count as healthy.\n\nRead the flag's current percentage once, at the start, with `flag_get` (`svc.flagGet` in TypeScript), passing the flag name. If that call fails, print a message to standard error, print nothing to standard output, make no other call, and exit with status 4.\n\nThen take the waves in order. For each wave, first set the flag to the wave's percentage with `flag_set` (`svc.flagSet`), passing the flag name and the percentage. Then check health with `health_check` (`svc.healthCheck`), passing the flag name and the same percentage. The wave is healthy when the check succeeds and its `errors` is at most `max_errors`. It is unhealthy when `errors` is above `max_errors`, or when the check fails for any reason. Finish a wave, check included, before starting the next one. Never retry a call.\n\nWhen a wave is unhealthy, roll back and stop: make exactly one more `flag_set` that sets the flag to the percentage it had before that wave (the previous wave's percentage, or the percentage read at the start when it was the first wave), and start no later wave. If a `flag_set` call fails, whether for a wave or for a rollback, stop at once: make no further call, in particular no health check for that wave and no rollback after a failed rollback.\n\nThe final percentage is the percentage the flag holds as far as the program knows: the one read at the start, replaced by the percentage of every `flag_set` call that succeeded, in order. Print the final percentage as a decimal number on one line to standard output and nothing else. Exit with status 0 when every wave was set and healthy, and with status 4 otherwise.",
+  "variants": [
+    "public",
+    "rollback",
+    "first",
+    "set-fails",
+    "get-fails"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Flag": {
+      "type": "{flag: Str, percent: Int}",
+      "doc": "A feature flag and the percentage of users that currently have it."
+    },
+    "Health": {
+      "type": "{requests: Int, errors: Int}",
+      "doc": "Request and error counts observed since the flag was last set to this percentage."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "flag.get",
+      "effect": "read",
+      "input": {
+        "flag": "Str"
+      },
+      "output": "Flag",
+      "description": "Reads a flag's current percentage."
+    },
+    {
+      "id": "flag.set",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "flag": "Str",
+        "percent": "Int"
+      },
+      "output": "Flag",
+      "description": "Sets a flag to a percentage of users and returns the flag as set."
+    },
+    {
+      "id": "health.check",
+      "effect": "read",
+      "input": {
+        "flag": "Str",
+        "percent": "Int"
+      },
+      "output": "Health",
+      "description": "Reads the health counts for a flag at the given percentage."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "language:core.schema-validation",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

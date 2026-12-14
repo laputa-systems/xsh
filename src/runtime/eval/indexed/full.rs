@@ -1318,7 +1318,8 @@ pub(in crate::runtime::eval) fn link_plain_types<'t>(mut types: impl Iterator<It
 fn link_plain_type(ty: &Type) -> bool {
     if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::EnvPathList
         | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
-        | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb) || ty.contains_inference() || ty.contains_recovery() {
+        | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
+        | Type::TcpListener | Type::TcpConnection | Type::UdpSocket) || ty.contains_inference() || ty.contains_recovery() {
         return false;
     }
     let mut plain = true;
@@ -7580,6 +7581,9 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::FsLock => Type::FsLock,
         LoweredType::SshSession => Type::SshSession,
         LoweredType::SqliteDb => Type::SqliteDb,
+        LoweredType::TcpListener => Type::TcpListener,
+        LoweredType::TcpConnection => Type::TcpConnection,
+        LoweredType::UdpSocket => Type::UdpSocket,
         LoweredType::Stream => Type::Stream(Box::new(Type::Any)),
         LoweredType::Function(kind) => Type::Function(kind),
         LoweredType::SchemeCallable => return None,
@@ -7715,6 +7719,9 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::FsLock => LoweredType::FsLock,
         Type::SshSession => LoweredType::SshSession,
         Type::SqliteDb => LoweredType::SqliteDb,
+        Type::TcpListener => LoweredType::TcpListener,
+        Type::TcpConnection => LoweredType::TcpConnection,
+        Type::UdpSocket => LoweredType::UdpSocket,
         Type::Stream(_) => LoweredType::Stream,
         Type::Set(_) => LoweredType::Set,
         Type::Function(kind) => LoweredType::Function(*kind),
@@ -10210,6 +10217,13 @@ impl<'a> FullDecoder<'a> {
         Ok(fact)
     }
 
+    fn driver_temporary_slot_type(&self, slot: usize) -> Result<Option<TypeId>, IrVerifyError> {
+        if driver_owner_index(self.owner).is_none() || !self.is_temporary_slot(slot, &mut |_| Ok(()))? {
+            return Ok(None);
+        }
+        self.slot_type_fact(slot)
+    }
+
     fn slot_type_fact(&self, slot: usize) -> Result<Option<TypeId>, IrVerifyError> {
         if driver_owner_index(self.owner).is_none()
             && let Some(function) = IrFunctionId::from_raw(self.owner)
@@ -11124,6 +11138,14 @@ impl<'a> FullDecoder<'a> {
                         for captured in branch?.2 {
                             if captured? == slot { return Ok(true); }
                         }
+                    }
+                }
+                FullTag::StmtMatch => {
+                    let schema::StmtView::Match { arms, .. } = self.statement_view(instruction)? else { continue };
+                    for arm in arms {
+                        charge(1)?;
+                        let (pattern, _, _) = arm?;
+                        if self.pattern_capture_slots_with_charge(pattern.raw() as usize, &mut |amount| charge(amount))?.contains(&slot) { return Ok(true); }
                     }
                 }
                 FullTag::ExprMatch => {
@@ -13715,7 +13737,7 @@ impl<'a> FullDecoder<'a> {
         };
         if base_type == Type::Any
             && let Some(prefix) = &self.producer_prefix
-            && let Some(narrowed) = prefix.runtime_list_read_type(self, base)?
+            && let Some(narrowed) = prefix.runtime_list_read_type(self, base, &base_type)?
         { return Self::checked_index_type(narrowed); }
         if let Some(index) = index
             && let Type::Module(module) = &base_type
@@ -24413,6 +24435,7 @@ lowered_value_schema! {
         | Self::FsLock(_)
         | Self::SshSession(_)
         | Self::SqliteDb(_)
+        | Self::NetSocket(_)
         | Self::Stream(_)
         | Self::Callable(_)
         | Self::Error(_)

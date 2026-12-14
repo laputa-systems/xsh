@@ -109,6 +109,7 @@ test test_user_instructions_and_counted_command { |ctx|
 }
 
 test test_lock_covers_execution_and_is_released { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the bench lock is util-linux `flock`"); return }
   let root = ctx.temp_root
   let lock = fp"{root}/window.lock"
   let work = fp"{root}/work"
@@ -148,7 +149,7 @@ test test_describe_matches_statistics_median {
   assert profile_bench.describe([]) is Err(_)
 }
 
-# Digests of what bench/consolidation/fixtures.py and
+# Digests of what the Python bench/consolidation/fixtures.py (since replaced by consolidation_fixtures.xsh) and
 # dev/performance/core_cases.py wrote for the same shapes (Python 3, Dec 12
 # 2026); the harness generates its fixtures itself and must write the same
 # bytes.

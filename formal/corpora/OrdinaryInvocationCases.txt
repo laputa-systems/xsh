@@ -1,0 +1,103 @@
+# case, checker error, call expression, call type
+
+positional	-	pair(2, 9)	Int
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(2, 9)
+assert observed == 29
+
+labels-reversed	-	pair(b: 3, a: 2)	Int
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(b: 3, a: 2)
+assert observed == 23
+
+label-before-positional	-	pair(b: 3, 2)	Int
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(b: 3, 2)
+assert observed == 23
+
+default-from-omission	-	pair(2)	Int
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(2)
+assert observed == 24
+
+named-default-from-omission	-	pair(a: 2)	Int
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(a: 2)
+assert observed == 24
+
+missing-positional	check.arity	-	-
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair()
+let _ = observed
+
+missing-named	check.named-arg	-	-
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(b: 3)
+let _ = observed
+
+unknown-name	check.named-arg	-	-
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(2, c: 3)
+let _ = observed
+
+repeated-label	check.named-arg	-	-
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(2, b: 3, b: 4)
+let _ = observed
+
+position-and-label	check.named-arg	-	-
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(2, a: 3)
+let _ = observed
+
+extra-positional	check.arity	-	-
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(2, 3, 4)
+let _ = observed
+
+incompatible-argument	check.type-mismatch	-	-
+pure pair(a: Int, b = 4) -> Int { a * 10 + b }
+let observed = pair(2, b: "other")
+let _ = observed
+
+optional-default	-	pick()	Int
+pure pick(value: Int? = 3) -> Int { value ?? 0 }
+let observed = pick()
+assert observed == 3
+
+explicit-null	-	pick(value: null)	Int
+pure pick(value: Int? = 3) -> Int { value ?? 0 }
+let observed = pick(value: null)
+assert observed == 0
+
+inferred-proc-int	-	echo(7)	Result[Int, Error]
+proc echo(value) [] { value }
+let observed = echo(7)
+assert observed == Ok(7)
+
+inferred-proc-result-success-as-data	-	echo(Ok(7))	Result[Result[Int, Error], Error]
+proc echo(value) [] { value }
+let observed = echo(Ok(7))
+assert observed == Ok(Ok(7))
+
+inferred-proc-result-error-as-data	-	echo(input)	Result[Result[Int, Str], Error]
+proc echo(value) [] { value }
+let input: Result[Int, Str] = Err("held")
+let observed = echo(input)
+assert observed == Ok(Err("held"))
+
+declared-proc-preserves-error	-	echo(input)	Result[Int, Str]
+proc echo(value: Result[Int, Str]) [] -> Result[Int, Str] { value }
+let input: Result[Int, Str] = Err("held")
+let observed = echo(input)
+assert observed == Err("held")
+
+inferred-proc-preserves-success	-	echo(7)	Result[Int, Error]
+proc echo(value: Int) [] { Ok(value) }
+let observed = echo(7)
+assert observed == Ok(7)
+
+pure-preserves-result	-	echo(Ok(7))	Result[Int, Error]
+pure echo(value: Result[Int]) -> Result[Int] { value }
+let observed = echo(Ok(7))
+assert observed == Ok(7)

@@ -73,7 +73,7 @@ print ${inspect(repo)?}
     status: 0,
     args: [repo],
   )?
-  assert output.stdout == repo.display() + "\n", output.stdout
+  assert output.stdout == repo.resolve()?.display() + "\n", output.stdout
 }
 
 test test_env_value_scope_accepts_typed_overlays_and_restores {

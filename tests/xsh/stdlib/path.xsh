@@ -287,3 +287,42 @@ test test_path_with_ext_rejects_path_separators_and_empty_removes { |ctx|
   assert output.status != 0
   assert "path-extension" in output.stderr
 }
+
+test test_path_executable_answers_for_what_a_symlink_names { |ctx|
+  let root = test.temp_dir(ctx, name: "path-executable-link")?
+  let real = fp"{root}/real"
+  let plain = fp"{root}/plain"
+  let dir = fp"{root}/dir"
+  real.write("#!/bin/sh\n", mode: 0o755)
+  plain.write("text", mode: 0o644)
+  dir.mkdir()
+
+  let absolute = fp"{root}/absolute"
+  absolute.symlink(to: real)
+  assert absolute.executable()?
+
+  let relative = fp"{root}/relative"
+  relative.symlink(to: p"real")
+  assert relative.executable()?
+
+  let chained = fp"{root}/chained"
+  chained.symlink(to: p"relative")
+  assert chained.executable()?
+
+  let to_plain = fp"{root}/to-plain"
+  let to_dir = fp"{root}/to-dir"
+  let dangling = fp"{root}/dangling"
+  let below_file = fp"{root}/below-file"
+  let looped = fp"{root}/looped"
+  to_plain.symlink(to: plain)
+  to_dir.symlink(to: dir)
+  dangling.symlink(to: p"absent")
+  below_file.symlink(to: p"plain/below")
+  looped.symlink(to: p"looped")
+  for link in [to_plain, to_dir, dangling, below_file, looped] {
+    assert ! link.executable()?
+  }
+
+  test.error_kind(fp"{root}/absent".executable(), "fs-executable")
+  test.error_kind(fp"{plain}/below".executable(), "fs-executable")
+}

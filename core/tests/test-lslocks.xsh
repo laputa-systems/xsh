@@ -1075,7 +1075,7 @@ test test_lslocks_argument_error_precedence { |ctx|
 
 test test_lslocks_process_name_bytes_and_spaces { |ctx|
   let s = uu.scene(ctx)?
-  let script = fp"{s.ctx.core_dir}/tests/data/lslocks-comm-keeper.py"
+  let script = fp"{s.ctx.core_dir}/tests/data/lslocks-comm-keeper.xsh"
   for name in ["6c6bff", "206c6b20"] {
     let lock_path = uu.at(s, f"comm-{name}")
     let keeper = ul.start_keeper(s, script, [lock_path.display(), name])?
@@ -1091,7 +1091,7 @@ test test_lslocks_process_name_bytes_and_spaces { |ctx|
 
 test test_lslocks_mount_bytes_fallback { |ctx|
   let s = uu.scene(ctx)?
-  let script = fp"{s.ctx.core_dir}/tests/data/lslocks-mount-keeper.py"
+  let script = fp"{s.ctx.core_dir}/tests/data/lslocks-mount-keeper.xsh"
   for mode in ["fallback"] {
     let root = uu.at(s, mode)
     root.mkdir()

@@ -25,6 +25,7 @@ pub enum ErrorFacet {
     MissingExport,
     MismatchedExport,
     UnexpectedExport,
+    WouldBlock,
 }
 
 impl ErrorFacet {
@@ -42,6 +43,7 @@ impl ErrorFacet {
         Self::MissingExport,
         Self::MismatchedExport,
         Self::UnexpectedExport,
+        Self::WouldBlock,
     ];
 
     /// The source spelling in `is Facet` patterns and `error` declarations.
@@ -60,6 +62,7 @@ impl ErrorFacet {
             Self::MissingExport => "MissingExport",
             Self::MismatchedExport => "MismatchedExport",
             Self::UnexpectedExport => "UnexpectedExport",
+            Self::WouldBlock => "WouldBlock",
         }
     }
 
@@ -87,6 +90,7 @@ impl ErrorFacet {
                 "A module export has another kind or signature than its contract declares."
             }
             Self::UnexpectedExport => "A module has an export its exact contract does not list.",
+            Self::WouldBlock => "A nonblocking operation could not proceed immediately.",
         }
     }
 
@@ -103,6 +107,15 @@ impl ErrorFacet {
             Self::UnexpectedExport => Some(
                 "a failed `.require(Contract)` on a module with an export outside an `exact module` contract",
             ),
+            _ => None,
+        }
+    }
+
+    /// A host operation that adds a facet at its source, without mapping the
+    /// same OS error kind globally.
+    pub const fn host_operation_source(self) -> Option<&'static str> {
+        match self {
+            Self::WouldBlock => Some("a nonblocking `fs.lock` acquisition that finds the lock held"),
             _ => None,
         }
     }
@@ -267,6 +280,7 @@ pub const PROCESS_ERROR_VARIANTS: &[ErrorVariant] = &[
 /// `ConnectTimeout` and `Timeout` for the phase that ran out of time,
 /// `Certificate` for a peer certificate that was rejected and `Tls` for any
 /// other handshake failure, `TrustStore` for an unusable CA file,
+/// `Credentials` for an unusable server certificate chain or private key,
 /// `EmptyReply` for a connection closed before a response, `Status` for a
 /// response the request asked to treat as a failure (`status` carries its
 /// code), `Redirect` for a redirect that was not followed, `Unsupported` for
@@ -328,6 +342,10 @@ pub const NET_ERROR_VARIANTS: &[ErrorVariant] = &[
     },
     ErrorVariant {
         name: "TrustStore",
+        facets: &[],
+    },
+    ErrorVariant {
+        name: "Credentials",
         facets: &[],
     },
     ErrorVariant {
@@ -494,6 +512,38 @@ pub const SSH_ERROR_VARIANTS: &[ErrorVariant] = &[
     ErrorVariant { name: "Disabled", facets: &[] },
 ];
 
+/// What a built-in error family and some of its variants mean, as `xsht api
+/// error:FAMILY` prints them. `variants` pairs a variant name with its purpose,
+/// in the family's variant order; a variant it leaves out prints no purpose.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ErrorFamilyDoc {
+    pub family: &'static str,
+    pub summary: &'static str,
+    pub variants: &'static [(&'static str, &'static str)],
+}
+
+/// The built-in error families that document their meaning. A family without an
+/// entry still lists its fields and variants.
+pub const ERROR_FAMILY_DOCS: &[ErrorFamilyDoc] = &[];
+
+fn error_family_doc(family: &str) -> Option<&'static ErrorFamilyDoc> {
+    ERROR_FAMILY_DOCS.iter().find(|doc| doc.family == family)
+}
+
+/// What a built-in error family is, for the families that document it.
+pub fn error_family_summary(family: &str) -> Option<&'static str> {
+    error_family_doc(family).map(|doc| doc.summary)
+}
+
+/// What one variant of a built-in error family means, where the family documents it.
+pub fn error_variant_summary(family: &str, variant: &str) -> Option<&'static str> {
+    error_family_doc(family)?
+        .variants
+        .iter()
+        .find(|(name, _)| *name == variant)
+        .map(|(_, summary)| *summary)
+}
+
 const HOST_IO_VARIANT_FACETS: &[ErrorFacet] = &[
     ErrorFacet::NotFound,
     ErrorFacet::PermissionDenied,
@@ -505,6 +555,35 @@ const HOST_IO_VARIANT_FACETS: &[ErrorFacet] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_family_docs_name_builtin_variants_in_order() {
+        let families = builtin_error_families();
+        for (index, doc) in ERROR_FAMILY_DOCS.iter().enumerate() {
+            assert!(
+                ERROR_FAMILY_DOCS[..index].iter().all(|earlier| earlier.family != doc.family),
+                "{} is documented twice",
+                doc.family
+            );
+            let family = families
+                .iter()
+                .find(|family| family.name == doc.family)
+                .unwrap_or_else(|| panic!("{} is not a built-in error family", doc.family));
+            assert!(doc.summary.ends_with('.'), "{}: {}", doc.family, doc.summary);
+            let mut order = family.variants.iter().map(|variant| variant.name);
+            for (name, summary) in doc.variants {
+                assert!(
+                    order.any(|variant| variant == *name),
+                    "{}.{name} is not a variant, or is out of order",
+                    doc.family
+                );
+                assert!(summary.ends_with('.'), "{}.{name}: {summary}", doc.family);
+                assert_eq!(error_variant_summary(doc.family, name), Some(*summary));
+            }
+            assert_eq!(error_family_summary(doc.family), Some(doc.summary));
+        }
+        assert_eq!(error_family_summary("NoSuchFamily"), None);
+    }
 
     #[test]
     fn facet_names_round_trip() {
@@ -528,7 +607,7 @@ mod tests {
             // family variant, so its facets name that check as their source.
             let by_contract_check = facet.contract_check_source().is_some();
             assert!(
-                by_variant || by_host || by_contract_check,
+                by_variant || by_host || by_contract_check || facet.host_operation_source().is_some(),
                 "{} has no built-in source",
                 facet.name()
             );

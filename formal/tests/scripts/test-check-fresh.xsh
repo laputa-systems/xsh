@@ -75,6 +75,10 @@ test test_exit_status_and_start_failures_are_reported {  |ctx|
 }
 
 test test_child_runs_with_the_address_space_limit { |ctx|
+  if system.uname()?.sysname == "Darwin" {
+    test.skip("Darwin refuses a finite RLIMIT_AS below the address space a process already maps, so fresh.run_guarded sets none")
+    return
+  }
   let directory = test.temp_dir(ctx)?
   let streams = capture(directory)?
   let status = fresh.run_guarded(["/bin/sh", "-c", "ulimit -H -v; ulimit -S -v"], directory, environment()?, "limit", 5000,

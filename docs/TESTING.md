@@ -20,7 +20,7 @@ when comparing these workloads; no single comparator represents every host.
 
 The portfolio measures fresh-source preparation. Every harness under
 `dev/performance/` runs XSH with `XSH_PREPARED_CACHE=off`, from
-`dev/performance/fresh_source.py`, just as Python comparators run with
+`dev/performance/fresh_source.xsh`, just as Python comparators run with
 `PYTHONDONTWRITEBYTECODE=1`. Measure prepared-program cache hits, misses, and
 edited dependencies as separate rows, never mixed into fresh-source medians.
 
@@ -134,7 +134,7 @@ comparing performance candidates.
 
 | Family | Workload ID | Runner command | Median [range] | Oracle |
 |---|---|---|---|---|
-| text and filesystem processing | core-wc-small | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SMALL` ×7 | 0.0200 [0.0173, 0.0207] s | pass, every run |
+| text and filesystem processing | core-wc-small | `xsh dev/performance/cli/core_bench.xsh -- --xsh XSH --case core-wc-SMALL` ×7 | 0.0200 [0.0173, 0.0207] s | pass, every run |
 | text and filesystem processing | core-wc-medium | same, medium | 0.0204 [0.0183, 0.0211] s | pass, every run |
 | text and filesystem processing | core-wc-large | same, large | 0.0232 [0.0194, 0.0247] s | pass, every run |
 | text and filesystem processing | core-sort-small | same, small | 0.0677 [0.0637, 0.0707] s | pass, every run |
@@ -207,12 +207,12 @@ gap has an explanation.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | preparation and checking | frontend-inference | `XSH_MODULE_PATH=$PWD/dev xsh dev/performance/frontend_scenario.xsh -- --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
 | preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` | 706a9c4b | 0.0699 [0.0588, 0.0814] s per six-file corpus | pass | quiet before; busy after (2.85 cores) | baseline; the anchor flags a wall-time regression that source does not explain (below) |
-| text and filesystem processing | core-wc-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SIZE` | 706a9c4b | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
-| text and filesystem processing | core-sort-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-sort-SIZE` | 706a9c4b | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |
-| text and filesystem processing | core-awk-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-awk-SIZE` | 706a9c4b | small 0.4791 [0.4686, 0.5229] s; medium 1.1628 [1.1513, 1.2195] s; large 6.8082 [6.6792, 6.9884] s | pass, every run | quiet host | baseline |
-| text and filesystem processing | core-traversal-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-traversal-SIZE` | 706a9c4b | small 0.0161 [0.0152, 0.0210] s; medium 0.0186 [0.0163, 0.0196] s; large 0.0338 [0.0321, 0.0361] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-wc-{small,medium,large} | `xsh dev/performance/cli/core_bench.xsh -- --xsh XSH --case core-wc-SIZE` | 706a9c4b | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-sort-{small,medium,large} | `xsh dev/performance/cli/core_bench.xsh -- --xsh XSH --case core-sort-SIZE` | 706a9c4b | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-awk-{small,medium,large} | `xsh dev/performance/cli/core_bench.xsh -- --xsh XSH --case core-awk-SIZE` | 706a9c4b | small 0.4791 [0.4686, 0.5229] s; medium 1.1628 [1.1513, 1.2195] s; large 6.8082 [6.6792, 6.9884] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-traversal-{small,medium,large} | `xsh dev/performance/cli/core_bench.xsh -- --xsh XSH --case core-traversal-SIZE` | 706a9c4b | small 0.0161 [0.0152, 0.0210] s; medium 0.0186 [0.0163, 0.0196] s; large 0.0338 [0.0321, 0.0361] s | pass, every run | quiet host | baseline |
 | text and filesystem processing | consolidation-directory | `cargo dev bench --workload consolidation-directory` | 706a9c4b | 9.305 ms (MAD 0.329) | pass, 7 parity checks | quiet host | baseline |
-| structured data | core-json-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-json-SIZE` | 706a9c4b | small 0.0164 [0.0146, 0.0184] s; medium 0.0226 [0.0208, 0.0252] s; large 0.0729 [0.0693, 0.0761] s | pass, every run | quiet host | baseline |
+| structured data | core-json-{small,medium,large} | `xsh dev/performance/cli/core_bench.xsh -- --xsh XSH --case core-json-SIZE` | 706a9c4b | small 0.0164 [0.0146, 0.0184] s; medium 0.0226 [0.0208, 0.0252] s; large 0.0729 [0.0693, 0.0761] s | pass, every run | quiet host | baseline |
 | structured data | consolidation-json | `cargo dev bench --workload consolidation-json` | 706a9c4b | 7.522 ms (MAD 0.173) | pass, 7 parity checks | quiet host | baseline |
 | build orchestration | warm-rebuild | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=warm-rebuild` | seed c8b46f54 | 1.51 [0.65, 2.43] s | pass, 5 rounds | busy host (21–32 cores) | inconclusive: host busy |
 | build orchestration | make-graph (registry) | Laputa `make bench XSH_ROOT=XSH TIER=change WORKLOADS=make-graph` | bd844829 | 2.02 s, one run | pass | busy host | inconclusive: host busy, one sample |
@@ -373,14 +373,43 @@ disk-backed native test unless the Rust API must inspect or construct source.
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
 | Fixtures | `tests/fixtures/` |
 
+## Writing native tests
+
+A native test file is an XSH file under a test root. Its tests are
+`test NAME [effects] { |ctx| ... }` declarations next to the `use`, `const`,
+`let` and declaration lines a module may hold. Each test body returns
+`Result[Unit]`: it fails when it propagates an `Err`, including a failed
+`assert`, and `ctx` carries its name, file and temporary root.
+
+`docs/snippets/api/native-tests.xsh` is a small test file, and
+`xsht api --details full language:core.native-tests` shows it.
+
+The rules live in code, and `xsht api` prints them:
+
+- `xsht api language:core.native-tests`: what a test file may contain and how
+  a test declaration checks.
+- `xsht api --details full module:test`: how each test runs (fresh evaluator, captured
+  output, temporary root, pass, fail and skip), and the `test` module:
+  assertions, temporary paths, mocks for `dns` and `net`, `test.timeout`,
+  `test.expect` and the `test.run_*` runners.
+- `xsht api api:test.linux_fake` and `xsht api api:test.unix_fake`: the
+  `linux` and `unix` fakes, with the storage and netlink fixture formats and
+  the replay files.
+- `xsht api record:TestContext`: the fields of `ctx`.
+
+`crates/xsh-registry/tests/standard_module_contracts.rs` fails when one of
+those contracts loses a rule, and the declaration syntax is the
+`test_declaration` production of
+`formal/Xsh/Syntax/Grammar/Productions.lean`, which only
+`top_level_declaration` reaches.
+
 ## Finding tests
 
 `xsht test --list FILTER` lists tests matching a path prefix or test-name
 substring. Use `--exact PATH::TEST_NAME` to select one native test. Listing or
 running an unmatched exact selector exits 2. Repeat `--exact-id ID` to freeze a
 set across modules and add `--events-jsonl PATH` for the schema-1 result stream;
-both are specified in [XSHT](XSHT.md#native-tests). The `xsht test` options are
-in `xsht help test`.
+`xsht help test` specifies both.
 
 Use `xsht grep` or text search to find native coverage for a symbol. Rust test
 names are Cargo filter strings. For example:
@@ -442,11 +471,12 @@ runs them with `--ignored` from the ordinary build, and `profile_parity` compare
 builds that exist only on aarch64 Linux and macOS. The `oxish-client` connect, exec,
 stream and agent harnesses and the native `tests/xsh/ssh-` tests need disposable
 OpenSSH servers: run them through `crates/oxish-client/fixture/ssh-fixture.sh exec
-COMMAND` (Docker, loopback only). The `authentication`, `descriptors`, `hostile`,
-`known_hosts`, `protocol` and `review_probes` harnesses use a scripted peer but need `ssh-keygen`;
-the `private_key_wipe` allocator probe also needs it. The gate image lacks
-`ssh-keygen`; run these harnesses with `cargo test -p oxish-client --test NAME` on
-a host with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
+COMMAND` (Docker, loopback only). The scripted-peer harnesses (`authentication`,
+`descriptors`, `hostile`, `policy`, `protocol`, `review_probes`, `wipe`,
+`private_key_wipe`) need no server and no OpenSSH binary and are Change cases; every Rust test run (`test_workflows.ssh_offline_harnesses`) runs them too. The
+`known_hosts` harness compares host matching with OpenSSH's `ssh-keygen -F`, which the
+gate image lacks; run it with `cargo test -p oxish-client --test known_hosts` on a host
+with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
 harness needs the GNU tar and bsdtar oracle image built by
 `dev/reference/oracle.sh`.
 `split::` runs in its resource-limited container, and the `runtime::coverage`
@@ -881,8 +911,9 @@ the pinned x86-64 image; that scope does not narrow the product target matrix.
 The [util-linux README](../dev/util-linux/README.md) lists its checks and parity rules.
 
 `cargo dev dist` creates packaging products under `target/$TARGET/dist`.
-`tools/copied-product-smoke.py` checks copied distribution binaries against a
-core archive. Use its `--help` for archive and output paths. Keep test runs in
+`tools/copied_product_smoke.xsh` checks copied distribution binaries against a
+core archive from `cargo dev release core`. Run it from the repository root and
+use its `--help` for archive and output paths. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with
@@ -942,9 +973,25 @@ generated from it; do not edit them. To change the grammar, edit
 `Productions.lean`, then build it and write the Rust files:
 
 ```sh
+cargo dev grammar
+```
+
+`cargo dev grammar --check` writes nothing and fails when the Rust files are
+stale. The command creates `.work/`, takes `lake` and `lean` from `PATH` or
+from `~/.elan/bin`, and selects the toolchain in `formal/lean-toolchain`; in
+a fresh worktree the first run builds the grammar's Lean modules in about 30
+seconds. It runs these two steps, which the other `lake` commands on this page
+follow (they need `.work/` to exist and `lake` on `PATH`):
+
+```sh
 lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Syntax.Grammar.Productions
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ExportGrammar.lean
 ```
+
+The two generated files are marked `merge=binary` in `.gitattributes`: a merge
+that changes them on both sides keeps the current side's file, without conflict
+markers, and reports a conflict. Finish the merge of `Productions.lean`, run
+`cargo dev grammar` and stage both files.
 
 `ExportGrammar.lean --check` exits 1 when the Rust files are stale. The Cargo
 test `syntax::grammar::lean::tests::rust_grammar_is_generated_from_the_lean_definition`
@@ -1583,9 +1630,9 @@ short standard-library run uses the same product on both sides and establishes
 harness operation, not a regression verdict. Existing `--fast` allocation and
 `--syscalls` diagnostic aliases remain available.
 
-For the core text workloads, `python3 -B -m dev.performance.core_bench --comparators --xsh XSH --repeats 5 --json RESULTS` compares XSH, native commands and standard-library Python. `--source-root ROOT` selects the XSH script checkout. `--window-lock PATH` serializes measured child executions.
+For the core text workloads, `xsh dev/performance/cli/core_bench.xsh -- --comparators --xsh XSH --repeats 5 --json RESULTS` compares XSH, native commands and standard-library Python. `--source-root ROOT` selects the XSH script checkout. `--window-lock PATH` serializes measured child executions.
 
-For profile overhead, `python3 -B -m dev.performance.profile_bench --xsh XSH --xsht XSHT --repeats 5 --json RESULTS` runs the frozen registry and core cases. Add `--laputa ROOT` for the PM cases. Use a clean Laputa worktree so effect checks do not scan unrelated build outputs. `--list` lists cases, and repeat `--case NAME` to select them. Reports contain the first pair, measured pairs, medians, ranges and attribution status. Both commands validate output and working-directory effects for every run. Comparator reports record executable paths, Python version and locale. A native command whose output differs from the frozen oracle fails the run.
+For profile overhead, `xsh dev/performance/profile_bench.xsh -- --xsh XSH --xsht XSHT --repeats 5 --json RESULTS` runs the frozen registry and core cases. Add `--laputa ROOT` for the PM cases. Use a clean Laputa worktree so effect checks do not scan unrelated build outputs. `--list` lists cases, and repeat `--case NAME` to select them. Reports contain the first pair, measured pairs, medians, ranges and attribution status. Both commands validate output and working-directory effects for every run. Comparator reports record executable paths, Python version and locale. A native command whose output differs from the frozen oracle fails the run.
 
 ### Benchmark coverage and limitations
 

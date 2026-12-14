@@ -12,8 +12,18 @@ xsh_root=$(cd "$3" && pwd)
 xsh_revision=$4
 laputa_root=$(cd "$5" && pwd)
 laputa_revision=$6
-output=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$7")
 repo=$(git rev-parse --show-toplevel)
+# The XSH that runs the support steps: XSH_TOOL, else the first xsh on PATH.
+tool_xsh=${XSH_TOOL:-$(command -v xsh || true)}
+if [[ -z $tool_xsh || ! -x $tool_xsh ]]; then
+  printf 'the inventory needs an xsh: put it on PATH or set XSH_TOOL\n' >&2
+  exit 2
+fi
+# support resolve PATH | patches COMPILER_SOURCE: see inventory_support.xsh.
+support() {
+  "$tool_xsh" "$repo/dev/performance/corpus/inventory_support.xsh" -- "$@"
+}
+output=$(support resolve "$7")
 exclude=$(git -C "$repo" rev-parse --git-path info/exclude)
 if ! awk '$0 == ".work/" || $0 == "/.work/" { found = 1 } END { exit !found }' "$exclude" || \
   ! git -C "$repo" check-ignore -q --no-index .work/tmp/performance-corpus-inventory; then
@@ -68,23 +78,10 @@ xsh = { path = "$compiler_source", default-features = false }
 EOF
 cp "$repo/dev/performance/corpus/inventory.rs" "$scratch/src/main.rs"
 cp "$compiler_source/Cargo.lock" "$scratch/Cargo.lock"
-python3 - "$compiler_source" >>"$scratch/Cargo.toml" <<'PY'
-import json
-import sys
-import tomllib
-
-root = sys.argv[1]
-with open(f"{root}/Cargo.toml", "rb") as stream:
-    manifest = tomllib.load(stream)
-for registry, patches in manifest.get("patch", {}).items():
-    print(f"\n[patch.{registry}]")
-    for name, spec in patches.items():
-        path = json.dumps(root + "/" + spec["path"])
-        print(f"{name} = {{ path = {path} }}")
-PY
+support patches "$compiler_source" >>"$scratch/Cargo.toml"
 export TMPDIR=$scratch/tmp
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
-target_dir=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${XSH_CARGO_TARGET_DIR:-$scratch/target}")
+target_dir=$(support resolve "${XSH_CARGO_TARGET_DIR:-$scratch/target}")
 case "$target_dir" in
   "$repo"/.work/*) ;;
   *) printf 'inventory target must stay under %s/.work\n' "$repo" >&2; exit 1 ;;

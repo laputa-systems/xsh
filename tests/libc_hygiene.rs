@@ -79,6 +79,12 @@ const ALLOW: &[(&str, &str)] = &[
         "statfs",
         "macOS getmntinfo(3) struct type — no rustix equivalent",
     ),
+    // `wait4` is the one call that returns a reaped child's `rusage` with its
+    // status; rustix's `waitpid` and `waitid` discard it.
+    (
+        "wait4",
+        "child resource usage — rustix has no call that returns it",
+    ),
     // `libc::ioctl` is used with bespoke request codes (SIOCGIFFLAGS, etc.);
     // rustix's `ioctl` is an unsafe typed framework requiring an `Ioctl` impl
     // per request, which is not a drop-in for these one-off calls.

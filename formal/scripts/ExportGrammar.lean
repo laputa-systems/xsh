@@ -192,4 +192,6 @@ def main (args : List String) : IO UInt32 := do
     if !same then
       stale := true
       if check then IO.println s!"stale: {path}" else IO.FS.writeFile path text
+  if check && stale then
+    IO.eprintln "regenerate the Rust grammar files with `cargo dev grammar`; after a merge, run it and stage the result"
   return if check && stale then 1 else 0

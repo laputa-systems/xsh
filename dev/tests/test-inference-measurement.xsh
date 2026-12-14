@@ -188,3 +188,18 @@ test test_environment_is_clean_private_and_fresh { |ctx|
   for name in ["home", "tmp", "config", "cache", "data"] { assert fp"{directory}/{name}".is_dir()? }
   assert measurement.environment_for(directory)? == environment
 }
+
+# Python's `repr` of the effects dict in the mismatch message, and the
+# int/float distinction its JSON decoder keeps.
+test test_mismatch_reports_the_effects_repr_and_frontend_json_keeps_python_decoding {
+  let message = refusal(measurement.validate_output(observation(b"64\n", effects: {leftover: "file", other: "x'y"}), b"64\n"))
+  assert message.ends_with("""effects={'leftover': 'file', 'other': "x'y"}"""), message
+  let entry = p"/src/main.xsh"
+  let whole = measurement.frontend_json(bytes.from_text(frontend_result()), entry)?
+  assert measurement.canonical_inference_metrics(whole) is Ok(_)
+  let floated = measurement.frontend_json(bytes.from_text(frontend_result().replace("\"evidence_nodes\": 2", with: "\"evidence_nodes\": 2.0")), entry)?
+  assert measurement.canonical_inference_metrics(floated) is Err(_)
+  assert "did not return JSON" in refusal(measurement.frontend_json(b"{", entry))
+  assert "did not return JSON" in refusal(measurement.frontend_json(b"\xff", entry))
+  assert "exact entry root" in refusal(measurement.frontend_json(bytes.from_text(frontend_result(entry: "/other.xsh")), entry))
+}

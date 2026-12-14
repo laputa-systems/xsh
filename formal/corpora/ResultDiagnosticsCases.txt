@@ -1,0 +1,90 @@
+# Result diagnostic observations v1
+
+checker	public-parameter-and-return	81:92:91,97:108:107
+##! Written result signatures.
+## Returns a local value.
+export pure keep(value: Result[Int]) -> Result[Int] { value }
+
+checker	nested-public-result	87:98:97
+##! Written result signatures.
+## Returns a local value.
+export pure count(value: List[Result[Int]]) -> Int { value.len() }
+
+checker	public-explicit-result	-
+##! Written result signatures.
+## Returns a local value.
+export pure count() -> Result[Int, Error] { Ok(7) }
+
+checker	public-nominal-result	-
+##! Nominal results.
+## Lookup failure.
+export error LookupFailure = Missing(message: Str)
+## Finds a value.
+export pure count() -> Result[Int, LookupFailure] { Ok(7) }
+
+checker	private-signature	-
+pure count() -> Result[Int] { Ok(7) }
+
+checker	private-local	-
+##! Written result signatures.
+## Returns a local value.
+export pure count() -> Int { let saved: Result[Int] = Ok(7); saved ?? 0 }
+
+checker	module-contract	48:59:58
+type Public = module {
+  export pure count() -> Result[Int]
+}
+
+checker	exported-alias	78:89:88
+##! Written result signatures.
+## Returns a local value.
+export type Number = Result[Int]
+
+checker	exported-value	75:86:85
+##! Written result signatures.
+## Returns a local value.
+export let found: Result[Int] = Ok(7)
+
+checker	inferred-public-return	-
+##! Written result signatures.
+## Returns a local value.
+export proc count() {}
+
+runtime	nested-ctx-and-method	err	LookupFailure	Missing	LookupFailure.Missing	déjà missing (lookup: first) (retained) (ctx: inner) (ctx: outer)	7	déjà missing	LookupCause	Failed	detail	lookup|first|-;retained|-|-;ctx|inner|335:418;ctx|outer|315:424
+error LookupFailure = Missing(code: Int, message: Str)
+error LookupCause = Failed(message: Str)
+pure raw() -> Result[Int, LookupFailure] {
+  Err(LookupFailure.Missing(code: 7, message: "déjà missing"), cause: LookupCause.Failed("detail"))
+}
+proc observed() -> Result[Int, LookupFailure] {
+  try {
+    let found = ctx "outer" {
+      ctx "inner" {
+        raw().context("lookup", "first").context("retained")?
+      }
+    }
+    found
+  }
+}
+
+runtime	stored-error-data	err	LookupFailure	Missing	LookupFailure.Missing	déjà missing (lookup: first)	7	déjà missing	LookupCause	Failed	detail	lookup|first|-
+error LookupFailure = Missing(code: Int, message: Str)
+error LookupCause = Failed(message: Str)
+pure raw() -> Result[Int, LookupFailure] {
+  Err(LookupFailure.Missing(code: 7, message: "déjà missing"), cause: LookupCause.Failed("detail"))
+}
+proc observed() -> Result[Int, LookupFailure] {
+  let held = ctx "ignored" { raw().context("lookup", "first") }
+  held
+}
+
+runtime	success-unchanged	ok	17
+error LookupFailure = Missing(code: Int, message: Str)
+error LookupCause = Failed(message: Str)
+pure raw() -> Result[Int, LookupFailure] {
+  Err(LookupFailure.Missing(code: 7, message: "déjà missing"), cause: LookupCause.Failed("detail"))
+}
+proc observed() -> Result[Int, LookupFailure] {
+  let value: Result[Int, LookupFailure] = Ok(17)
+  value.context("ignored", "success")
+}

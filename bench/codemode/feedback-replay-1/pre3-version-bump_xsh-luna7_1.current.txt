@@ -1,0 +1,15 @@
+err[check.assign-let]: cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment
+  /task/main.xsh:140:3
+    changelog_text = before + heading + "\n\n" + after
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment
+
+err[check.assign-let]: cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment
+  /task/main.xsh:144:5
+      changelog_text = heading + "\n\n"
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment
+
+err[check.assign-let]: cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment
+  /task/main.xsh:146:5
+      changelog_text = before + "\n" + heading + "\n\n"
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot assign to `changelog_text`: it is not a `var`; declare with `var` to allow reassignment
+xsht check: 1 file in 0.03s (thread time by stage: discover 0.00s, load 0.01s, check 0.01s)

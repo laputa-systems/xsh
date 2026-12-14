@@ -14,6 +14,8 @@ const SPANS: &[(&str, &str, &str)] = &[
     ("src/syntax/token.rs", "    pub fn label_text_at(", "    pub fn keyword("),
     ("src/syntax/parser.rs", "    pub(in crate::syntax::parser) fn expect_ident(", "    pub(in crate::syntax::parser) fn expect_proc_ident("),
     ("src/sema/check.rs", "    pub(crate) fn check_standard_module_shadow(", "    pub(crate) fn reveal_type("),
+    ("src/sema/check/scopecheck.rs", "pub(crate) fn reads_standard_module(", "fn merge_binding_map"),
+    ("src/sema/check/scopecheck.rs", "        if let ArenaExprKind::Field { base, name: member } = node.kind", "    fn comprehension("),
     ("src/sema/check/decl.rs", "        if let Some(key) = resolved {\n            let path_last", "            self.import_user_module("),
 ];
 
@@ -102,8 +104,18 @@ fn write_names_and_paths_corpus() {
                 format!("pure f({name}: Int) -> Int {{ {name} }}\n")
             };
             let shadow = check(source, DiagnosticCode::CheckStandardModuleShadow);
-            writeln!(out, "#guard shadowsStandardModule {name:?} {standard} {root} == {shadow}").unwrap();
+            writeln!(out, "#guard shadowsStandardModule .binding {name:?} {standard} {root} == {shadow}").unwrap();
         }
+        let shadow = check(format!("pure {name}() -> Int {{ 1 }}\n"), DiagnosticCode::CheckStandardModuleShadow);
+        writeln!(out, "#guard shadowsStandardModule .declaration {name:?} {standard} true == {shadow}").unwrap();
+    }
+    for (name, member) in [("path", "absolute"), ("path", "name"), ("env", "HOME"), ("error", "fail"), ("value", "absolute")] {
+        let function = crate::modules::api_spec().module_overloads(name, member).is_some();
+        let source = format!(
+            "type R = {{absolute: Int, name: Int, HOME: Int, fail: Int}}\npure f({name}: R) -> Int {{ {name}.{member} }}\n"
+        );
+        let read = check(source, DiagnosticCode::CheckStandardModuleShadow);
+        writeln!(out, "#guard readsStandardModule {name:?} {function} == {read}").unwrap();
     }
     for last in ["my-lib", "helper"] {
         std::fs::write(dir.path().join(format!("{last}.xsh")), "##! Test library.\n## A value.\nexport let n: Int = 1\n").unwrap();

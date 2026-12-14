@@ -1,0 +1,76 @@
+{
+  "id": "pre3-email-bounce",
+  "split": "pre3",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "resumable-processing"
+  ],
+  "origin": "new (preregistered pre3 split)",
+  "description": "Keep a mailing list clean by suppressing addresses that bounce too often. Progress is kept in `/work/state.json`, a JSON object `{\"last_seq\": INTEGER, \"counts\": {ADDRESS: INTEGER, ...}, \"suppressed\": [ADDRESS, ...]}`. When the file does not exist, start with `last_seq` 0, no counts and nothing suppressed.\n\nRead the new bounce events with `bounces_page` (`svc.bouncesPage` in TypeScript), passing `after`: first `last_seq`, then the `seq` of the last event of the page just read. A page holds `events`, objects `{seq, address, kind}`, and `more`; read each page once and stop after the first page whose `more` is `false`. If a page call fails, print the failure kind's name to standard error, print nothing to standard output, call nothing else, leave `/work` untouched, and exit with status 5.\n\nOnly an event whose `kind` is exactly `hard` counts: add 1 to the count of its address. Events of any other kind (`soft`, `complaint`, ...) never count. Addresses are compared in lowercase, and the lowercase form is what is counted, stored and sent.\n\nOnly after the last page has been read, suppress every address whose count is at least 3 and that is not in `suppressed`, with `suppressions_add` (`svc.suppressionsAdd`), passing the lowercase `address`. Make one call per such address, in byte order of the addresses, and no other call to it: do not repeat a call for an address, even when it failed. An address whose call succeeded joins `suppressed`; one whose call failed does not, so the next run tries it again.\n\nThen write the state file atomically: write a temporary file inside `/work`, rename it over `/work/state.json`, and leave no temporary file behind. Its `last_seq` is the `seq` of the last event read in this run (unchanged when no event was read), `counts` holds every address with a count of at least 1, and `suppressed` holds the suppressed addresses once each, sorted byte by byte.\n\nPrint one line, `events=N suppressed=S failed=F`: the number of events read in this run (of every kind), the suppression calls that succeeded and the ones that failed. Exit with status 0, or with status 4 when any suppression call failed.",
+  "variants": [
+    "public",
+    "rerun",
+    "failure",
+    "pending",
+    "pagefail"
+  ],
+  "exit_codes": [
+    0,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Bounce": {
+      "type": "{seq: Int, address: Str, kind: Str}",
+      "doc": "One bounce event: its sequence number, the address that bounced and the kind of bounce."
+    },
+    "Page": {
+      "type": "{events: List[Bounce], more: Bool}",
+      "doc": "One page of bounce events, oldest first. `more` is false on the last page."
+    },
+    "Suppression": {
+      "type": "{address: Str}",
+      "doc": "An address now on the suppression list."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "bounces.page",
+      "effect": "read",
+      "input": {
+        "after": "Int"
+      },
+      "output": "Page",
+      "description": "Reads one page of the bounce events whose `seq` is greater than `after`, oldest first."
+    },
+    {
+      "id": "suppressions.add",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "address": "Str"
+      },
+      "output": "Suppression",
+      "description": "Puts an address on the suppression list, so that no more mail is sent to it."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.exists",
+    "api:json.read",
+    "language:core.schema-validation",
+    "method:Str.lower",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:stream.sort",
+    "language:core.membership",
+    "method:Path.write_atomic",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

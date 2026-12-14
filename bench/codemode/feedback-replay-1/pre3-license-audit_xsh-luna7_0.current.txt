@@ -1,0 +1,15 @@
+err[parse.expected-token]: expected `]` after list type
+  /task/main.xsh:48:31
+  var violations: List[Violation> = []
+                                ^ expected `]` after list type
+
+err[parse.expected-token]: expected `=` in binding
+  /task/main.xsh:48:31
+  var violations: List[Violation> = []
+                                ^ expected `=` in binding
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:48:31
+  var violations: List[Violation> = []
+                                ^ expected expression
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s)

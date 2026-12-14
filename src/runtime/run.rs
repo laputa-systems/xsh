@@ -16,12 +16,21 @@ pub(crate) enum RunErrorBoundary {
 }
 
 impl RunErrorBoundary {
-    pub(crate) fn propagates(&self, accepted_exit_codes: bool) -> bool {
+    /// `fallible`: a segment of the form has `--accept`, `--timeout` or a
+    /// redirection, so a status form fails with its `RunError` instead of
+    /// yielding it as a value.
+    pub(crate) fn propagates(&self, fallible: bool) -> bool {
         match *self {
-            Self::Capture { kind, propagate } => propagate || (matches!(kind, RunKind::Plain | RunKind::Status) && accepted_exit_codes),
-            Self::Pipeline { head } => matches!(head, RunKind::Plain | RunKind::Status) && accepted_exit_codes,
+            Self::Capture { kind, propagate } => propagate || (matches!(kind, RunKind::Plain | RunKind::Status) && fallible),
+            Self::Pipeline { head } => matches!(head, RunKind::Plain | RunKind::Status) && fallible,
         }
     }
+}
+
+/// Whether the segment makes a status form fallible: `--accept`,
+/// `--timeout`, or a redirection, whose file or descriptor can fail to open.
+pub(crate) fn status_form_fallible(invocation: &ProcessInvocation) -> bool {
+    invocation.accepted_exit_codes.is_some() || invocation.timeout.is_some() || !invocation.redirections.is_empty()
 }
 
 #[derive(Clone, Debug)]

@@ -1,0 +1,36 @@
+{
+  "id": "pre2-disk-usage",
+  "split": "pre2",
+  "track": "native",
+  "families": [
+    "file-inventory",
+    "small-reusable-script",
+    "resource-handling"
+  ],
+  "origin": "new (preregistered pre2 split)",
+  "description": "Report how much space each top-level entry of `/work/root` takes, in the manner of `du`.\n\nThe top-level entries are the files, directories and symbolic links directly inside `/work/root`, hidden ones (names starting with `.`) included. If `/work/root` does not exist or is not a directory, print a message to standard error, print nothing to standard output, and exit with status 2.\n\nThe size of a regular file is its length in bytes. The total of a top-level entry is the sum of the sizes of the regular files it holds: for a directory, the regular files anywhere below it, at any depth, hidden ones included (every file counts, whatever a `.gitignore` file in the tree says); for a regular file, its own size. A symbolic link is never followed and adds 0, whether it points to a file or to a directory and wherever it is found, so a top-level symbolic link has a total of 0 and nothing is counted through it. Entries that are neither regular files, directories nor symbolic links add 0. An empty directory has a total of 0.\n\nA regular file can have several names (hard links: names that refer to the same file, meaning the same device and inode numbers). It is counted once: take the top-level entries in byte order of their names, and charge the file to the first of them that holds a name for it; every other name of that file, in that entry or in a later one, adds 0.\n\nPrint one line for every top-level entry, those with a total of 0 included: the total in bytes written in decimal, a tab, and the entry's name. Sort the lines by total from largest to smallest, and lines with equal totals by name in byte order. Change nothing, and exit with status 0.",
+  "variants": [
+    "public",
+    "links",
+    "ties",
+    "missing",
+    "notdir"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "api:fs.walk",
+    "api:fs.stat",
+    "method:Path.is_dir",
+    "language:stream.sort-by",
+    "language:core.membership",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

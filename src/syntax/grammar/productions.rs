@@ -45,138 +45,146 @@ pub(super) fn rules() -> Vec<Rule> {
         Rule { section: Section::Declarations, name: "inferred_parameters", body: r29_inferred_parameters() },
         Rule { section: Section::Declarations, name: "parameters", body: r30_parameters() },
         Rule { section: Section::Declarations, name: "parameter", body: r31_parameter() },
-        Rule { section: Section::Declarations, name: "effects", body: r32_effects() },
-        Rule { section: Section::Declarations, name: "signal_hook", body: r33_signal_hook() },
-        Rule { section: Section::Statements, name: "assignment", body: r34_assignment() },
-        Rule { section: Section::Statements, name: "postfix_guard", body: r35_postfix_guard() },
-        Rule { section: Section::Statements, name: "guarded_value", body: r36_guarded_value() },
-        Rule { section: Section::Statements, name: "return_statement", body: r37_return_statement() },
-        Rule { section: Section::Statements, name: "yield_statement", body: r38_yield_statement() },
-        Rule { section: Section::Statements, name: "break_statement", body: r39_break_statement() },
-        Rule { section: Section::Statements, name: "exit_statement", body: r40_exit_statement() },
-        Rule { section: Section::Statements, name: "fail_statement", body: r41_fail_statement() },
-        Rule { section: Section::Statements, name: "wait_until_statement", body: r42_wait_until_statement() },
-        Rule { section: Section::Statements, name: "continue_statement", body: r43_continue_statement() },
-        Rule { section: Section::Statements, name: "defer_statement", body: r44_defer_statement() },
-        Rule { section: Section::Statements, name: "assert_statement", body: r45_assert_statement() },
-        Rule { section: Section::Statements, name: "expression_statement", body: r46_expression_statement() },
-        Rule { section: Section::Statements, name: "guarded_expression_statement", body: r47_guarded_expression_statement() },
-        Rule { section: Section::Statements, name: "if_statement", body: r48_if_statement() },
-        Rule { section: Section::Statements, name: "condition", body: r49_condition() },
-        Rule { section: Section::Statements, name: "while_statement", body: r50_while_statement() },
-        Rule { section: Section::Statements, name: "for_statement", body: r51_for_statement() },
-        Rule { section: Section::Statements, name: "loop_statement", body: r52_loop_statement() },
-        Rule { section: Section::Statements, name: "without_statement", body: r53_without_statement() },
-        Rule { section: Section::Statements, name: "atomically_statement", body: r54_atomically_statement() },
-        Rule { section: Section::Statements, name: "match_statement", body: r55_match_statement() },
-        Rule { section: Section::Statements, name: "arm_head", body: r56_arm_head() },
-        Rule { section: Section::Statements, name: "else_arm_head", body: r57_else_arm_head() },
-        Rule { section: Section::Statements, name: "arm_body", body: r58_arm_body() },
-        Rule { section: Section::Statements, name: "arm_statement", body: r59_arm_statement() },
-        Rule { section: Section::Statements, name: "guard_statement", body: r60_guard_statement() },
-        Rule { section: Section::Statements, name: "guard_condition", body: r61_guard_condition() },
-        Rule { section: Section::Expressions, name: "expression_or_run", body: r62_expression_or_run() },
-        Rule { section: Section::Expressions, name: "expression", body: r63_expression() },
-        Rule { section: Section::Expressions, name: "logical", body: r64_logical() },
-        Rule { section: Section::Expressions, name: "conjunction", body: r65_conjunction() },
-        Rule { section: Section::Expressions, name: "equality", body: r66_equality() },
-        Rule { section: Section::Expressions, name: "pipe_stage", body: r67_pipe_stage() },
-        Rule { section: Section::Expressions, name: "value_stage", body: r68_value_stage() },
-        Rule { section: Section::Expressions, name: "stage_expression", body: r69_stage_expression() },
-        Rule { section: Section::Expressions, name: "stream_stage", body: r70_stream_stage() },
-        Rule { section: Section::Expressions, name: "equality_tail", body: r71_equality_tail() },
-        Rule { section: Section::Expressions, name: "conjunction_tail", body: r72_conjunction_tail() },
-        Rule { section: Section::Expressions, name: "logical_tail", body: r73_logical_tail() },
-        Rule { section: Section::Expressions, name: "equality_operand", body: r74_equality_operand() },
-        Rule { section: Section::Expressions, name: "ordering", body: r75_ordering() },
-        Rule { section: Section::Expressions, name: "membership", body: r76_membership() },
-        Rule { section: Section::Expressions, name: "additive", body: r77_additive() },
-        Rule { section: Section::Expressions, name: "multiplicative", body: r78_multiplicative() },
-        Rule { section: Section::Expressions, name: "conversion", body: r79_conversion() },
-        Rule { section: Section::Expressions, name: "conversion_tail", body: r80_conversion_tail() },
-        Rule { section: Section::Expressions, name: "unary", body: r81_unary() },
-        Rule { section: Section::Expressions, name: "postfix", body: r82_postfix() },
-        Rule { section: Section::Expressions, name: "member_access", body: r83_member_access() },
-        Rule { section: Section::Expressions, name: "index", body: r84_index() },
-        Rule { section: Section::Expressions, name: "call_arguments", body: r85_call_arguments() },
-        Rule { section: Section::Expressions, name: "argument", body: r86_argument() },
-        Rule { section: Section::Expressions, name: "expression_item", body: r87_expression_item() },
-        Rule { section: Section::Expressions, name: "primary", body: r88_primary() },
-        Rule { section: Section::Expressions, name: "codec_schema_call", body: r89_codec_schema_call() },
-        Rule { section: Section::Expressions, name: "literal", body: r90_literal() },
-        Rule { section: Section::Expressions, name: "list_literal", body: r91_list_literal() },
-        Rule { section: Section::Expressions, name: "comprehension", body: r92_comprehension() },
-        Rule { section: Section::Expressions, name: "record_literal", body: r93_record_literal() },
-        Rule { section: Section::Expressions, name: "record_field", body: r94_record_field() },
-        Rule { section: Section::Expressions, name: "map_comprehension", body: r95_map_comprehension() },
-        Rule { section: Section::Expressions, name: "if_expression", body: r96_if_expression() },
-        Rule { section: Section::Expressions, name: "match_expression", body: r97_match_expression() },
-        Rule { section: Section::Expressions, name: "match_expression_arm", body: r98_match_expression_arm() },
-        Rule { section: Section::Expressions, name: "arm_value", body: r99_arm_value() },
-        Rule { section: Section::Expressions, name: "record_expression", body: r100_record_expression() },
-        Rule { section: Section::Expressions, name: "retry_expression", body: r101_retry_expression() },
-        Rule { section: Section::Expressions, name: "operand", body: r102_operand() },
-        Rule { section: Section::Expressions, name: "context_scope", body: r103_context_scope() },
-        Rule { section: Section::Expressions, name: "within_scope", body: r104_within_scope() },
-        Rule { section: Section::Expressions, name: "collect_expression", body: r105_collect_expression() },
-        Rule { section: Section::Expressions, name: "head_duration", body: r106_head_duration() },
-        Rule { section: Section::Expressions, name: "backoff_range", body: r107_backoff_range() },
-        Rule { section: Section::Expressions, name: "tempdir_scope", body: r108_tempdir_scope() },
-        Rule { section: Section::Expressions, name: "resource_scope", body: r109_resource_scope() },
-        Rule { section: Section::Expressions, name: "item_expression", body: r110_item_expression() },
-        Rule { section: Section::Expressions, name: "multiplicative_tail", body: r111_multiplicative_tail() },
-        Rule { section: Section::Expressions, name: "additive_tail", body: r112_additive_tail() },
-        Rule { section: Section::Expressions, name: "stage_end", body: r113_stage_end() },
-        Rule { section: Section::Expressions, name: "condition_expression", body: r114_condition_expression() },
-        Rule { section: Section::Expressions, name: "condition_logical", body: r115_condition_logical() },
-        Rule { section: Section::Expressions, name: "condition_conjunction", body: r116_condition_conjunction() },
-        Rule { section: Section::Expressions, name: "condition_equality", body: r117_condition_equality() },
-        Rule { section: Section::Expressions, name: "condition_pipe_stage", body: r118_condition_pipe_stage() },
-        Rule { section: Section::Expressions, name: "condition_value_stage", body: r119_condition_value_stage() },
-        Rule { section: Section::Expressions, name: "condition_stage_expression", body: r120_condition_stage_expression() },
-        Rule { section: Section::Expressions, name: "condition_stream_stage", body: r121_condition_stream_stage() },
-        Rule { section: Section::Expressions, name: "condition_equality_tail", body: r122_condition_equality_tail() },
-        Rule { section: Section::Expressions, name: "condition_conjunction_tail", body: r123_condition_conjunction_tail() },
-        Rule { section: Section::Expressions, name: "condition_logical_tail", body: r124_condition_logical_tail() },
-        Rule { section: Section::Patterns, name: "test_pattern", body: r125_test_pattern() },
-        Rule { section: Section::Patterns, name: "pattern", body: r126_pattern() },
-        Rule { section: Section::Patterns, name: "alias_pattern", body: r127_alias_pattern() },
-        Rule { section: Section::Patterns, name: "typed_pattern", body: r128_typed_pattern() },
-        Rule { section: Section::Patterns, name: "primary_pattern", body: r129_primary_pattern() },
-        Rule { section: Section::Patterns, name: "list_pattern", body: r130_list_pattern() },
-        Rule { section: Section::Patterns, name: "list_rest", body: r131_list_rest() },
-        Rule { section: Section::Patterns, name: "record_pattern", body: r132_record_pattern() },
-        Rule { section: Section::Patterns, name: "record_pattern_field", body: r133_record_pattern_field() },
-        Rule { section: Section::Patterns, name: "condition_primary_pattern", body: r134_condition_primary_pattern() },
-        Rule { section: Section::Patterns, name: "condition_payload", body: r135_condition_payload() },
-        Rule { section: Section::Patterns, name: "condition_test_pattern", body: r136_condition_test_pattern() },
-        Rule { section: Section::Types, name: "type_expr", body: r137_type_expr() },
-        Rule { section: Section::Types, name: "callable_type", body: r138_callable_type() },
-        Rule { section: Section::Types, name: "builtin_type", body: r139_builtin_type() },
-        Rule { section: Section::Types, name: "named_type", body: r140_named_type() },
-        Rule { section: Section::Types, name: "type_arguments", body: r141_type_arguments() },
-        Rule { section: Section::Commands, name: "run_statement", body: r142_run_statement() },
-        Rule { section: Section::Commands, name: "named_command", body: r143_named_command() },
-        Rule { section: Section::Commands, name: "print_statement", body: r144_print_statement() },
-        Rule { section: Section::Commands, name: "env_assignment", body: r145_env_assignment() },
-        Rule { section: Section::Commands, name: "command_argument", body: r146_command_argument() },
-        Rule { section: Section::Commands, name: "call_argument_chain", body: r147_call_argument_chain() },
-        Rule { section: Section::Commands, name: "codec_schema_argument", body: r148_codec_schema_argument() },
-        Rule { section: Section::Commands, name: "glued_postfix", body: r149_glued_postfix() },
-        Rule { section: Section::Commands, name: "word", body: r150_word() },
-        Rule { section: Section::Commands, name: "dollar_name", body: r151_dollar_name() },
-        Rule { section: Section::Commands, name: "dollar_suffix", body: r152_dollar_suffix() },
-        Rule { section: Section::Commands, name: "run_form", body: r153_run_form() },
-        Rule { section: Section::Commands, name: "run_end", body: r154_run_end() },
-        Rule { section: Section::Commands, name: "run_segment", body: r155_run_segment() },
-        Rule { section: Section::Commands, name: "run_options", body: r156_run_options() },
-        Rule { section: Section::Commands, name: "timeout_option", body: r157_timeout_option() },
-        Rule { section: Section::Commands, name: "cpumax_option", body: r158_cpumax_option() },
-        Rule { section: Section::Commands, name: "accept_option", body: r159_accept_option() },
-        Rule { section: Section::Commands, name: "run_member", body: r160_run_member() },
-        Rule { section: Section::Commands, name: "run_option_value", body: r161_run_option_value() },
-        Rule { section: Section::Commands, name: "run_argument", body: r162_run_argument() },
-        Rule { section: Section::Commands, name: "redirection", body: r163_redirection() },
+        Rule { section: Section::Declarations, name: "declared_parameter", body: r32_declared_parameter() },
+        Rule { section: Section::Declarations, name: "declared_parameters", body: r33_declared_parameters() },
+        Rule { section: Section::Declarations, name: "effects", body: r34_effects() },
+        Rule { section: Section::Declarations, name: "signal_hook", body: r35_signal_hook() },
+        Rule { section: Section::Statements, name: "assignment", body: r36_assignment() },
+        Rule { section: Section::Statements, name: "postfix_guard", body: r37_postfix_guard() },
+        Rule { section: Section::Statements, name: "if_guard", body: r38_if_guard() },
+        Rule { section: Section::Statements, name: "guarded_value", body: r39_guarded_value() },
+        Rule { section: Section::Statements, name: "return_statement", body: r40_return_statement() },
+        Rule { section: Section::Statements, name: "yield_statement", body: r41_yield_statement() },
+        Rule { section: Section::Statements, name: "break_statement", body: r42_break_statement() },
+        Rule { section: Section::Statements, name: "exit_statement", body: r43_exit_statement() },
+        Rule { section: Section::Statements, name: "fail_statement", body: r44_fail_statement() },
+        Rule { section: Section::Statements, name: "wait_until_statement", body: r45_wait_until_statement() },
+        Rule { section: Section::Statements, name: "continue_statement", body: r46_continue_statement() },
+        Rule { section: Section::Statements, name: "defer_statement", body: r47_defer_statement() },
+        Rule { section: Section::Statements, name: "assert_statement", body: r48_assert_statement() },
+        Rule { section: Section::Statements, name: "expression_statement", body: r49_expression_statement() },
+        Rule { section: Section::Statements, name: "guarded_expression_statement", body: r50_guarded_expression_statement() },
+        Rule { section: Section::Statements, name: "if_statement", body: r51_if_statement() },
+        Rule { section: Section::Statements, name: "condition", body: r52_condition() },
+        Rule { section: Section::Statements, name: "while_statement", body: r53_while_statement() },
+        Rule { section: Section::Statements, name: "for_statement", body: r54_for_statement() },
+        Rule { section: Section::Statements, name: "loop_statement", body: r55_loop_statement() },
+        Rule { section: Section::Statements, name: "without_statement", body: r56_without_statement() },
+        Rule { section: Section::Statements, name: "atomically_statement", body: r57_atomically_statement() },
+        Rule { section: Section::Statements, name: "match_statement", body: r58_match_statement() },
+        Rule { section: Section::Statements, name: "arm_head", body: r59_arm_head() },
+        Rule { section: Section::Statements, name: "else_arm_head", body: r60_else_arm_head() },
+        Rule { section: Section::Statements, name: "arm_body", body: r61_arm_body() },
+        Rule { section: Section::Statements, name: "arm_statement", body: r62_arm_statement() },
+        Rule { section: Section::Statements, name: "guard_statement", body: r63_guard_statement() },
+        Rule { section: Section::Statements, name: "guard_condition", body: r64_guard_condition() },
+        Rule { section: Section::Expressions, name: "expression_or_run", body: r65_expression_or_run() },
+        Rule { section: Section::Expressions, name: "expression", body: r66_expression() },
+        Rule { section: Section::Expressions, name: "logical", body: r67_logical() },
+        Rule { section: Section::Expressions, name: "conjunction", body: r68_conjunction() },
+        Rule { section: Section::Expressions, name: "equality", body: r69_equality() },
+        Rule { section: Section::Expressions, name: "pipe_stage", body: r70_pipe_stage() },
+        Rule { section: Section::Expressions, name: "value_stage", body: r71_value_stage() },
+        Rule { section: Section::Expressions, name: "stage_expression", body: r72_stage_expression() },
+        Rule { section: Section::Expressions, name: "stream_stage", body: r73_stream_stage() },
+        Rule { section: Section::Expressions, name: "equality_tail", body: r74_equality_tail() },
+        Rule { section: Section::Expressions, name: "conjunction_tail", body: r75_conjunction_tail() },
+        Rule { section: Section::Expressions, name: "logical_tail", body: r76_logical_tail() },
+        Rule { section: Section::Expressions, name: "equality_operand", body: r77_equality_operand() },
+        Rule { section: Section::Expressions, name: "ordering", body: r78_ordering() },
+        Rule { section: Section::Expressions, name: "membership", body: r79_membership() },
+        Rule { section: Section::Expressions, name: "additive", body: r80_additive() },
+        Rule { section: Section::Expressions, name: "multiplicative", body: r81_multiplicative() },
+        Rule { section: Section::Expressions, name: "conversion", body: r82_conversion() },
+        Rule { section: Section::Expressions, name: "conversion_tail", body: r83_conversion_tail() },
+        Rule { section: Section::Expressions, name: "unary", body: r84_unary() },
+        Rule { section: Section::Expressions, name: "postfix", body: r85_postfix() },
+        Rule { section: Section::Expressions, name: "member_access", body: r86_member_access() },
+        Rule { section: Section::Expressions, name: "index", body: r87_index() },
+        Rule { section: Section::Expressions, name: "call_arguments", body: r88_call_arguments() },
+        Rule { section: Section::Expressions, name: "argument", body: r89_argument() },
+        Rule { section: Section::Expressions, name: "expression_item", body: r90_expression_item() },
+        Rule { section: Section::Expressions, name: "primary", body: r91_primary() },
+        Rule { section: Section::Expressions, name: "codec_schema_call", body: r92_codec_schema_call() },
+        Rule { section: Section::Expressions, name: "literal", body: r93_literal() },
+        Rule { section: Section::Expressions, name: "list_literal", body: r94_list_literal() },
+        Rule { section: Section::Expressions, name: "comprehension", body: r95_comprehension() },
+        Rule { section: Section::Expressions, name: "record_literal", body: r96_record_literal() },
+        Rule { section: Section::Expressions, name: "record_field", body: r97_record_field() },
+        Rule { section: Section::Expressions, name: "map_comprehension", body: r98_map_comprehension() },
+        Rule { section: Section::Expressions, name: "if_expression", body: r99_if_expression() },
+        Rule { section: Section::Expressions, name: "match_expression", body: r100_match_expression() },
+        Rule { section: Section::Expressions, name: "match_expression_arm", body: r101_match_expression_arm() },
+        Rule { section: Section::Expressions, name: "arm_value", body: r102_arm_value() },
+        Rule { section: Section::Expressions, name: "record_expression", body: r103_record_expression() },
+        Rule { section: Section::Expressions, name: "retry_expression", body: r104_retry_expression() },
+        Rule { section: Section::Expressions, name: "operand", body: r105_operand() },
+        Rule { section: Section::Expressions, name: "context_scope", body: r106_context_scope() },
+        Rule { section: Section::Expressions, name: "within_scope", body: r107_within_scope() },
+        Rule { section: Section::Expressions, name: "collect_expression", body: r108_collect_expression() },
+        Rule { section: Section::Expressions, name: "head_duration", body: r109_head_duration() },
+        Rule { section: Section::Expressions, name: "backoff_range", body: r110_backoff_range() },
+        Rule { section: Section::Expressions, name: "tempdir_scope", body: r111_tempdir_scope() },
+        Rule { section: Section::Expressions, name: "resource_scope", body: r112_resource_scope() },
+        Rule { section: Section::Expressions, name: "item_expression", body: r113_item_expression() },
+        Rule { section: Section::Expressions, name: "multiplicative_tail", body: r114_multiplicative_tail() },
+        Rule { section: Section::Expressions, name: "additive_tail", body: r115_additive_tail() },
+        Rule { section: Section::Expressions, name: "stage_end", body: r116_stage_end() },
+        Rule { section: Section::Expressions, name: "condition_expression", body: r117_condition_expression() },
+        Rule { section: Section::Expressions, name: "condition_logical", body: r118_condition_logical() },
+        Rule { section: Section::Expressions, name: "condition_conjunction", body: r119_condition_conjunction() },
+        Rule { section: Section::Expressions, name: "condition_equality", body: r120_condition_equality() },
+        Rule { section: Section::Expressions, name: "condition_pipe_stage", body: r121_condition_pipe_stage() },
+        Rule { section: Section::Expressions, name: "condition_value_stage", body: r122_condition_value_stage() },
+        Rule { section: Section::Expressions, name: "condition_stage_expression", body: r123_condition_stage_expression() },
+        Rule { section: Section::Expressions, name: "condition_stream_stage", body: r124_condition_stream_stage() },
+        Rule { section: Section::Expressions, name: "condition_equality_tail", body: r125_condition_equality_tail() },
+        Rule { section: Section::Expressions, name: "condition_conjunction_tail", body: r126_condition_conjunction_tail() },
+        Rule { section: Section::Expressions, name: "condition_logical_tail", body: r127_condition_logical_tail() },
+        Rule { section: Section::Patterns, name: "test_pattern", body: r128_test_pattern() },
+        Rule { section: Section::Patterns, name: "pattern", body: r129_pattern() },
+        Rule { section: Section::Patterns, name: "alias_pattern", body: r130_alias_pattern() },
+        Rule { section: Section::Patterns, name: "typed_pattern", body: r131_typed_pattern() },
+        Rule { section: Section::Patterns, name: "primary_pattern", body: r132_primary_pattern() },
+        Rule { section: Section::Patterns, name: "list_pattern", body: r133_list_pattern() },
+        Rule { section: Section::Patterns, name: "list_rest", body: r134_list_rest() },
+        Rule { section: Section::Patterns, name: "record_pattern", body: r135_record_pattern() },
+        Rule { section: Section::Patterns, name: "record_pattern_field", body: r136_record_pattern_field() },
+        Rule { section: Section::Patterns, name: "condition_primary_pattern", body: r137_condition_primary_pattern() },
+        Rule { section: Section::Patterns, name: "condition_payload", body: r138_condition_payload() },
+        Rule { section: Section::Patterns, name: "condition_test_pattern", body: r139_condition_test_pattern() },
+        Rule { section: Section::Types, name: "type_expr", body: r140_type_expr() },
+        Rule { section: Section::Types, name: "callable_type", body: r141_callable_type() },
+        Rule { section: Section::Types, name: "builtin_type", body: r142_builtin_type() },
+        Rule { section: Section::Types, name: "named_type", body: r143_named_type() },
+        Rule { section: Section::Types, name: "type_arguments", body: r144_type_arguments() },
+        Rule { section: Section::Types, name: "square_close", body: r145_square_close() },
+        Rule { section: Section::Types, name: "declared_type_expr", body: r146_declared_type_expr() },
+        Rule { section: Section::Types, name: "declared_builtin_type", body: r147_declared_builtin_type() },
+        Rule { section: Section::Types, name: "declared_type_arguments", body: r148_declared_type_arguments() },
+        Rule { section: Section::Types, name: "declared_close_two", body: r149_declared_close_two() },
+        Rule { section: Section::Commands, name: "run_statement", body: r150_run_statement() },
+        Rule { section: Section::Commands, name: "named_command", body: r151_named_command() },
+        Rule { section: Section::Commands, name: "print_statement", body: r152_print_statement() },
+        Rule { section: Section::Commands, name: "env_assignment", body: r153_env_assignment() },
+        Rule { section: Section::Commands, name: "command_argument", body: r154_command_argument() },
+        Rule { section: Section::Commands, name: "call_argument_chain", body: r155_call_argument_chain() },
+        Rule { section: Section::Commands, name: "codec_schema_argument", body: r156_codec_schema_argument() },
+        Rule { section: Section::Commands, name: "glued_postfix", body: r157_glued_postfix() },
+        Rule { section: Section::Commands, name: "word", body: r158_word() },
+        Rule { section: Section::Commands, name: "dollar_name", body: r159_dollar_name() },
+        Rule { section: Section::Commands, name: "dollar_suffix", body: r160_dollar_suffix() },
+        Rule { section: Section::Commands, name: "run_form", body: r161_run_form() },
+        Rule { section: Section::Commands, name: "run_end", body: r162_run_end() },
+        Rule { section: Section::Commands, name: "run_segment", body: r163_run_segment() },
+        Rule { section: Section::Commands, name: "run_options", body: r164_run_options() },
+        Rule { section: Section::Commands, name: "timeout_option", body: r165_timeout_option() },
+        Rule { section: Section::Commands, name: "cpumax_option", body: r166_cpumax_option() },
+        Rule { section: Section::Commands, name: "accept_option", body: r167_accept_option() },
+        Rule { section: Section::Commands, name: "run_member", body: r168_run_member() },
+        Rule { section: Section::Commands, name: "run_option_value", body: r169_run_option_value() },
+        Rule { section: Section::Commands, name: "run_argument", body: r170_run_argument() },
+        Rule { section: Section::Commands, name: "redirection", body: r171_redirection() },
     ]
 }
 
@@ -359,7 +367,7 @@ fn r10_binding_rest() -> Item {
         Item::Rule("binding_target"),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Colon), false)),
-            Item::Rule("type_expr"),
+            Item::Rule("declared_type_expr"),
         ]))),
         Item::Term(term(Class::Tag(TokenTag::Equals), false)),
         Item::Rule("expression_or_run"),
@@ -415,7 +423,7 @@ fn r13_type_declaration() -> Item {
             ]),
             Item::Rule("record_schema"),
             Item::Seq(vec![
-                Item::Rule("type_expr"),
+                Item::Rule("declared_type_expr"),
                 Item::Opt(Box::new(Item::Rule("int_bounds"))),
             ]),
         ]),
@@ -615,7 +623,7 @@ fn r24_proc_declaration() -> Item {
         Item::Opt(Box::new(Item::Rule("effects"))),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Arrow), false)),
-            Item::Rule("type_expr"),
+            Item::Rule("declared_type_expr"),
         ]))),
         Item::Rule("block"),
     ])
@@ -632,7 +640,7 @@ fn r25_pure_declaration() -> Item {
         ]),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Arrow), false)),
-            Item::Rule("type_expr"),
+            Item::Rule("declared_type_expr"),
         ]))),
         Item::Rule("block"),
     ])
@@ -650,7 +658,7 @@ fn r26_stream_declaration() -> Item {
         Item::Opt(Box::new(Item::Rule("effects"))),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Arrow), false)),
-            Item::Rule("type_expr"),
+            Item::Rule("declared_type_expr"),
         ]))),
         Item::Rule("block"),
     ])
@@ -663,13 +671,13 @@ fn r27_cli_entry() -> Item {
         Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Ident), false)))),
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
-            Item::Rule("parameters"),
+            Item::Rule("declared_parameters"),
             Item::Term(term(Class::Tag(TokenTag::RParen), false)),
         ]),
         Item::Opt(Box::new(Item::Rule("effects"))),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Arrow), false)),
-            Item::Rule("type_expr"),
+            Item::Rule("declared_type_expr"),
         ]))),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Keyword(Keyword::With), false)),
@@ -701,7 +709,7 @@ fn r28_test_declaration() -> Item {
 
 fn r29_inferred_parameters() -> Item {
     Item::List { item: Box::new(Item::Alt(vec![
-            Item::Rule("parameter"),
+            Item::Rule("declared_parameter"),
             Item::Seq(vec![
                 Item::Opt(Box::new(Item::Seq(vec![
                     Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -751,7 +759,44 @@ fn r31_parameter() -> Item {
     ])
 }
 
-fn r32_effects() -> Item {
+fn r32_declared_parameter() -> Item {
+    Item::Alt(vec![
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Colon), false)),
+                Item::Rule("declared_type_expr"),
+            ]),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Equals), false)),
+                Item::Rule("expression"),
+            ]))),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Term(term(Class::Tag(TokenTag::Equals), false)),
+            Item::Rule("expression"),
+        ]),
+        Item::Seq(vec![
+            Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Dot), false)),
+                Item::Term(term(Class::Tag(TokenTag::Dot), true)),
+                Item::Term(term(Class::Tag(TokenTag::Dot), true)),
+            ]),
+            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Colon), false)),
+                Item::Rule("declared_type_expr"),
+            ]),
+        ]),
+    ])
+}
+
+fn r33_declared_parameters() -> Item {
+    Item::List { item: Box::new(Item::Rule("declared_parameter")), lines: true, min_one: false }
+}
+
+fn r34_effects() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
         Item::List { item: Box::new(Item::Alt(vec![
@@ -767,7 +812,7 @@ fn r32_effects() -> Item {
     ])
 }
 
-fn r33_signal_hook() -> Item {
+fn r35_signal_hook() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Word("on"), false)),
         Item::Alt(vec![
@@ -788,7 +833,7 @@ fn r33_signal_hook() -> Item {
     ])
 }
 
-fn r34_assignment() -> Item {
+fn r36_assignment() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Ident), false)),
@@ -826,7 +871,7 @@ fn r34_assignment() -> Item {
     ])
 }
 
-fn r35_postfix_guard() -> Item {
+fn r37_postfix_guard() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Term(term(Class::Keyword(Keyword::When), false)),
@@ -836,7 +881,14 @@ fn r35_postfix_guard() -> Item {
     ])
 }
 
-fn r36_guarded_value() -> Item {
+fn r38_if_guard() -> Item {
+    Item::Seq(vec![
+        Item::Term(term(Class::Keyword(Keyword::If), false)),
+        Item::Rule("expression"),
+    ])
+}
+
+fn r39_guarded_value() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("expression_item"),
@@ -852,17 +904,21 @@ fn r36_guarded_value() -> Item {
     ])
 }
 
-fn r37_return_statement() -> Item {
+fn r40_return_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Return), false)),
         Item::Opt(Box::new(Item::Alt(vec![
             Item::Rule("postfix_guard"),
             Item::Rule("guarded_value"),
+            Item::Seq(vec![
+                Item::Rule("expression_item"),
+                Item::Rule("if_guard"),
+            ]),
         ]))),
     ])
 }
 
-fn r38_yield_statement() -> Item {
+fn r41_yield_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Yield), false)),
         Item::Alt(vec![
@@ -876,42 +932,51 @@ fn r38_yield_statement() -> Item {
     ])
 }
 
-fn r39_break_statement() -> Item {
+fn r42_break_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Break), false)),
         Item::Opt(Box::new(Item::Alt(vec![
             Item::Rule("postfix_guard"),
             Item::Seq(vec![
                 Item::Rule("expression"),
-                Item::Opt(Box::new(Item::Rule("postfix_guard"))),
+                Item::Opt(Box::new(Item::Alt(vec![
+                    Item::Rule("postfix_guard"),
+                    Item::Rule("if_guard"),
+                ]))),
             ]),
         ]))),
     ])
 }
 
-fn r40_exit_statement() -> Item {
+fn r43_exit_statement() -> Item {
     Item::Seq(vec![
         Item::NameStatement(NameStatementForm::Command),
         Item::Seq(vec![
             Item::Term(term(Class::Word("exit"), false)),
             Item::Line(Box::new(Item::Rule("expression"))),
-            Item::Opt(Box::new(Item::Rule("postfix_guard"))),
+            Item::Opt(Box::new(Item::Alt(vec![
+                Item::Rule("postfix_guard"),
+                Item::Rule("if_guard"),
+            ]))),
         ]),
     ])
 }
 
-fn r41_fail_statement() -> Item {
+fn r44_fail_statement() -> Item {
     Item::Seq(vec![
         Item::NameStatement(NameStatementForm::Command),
         Item::Seq(vec![
             Item::Term(term(Class::Word("fail"), false)),
             Item::Line(Box::new(Item::Rule("expression"))),
-            Item::Opt(Box::new(Item::Rule("postfix_guard"))),
+            Item::Opt(Box::new(Item::Alt(vec![
+                Item::Rule("postfix_guard"),
+                Item::Rule("if_guard"),
+            ]))),
         ]),
     ])
 }
 
-fn r42_wait_until_statement() -> Item {
+fn r45_wait_until_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Wait), false)),
         Item::Term(term(Class::Keyword(Keyword::Until), false)),
@@ -931,14 +996,17 @@ fn r42_wait_until_statement() -> Item {
     ])
 }
 
-fn r43_continue_statement() -> Item {
+fn r46_continue_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Continue), false)),
-        Item::Opt(Box::new(Item::Rule("postfix_guard"))),
+        Item::Opt(Box::new(Item::Alt(vec![
+            Item::Rule("postfix_guard"),
+            Item::Rule("if_guard"),
+        ]))),
     ])
 }
 
-fn r44_defer_statement() -> Item {
+fn r47_defer_statement() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Term(term(Class::Keyword(Keyword::Defer), false)),
@@ -954,7 +1022,7 @@ fn r44_defer_statement() -> Item {
     ])
 }
 
-fn r45_assert_statement() -> Item {
+fn r48_assert_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Assert), false)),
         Item::Rule("expression"),
@@ -965,7 +1033,7 @@ fn r45_assert_statement() -> Item {
     ])
 }
 
-fn r46_expression_statement() -> Item {
+fn r49_expression_statement() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Keyword(Keyword::Let), false)], vec![term(Class::Keyword(Keyword::Const), false)], vec![term(Class::Keyword(Keyword::Var), false)], vec![term(Class::Keyword(Keyword::Assert), false)], vec![term(Class::Keyword(Keyword::If), false)], vec![term(Class::Keyword(Keyword::While), false)], vec![term(Class::Keyword(Keyword::For), false)], vec![term(Class::Keyword(Keyword::Loop), false)], vec![term(Class::Keyword(Keyword::Return), false)], vec![term(Class::Keyword(Keyword::Yield), false)], vec![term(Class::Keyword(Keyword::Defer), false)], vec![term(Class::Keyword(Keyword::Errdefer), false)], vec![term(Class::Keyword(Keyword::Break), false)], vec![term(Class::Keyword(Keyword::Continue), false)], vec![term(Class::Keyword(Keyword::Match), false)], vec![term(Class::Keyword(Keyword::Proc), false)], vec![term(Class::Keyword(Keyword::Pure), false)], vec![term(Class::Keyword(Keyword::Stream), false)], vec![term(Class::Keyword(Keyword::Use), false)], vec![term(Class::Keyword(Keyword::Guard), false)], vec![term(Class::Keyword(Keyword::With), false)], vec![term(Class::Keyword(Keyword::Enum), false)], vec![term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Keyword(Keyword::Export), false)], vec![term(Class::Keyword(Keyword::Run), false)], vec![term(Class::Word("test"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Tag(TokenTag::Int), false)], vec![term(Class::Word("cli"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("error"), false), term(Class::Name, false), term(Class::Tag(TokenTag::Equals), false)], vec![term(Class::Word("nominal"), false), term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Word("exit"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Word("fail"), false), term(Class::Tag(TokenTag::Question), false)]]),
         Item::NameStatement(NameStatementForm::Expression),
@@ -974,7 +1042,7 @@ fn r46_expression_statement() -> Item {
     ])
 }
 
-fn r47_guarded_expression_statement() -> Item {
+fn r50_guarded_expression_statement() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Keyword(Keyword::Let), false)], vec![term(Class::Keyword(Keyword::Const), false)], vec![term(Class::Keyword(Keyword::Var), false)], vec![term(Class::Keyword(Keyword::Assert), false)], vec![term(Class::Keyword(Keyword::If), false)], vec![term(Class::Keyword(Keyword::While), false)], vec![term(Class::Keyword(Keyword::For), false)], vec![term(Class::Keyword(Keyword::Loop), false)], vec![term(Class::Keyword(Keyword::Return), false)], vec![term(Class::Keyword(Keyword::Yield), false)], vec![term(Class::Keyword(Keyword::Defer), false)], vec![term(Class::Keyword(Keyword::Errdefer), false)], vec![term(Class::Keyword(Keyword::Break), false)], vec![term(Class::Keyword(Keyword::Continue), false)], vec![term(Class::Keyword(Keyword::Match), false)], vec![term(Class::Keyword(Keyword::Proc), false)], vec![term(Class::Keyword(Keyword::Pure), false)], vec![term(Class::Keyword(Keyword::Stream), false)], vec![term(Class::Keyword(Keyword::Use), false)], vec![term(Class::Keyword(Keyword::Guard), false)], vec![term(Class::Keyword(Keyword::With), false)], vec![term(Class::Keyword(Keyword::Enum), false)], vec![term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Keyword(Keyword::Export), false)], vec![term(Class::Keyword(Keyword::Run), false)], vec![term(Class::Word("test"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Name, false)], vec![term(Class::Word("on"), false), term(Class::Tag(TokenTag::Int), false)], vec![term(Class::Word("cli"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("error"), false), term(Class::Name, false), term(Class::Tag(TokenTag::Equals), false)], vec![term(Class::Word("nominal"), false), term(Class::Keyword(Keyword::Type), false)], vec![term(Class::Word("exit"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Word("fail"), false), term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Name, false), term(Class::Keyword(Keyword::When), false)], vec![term(Class::Name, false), term(Class::Keyword(Keyword::Unless), false)], vec![term(Class::Keyword(Keyword::Within), false)], vec![term(Class::Word("tempdir"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Tag(TokenTag::LBrace), false)]]),
         Item::NameStatement(NameStatementForm::Expression),
@@ -983,7 +1051,7 @@ fn r47_guarded_expression_statement() -> Item {
     ])
 }
 
-fn r48_if_statement() -> Item {
+fn r51_if_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::If), false)),
         Item::Rule("condition"),
@@ -1001,7 +1069,7 @@ fn r48_if_statement() -> Item {
     ])
 }
 
-fn r49_condition() -> Item {
+fn r52_condition() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarIdent), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarLBrace), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Ident), true)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarIdent), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarLBrace), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Ident), true)]]),
         Item::Alt(vec![
@@ -1019,7 +1087,7 @@ fn r49_condition() -> Item {
     ])
 }
 
-fn r50_while_statement() -> Item {
+fn r53_while_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::While), false)),
         Item::Rule("condition"),
@@ -1027,7 +1095,7 @@ fn r50_while_statement() -> Item {
     ])
 }
 
-fn r51_for_statement() -> Item {
+fn r54_for_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::For), false)),
         Item::Opt(Box::new(Item::Seq(vec![
@@ -1041,14 +1109,14 @@ fn r51_for_statement() -> Item {
     ])
 }
 
-fn r52_loop_statement() -> Item {
+fn r55_loop_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Loop), false)),
         Item::Rule("block"),
     ])
 }
 
-fn r53_without_statement() -> Item {
+fn r56_without_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Word("without"), false)),
         Item::Line(Box::new(Item::Seq(vec![
@@ -1078,7 +1146,7 @@ fn r53_without_statement() -> Item {
     ])
 }
 
-fn r54_atomically_statement() -> Item {
+fn r57_atomically_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Atomically), false)),
         Item::Term(term(Class::Word("replace"), false)),
@@ -1089,7 +1157,7 @@ fn r54_atomically_statement() -> Item {
     ])
 }
 
-fn r55_match_statement() -> Item {
+fn r58_match_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Match), false)),
         Item::Rule("condition_expression"),
@@ -1119,7 +1187,7 @@ fn r55_match_statement() -> Item {
     ])
 }
 
-fn r56_arm_head() -> Item {
+fn r59_arm_head() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), false), term(Class::Tag(TokenTag::Ident), false)]]),
         Item::Not(vec![vec![term(Class::Word("_"), false), term(Class::Tag(TokenTag::FatArrow), false)]]),
@@ -1132,14 +1200,14 @@ fn r56_arm_head() -> Item {
     ])
 }
 
-fn r57_else_arm_head() -> Item {
+fn r60_else_arm_head() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Else), false)),
         Item::Term(term(Class::Tag(TokenTag::FatArrow), false)),
     ])
 }
 
-fn r58_arm_body() -> Item {
+fn r61_arm_body() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -1160,7 +1228,7 @@ fn r58_arm_body() -> Item {
     ])
 }
 
-fn r59_arm_statement() -> Item {
+fn r62_arm_statement() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Not(vec![vec![term(Class::Tag(TokenTag::LBrace), false)]]),
@@ -1174,7 +1242,7 @@ fn r59_arm_statement() -> Item {
     ])
 }
 
-fn r60_guard_statement() -> Item {
+fn r63_guard_statement() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Guard), false)),
         Item::Alt(vec![
@@ -1207,14 +1275,14 @@ fn r60_guard_statement() -> Item {
     ])
 }
 
-fn r61_guard_condition() -> Item {
+fn r64_guard_condition() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarIdent), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarLBrace), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Ident), true)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarIdent), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::DollarLBrace), false)], vec![term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::LBracket), false), term(Class::Tag(TokenTag::Minus), false), term(Class::Tag(TokenTag::Ident), true)]]),
         Item::Rule("expression"),
     ])
 }
 
-fn r62_expression_or_run() -> Item {
+fn r65_expression_or_run() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Not(vec![vec![term(Class::Keyword(Keyword::Run), false)]]),
@@ -1239,7 +1307,7 @@ fn r62_expression_or_run() -> Item {
     ])
 }
 
-fn r63_expression() -> Item {
+fn r66_expression() -> Item {
     Item::Seq(vec![
         Item::Rule("logical"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1249,7 +1317,7 @@ fn r63_expression() -> Item {
     ])
 }
 
-fn r64_logical() -> Item {
+fn r67_logical() -> Item {
     Item::Seq(vec![
         Item::Rule("conjunction"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1265,7 +1333,7 @@ fn r64_logical() -> Item {
     ])
 }
 
-fn r65_conjunction() -> Item {
+fn r68_conjunction() -> Item {
     Item::Seq(vec![
         Item::Rule("equality"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1276,7 +1344,7 @@ fn r65_conjunction() -> Item {
     ])
 }
 
-fn r66_equality() -> Item {
+fn r69_equality() -> Item {
     Item::Alt(vec![
         Item::Rule("ordering"),
         Item::Seq(vec![
@@ -1300,25 +1368,25 @@ fn r66_equality() -> Item {
     ])
 }
 
-fn r67_pipe_stage() -> Item {
+fn r70_pipe_stage() -> Item {
     Item::Alt(vec![
         Item::Rule("stream_stage"),
         Item::Rule("value_stage"),
     ])
 }
 
-fn r68_value_stage() -> Item {
+fn r71_value_stage() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Word("where"), false)], vec![term(Class::Word("map"), false)], vec![term(Class::Word("par-map"), false)], vec![term(Class::Word("each"), false)], vec![term(Class::Word("batch"), false)], vec![term(Class::Word("sort"), false)], vec![term(Class::Word("sort-by"), false)], vec![term(Class::Word("take"), false)], vec![term(Class::Word("drop"), false)], vec![term(Class::Word("first"), false)], vec![term(Class::Word("last"), false)], vec![term(Class::Word("unique-by"), false)], vec![term(Class::Word("enumerate"), false)], vec![term(Class::Word("zip"), false)], vec![term(Class::Word("range"), false)], vec![term(Class::Word("repeat"), false)], vec![term(Class::Word("tee"), false)], vec![term(Class::Word("sum"), false)], vec![term(Class::Word("min"), false)], vec![term(Class::Word("max"), false)], vec![term(Class::Word("group-by"), false)], vec![term(Class::Word("fold"), false)], vec![term(Class::Word("reduce"), false)], vec![term(Class::Word("flat-map"), false)], vec![term(Class::Word("any"), false)], vec![term(Class::Word("all"), false)], vec![term(Class::Word("shuffle"), false)], vec![term(Class::Word("table"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("print"), true)], vec![term(Class::Word("text"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("bytes"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("chunks"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)], vec![term(Class::Word("count"), false)], vec![term(Class::Word("collect"), false)], vec![term(Class::Word("reduce-by"), false)]]),
         Item::Rule("stage_expression"),
     ])
 }
 
-fn r69_stage_expression() -> Item {
+fn r72_stage_expression() -> Item {
     Item::Rule("logical")
 }
 
-fn r70_stream_stage() -> Item {
+fn r73_stream_stage() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -1448,7 +1516,7 @@ fn r70_stream_stage() -> Item {
     ])
 }
 
-fn r71_equality_tail() -> Item {
+fn r74_equality_tail() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("additive_tail"),
@@ -1493,7 +1561,7 @@ fn r71_equality_tail() -> Item {
     ])
 }
 
-fn r72_conjunction_tail() -> Item {
+fn r75_conjunction_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("equality_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1504,7 +1572,7 @@ fn r72_conjunction_tail() -> Item {
     ])
 }
 
-fn r73_logical_tail() -> Item {
+fn r76_logical_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("conjunction_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1520,14 +1588,14 @@ fn r73_logical_tail() -> Item {
     ])
 }
 
-fn r74_equality_operand() -> Item {
+fn r77_equality_operand() -> Item {
     Item::Alt(vec![
         Item::Rule("membership"),
         Item::Rule("additive"),
     ])
 }
 
-fn r75_ordering() -> Item {
+fn r78_ordering() -> Item {
     Item::Seq(vec![
         Item::Rule("additive"),
         Item::Alt(vec![
@@ -1541,7 +1609,7 @@ fn r75_ordering() -> Item {
     ])
 }
 
-fn r76_membership() -> Item {
+fn r79_membership() -> Item {
     Item::Seq(vec![
         Item::Rule("additive"),
         Item::Plus(Box::new(Item::Seq(vec![
@@ -1558,7 +1626,7 @@ fn r76_membership() -> Item {
     ])
 }
 
-fn r77_additive() -> Item {
+fn r80_additive() -> Item {
     Item::Seq(vec![
         Item::Rule("multiplicative"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1573,7 +1641,7 @@ fn r77_additive() -> Item {
     ])
 }
 
-fn r78_multiplicative() -> Item {
+fn r81_multiplicative() -> Item {
     Item::Seq(vec![
         Item::Rule("conversion"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -1589,21 +1657,21 @@ fn r78_multiplicative() -> Item {
     ])
 }
 
-fn r79_conversion() -> Item {
+fn r82_conversion() -> Item {
     Item::Seq(vec![
         Item::Rule("unary"),
         Item::Rule("conversion_tail"),
     ])
 }
 
-fn r80_conversion_tail() -> Item {
+fn r83_conversion_tail() -> Item {
     Item::Star(Box::new(Item::Seq(vec![
         Item::Term(term(Class::Word("as"), false)),
         Item::Rule("type_expr"),
     ])))
 }
 
-fn r81_unary() -> Item {
+fn r84_unary() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -1619,7 +1687,7 @@ fn r81_unary() -> Item {
     ])
 }
 
-fn r82_postfix() -> Item {
+fn r85_postfix() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -1652,7 +1720,7 @@ fn r82_postfix() -> Item {
     ])
 }
 
-fn r83_member_access() -> Item {
+fn r86_member_access() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -1670,7 +1738,7 @@ fn r83_member_access() -> Item {
     ])
 }
 
-fn r84_index() -> Item {
+fn r87_index() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Seq(vec![
@@ -1692,11 +1760,11 @@ fn r84_index() -> Item {
     ])
 }
 
-fn r85_call_arguments() -> Item {
+fn r88_call_arguments() -> Item {
     Item::List { item: Box::new(Item::Rule("argument")), lines: true, min_one: false }
 }
 
-fn r86_argument() -> Item {
+fn r89_argument() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Seq(vec![
@@ -1725,7 +1793,7 @@ fn r86_argument() -> Item {
     ])
 }
 
-fn r87_expression_item() -> Item {
+fn r90_expression_item() -> Item {
     Item::Seq(vec![
         Item::Rule("expression"),
         Item::Opt(Box::new(Item::Seq(vec![
@@ -1735,7 +1803,7 @@ fn r87_expression_item() -> Item {
     ])
 }
 
-fn r88_primary() -> Item {
+fn r91_primary() -> Item {
     Item::Alt(vec![
         Item::Rule("literal"),
         Item::Seq(vec![
@@ -1750,6 +1818,10 @@ fn r88_primary() -> Item {
         Item::Rule("record_literal"),
         Item::Rule("map_comprehension"),
         Item::Rule("block"),
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::LParen), false)),
+            Item::Term(term(Class::Tag(TokenTag::RParen), false)),
+        ]),
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
             Item::Group(Box::new(Item::Seq(vec![
@@ -1818,7 +1890,7 @@ fn r88_primary() -> Item {
     ])
 }
 
-fn r89_codec_schema_call() -> Item {
+fn r92_codec_schema_call() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Word("codec"), false)),
@@ -1891,7 +1963,7 @@ fn r89_codec_schema_call() -> Item {
     ])
 }
 
-fn r90_literal() -> Item {
+fn r93_literal() -> Item {
     Item::Alt(vec![
         Item::Term(term(Class::Keyword(Keyword::Null), false)),
         Item::Term(term(Class::Keyword(Keyword::True), false)),
@@ -1910,7 +1982,7 @@ fn r90_literal() -> Item {
     ])
 }
 
-fn r91_list_literal() -> Item {
+fn r94_list_literal() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
@@ -1934,7 +2006,7 @@ fn r91_list_literal() -> Item {
     ])
 }
 
-fn r92_comprehension() -> Item {
+fn r95_comprehension() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::For), false)),
         Item::Rule("binding_target"),
@@ -1959,7 +2031,7 @@ fn r92_comprehension() -> Item {
     ])
 }
 
-fn r93_record_literal() -> Item {
+fn r96_record_literal() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::List { item: Box::new(Item::Rule("record_field")), lines: true, min_one: false },
@@ -1967,7 +2039,7 @@ fn r93_record_literal() -> Item {
     ])
 }
 
-fn r94_record_field() -> Item {
+fn r97_record_field() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Seq(vec![
@@ -2002,7 +2074,7 @@ fn r94_record_field() -> Item {
     ])
 }
 
-fn r95_map_comprehension() -> Item {
+fn r98_map_comprehension() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -2033,7 +2105,7 @@ fn r95_map_comprehension() -> Item {
     ])
 }
 
-fn r96_if_expression() -> Item {
+fn r99_if_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::If), false)),
         Item::Rule("condition"),
@@ -2049,7 +2121,7 @@ fn r96_if_expression() -> Item {
     ])
 }
 
-fn r97_match_expression() -> Item {
+fn r100_match_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Match), false)),
         Item::Rule("condition_expression"),
@@ -2077,14 +2149,14 @@ fn r97_match_expression() -> Item {
     ])
 }
 
-fn r98_match_expression_arm() -> Item {
+fn r101_match_expression_arm() -> Item {
     Item::Seq(vec![
         Item::Rule("arm_head"),
         Item::Rule("arm_value"),
     ])
 }
 
-fn r99_arm_value() -> Item {
+fn r102_arm_value() -> Item {
     Item::Alt(vec![
         Item::Rule("block"),
         Item::Seq(vec![
@@ -2098,7 +2170,7 @@ fn r99_arm_value() -> Item {
     ])
 }
 
-fn r100_record_expression() -> Item {
+fn r103_record_expression() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Rule("record_literal"),
@@ -2113,7 +2185,7 @@ fn r100_record_expression() -> Item {
     ])
 }
 
-fn r101_retry_expression() -> Item {
+fn r104_retry_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Retry), false)),
         Item::Alt(vec![
@@ -2145,7 +2217,7 @@ fn r101_retry_expression() -> Item {
     ])
 }
 
-fn r102_operand() -> Item {
+fn r105_operand() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Seq(vec![
@@ -2179,7 +2251,7 @@ fn r102_operand() -> Item {
     ])
 }
 
-fn r103_context_scope() -> Item {
+fn r106_context_scope() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Term(term(Class::Word("cd"), false)),
@@ -2193,7 +2265,7 @@ fn r103_context_scope() -> Item {
     ])
 }
 
-fn r104_within_scope() -> Item {
+fn r107_within_scope() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Within), false)),
         Item::Alt(vec![
@@ -2210,14 +2282,14 @@ fn r104_within_scope() -> Item {
     ])
 }
 
-fn r105_collect_expression() -> Item {
+fn r108_collect_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Word("collect"), false)),
         Item::Rule("block"),
     ])
 }
 
-fn r106_head_duration() -> Item {
+fn r109_head_duration() -> Item {
     Item::Alt(vec![
         Item::Term(term(Class::Tag(TokenTag::Duration), false)),
         Item::Seq(vec![
@@ -2230,7 +2302,7 @@ fn r106_head_duration() -> Item {
     ])
 }
 
-fn r107_backoff_range() -> Item {
+fn r110_backoff_range() -> Item {
     Item::Seq(vec![
         Item::Rule("head_duration"),
         Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -2239,7 +2311,7 @@ fn r107_backoff_range() -> Item {
     ])
 }
 
-fn r108_tempdir_scope() -> Item {
+fn r111_tempdir_scope() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Word("tempdir"), false)),
         Item::Term(term(Class::Tag(TokenTag::Ident), false)),
@@ -2254,7 +2326,7 @@ fn r108_tempdir_scope() -> Item {
     ])
 }
 
-fn r109_resource_scope() -> Item {
+fn r112_resource_scope() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::With), false)),
         Item::List { item: Box::new(Item::Seq(vec![
@@ -2266,7 +2338,7 @@ fn r109_resource_scope() -> Item {
     ])
 }
 
-fn r110_item_expression() -> Item {
+fn r113_item_expression() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Dot), false)),
         Item::Alt(vec![
@@ -2276,7 +2348,7 @@ fn r110_item_expression() -> Item {
     ])
 }
 
-fn r111_multiplicative_tail() -> Item {
+fn r114_multiplicative_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("conversion_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2292,7 +2364,7 @@ fn r111_multiplicative_tail() -> Item {
     ])
 }
 
-fn r112_additive_tail() -> Item {
+fn r115_additive_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("multiplicative_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2307,11 +2379,11 @@ fn r112_additive_tail() -> Item {
     ])
 }
 
-fn r113_stage_end() -> Item {
+fn r116_stage_end() -> Item {
     Item::Peek(vec![vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::Tag(TokenTag::RParen), false)], vec![term(Class::Tag(TokenTag::RBracket), false)], vec![term(Class::Tag(TokenTag::Comma), false)]])
 }
 
-fn r114_condition_expression() -> Item {
+fn r117_condition_expression() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_logical"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2321,7 +2393,7 @@ fn r114_condition_expression() -> Item {
     ])
 }
 
-fn r115_condition_logical() -> Item {
+fn r118_condition_logical() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_conjunction"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2337,7 +2409,7 @@ fn r115_condition_logical() -> Item {
     ])
 }
 
-fn r116_condition_conjunction() -> Item {
+fn r119_condition_conjunction() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_equality"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2348,7 +2420,7 @@ fn r116_condition_conjunction() -> Item {
     ])
 }
 
-fn r117_condition_equality() -> Item {
+fn r120_condition_equality() -> Item {
     Item::Alt(vec![
         Item::Rule("ordering"),
         Item::Seq(vec![
@@ -2372,25 +2444,25 @@ fn r117_condition_equality() -> Item {
     ])
 }
 
-fn r118_condition_pipe_stage() -> Item {
+fn r121_condition_pipe_stage() -> Item {
     Item::Alt(vec![
         Item::Rule("condition_stream_stage"),
         Item::Rule("condition_value_stage"),
     ])
 }
 
-fn r119_condition_value_stage() -> Item {
+fn r122_condition_value_stage() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Word("where"), false)], vec![term(Class::Word("map"), false)], vec![term(Class::Word("par-map"), false)], vec![term(Class::Word("each"), false)], vec![term(Class::Word("batch"), false)], vec![term(Class::Word("sort"), false)], vec![term(Class::Word("sort-by"), false)], vec![term(Class::Word("take"), false)], vec![term(Class::Word("drop"), false)], vec![term(Class::Word("first"), false)], vec![term(Class::Word("last"), false)], vec![term(Class::Word("unique-by"), false)], vec![term(Class::Word("enumerate"), false)], vec![term(Class::Word("zip"), false)], vec![term(Class::Word("range"), false)], vec![term(Class::Word("repeat"), false)], vec![term(Class::Word("tee"), false)], vec![term(Class::Word("sum"), false)], vec![term(Class::Word("min"), false)], vec![term(Class::Word("max"), false)], vec![term(Class::Word("group-by"), false)], vec![term(Class::Word("fold"), false)], vec![term(Class::Word("reduce"), false)], vec![term(Class::Word("flat-map"), false)], vec![term(Class::Word("any"), false)], vec![term(Class::Word("all"), false)], vec![term(Class::Word("shuffle"), false)], vec![term(Class::Word("table"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("print"), true)], vec![term(Class::Word("text"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("bytes"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("chunks"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("lines"), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Keyword(Keyword::Stream), true)], vec![term(Class::Word("count"), false)], vec![term(Class::Word("collect"), false)], vec![term(Class::Word("reduce-by"), false)]]),
         Item::Rule("condition_stage_expression"),
     ])
 }
 
-fn r120_condition_stage_expression() -> Item {
+fn r123_condition_stage_expression() -> Item {
     Item::Rule("condition_logical")
 }
 
-fn r121_condition_stream_stage() -> Item {
+fn r124_condition_stream_stage() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -2558,7 +2630,7 @@ fn r121_condition_stream_stage() -> Item {
     ])
 }
 
-fn r122_condition_equality_tail() -> Item {
+fn r125_condition_equality_tail() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("additive_tail"),
@@ -2603,7 +2675,7 @@ fn r122_condition_equality_tail() -> Item {
     ])
 }
 
-fn r123_condition_conjunction_tail() -> Item {
+fn r126_condition_conjunction_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_equality_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2614,7 +2686,7 @@ fn r123_condition_conjunction_tail() -> Item {
     ])
 }
 
-fn r124_condition_logical_tail() -> Item {
+fn r127_condition_logical_tail() -> Item {
     Item::Seq(vec![
         Item::Rule("condition_conjunction_tail"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2630,7 +2702,7 @@ fn r124_condition_logical_tail() -> Item {
     ])
 }
 
-fn r125_test_pattern() -> Item {
+fn r128_test_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("builtin_type"),
@@ -2671,7 +2743,7 @@ fn r125_test_pattern() -> Item {
     ])
 }
 
-fn r126_pattern() -> Item {
+fn r129_pattern() -> Item {
     Item::Seq(vec![
         Item::Rule("alias_pattern"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2682,7 +2754,7 @@ fn r126_pattern() -> Item {
     ])
 }
 
-fn r127_alias_pattern() -> Item {
+fn r130_alias_pattern() -> Item {
     Item::Seq(vec![
         Item::Rule("typed_pattern"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -2693,7 +2765,7 @@ fn r127_alias_pattern() -> Item {
     ])
 }
 
-fn r128_typed_pattern() -> Item {
+fn r131_typed_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Alt(vec![
@@ -2710,7 +2782,7 @@ fn r128_typed_pattern() -> Item {
     ])
 }
 
-fn r129_primary_pattern() -> Item {
+fn r132_primary_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
@@ -2813,7 +2885,7 @@ fn r129_primary_pattern() -> Item {
     ])
 }
 
-fn r130_list_pattern() -> Item {
+fn r133_list_pattern() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
         Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -2846,7 +2918,7 @@ fn r130_list_pattern() -> Item {
     ])
 }
 
-fn r131_list_rest() -> Item {
+fn r134_list_rest() -> Item {
     Item::Seq(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -2856,7 +2928,7 @@ fn r131_list_rest() -> Item {
     ])
 }
 
-fn r132_record_pattern() -> Item {
+fn r135_record_pattern() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::List { item: Box::new(Item::Rule("record_pattern_field")), lines: true, min_one: false },
@@ -2864,7 +2936,7 @@ fn r132_record_pattern() -> Item {
     ])
 }
 
-fn r133_record_pattern_field() -> Item {
+fn r136_record_pattern_field() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), false)),
@@ -2879,7 +2951,7 @@ fn r133_record_pattern_field() -> Item {
     ])
 }
 
-fn r134_condition_primary_pattern() -> Item {
+fn r137_condition_primary_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
@@ -2982,7 +3054,7 @@ fn r134_condition_primary_pattern() -> Item {
     ])
 }
 
-fn r135_condition_payload() -> Item {
+fn r138_condition_payload() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBrace), false)),
         Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -3012,7 +3084,7 @@ fn r135_condition_payload() -> Item {
     ])
 }
 
-fn r136_condition_test_pattern() -> Item {
+fn r139_condition_test_pattern() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("builtin_type"),
@@ -3053,7 +3125,7 @@ fn r136_condition_test_pattern() -> Item {
     ])
 }
 
-fn r137_type_expr() -> Item {
+fn r140_type_expr() -> Item {
     Item::Alt(vec![
         Item::Rule("callable_type"),
         Item::Seq(vec![
@@ -3067,7 +3139,7 @@ fn r137_type_expr() -> Item {
     ])
 }
 
-fn r138_callable_type() -> Item {
+fn r141_callable_type() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Keyword(Keyword::Proc), false)),
@@ -3097,7 +3169,7 @@ fn r138_callable_type() -> Item {
     ])
 }
 
-fn r139_builtin_type() -> Item {
+fn r142_builtin_type() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Word("List"), false)),
@@ -3162,7 +3234,7 @@ fn r139_builtin_type() -> Item {
     ])
 }
 
-fn r140_named_type() -> Item {
+fn r143_named_type() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Word("List"), false)], vec![term(Class::Word("Map"), false)], vec![term(Class::Word("Stream"), false)], vec![term(Class::Word("Module"), false)], vec![term(Class::Word("Result"), false)], vec![term(Class::Word("Union"), false)], vec![term(Class::Word("NonEmpty"), false)], vec![term(Class::Word("Set"), false)]]),
         Item::Term(term(Class::Tag(TokenTag::Ident), false)),
@@ -3173,7 +3245,7 @@ fn r140_named_type() -> Item {
     ])
 }
 
-fn r141_type_arguments() -> Item {
+fn r144_type_arguments() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
         Item::Opt(Box::new(Item::Seq(vec![
@@ -3187,7 +3259,246 @@ fn r141_type_arguments() -> Item {
     ])
 }
 
-fn r142_run_statement() -> Item {
+fn r145_square_close() -> Item {
+    Item::Alt(vec![
+        Item::Term(term(Class::Tag(TokenTag::RBracket), false)),
+        Item::Term(term(Class::Tag(TokenTag::Gt), false)),
+    ])
+}
+
+fn r146_declared_type_expr() -> Item {
+    Item::Alt(vec![
+        Item::Rule("callable_type"),
+        Item::Seq(vec![
+            Item::Alt(vec![
+                Item::Rule("declared_builtin_type"),
+                Item::Rule("named_type"),
+            ]),
+            Item::Opt(Box::new(Item::Rule("declared_type_arguments"))),
+            Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Question), false)))),
+        ]),
+    ])
+}
+
+fn r147_declared_builtin_type() -> Item {
+    Item::Alt(vec![
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("List"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("List"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_close_two"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Map"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Map"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Rule("declared_type_expr"),
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+            ]))),
+            Item::Rule("declared_close_two"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Stream"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Stream"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_close_two"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Module"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Module"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_close_two"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Result"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Result"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Rule("declared_type_expr"),
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+            ]))),
+            Item::Rule("declared_close_two"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Union"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Star(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Union"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Star(Box::new(Item::Seq(vec![
+                Item::Rule("declared_type_expr"),
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+            ]))),
+            Item::Rule("declared_close_two"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("NonEmpty"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("NonEmpty"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_close_two"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Set"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Set"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_close_two"),
+        ]),
+    ])
+}
+
+fn r148_declared_type_arguments() -> Item {
+    Item::Alt(vec![
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Term(term(Class::Tag(TokenTag::RBracket), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Star(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Rule("square_close"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Star(Box::new(Item::Seq(vec![
+                Item::Rule("declared_type_expr"),
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+            ]))),
+            Item::Rule("declared_close_two"),
+        ]),
+    ])
+}
+
+fn r149_declared_close_two() -> Item {
+    Item::Alt(vec![
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("List"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Map"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Stream"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Module"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Result"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Union"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Star(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("NonEmpty"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("Set"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Rule("named_type"),
+            Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+            Item::Rule("declared_type_expr"),
+            Item::Star(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Rule("declared_type_expr"),
+            ]))),
+            Item::Term(term(Class::Tag(TokenTag::GtGt), false)),
+        ]),
+    ])
+}
+
+fn r150_run_statement() -> Item {
     Item::Seq(vec![
         Item::Rule("run_form"),
         Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Question), false)))),
@@ -3198,7 +3509,7 @@ fn r142_run_statement() -> Item {
     ])
 }
 
-fn r143_named_command() -> Item {
+fn r151_named_command() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Not(vec![vec![term(Class::Word("tempdir"), false), term(Class::Tag(TokenTag::Ident), false), term(Class::Word("at"), false)], vec![term(Class::Word("exit"), false)], vec![term(Class::Word("fail"), false)], vec![term(Class::Word("test"), false), term(Class::Tag(TokenTag::Ident), false)], vec![term(Class::Word("test"), false), term(Class::Tag(TokenTag::ProcIdent), false)]]),
@@ -3227,7 +3538,7 @@ fn r143_named_command() -> Item {
     ])
 }
 
-fn r144_print_statement() -> Item {
+fn r152_print_statement() -> Item {
     Item::Seq(vec![
         Item::NameStatement(NameStatementForm::Command),
         Item::Seq(vec![
@@ -3250,7 +3561,7 @@ fn r144_print_statement() -> Item {
     ])
 }
 
-fn r145_env_assignment() -> Item {
+fn r153_env_assignment() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Ident), false)),
         Item::Term(term(Class::Tag(TokenTag::Equals), false)),
@@ -3258,7 +3569,7 @@ fn r145_env_assignment() -> Item {
     ])
 }
 
-fn r146_command_argument() -> Item {
+fn r154_command_argument() -> Item {
     Item::Alt(vec![
         Item::Rule("call_argument_chain"),
         Item::Seq(vec![
@@ -3293,7 +3604,7 @@ fn r146_command_argument() -> Item {
     ])
 }
 
-fn r147_call_argument_chain() -> Item {
+fn r155_call_argument_chain() -> Item {
     Item::Alt(vec![
         Item::Rule("codec_schema_argument"),
         Item::Seq(vec![
@@ -3326,7 +3637,7 @@ fn r147_call_argument_chain() -> Item {
     ])
 }
 
-fn r148_codec_schema_argument() -> Item {
+fn r156_codec_schema_argument() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Seq(vec![
@@ -3403,7 +3714,7 @@ fn r148_codec_schema_argument() -> Item {
     ])
 }
 
-fn r149_glued_postfix() -> Item {
+fn r157_glued_postfix() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), true)),
@@ -3436,7 +3747,7 @@ fn r149_glued_postfix() -> Item {
     ])
 }
 
-fn r150_word() -> Item {
+fn r158_word() -> Item {
     Item::Seq(vec![
         Item::WordStart,
         Item::Seq(vec![
@@ -3471,14 +3782,14 @@ fn r150_word() -> Item {
     ])
 }
 
-fn r151_dollar_name() -> Item {
+fn r159_dollar_name() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::DollarIdent), false)),
         Item::Star(Box::new(Item::Rule("dollar_suffix"))),
     ])
 }
 
-fn r152_dollar_suffix() -> Item {
+fn r160_dollar_suffix() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), true)),
@@ -3492,7 +3803,7 @@ fn r152_dollar_suffix() -> Item {
     ])
 }
 
-fn r153_run_form() -> Item {
+fn r161_run_form() -> Item {
     Item::Seq(vec![
         Item::Rule("run_segment"),
         Item::Star(Box::new(Item::Seq(vec![
@@ -3502,11 +3813,11 @@ fn r153_run_form() -> Item {
     ])
 }
 
-fn r154_run_end() -> Item {
+fn r162_run_end() -> Item {
     Item::Peek(vec![vec![term(Class::Tag(TokenTag::Newline), false)], vec![term(Class::Tag(TokenTag::Semicolon), false)], vec![term(Class::Tag(TokenTag::RBrace), false)], vec![term(Class::Tag(TokenTag::Question), false)], vec![term(Class::Tag(TokenTag::LBrace), false)], vec![term(Class::Tag(TokenTag::PipeGt), false)], vec![term(Class::GroupedEnd(false), false)]])
 }
 
-fn r155_run_segment() -> Item {
+fn r163_run_segment() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Keyword(Keyword::Run), false)),
         Item::Alt(vec![
@@ -3549,7 +3860,7 @@ fn r155_run_segment() -> Item {
     ])
 }
 
-fn r156_run_options() -> Item {
+fn r164_run_options() -> Item {
     Item::Alt(vec![
         Item::Seq(vec![
             Item::Rule("timeout_option"),
@@ -3617,7 +3928,7 @@ fn r156_run_options() -> Item {
     ])
 }
 
-fn r157_timeout_option() -> Item {
+fn r165_timeout_option() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Minus), false)),
         Item::Term(term(Class::Tag(TokenTag::Minus), true)),
@@ -3627,7 +3938,7 @@ fn r157_timeout_option() -> Item {
     ])
 }
 
-fn r158_cpumax_option() -> Item {
+fn r166_cpumax_option() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Minus), false)),
         Item::Term(term(Class::Tag(TokenTag::Minus), true)),
@@ -3637,7 +3948,7 @@ fn r158_cpumax_option() -> Item {
     ])
 }
 
-fn r159_accept_option() -> Item {
+fn r167_accept_option() -> Item {
     Item::Seq(vec![
         Item::Term(term(Class::Tag(TokenTag::Minus), false)),
         Item::Term(term(Class::Tag(TokenTag::Minus), true)),
@@ -3647,7 +3958,7 @@ fn r159_accept_option() -> Item {
     ])
 }
 
-fn r160_run_member() -> Item {
+fn r168_run_member() -> Item {
     Item::Alt(vec![
         Item::Term(term(Class::Word("status"), true)),
         Item::Term(term(Class::Word("text"), true)),
@@ -3679,7 +3990,7 @@ fn r160_run_member() -> Item {
     ])
 }
 
-fn r161_run_option_value() -> Item {
+fn r169_run_option_value() -> Item {
     Item::Alt(vec![
         Item::Rule("codec_schema_argument"),
         Item::Term(term(Class::Tag(TokenTag::Int), false)),
@@ -3704,14 +4015,14 @@ fn r161_run_option_value() -> Item {
     ])
 }
 
-fn r162_run_argument() -> Item {
+fn r170_run_argument() -> Item {
     Item::Seq(vec![
         Item::Not(vec![vec![term(Class::Tag(TokenTag::LBrace), false)], vec![term(Class::Tag(TokenTag::Gt), false)], vec![term(Class::Tag(TokenTag::GtGt), false)], vec![term(Class::Tag(TokenTag::Lt), false)], vec![term(Class::Tag(TokenTag::ErrorGt), false)], vec![term(Class::Tag(TokenTag::ErrorGtGt), false)], vec![term(Class::Word("2"), false), term(Class::Tag(TokenTag::Gt), true)], vec![term(Class::Word("2"), false), term(Class::Tag(TokenTag::GtGt), true)]]),
         Item::Rule("command_argument"),
     ])
 }
 
-fn r163_redirection() -> Item {
+fn r171_redirection() -> Item {
     Item::Seq(vec![
         Item::Alt(vec![
             Item::Term(term(Class::Tag(TokenTag::Gt), false)),

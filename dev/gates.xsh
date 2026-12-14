@@ -337,7 +337,6 @@ const namespace_native_case_id = "lane/namespace-native"
 const cat_byte_stream_case_id = "core/cat/byte-stream"
 const cat_full_module_case_id = "core/cat/full-module"
 const cat_external_consumers_case_id = "core/cat/external-consumers"
-const focused_adapter_case_id = "verification/focused-adapter"
 const analysis_cases = [
   {stem: "abstraction", id: "verification/abstraction", seconds: 30, reason: "abstraction measurement contract"},
   {stem: "census", id: "verification/census", seconds: 30, reason: "source census contract"},
@@ -362,17 +361,42 @@ const benchmark_cases = [
   {id: "verification/owned-case", file: "dev/tests/test-performance-owned-case.xsh",
     sources: ["dev/performance/owned_case.xsh", "dev/performance/owned_containers.xsh"]},
   {id: "verification/profile-bench", file: "dev/tests/test-performance-profile-bench.xsh",
-    sources: ["dev/performance/profile_bench.xsh", "dev/performance/test_profile_bench.py", "dev/performance/measure.xsh"]},
+    sources: ["dev/performance/profile_bench.xsh", "dev/performance/measure.xsh"]},
   {id: "verification/workloads", file: "dev/tests/test-performance-workloads.xsh",
-    sources: ["dev/performance/workloads.xsh"]},
+    sources: ["dev/performance/workloads.xsh", "dev/performance/consolidation_fixtures.xsh"]},
+  {id: "verification/focused-adapter", file: "dev/tests/test-performance-focused.xsh",
+    sources: ["dev/performance/focused.xsh", "dev/performance/focused_case.xsh", "dev/performance/focused_driver.xsh",
+      "dev/performance/focused_diagnostics.xsh"]},
+  {id: "verification/consolidation-fixtures", file: "dev/tests/test-consolidation-fixtures.xsh",
+    sources: ["dev/performance/consolidation_fixtures.xsh", "dev/performance/consolidation-fixtures.xsh"]},
+  {id: "verification/consolidation-harness", file: "dev/tests/test-consolidation-harness.xsh",
+    sources: ["dev/performance/consolidation_harness.xsh", "dev/performance/consolidation-run.xsh", "dev/performance/consolidation_fixtures.xsh",
+      "dev/performance/cli_options.xsh", "bench/consolidation/fetch.xsh", "bench/consolidation/sources.lock.json", "bench/consolidation/versions.lock.json",
+      "bench/consolidation/Dockerfile", "bench/consolidation/README.md"]},
+  {id: "verification/consolidation-prepare", file: "dev/tests/test-consolidation-prepare.xsh",
+    sources: ["dev/performance/consolidation_prepare.xsh", "dev/performance/consolidation-prepare.xsh", "dev/performance/cli_options.xsh"]},
+  {id: "verification/stdlib-port", file: "dev/tests/test-stdlib-port.xsh",
+    sources: ["dev/performance/stdlib_port.xsh", "dev/performance/stdlib_parity.xsh", "dev/performance/stdlib_run.xsh",
+      "dev/performance/stdlib-port-run.xsh", "dev/performance/stdlib-port-parity.xsh", "dev/performance/cli_options.xsh",
+      "bench/stdlib-port/linux-runner.xsh", "bench/stdlib-port/README.md"]},
+  {id: "verification/core-bench", file: "dev/tests/test-performance-core-bench.xsh",
+    sources: ["dev/performance/core_bench.xsh", "dev/performance/cli/core_bench.xsh", "dev/performance/core_trace.xsh",
+      "dev/performance/core_trace_run.xsh"]},
+  {id: "verification/erase-sites", file: "dev/tests/test-performance-corpus-erase-sites.xsh",
+    sources: ["dev/performance/corpus/erase_sites.xsh", "dev/performance/corpus/pycompat.xsh"]},
+  {id: "verification/corpus-spans", file: "dev/tests/test-performance-corpus-spans.xsh",
+    sources: ["dev/performance/corpus/apply_spans.xsh", "dev/performance/corpus/append_probes.xsh", "dev/performance/corpus/pycompat.xsh"]},
+  {id: "verification/corpus-tools", file: "dev/tests/test-performance-corpus-tools.xsh",
+    sources: ["dev/performance/corpus/compare_tree.xsh", "dev/performance/corpus/typing/cohort.xsh", "dev/performance/corpus/typing/cohort_sites.xsh",
+      "dev/performance/corpus/typing/validate.xsh", "dev/performance/corpus/typing/view_digest.xsh",
+      "dev/performance/corpus/typing/apply_witness_fixture.xsh"]},
+  {id: "verification/cli-options", file: "dev/tests/test-performance-cli-options.xsh",
+    sources: ["dev/performance/cli_options.xsh"]},
 ]
 
-const python_performance_check_case_id = "verification/python-performance-check"
 const tokei_corpus_case_id = "verification/tokei-corpus"
 const tokei_adapter_case_id = "verification/tokei-scenario"
-const python_resource_diagnostics_case_id = "verification/python-resource-diagnostics"
 const laputa_adapter_case_id = "verification/laputa-adapter"
-const native_leases_case_id = "verification/native-leases"
 const focused_json_case_id = "performance/json-n/correctness"
 const frontend_scenario_case_id = "performance/frontend-edit/correctness"
 
@@ -767,6 +791,14 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
         rust_gate(ctx, profile, "test-ssh-unit", ["-p", "oxish-client", "--lib"], debug: true)?,
         rust_gate(ctx, profile, "test-ssh-fifo", ["-p", "oxish-client", "--test", "fifo"], debug: true)?,
         rust_gate(ctx, profile, "test-ssh-hash-wipe", ["-p", "oxish-client", "--test", "hash_wipe"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-policy", ["-p", "oxish-client", "--test", "policy"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-protocol", ["-p", "oxish-client", "--test", "protocol"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-hostile", ["-p", "oxish-client", "--test", "hostile"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-authentication", ["-p", "oxish-client", "--test", "authentication"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-descriptors", ["-p", "oxish-client", "--test", "descriptors"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-review-probes", ["-p", "oxish-client", "--test", "review_probes"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-wipe", ["-p", "oxish-client", "--test", "wipe"], debug: true)?,
+        rust_gate(ctx, profile, "test-ssh-private-key-wipe", ["-p", "oxish-client", "--test", "private_key_wipe"], debug: true)?,
       ]
       compile_gates += [
         rust_gate(ctx, profile, "test-root-unit", ["-p", "xsh-root", "--lib"], debug: true)?,
@@ -1102,12 +1134,6 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
       products: [tests.Xsh, tests.Xsht], prerequisite_ids: [], reasons: ["native benchmark contract"],
       execution: RunCommand(native_gate(ctx, profile, item.file)))]
   }
-  entries += [CatalogCase(id: "verification/python-results", tier: Change,
-    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
-    reasons: ["result reconciliation contract"],
-    execution: RunCommand(stages.command("verification/python-results", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.test_results"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: "verification/closure-rows", tier: Change,
     limit: RuntimeSeconds(30), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["prepared-cache closure rows, oracle and cache-state contract"],
@@ -1120,39 +1146,14 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     limit: RuntimeSeconds(30), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["pinned launcher contract"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-performance-pinned-launch.xsh")))]
-  entries += [CatalogCase(id: "verification/python-m1", tier: Change,
-    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
-    reasons: ["M1 profile fidelity contract"],
-    execution: RunCommand(stages.command("verification/python-m1", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.test_m1"], ctx.root, {})))]
   entries += [CatalogCase(id: "verification/par-map", tier: Change,
     limit: RuntimeSeconds(30), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["par-map measurement contract"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-performance-par-map.xsh")))]
-  entries += [CatalogCase(id: focused_adapter_case_id, tier: Change,
-    limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
-    reasons: ["focused workload and Docker cleanup adapter contracts"],
-    execution: RunCommand(stages.command(focused_adapter_case_id, ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.test_focused", "dev.performance.test_check.AdapterDeadlineTests"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
-  entries += [CatalogCase(id: "verification/consolidation-harness", tier: Change,
-    limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
-    reasons: ["comparative runner, fixtures, and process cleanup contracts"],
-    execution: RunCommand(stages.command("verification/consolidation-harness", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "bench.consolidation.test_harness"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp", PYTHONPATH: fp"{ctx.root}/bench/consolidation"})))]
   entries += [CatalogCase(id: "verification/frozen-witnesses", tier: Change,
-    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
+    limit: RuntimeSeconds(300), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["frozen inference witness tooling contracts"],
-    execution: RunCommand(stages.command("verification/frozen-witnesses", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_frozen_witnesses"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp", PYTHONPATH: fp"{ctx.root}/dev/performance/corpus"})))]
-  entries += [CatalogCase(id: "verification/erase-sites", tier: Change,
-    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
-    reasons: ["annotation erasure measurement tooling contracts"],
-    execution: RunCommand(stages.command("verification/erase-sites", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp", PYTHONPATH: fp"{ctx.root}/dev/performance/corpus"})))]
+    execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-performance-corpus-frozen-witnesses.xsh")))]
   entries += [CatalogCase(id: "verification/inference-workloads", tier: Change,
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["inference workload generation and measurement contracts"],
@@ -1169,18 +1170,6 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["inference measurement contracts"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-inference-measurement.xsh")))]
-  entries += [CatalogCase(id: "verification/core-workloads", tier: Change,
-    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
-    reasons: ["core workload fixture and oracle contracts"],
-    execution: RunCommand(stages.command("verification/core-workloads", ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.test_core_cases"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
-  entries += [CatalogCase(id: python_performance_check_case_id, tier: Change,
-    limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
-    reasons: ["performance check and workload catalogue contracts"],
-    execution: RunCommand(stages.command(python_performance_check_case_id, ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.test_check"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: tokei_corpus_case_id, tier: Change,
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["pinned Tokei corpus projection and file-set reconciliation"],
@@ -1189,22 +1178,10 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["Tokei scenario admission, bindings and reconciliation"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-tokei-scenario.xsh")))]
-  entries += [CatalogCase(id: python_resource_diagnostics_case_id, tier: Change,
-    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
-    reasons: ["resource observer and diagnostic contract"],
-    execution: RunCommand(stages.command(python_resource_diagnostics_case_id, ctx.target.triple, "python3",
-      ["python3", "-B", "-m", "unittest", "dev.performance.test_resources"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: laputa_adapter_case_id, tier: Change,
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["Laputa host adapter contract"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-performance-laputa-plan.xsh")))]
-  entries += [CatalogCase(id: native_leases_case_id, tier: Change,
-    limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
-    reasons: ["native lease and cleanup quarantine contract"],
-    execution: RunCommand(stages.command(native_leases_case_id, ctx.target.triple, "python3",
-      ["python3", "-B", "dev/util-linux/test_leases.py"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: laputa_case_id, tier: Scenario,
     limit: RuntimeSeconds(300), products: laputa_products(laputa_case_id), prerequisite_ids: [],
     reasons: ["Laputa pure PM task graph planning contract; explicit absolute Git root required"],
@@ -1257,21 +1234,21 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
       {TMPDIR: fp"{ctx.root}/.work/tmp", XSH_MODULE_PATH: fp"{ctx.root}/dev"})))]
   for item in core_standalone_trace_cases {
     entries += [CatalogCase(id: item.id, tier: Scenario,
-      limit: RuntimeSeconds(120), products: [tests.Xsht], prerequisite_ids: [],
+      limit: RuntimeSeconds(120), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
       reasons: [f"{item.name} exact output, syscall summary, and completed-helper trace; performance not measured"],
-      execution: RunCommand(stages.command(item.id, ctx.target.triple, "python3",
-        ["python3", "-B", "-m", "dev.performance.core_trace", "--xsht",
+      execution: RunCommand(stages.command(item.id, ctx.target.triple, frontend_xsh,
+        [frontend_xsh, "dev/performance/core_trace.xsh", "--", "--xsht",
           tests.product_path(ctx, profile, tests.Xsht).display(), "--scratch", fp"{ctx.root}/.work/tmp".display(),
-          "--case", item.name], ctx.root, {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
+          "--case", item.name], ctx.root, {TMPDIR: fp"{ctx.root}/.work/tmp", XSH_MODULE_PATH: fp"{ctx.root}/dev"})))]
   }
   for item in core_pipeline_cases {
     entries += [CatalogCase(id: item.id, tier: Scenario,
-      limit: RuntimeSeconds(120), products: [tests.Xsht], prerequisite_ids: [],
+      limit: RuntimeSeconds(120), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
       reasons: ["core pipeline output and completed-helper trace; performance not measured"],
-      execution: RunCommand(stages.command(item.id, ctx.target.triple, "python3",
-        ["python3", "-B", "-m", "dev.performance.core_trace", "--xsht",
+      execution: RunCommand(stages.command(item.id, ctx.target.triple, frontend_xsh,
+        [frontend_xsh, "dev/performance/core_trace.xsh", "--", "--xsht",
           tests.product_path(ctx, profile, tests.Xsht).display(), "--scratch", fp"{ctx.root}/.work/tmp".display(),
-          "--case", f"core-pipeline-{item.shape}"], ctx.root, {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
+          "--case", f"core-pipeline-{item.shape}"], ctx.root, {TMPDIR: fp"{ctx.root}/.work/tmp", XSH_MODULE_PATH: fp"{ctx.root}/dev"})))]
   }
   entries += [CatalogCase(id: tokei_scenario_case_id, tier: Scenario,
     limit: RuntimeSeconds(360), products: [tests.Xsh], prerequisite_ids: [],
@@ -1375,7 +1352,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
         f"dev/performance/{item.stem}.py", f"dev/performance/test_{item.stem}.py",
       ])
       or (item.stem == "fingerprint" and changed_path in ["dev/performance/fingerprint_oracle.xsh", "dev/performance/fingerprint_oracle.py"])
-      or (item.stem == "matrix" and (changed_path in ["dev/performance/test_matrix.py", "dev/performance/MATRIX.md"]
+      or (item.stem == "matrix" and (changed_path == "dev/performance/MATRIX.md"
         or changed_path.starts_with("dev/performance/oracle_mutants/")))
       or (item.stem == "m1" and changed_path == "dev/performance/m1_expected.xsh")
       or (item.stem == "rank" and changed_path == "dev/performance/results.xsh")
@@ -1394,15 +1371,6 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       }
       continue
     }
-    if changed_path in ["dev/performance/results.py", "dev/performance/test_results.py"] {
-      selected_ids += ["verification/python-results"] when "verification/python-results" not in selected_ids
-      if changed_path == "dev/performance/results.py" {
-        selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
-        selected_ids += [python_performance_check_case_id] when python_performance_check_case_id not in selected_ids
-        selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
-      }
-      continue
-    }
     if changed_path in ["dev/performance/closure_fixture.py", "dev/performance/closure_rows.py", "dev/performance/test_closure_rows.py", "dev/performance/closure_fixture.xsh", "dev/performance/closure_rows.xsh", "dev/tests/test-performance-closure-rows.xsh"] {
       selected_ids += ["verification/closure-rows"] when "verification/closure-rows" not in selected_ids
       continue
@@ -1411,31 +1379,12 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/worker-dag"] when "verification/worker-dag" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/m1.py", "dev/performance/test_m1.py"] {
-      selected_ids += ["verification/python-m1"] when "verification/python-m1" not in selected_ids
-      continue
-    }
     if changed_path in ["dev/performance/par_map.py", "dev/performance/test_par_map.py", "dev/performance/par_map.xsh", "dev/tests/test-performance-par-map.xsh"] or changed_path.starts_with("dev/performance/par_map/") {
       selected_ids += ["verification/par-map"] when "verification/par-map" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/focused.py", "dev/performance/test_focused.py"] {
-      selected_ids += [focused_adapter_case_id] when focused_adapter_case_id not in selected_ids
-      continue
-    }
-    if changed_path in ["bench/consolidation/run.py", "bench/consolidation/test_harness.py", "bench/consolidation/fixtures.py", "bench/consolidation/prepare.py", "bench/consolidation/fetch.xsh", "bench/consolidation/sources.lock.json", "bench/consolidation/versions.lock.json", "bench/consolidation/Dockerfile", "bench/consolidation/README.md"] {
-      selected_ids += ["verification/consolidation-harness"] when "verification/consolidation-harness" not in selected_ids
-      if changed_path == "bench/consolidation/run.py" and "verification/core-workloads" not in selected_ids {
-        selected_ids += ["verification/core-workloads"]
-      }
-      continue
-    }
-    if changed_path in ["dev/performance/corpus/frozen_witnesses.py", "dev/performance/corpus/test_frozen_witnesses.py"] {
+    if changed_path in ["dev/performance/corpus/frozen_witnesses.xsh", "dev/performance/corpus/frozen_witness_corpus.xsh", "dev/performance/corpus/trees.xsh", "dev/performance/corpus/tsv.xsh", "dev/performance/corpus/arguments.xsh", "dev/tests/test-performance-corpus-frozen-witnesses.xsh"] {
       selected_ids += ["verification/frozen-witnesses"] when "verification/frozen-witnesses" not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/performance/corpus/erase_sites.py", "dev/performance/corpus/test_erase_sites.py"] {
-      selected_ids += ["verification/erase-sites"] when "verification/erase-sites" not in selected_ids
       continue
     }
     if changed_path in ["dev/performance/inference_workloads.xsh", "dev/performance/inference_workloads.py"] {
@@ -1478,43 +1427,16 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/core-cases"] when "verification/core-cases" not in selected_ids
       continue
     }
-    if changed_path == "dev/performance/inference_measurement.py" {
-      selected_ids += ["verification/matrix"] when "verification/matrix" not in selected_ids
-      continue
-    }
     if changed_path.starts_with("dev/performance/corpus/") {
       unresolved += [f"inference corpus verification requires explicit external inputs: {changed_path}"]
       continue
     }
-    if changed_path == "dev/performance/owned_case.py" {
-      selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/performance/core_bench.py", "dev/performance/core_cases.py", "dev/performance/core_pipeline.py", "dev/performance/core_trace.py", "dev/performance/test_core_cases.py"] or changed_path.starts_with("dev/performance/fixtures/core-cases/") {
-      selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
-      selected_ids += ["verification/core-cases"] when changed_path.starts_with("dev/performance/fixtures/core-cases/") and "verification/core-cases" not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/performance/check.py", "dev/performance/owned_containers.py", "dev/performance/test_check.py"] {
-      selected_ids += [python_performance_check_case_id] when python_performance_check_case_id not in selected_ids
-      continue
-    }
-    if changed_path == "dev/performance/workloads.py" {
-      selected_ids += [focused_adapter_case_id] when focused_adapter_case_id not in selected_ids
-      selected_ids += [python_performance_check_case_id] when python_performance_check_case_id not in selected_ids
-      selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/performance/resources.py", "dev/performance/test_resources.py"] {
-      selected_ids += [python_resource_diagnostics_case_id] when python_resource_diagnostics_case_id not in selected_ids
+    if changed_path.starts_with("dev/performance/fixtures/core-cases/") {
+      selected_ids += ["verification/core-cases"] when "verification/core-cases" not in selected_ids
       continue
     }
     if changed_path in ["dev/performance/laputa_plan.py", "dev/performance/test_laputa_plan.py", "dev/performance/laputa_plan.xsh", "dev/tests/test-performance-laputa-plan.xsh"] {
       selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
-      continue
-    }
-    if changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
-      selected_ids += [native_leases_case_id] when native_leases_case_id not in selected_ids
       continue
     }
     if changed_path in ["showcase/tokei.xsh", "core/lsmem.xsh"] {
@@ -1600,8 +1522,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       RunCommand(_) | DocumentationCheck | Alias => {}
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
-      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/python-results", "verification/closure-rows", "verification/worker-dag", "verification/pinned-launch", "verification/python-m1", "verification/par-map", "verification/consolidation-harness", "verification/core-workloads", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, python_performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, python_resource_diagnostics_case_id, laputa_adapter_case_id,
-      native_leases_case_id]
+      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/closure-rows", "verification/worker-dag", "verification/pinned-launch", "verification/par-map", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", tokei_corpus_case_id, tokei_adapter_case_id, laputa_adapter_case_id]
     continue when entry.id in [item.id for item in analysis_cases] or entry.id in [item.id for item in benchmark_cases]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario
@@ -1818,7 +1739,7 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
   let fixtures = fp"{scratch_path}/fixtures"
   fixtures.mkdir()
   let fixture_args = if case_name == "json-n" {
-    ["python3", "-B", fp"{ctx.root}/bench/consolidation/fixtures.py".display(), fp"{fixtures}/2048".display()]
+    [xsh.display(), "dev/performance/consolidation-fixtures.xsh", "--", fp"{fixtures}/2048".display()]
   } else {
     [xsh.display(), "dev/performance/core-cases.xsh", "--", "--fixtures", fixtures.display(), "--case", case_name]
   }
@@ -1846,9 +1767,9 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
     gate_binding: {source_digest: source, product_digest: product.digest, product_mode: product.mode},
   }
   config_path.write(json.encode(config)?)
-  let command = stages.command(case_id, ctx.target.triple, "python3", [
-    "python3", "-B", "-m", "dev.performance.focused", "--config", config_path.display(), "--case", case_name,
-  ], ctx.root, {})
+  let command = stages.command(case_id, ctx.target.triple, xsh.display(), [
+    xsh.display(), "dev/performance/focused.xsh", "--", "--config", config_path.display(), "--case", case_name,
+  ], ctx.root, {XSH_MODULE_PATH: fp"{ctx.root}/dev"})
   match gate_execution.execute(command, 330000)? {
     gate_execution.Finished(status) => {
       let raw = status.shell_code()?

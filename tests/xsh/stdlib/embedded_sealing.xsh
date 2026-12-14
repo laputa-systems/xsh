@@ -175,7 +175,7 @@ test implementation_namespace_is_unspellable_and_reserved_names_still_work { |ct
 
   let cases = [
     {script: "namespace.xsh", runs: false},
-    {script: "reserved.xsh", runs: false},
+    {script: "reserved.xsh", runs: true},
     {script: "error-binding.xsh", runs: true},
   ]
 

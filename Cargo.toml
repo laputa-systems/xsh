@@ -69,7 +69,8 @@ path = "src/lib.rs"
 doctest = false
 
 [features]
-default = ["native-tests", "net", "ssh", "tools"]
+default = ["allocator-bun", "native-tests", "net", "ssh", "tools"]
+allocator-bun = ["dep:xsh-allocator"]
 benchmark = []
 native-tests = ["xsh-registry/native-tests"]
 net = [
@@ -117,6 +118,7 @@ shake = "0.1.0"
 sm3 = { version = "0.5.0", default-features = false, features = ["alloc"] }
 smallvec = "1.15.2"
 tempfile = "3"
+unicode-normalization = "0.1.26"
 unicode-width = "=0.2.2"
 xsh-net = { path = "crates/xsh-net", optional = true }
 oxish-client = { path = "crates/oxish-client", optional = true }
@@ -137,12 +139,13 @@ syn = { version = "2", features = ["full", "visit"] }
 walkdir = "2"
 rustls = { version = "0.23.41", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "0.4.0"
+zeroize = "1"
 
 [build-dependencies]
 xsh-registry = { path = "crates/xsh-registry" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-xsh-allocator = { path = "crates/xsh-allocator" }
+xsh-allocator = { path = "crates/xsh-allocator", optional = true }
 
 [[bin]]
 name = "xsh"

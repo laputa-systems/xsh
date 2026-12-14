@@ -136,7 +136,7 @@ impl Checker {
             Type::Unknown => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, name, span),
             receiver @ Type::Result(_, _) => {
-                self.report_field_access_on_result(&receiver, None, span);
+                self.report_field_access_on_result(&receiver, None, None, None, span);
                 Type::Unknown
             }
             _ => {
@@ -202,16 +202,48 @@ impl Checker {
         dynamic
     }
 
-    pub(super) fn check_external_splice_type(&mut self, ty: &Type, span: Span) {
+    pub(super) fn check_external_splice_type(&mut self, ty: &Type, span: Span, field_path: Option<(Span, &str)>) {
         if self.reject_dynamic_word(ty, span) {
             return;
         }
         if self.require_value_conversion(ty, ValueConversion::ArgvList, span) { return; }
-        match ty.unvalidated() {
-            Type::List(_) => self.error(span, "splice item cannot convert to argv", DiagnosticCode::CheckArgvConversion),
+        match (ty.unvalidated(), field_path) {
+            (Type::List(_), _) => self.error(span, "splice item cannot convert to argv", DiagnosticCode::CheckArgvConversion),
+            (Type::Record(_) | Type::ErasedRecord, Some((path_span, path))) => {
+                let field = path.rsplit('.').next().unwrap_or(path);
+                let message = "`@` splices a bound name, not a field path";
+                self.diagnostics.push(
+                    Diagnostic::error(message)
+                        .with_code(DiagnosticCode::CheckSpliceTarget)
+                        .with_label(Label::primary(path_span, message))
+                        .with_fix_hint(FixHint::new(format!("bind it first: `let {field} = {path}`, then `@{field}`"))),
+                );
+            }
             _ => self.error(span, "`@` splices require List values", DiagnosticCode::CheckSpliceTarget),
         }
     }
+}
+
+/// The `.field` chain written directly after an `@name` splice in the same
+/// word, as the span and text of the whole `name.field` path.
+fn splice_field_path<'a>(source: &'a str, splice: Span) -> Option<(Span, &'a str)> {
+    let range = splice.range();
+    let rest = source.get(range.end..)?;
+    let mut len = 0;
+    while let Some(tail) = rest[len..].strip_prefix('.') {
+        let ident = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(tail.len());
+        if ident == 0 || tail.starts_with(|c: char| c.is_ascii_digit()) {
+            break;
+        }
+        len += 1 + ident;
+    }
+    if len == 0 {
+        return None;
+    }
+    let path = source.get(range.start + 1..range.end + len)?;
+    Some((Span::new(splice.source_id, range.start, range.end + len), path))
 }
 
 /// Arena-native mirror of every function above, operating on the arena's
@@ -722,6 +754,25 @@ impl Checker {
                 DiagnosticCode::CheckPipelineCpumax,
             );
         }
+        let options = || segments.iter().flat_map(|segment| arena.arena.run_options(segment.options));
+        let status_head = matches!(segments[0].kind, RunKind::Plain | RunKind::Status);
+        let redirections = || {
+            segments.iter().flat_map(|segment| arena.arena.run_tail_operands(segment.tail)).filter_map(|operand| match operand {
+                ArenaRunTailOperand::Redirection(id) => Some(arena.arena.redirection(*id)),
+                ArenaRunTailOperand::Argument(_) => None,
+            })
+        };
+        if status_head && !run.captured {
+            // A status form fails with its `RunError` when its timeout
+            // expires or a redirection cannot open its file or descriptor.
+            let timeouts = options()
+                .filter(|option| option.kind == crate::syntax::grammar::RunOption::Timeout)
+                .map(|option| (arena.arena.expr_span(option.value), "a status form's process timeout"));
+            let redirects = redirections().map(|redirection| (arena.arena.span(redirection.span), "a status form's redirection"));
+            for (span, reason) in timeouts.chain(redirects) {
+                self.record_run_completion_error(span, reason);
+            }
+        }
         match segments[0].kind {
             RunKind::Plain | RunKind::Status => {
                 if run.propagate {
@@ -729,6 +780,11 @@ impl Checker {
                         &Type::run_statement_result(),
                         run_span,
                     )
+                } else if run.captured && (options().any(|option| matches!(option.kind,
+                    crate::syntax::grammar::RunOption::Accept | crate::syntax::grammar::RunOption::Timeout))
+                    || redirections().next().is_some())
+                {
+                    Type::run_statement_result()
                 } else {
                     Type::Status
                 }
@@ -867,15 +923,7 @@ impl Checker {
                 let actual = self.check_expr_arena(arena, source, expression, Some(&expected));
                 let span = arena.arena.expr_span(expression);
                 self.expect_type(&expected, &actual, span);
-                self.require_effect(
-                    Effect::Error,
-                    span,
-                    "explicit process completion validation",
-                );
-                self.record_statement_error(
-                    &Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
-                    span,
-                );
+                self.record_run_completion_error(span, "explicit process completion validation");
                 self.check_static_accepted_exit_codes(arena, expression);
             }
         }
@@ -1178,12 +1226,12 @@ impl Checker {
                 let arg_span = arena.arena.span(arg.span);
                 self.record_command_binding_site(*name, arg_span);
                 let ty = self.lookup_expr_ident(*name, arg_span);
-                self.check_external_splice_type(&ty, arg_span);
+                self.check_external_splice_type(&ty, arg_span, splice_field_path(source, arg_span));
             }
             ArenaCommandArgKind::SpliceExpr(expr_id) => {
                 let ty = self.check_expr_arena(arena, source, *expr_id, None);
                 let arg_span = arena.arena.span(arg.span);
-                self.check_external_splice_type(&ty, arg_span);
+                self.check_external_splice_type(&ty, arg_span, None);
             }
         }
     }

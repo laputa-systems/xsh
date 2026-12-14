@@ -31,18 +31,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
 
       - id: forge
-        uses: laputa-systems/buildlib/forge-restore@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
+        uses: laputa-systems/buildlib/forge-restore@v0.15.0
         with:
           target: aarch64-unknown-linux-musl
 
@@ -67,7 +67,7 @@ jobs:
           XSH_CI_TEST_PART: ${{ matrix.part }}
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
-      - uses: laputa-systems/buildlib/forge-save@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
+      - uses: laputa-systems/buildlib/forge-save@v0.15.0
         if: matrix.part == 'rust'
         with:
           key: ${{ steps.forge.outputs.key }}
@@ -82,7 +82,7 @@ jobs:
       # so not committed); the lean-corpora job checks them against the Lean.
       - name: Upload the lexer and grammar corpora
         if: matrix.part == 'rust'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: lean-grammar-corpora
           path: |
@@ -98,14 +98,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           # The inventory check requires the frozen source commit in the history of HEAD.
           fetch-depth: 0
           persist-credentials: false
 
       # The audit script lists modules with rg and reads coverage.json with jaq.
-      - uses: laputa-systems/buildlib/setup@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
           tools: rg jaq
           lock: .github/tools.lock.json
@@ -168,7 +168,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -190,7 +190,7 @@ jobs:
           echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/$name/bin/lean" --version
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: lean-grammar-corpora
           path: .work

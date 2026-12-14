@@ -18,7 +18,7 @@ proc main(...argv: List[Str]) {
       Err(failure) => return Err(failure) when gnu.errno(failure) != 1
     }
   }
-  let command = control.command(opts.operands, new_session: true, detach: ! opts.wait)?
+  let command = control.command(opts.operands, new_session: true, detach: true)?
   if opts.wait {
     let child = spawn command?
     let status = wait child?

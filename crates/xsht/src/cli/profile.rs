@@ -17,6 +17,33 @@ pub struct ProfileOptions {
     pub compare: Option<(String, String, f64)>,
 }
 
+/// The `format` of a script profile report.
+const PROFILE_FORMAT: &str = "xsht-profile/1";
+/// The `format` of a profile comparison report.
+const COMPARISON_FORMAT: &str = "xsht-profile-comparison/1";
+/// What the report's `critical_path` is: the largest-inclusive-child walk, not
+/// a causal critical path.
+const CRITICAL_PATH_KIND: &str = "dominant-aggregate-stack";
+/// The status of a comparison with invalid input or a failed report write.
+const COMPARE_INVALID_STATUS: u8 = 2;
+
+/// The `outcome` of a profile comparison.
+#[derive(Clone, Copy)]
+enum CompareOutcome { Clean, Regressed, Inconclusive }
+
+impl CompareOutcome {
+    #[cfg(test)]
+    const ALL: [Self; 3] = [Self::Clean, Self::Regressed, Self::Inconclusive];
+
+    fn name(self) -> &'static str {
+        match self { Self::Clean => "clean", Self::Regressed => "regressed", Self::Inconclusive => "inconclusive" }
+    }
+
+    fn status(self) -> u8 {
+        match self { Self::Clean => 0, Self::Regressed => 1, Self::Inconclusive => 3 }
+    }
+}
+
 #[derive(deser::Serialize)]
 struct Location { file: String, start: usize, end: usize }
 #[derive(deser::Serialize)]
@@ -129,7 +156,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         }
         next = dominant_child[index];
     }
-    let report = Report { complete: profile.dropped == 0, execution_status: status, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites: &sites, edges, stages, critical_path, critical_path_kind: "dominant-aggregate-stack", unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
+    let report = Report { complete: profile.dropped == 0, execution_status: status, format: PROFILE_FORMAT, completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites: &sites, edges, stages, critical_path, critical_path_kind: CRITICAL_PATH_KIND, unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
     if let Some(path) = options.json {
         if let Err(error) = write_json_report(&path, &report) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
@@ -194,7 +221,7 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
     fn read(path: &str) -> Result<CompareInput, String> {
         let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
         let report: CompareInput = deser_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
-        if report.format != "xsht-profile/1" { return Err(format!("{path}: unsupported profile format")); }
+        if report.format != PROFILE_FORMAT { return Err(format!("{path}: unsupported profile format")); }
         Ok(report)
     }
     let result = (|| -> Result<(String, u8), String> {
@@ -282,17 +309,40 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
             if total[side] == 0 { reasons.push(format!("{} profile has no attributed exclusive time", if side == 0 { "base" } else { "new" })); }
             else if unmatched[side].saturating_mul(10) >= total[side] { reasons.push(format!("{} profile has at least 10% unmatched exclusive time", if side == 0 { "base" } else { "new" })); }
         }
-        let (outcome, status) = if !reasons.is_empty() { ("inconclusive", 3) } else if any_regression { ("regressed", 1) } else { ("clean", 0) };
+        let result = if !reasons.is_empty() { CompareOutcome::Inconclusive } else if any_regression { CompareOutcome::Regressed } else { CompareOutcome::Clean };
+        let (outcome, status) = (result.name(), result.status());
         text.push_str(&format!("profile comparison: {outcome}\n"));
         for reason in &reasons { text.push_str(&format!("  {reason}\n")); }
         if let Some(path) = json {
-            let report = Comparison { format: "xsht-profile-comparison/1", threshold_pct: threshold, outcome, reasons, sites: rows };
+            let report = Comparison { format: COMPARISON_FORMAT, threshold_pct: threshold, outcome, reasons, sites: rows };
             write_json_report(path, &report).map_err(|error| format!("{path}: {error}"))?;
         }
         Ok((text, status))
     })();
     match result {
         Ok((text, status)) => CliOutput { status, stdout: text_bytes(text), stderr: Vec::new(), trace_text: String::new(), syscall_summary: None },
-        Err(error) => CliOutput { status: 2, stdout: Vec::new(), stderr: text_bytes(format!("xsht profile: {error}\n")), trace_text: String::new(), syscall_summary: None },
+        Err(error) => CliOutput { status: COMPARE_INVALID_STATUS, stdout: Vec::new(), stderr: text_bytes(format!("xsht profile: {error}\n")), trace_text: String::new(), syscall_summary: None },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `xsht help profile` names the report formats and the comparison
+    /// outcomes with the statuses the command exits with.
+    #[test]
+    fn profile_help_names_the_report_formats_and_comparison_statuses() {
+        let help = crate::xsht::help::command_help("profile").expect("profile help");
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for tag in [PROFILE_FORMAT, COMPARISON_FORMAT] {
+            assert!(help.contains(&format!("`{tag}`")), "profile help lacks {tag}");
+        }
+        assert!(help.contains(&format!("critical_path_kind: \"{CRITICAL_PATH_KIND}\"")));
+        for outcome in CompareOutcome::ALL {
+            let row = format!("{} for `{}`", outcome.status(), outcome.name());
+            assert!(help.contains(&row), "profile help lacks {row}");
+        }
+        assert!(help.contains(&format!("{COMPARE_INVALID_STATUS} for invalid input or a write error")));
     }
 }

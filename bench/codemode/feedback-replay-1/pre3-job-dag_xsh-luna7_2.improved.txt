@@ -1,0 +1,44 @@
+err[parse.expected-pattern]: expected pattern, found reserved word `run`
+  /task/main.xsh:70:12
+          Ok(run) => {
+             ^^^ `run` is reserved and cannot be used as a name; rename it, for example `run_value`
+note: `run` is a reserved word (it starts a command, as in `run cmd ...`), so it cannot bind the `Ok` payload; the payload here is the success value of `svc.jobs_trigger(id)`, read on line 71 as `run.run_id`
+help: rename the binding and its use, e.g. `Ok(trigger) => {` and on line 71 `let finished = svc.jobs_wait(trigger.run_id)`
+
+err[parse.expected-pattern]: expected pattern, found reserved word `let`
+  /task/main.xsh:71:11
+            let finished = svc.jobs_wait(run.run_id)
+            ^^^ `let` is reserved and cannot be used as a name; rename it, for example `let_value`
+note: follows from 70:12: after the rejected pattern the parser kept reading the arm as a pattern, so this `let` is not a name to rename
+help: none needed here; renaming `run` at line 70 removes this error
+
+err[parse.expected-pattern]: expected pattern, found reserved word `match`
+  /task/main.xsh:72:11
+            match finished {
+            ^^^^^ `match` is reserved and cannot be used as a name; rename it, for example `match_value`
+note: follows from 70:12, like the error at line 71; renaming `run` at line 70 removes it
+
+err[parse.expected-terminator]: expected statement terminator
+  /task/main.xsh:83:16
+          Err(_) => status = "failed"
+                 ^^ expected statement terminator
+note: a consequence of 70:12: the parser lost its place in the `match` at line 69 after the rejected pattern; renaming `run` at line 70 removes this error
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:83:16
+          Err(_) => status = "failed"
+                 ^^ expected expression
+note: a consequence of 70:12: the parser lost its place in the `match` at line 69 after the rejected pattern; renaming `run` at line 70 removes this error
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:93:3
+    }
+    ^ expected expression
+note: a consequence of 70:12: the parser lost its place in the `match` at line 69 after the rejected pattern; renaming `run` at line 70 removes this error
+
+err[parse.expected-expression]: expected expression
+  /task/main.xsh:96:1
+  }
+  ^ expected expression
+note: a consequence of 70:12: the parser lost its place in the `match` at line 69 after the rejected pattern; renaming `run` at line 70 removes this error
+xsht check: 1 file in 0.02s (thread time by stage: discover 0.00s, load 0.01s)

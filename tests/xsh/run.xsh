@@ -1087,6 +1087,271 @@ test test_run_timeout_error { |ctx|
   )?
 }
 
+test test_value_position_run_timeout_propagates { |ctx|
+  let binding = test.expect(
+    ctx,
+    """let r = run --timeout=100ms sleep 5
+let q = r
+print "after"
+""",
+    status: 3,
+    stderr: ["timeout: process timed out", "1:9"],
+  )?
+  assert "after" not in binding.stdout
+  assert "no longer matches" not in binding.stderr, binding.stderr
+
+  let looped = test.expect(
+    ctx,
+    """for attempt in [1, 2] {
+  let r = run.status --timeout=100ms sleep 5
+  print f"attempt {attempt} {r.success}"
+}
+""",
+    status: 3,
+    stderr: ["timeout: process timed out"],
+  )?
+  assert "attempt" not in looped.stdout
+
+  test.expect(
+    ctx,
+    """let s = run --timeout=100ms sleep 5 | run cat
+print "after"
+""",
+    status: 3,
+    stderr: ["timeout: process pipeline timed out"],
+  )?
+
+  test.expect(
+    ctx,
+    """proc settle() [process] -> Bool {
+  let s = run --timeout=1s true
+  s.success
+}
+""",
+    status: 2,
+    stderr: ["err[check.effect-violation]", "process timeout requires the `error` effect"],
+  )?
+}
+
+proc timed_out(limit: Duration) [process] -> Bool {
+  let captured = try run --timeout=limit sleep 5
+  captured is Err(_)
+}
+
+test test_value_position_run_timeout_yields_status_or_captured_error {
+  let status = run --timeout=5s sh -c "exit 3"
+  assert status.exited_with(3)
+  for code in [0, 4] {
+    let looped = run.status --timeout=5s sh -c "exit $code"
+    assert looped.exited_with(code)
+  }
+
+  let captured = try run --timeout=100ms sleep 5
+  if let Err(error) = captured {
+    assert error is ProcessError.Timeout, error.message
+  } else {
+    test.fail("expected a timeout")
+  }
+  let finished = try run.status --timeout=5s sh -c "exit 3"
+  if let Ok(completed) = finished {
+    assert completed.exited_with(3)
+  } else {
+    test.fail("a command that finishes in time is Ok")
+  }
+  let piped = try run --timeout=100ms sleep 5 | run cat
+  assert piped is Err(_)
+  let rejected = try run --accept=[0] sh -c "exit 3"
+  test.error_kind(rejected, "unexpected-exit")
+  assert timed_out(100ms)
+}
+
+test test_value_position_redirect_failure_propagates { |ctx|
+  let binding = test.expect(
+    ctx,
+    """let r = run true > /nonexistent/dir/x
+let q = r
+print "after"
+""",
+    status: 3,
+    stderr: ["redirection:", "1:9"],
+  )?
+  assert "after" not in binding.stdout
+  assert "no longer matches" not in binding.stderr, binding.stderr
+
+  for source in [
+    "let r = run.status true > /nonexistent/dir/x\nlet q = r\nprint \"after\"\n",
+    "let r = run true | run cat > /nonexistent/dir/x\nlet q = r\nprint \"after\"\n",
+    "let r = run cat < /nonexistent/x\nlet q = r\nprint \"after\"\n",
+  ] {
+    let failed = test.expect(ctx, source, status: 3, stderr: ["redirection:"])?
+    assert "after" not in failed.stdout
+    assert "no longer matches" not in failed.stderr, failed.stderr
+  }
+
+  for source in [
+    "proc f() [process] -> Bool {\n  let r = run true > /nonexistent/dir/x\n  r.success\n}\n",
+    "proc f() [process] -> Bool {\n  let r = run true | run cat > /dev/null\n  r.success\n}\n",
+    "proc f() [process] {\n  run.status true > /dev/null\n}\n",
+  ] {
+    let rejected = test.expect(
+      ctx,
+      source,
+      status: 2,
+      stderr: ["err[check.effect-violation]", "a status form's redirection requires the `error` effect"],
+    )?
+    assert rejected.stderr.split("err[").len() == 2, rejected.stderr
+  }
+}
+
+test test_descriptor_duplication_is_a_fallible_redirection { |ctx|
+  # Duplicating a standard descriptor fails when xsh started with it closed.
+  let script = test.temp_file(
+    ctx,
+    name: "dup.xsh",
+    contents: b"let r = try run.status true >&2\nif let Err(e) = r { print \"Err\" } else { print \"Ok\" }\n",
+  )?
+  let open = run.text ${ctx.xsh_bin} $script
+  assert open == "Ok\n", open
+  let closed = run.text sh -c "exec \"$0\" \"$1\" 2>&-" ${ctx.xsh_bin} $script
+  assert closed == "Err\n", closed
+
+  for source in [
+    "proc f() [process] -> Bool {\n  let r = run true >&2\n  r.success\n}\n",
+    "proc f() [process] -> Bool {\n  let r = run true >&9\n  r.success\n}\n",
+  ] {
+    let rejected = test.expect(
+      ctx,
+      source,
+      status: 2,
+      stderr: ["a status form's redirection requires the `error` effect"],
+    )?
+    assert rejected.stderr.split("err[").len() == 2, rejected.stderr
+  }
+}
+
+proc redirected_success(target: Path) [process, error] -> Bool {
+  let status = run true > $target
+  status.success
+}
+
+test test_value_position_redirect_yields_status_or_captured_error {
+  let status = run.status sh -c "exit 3" > /dev/null
+  assert status.exited_with(3)
+  assert redirected_success(fp"/dev/null")
+
+  let missing = try run true > /nonexistent/dir/x
+  test.error_kind(missing, "redirection")
+  let piped = try run true | run cat > /nonexistent/dir/x
+  test.error_kind(piped, "redirection")
+  let unread = try run cat < /nonexistent/x
+  test.error_kind(unread, "redirection")
+  let opened = try run.status sh -c "exit 3" > /dev/null
+  if let Ok(completed) = opened {
+    assert completed.exited_with(3)
+  } else {
+    test.fail("a redirection that opens is Ok")
+  }
+}
+
+test test_run_timeout_with_accept_and_composition { |ctx|
+  test.expect(
+    ctx,
+    """let r = run --timeout=100ms --accept=[0, 1] sleep 5
+let q = r
+print "after"
+""",
+    status: 3,
+    stderr: ["timeout: process timed out"],
+  )?
+  test.expect(
+    ctx,
+    """proc f() [process] -> Bool {
+  let s = run true | run --timeout=1s true
+  s.success
+}
+""",
+    status: 2,
+    stderr: ["err[check.effect-violation]", "a status form's process timeout requires the `error` effect"],
+  )?
+  test.expect(
+    ctx,
+    """let v = [1, 2] |> par-map(jobs: 2) { |i| let s = run --timeout=100ms sleep 5; s } |> collect()
+print f"after {v.len()}"
+""",
+    status: 3,
+    stderr: ["timeout: process timed out"],
+  )?
+  test.expect(
+    ctx,
+    """let r = within 2s { let s = run --timeout=100ms sleep 5; s }
+print "after"
+""",
+    status: 3,
+    stderr: ["timeout: process timed out"],
+  )?
+  let returned = test.expect(
+    ctx,
+    """proc f() [process, error] -> Status {
+  let s = run --timeout=100ms sleep 5
+  s
+}
+let s = f()
+print f"after {s.success}"
+""",
+    status: 3,
+    stderr: ["timeout: process timed out", "proc f"],
+  )?
+  assert "after" not in returned.stdout
+}
+
+proc settled_status(code: Int) [process, error] -> Status {
+  let status = run --timeout=5s sh -c "exit $code"
+  status
+}
+
+test test_run_timeout_captured_in_composition {
+  let accepted = run --timeout=5s --accept=[3] sh -c "exit 3"
+  assert accepted.exited_with(3)
+  let both = try run --timeout=100ms --accept=[0, 1] sleep 5
+  if let Err(error) = both {
+    assert error is ProcessError.Timeout, error.message
+  } else {
+    test.fail("expected a timeout")
+  }
+  let both_ok = try run --timeout=5s --accept=[0, 3] sh -c "exit 3"
+  if let Ok(completed) = both_ok {
+    assert completed.exited_with(3)
+  } else {
+    test.fail("an accepted exit within the timeout is Ok")
+  }
+
+  # A missing executable is a failed Status, not a ProcessError.
+  let missing = try run --timeout=1s /nonexistent/bin
+  if let Ok(completed) = missing {
+    assert ! completed.success
+  } else {
+    test.fail("a missing executable is Ok with a failed Status")
+  }
+
+  let text = try run.text --timeout=100ms sleep 5 | run cat
+  if let Err(error) = text {
+    assert error is ProcessError.Timeout, error.message
+  } else {
+    test.fail("expected a timeout")
+  }
+
+  let mapped = [1, 2] |> par-map(jobs: 2) { |_| try run --timeout=100ms sleep 5 } |> collect()
+  for item in mapped {
+    assert item is Err(_)
+  }
+  let retried = retry [0ms] { let s = run --timeout=100ms sleep 5; s }
+  assert retried is Err(_)
+  let bounded = within 100ms { let s = run --timeout=5s sleep 5; s }
+  assert bounded is Err(_)
+
+  assert settled_status(3).exited_with(3)
+}
+
 proc run_capture_match_assignments(ok_cmd: Str) [process] -> Str {
   var text = ""
   var size = 0

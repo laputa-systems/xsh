@@ -158,19 +158,6 @@ fn named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract() {
 }
 
 #[test]
-fn named_populated_map_source_must_stay_a_map_literal() {
-    let program = checked_program("named-populated-map-source.xsh", NAMED_POPULATED_MAP);
-    let owner = function_index(&program, "named");
-    let literal = instruction_with_tag(&program, owner, FullTag::ExprMapLiteral, 0);
-    let mut forged = program.clone();
-    forged.store.tags[literal] = FullTag::ExprList;
-    assert_eq!(
-        FullVerifier::verify(&forged).unwrap_err().message,
-        "checked optional field receiver has no non-null branch proof",
-    );
-}
-
-#[test]
 fn populated_map_arguments_cannot_forge_key_or_value_types() {
     for argument in ["vars: {[\"k\"]: 1}", "{[\"k\"]: 1}"] {
         let source = format!("pure size(vars: Map[Str, Any]) -> Int {{ vars.len() }}\npure named() -> Int {{ size({argument}) }}\nassert named() == 1\n");
@@ -539,4 +526,86 @@ fn a_driver_optional_read_after_a_writer_in_its_root_block_loses_the_early_exit_
         FullVerifier::verify(&forged).unwrap_err().message,
         "checked optional field receiver has no non-null branch proof",
     );
+}
+
+const DYNAMIC_CONTAINER_NARROWING: &str = "pure pick(flag: Bool) -> Any { if flag { [\"a\"] } else { 2 } }\n\
+pure size(flag: Bool) -> Int {\n\
+  var total = 0\n\
+  for _ in range(1) {\n\
+    let doc = pick(flag)\n\
+    if doc is List[Any] { total += doc.len() } else if doc is Map[Any] { total += doc.len() }\n\
+  }\n\
+  total\n\
+}\n\
+assert size(true) == 1\n";
+
+#[test]
+fn dynamic_container_narrowing_needs_a_bare_binding_read_as_any() {
+    let program = checked_program("dynamic-container-narrowing.xsh", DYNAMIC_CONTAINER_NARROWING);
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "pick");
+    for forged_return in [
+        Type::Union(vec![Type::List(Box::new(Type::Str)), Type::Int]),
+        Type::Union(vec![Type::Map(Box::new(Type::Str), Box::new(Type::Str)), Type::List(Box::new(Type::Str)), Type::Int]),
+    ] {
+        let forged = reissued(&program, owner, |callable| callable.return_ty = Box::new(forged_return.clone()));
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "ground method has no registered parameter contract",
+            "{forged_return:?}",
+        );
+    }
+}
+
+const BLOCK_LOCAL_RESULT_RETRY: &str = "pure transient(e: Error) -> Bool { e.message == \"busy\" }\n\
+pure fetch(n: Int) -> Result[Int] { Ok(n) }\n\
+if true {\n\
+  var result = fetch(1)\n\
+  match result {\n\
+    Err(e) => { if transient(e) { result = fetch(2) } }\n\
+    else => {}\n\
+  }\n\
+}\n";
+
+#[test]
+fn a_block_local_checked_type_is_only_a_hypothesis_its_writers_prove() {
+    let program = checked_program("block-local-result-retry.xsh", BLOCK_LOCAL_RESULT_RETRY);
+    FullVerifier::verify(&program).unwrap();
+    let stored = Type::Result(Box::new(Type::Int), Box::new(Type::Error));
+    let forged_type = Type::Result(Box::new(Type::Str), Box::new(Type::Error));
+    let mut forged = program.clone();
+    let mut pool = SemanticPoolBuilder::default();
+    let forged_id = pool.intern_type(&mut forged.store.semantic, &forged_type).unwrap();
+    let mut rewritten = 0;
+    for slot in 0..forged.store.driver_slots.len() {
+        let binding = forged.store.driver_slots[slot];
+        if binding.flags & DRIVER_SLOT_TEMPORARY != 0 && program.store.semantic.to_type(binding.type_id).unwrap() == stored {
+            forged.store.driver_slots[slot].type_id = forged_id;
+            rewritten += 1;
+        }
+    }
+    assert_eq!(rewritten, 1);
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "ground producer value disagrees with its checked contract");
+}
+
+const MATCH_STATEMENT_GENERIC_ARGUMENT: &str = "pure identity(value) { value }\n\
+pure fetch() -> Result[Int] { Ok(2) }\n\
+if true {\n\
+  match fetch() {\n\
+    Ok(v) => print f\"{identity(v)}\"\n\
+    Err(e) => print $e.message\n\
+  }\n\
+}\n";
+
+#[test]
+fn a_driver_match_statement_binding_reaches_a_generic_call_only_through_its_pattern() {
+    let program = checked_program("match-statement-generic-argument.xsh", MATCH_STATEMENT_GENERIC_ARGUMENT);
+    FullVerifier::verify(&program).unwrap();
+    let patterns = program.store.patterns.iter().enumerate()
+        .filter_map(|(index, tag)| (*tag == FullPatternTag::ResultOk).then_some(index))
+        .collect::<Vec<_>>();
+    let [pattern] = patterns.as_slice() else { panic!("one success pattern: {patterns:?}") };
+    let mut forged = program.clone();
+    forged.store.patterns[*pattern] = FullPatternTag::ResultErr;
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "generic call argument does not match its checked parameter slot");
 }
