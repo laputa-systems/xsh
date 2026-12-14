@@ -37,6 +37,41 @@ test test_runtime_type_tests_check_nested_records_maps_and_unsigned_domains {
   assert accepted.require(List[TypeContractNested]) is Ok(_)
 }
 
+pure captured_string_map(value: Any) -> Map[Any] {
+  let empty: Map[Any] = {}
+  if let captured is Map[Any] = value {
+    captured
+  } else {
+    empty
+  }
+}
+
+test test_type_pattern_publishes_a_string_map_for_a_table_binding {
+  let doc = toml.decode("[settings]\nenabled = true\n")?
+  let returned = captured_string_map(doc)
+  assert returned.keys() == ["settings"]
+  assert returned.get("settings")?.require(Record)? == {enabled: true}
+
+  let keys = collect {
+    match doc {
+      captured is Map[Any] => {
+        for {key, value: _} in captured { yield key }
+      }
+      null => yield "absent"
+      else => yield "unmatched"
+    }
+  }
+  assert keys == ["settings"]
+  assert doc.require(Record)? == {settings: {enabled: true}}
+
+  let existing: Map[Int] = {["one"]: 1}
+  assert captured_string_map(existing).get("one")?.require(Int)? == 1
+  let wrong: Any = {one: "text"}
+  assert ! (wrong is Map[Str, Int])
+  let non_str_keys: Any = {one: 1}
+  assert ! (non_str_keys is Map[Int, Int])
+}
+
 test test_runtime_stream_type_tests_and_dynamic_arguments_do_not_pull { |ctx|
   let root = test.temp_dir(ctx, name: "type-stream")?
   let marker = fp"{root}/pulled"
