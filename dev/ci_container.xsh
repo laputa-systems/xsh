@@ -5,7 +5,7 @@
 ##! every Cargo step with Forge and checks with that runtime. CI starts the host half through the pinned
 ##! bootstrap, so no host interpreter is needed:
 ##!
-##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test
+##!     dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test
 
 ## The CI suites.
 export enum Suite { Lint, Test }
@@ -29,7 +29,7 @@ const FORGE_ROOT = "/opt/forge"
 const FORGE = "/opt/forge/bin/forge"
 const BACKEND = "/opt/forge/lib/librustc_codegen_forge.so"
 const CONTAINER_PYTHON = "/opt/cpython"
-const TARGET = "aarch64-unknown-linux-musl"
+const TARGET = "x86_64-unknown-linux-musl"
 
 ## What the host half needs to start the container.
 export type HostInputs = {
@@ -93,7 +93,7 @@ export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
     "--init",
     @privileged,
     "--platform",
-    "linux/arm64",
+    "linux/amd64",
     "-v",
     f"{inputs.root}:/work",
     "-w",
@@ -125,7 +125,7 @@ export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
     f"TARGET={TARGET}",
     @test_environment,
     "-e",
-    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol",
     inputs.image,
     CONTAINER_XSH,
     "dev/ci_container.xsh",
