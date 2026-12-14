@@ -171,8 +171,19 @@ fn copied_cache(cache: &Path) -> PathBuf {
 
 /// Asserts that the first default hit on `cache` promotes its entry image and
 /// changes nothing else, and that the next one trusts it and changes nothing.
+/// Without an executable fingerprint both hits run the full verifier instead
+/// and change nothing.
 fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache: &Path, expected: &Output) {
     let before = stored_entries(cache);
+    if !cfg!(target_os = "linux") {
+        for hit in ["first default hit", "second default hit"] {
+            let (output, line) = xsh_in(script, args, cache, &[], None);
+            assert_same_run(&format!("{label} ({hit})"), expected, &output);
+            assert_eq!((entry_outcome(&line), entry_proof(&line), phase_count(&line, "full")), (("hit", "none"), "none", 1), "{label} ({hit}): {line}");
+            assert_eq!(stored_entries(cache), before, "{label} ({hit}): a full-verifying hit changed the cache");
+        }
+        return;
+    }
     let (first, line) = xsh_in(script, args, cache, &[], None);
     assert_same_run(&format!("{label} (first default hit)"), expected, &first);
     assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promoted"), "{label} (first default hit): {line}");
@@ -2447,7 +2458,8 @@ fn prepared_cache_receipt_counts_each_image_load_phase() {
     };
     assert_eq!(counts("cold"), expected(0, 0, 0, 0));
     assert_eq!(counts("first hit"), expected(1, 1, 0, 1));
-    assert_eq!(counts("trusted hit"), expected(1, 1, 1, 0));
+    let trusted = if cfg!(target_os = "linux") { expected(1, 1, 1, 0) } else { expected(1, 1, 0, 1) };
+    assert_eq!(counts("trusted hit"), trusted);
 }
 
 fn entry_proof(line: &str) -> &str {
@@ -2494,10 +2506,12 @@ fn phase_count(line: &str, phase: &str) -> u32 {
     phase_counts(line).into_iter().find(|(name, _)| name == phase).map(|(_, count)| count).unwrap_or_else(|| panic!("receipt lacks phase {phase}: {line}"))
 }
 
+#[cfg(target_os = "linux")]
 fn image_entries(entries: &BTreeMap<String, StoredEntry>) -> Vec<&String> {
     entries.keys().filter(|name| name.ends_with(".whole.xshprep") || name.contains(".command-")).collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after() {
     let fixture = Fixture::new();
@@ -2549,6 +2563,7 @@ fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after()
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_oracle() {
     let fixture = Fixture::new();
@@ -2592,6 +2607,7 @@ fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_ora
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() {
     let fixture = Fixture::new();
@@ -2650,6 +2666,7 @@ fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() 
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prepared_cache_never_trusts_the_proof_of_another_executable() {
     let fixture = Fixture::new();
@@ -2683,6 +2700,7 @@ fn prepared_cache_never_trusts_the_proof_of_another_executable() {
     assert!(!shared || entry_proof(&line) != "trusted", "the original trusted the proof of the copy: {line}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
     let fixture = Fixture::new();

@@ -1480,7 +1480,7 @@ index of that proof against the program and install it instead of running the
 full verifier. `XSH_PREPARED_CACHE_VERIFY=full` keeps the full verifier on every
 hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each trusted or derived proof
 with the full verifier's. Module and unit images keep the full verifier on every
-hit.
+hit. Off Linux no executable digest binds a proof, so entry images keep it too.
 
 The full verifier guarantees that running a program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at
