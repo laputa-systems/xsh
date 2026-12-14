@@ -622,15 +622,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-424 · P3 · A child spawned with `new_session: true` outlives the script that owns it
-
-- **Area:** Runtime, process lifecycle
-- **Where:** spawned-child cleanup at scope exit and on `exit` from a signal hook (`spawn` of a `process.command_argv(..., new_session: true)` plan)
-- **Problem:** A spawned child is signalled when the scope that owns it ends, and when a signal hook ends the script with `exit`. When the plan has `new_session: true`, neither happens: the child and its descendants keep running after the script exits. `formal/scripts/fresh.xsh` therefore does not put the guarded Lean build in a new session, which it needs only so that its own timeout can stop the whole group (`process.kill_group`). Reproduction (the child is still running after `xsh` exits 0; without `new_session: true` its trap writes `got-signal`): `proc main() [process, error, io, time] { let plan = process.command_argv("/bin/sh", ["sh", "-c", "trap 'echo got-signal >> /tmp/log; exit 1' INT TERM; sleep 30 & wait"], new_session: true); let child = spawn plan ?; eprint f"child {child.pid}"; time.sleep(1s)? }`.
-- **Recommendation:** Give a new-session child the same owned cleanup as other children: signal its process group at scope exit and on hook exit. Add a native test for both exits with `new_session: true`.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
 
 - **Area:** checker

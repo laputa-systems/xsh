@@ -8835,7 +8835,7 @@ impl Evaluator {
         if options.same_group {
             managed_options.group = ProcessGroupConfig::Inherit;
         }
-        self.trace_spawn_start(span, &invocation, options.detach || options.new_session);
+        self.trace_spawn_start(span, &invocation, options.detach);
         self.flush_shared_stdio();
         let profile_wait = self.profile.as_ref().map(|_| Instant::now());
         let spawned = spawn_managed(&invocation, managed_options);

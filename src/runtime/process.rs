@@ -2069,7 +2069,7 @@ fn spawn_managed_inner(
         } else {
             invocation.timeout.map(|timeout| Instant::now() + timeout)
         },
-        detached: options.spawn.detach || options.spawn.new_session,
+        detached: options.spawn.detach,
         consumed: false,
         cgroup,
         input,
