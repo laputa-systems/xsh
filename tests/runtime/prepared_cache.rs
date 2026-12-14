@@ -313,18 +313,22 @@ fn prepared_cache_projects_declared_help_and_selected_commands_away_from_unused_
 
 #[test]
 fn prepared_cache_omits_imported_functions_no_root_statement_reaches() {
-    let used = "##! Library.\n## Used.\nexport pure used() -> Int { 1 }\n".to_string();
-    let unused = (0..40).map(|index| format!("## Unused.\nexport pure unused_{index}(value: Int) -> Int {{ value + {index} }}\n"));
-    let image_bytes = |library: &str| {
+    let library = |used: &str, more: bool| {
+        let unused = (0..40).map(|index| format!("## Unused.\nexport pure unused_{index}(value: Int) -> Int {{ value + {index} }}\n"));
+        format!("##! Library.\n## Used.\nexport pure used() -> Int {{ {used} }}\n{}", if more { unused.collect::<String>() } else { String::new() })
+    };
+    let entry_bytes = |library: &str| {
         let fixture = Fixture::new();
         fixture.script("library.xsh", library);
         let entry = fixture.script("entry.xsh", "use library\nproc main() {\n  print (library.used())\n}\n");
         let stored = assert_cached_runs_match("pruned import", &entry, &[], &fixture.cache("pruned"));
         stored.values().map(|entry| entry.bytes.len()).sum::<usize>()
     };
-    let lone = image_bytes(&used);
-    let crowded = image_bytes(&format!("{used}{}", unused.collect::<String>()));
-    assert!(crowded < lone * 2, "unreached imports were prepared: {lone} bytes alone, {crowded} with 40 more");
+    let calls = (0..40).map(|index| format!(" + unused_{index}({index})")).collect::<String>();
+    let lone = entry_bytes(&library("1", false));
+    let unreached = entry_bytes(&library("1", true)) - lone;
+    let reached = entry_bytes(&library(&format!("1{calls}"), true)) - lone;
+    assert!(unreached * 4 < reached, "unreached imports were prepared: 40 of them add {unreached} bytes, and {reached} once reached");
 }
 
 #[test]
