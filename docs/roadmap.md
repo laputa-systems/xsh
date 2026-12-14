@@ -270,6 +270,19 @@ or default.
 
 The [P0 runtime slice](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#consumer-owned-static-runtime-p0) reuses this recipe and existing tests for clock/timer, process, descriptor and file workloads; add only named consumer rows. Compare the same XSH revision and backend, isolate the runtime change, and keep the broad speed/size queue and allocator decision separate. No default or tool pin changes.
 
+First add two mixed-path witnesses to the existing consumer check. XSH directly
+pins `laputa-rustix` 1.1.6 and the lock also contains upstream `rustix` 1.1.6.
+Capture the effective backend and auxv feature of each linked package from the
+target build; the lockfile alone does not establish either. Keep raw Linux in
+the normal comparison. Pair a Rustix clock/timer observation with a libc/std
+one, and pass live descriptors between Rustix and std/FFI in the existing
+spawn/redirection/close-and-reuse cases. Keep the same fixtures, codegen and
+features for the musl/Crabc comparison, then replay the same Crabc executable
+on Asterinas. A wrapper-only fault injection is not guest-wide evidence.
+Treat the fixed-C long-double locale bridge, native imports and allocator
+routing as separate runtime edges, not things Rustix replaces. Add no second
+test harness.
+
 The [exact static Crabc build `cea5da89…`](https://github.com/laputa-systems/asterinas/blob/c798aeed70a56b3a32ad049fcc2b383c0f0cbf9a/docs/forge-pvh-xsh-consumer.md#exact-crabc-linked-xsh)
 passed startup and SQLite as PID 1 on LLVM, recovered mixed Forge and
 native Forge core/alloc Asterinas kernels in QEMU TCG, including all
