@@ -1031,14 +1031,16 @@ test test_cli_reports_cleanup_and_marker_errors_with_the_primary_timeout { |ctx|
   assert ran.stderr.ends_with(limits("gate-prepared product binding not verified")), ran.stderr
   assert exists(leases.marker_path(native_lease_path(f)))?
   # A marker that was replaced while the container stopped is not resolved.
+  # The fake swaps the marker from its TERM trap, so the timeout must not fire
+  # before a loaded host has reached that trap.
   let swapped = fixture(ctx, "timeout-swapped", lease: false)?
   watch_lease(swapped)
   fp"{swapped.tools}/run-sleep".write("30")
   fp"{swapped.tools}/swap-marker".write("")
   let swapped_config = write_config(swapped)?
-  let again = exec_main(ctx, swapped, ["--config", swapped_config.display(), "--case", "json-n"], timeout_seconds: 1)?
+  let again = exec_main(ctx, swapped, ["--config", swapped_config.display(), "--case", "json-n"], timeout_seconds: 5)?
   assert again.status == 2
-  assert "timed out after 1 seconds" in again.stderr, again.stderr
+  assert "timed out after 5 seconds" in again.stderr, again.stderr
   assert "Detail: failed to resolve cleanup quarantine after verified container cleanup" in again.stderr, again.stderr
   assert "cleanup marker identity changed before resolution" in again.stderr, again.stderr
   assert exists(leases.marker_path(native_lease_path(swapped)))?
