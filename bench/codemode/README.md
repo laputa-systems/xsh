@@ -243,6 +243,31 @@ The branch's remaining rejections on both splits are led by:
 
 One branch run hit a `compact.indexed-build` verifier error on a valid-looking program.
 
+Round 2 (branch `c1d3318a`, toolchain pinned in `404aba42`) accepts `List[T>` in declared
+types, `exit N if c` and the other guarded control statements, `()` as Unit, `var x: T?`
+without a value, `path / name`, a runtime top-level `const`, `print` of a `Str?`,
+functions named after modules, and Bool statements with a warning. A non-exhaustive
+value `match` on a Result now names the re-raise arm to add instead of adding it, because
+a `pure` function without a Result return has no boundary to raise to. `luna-9.md` is
+`luna-8.md` with the `exit 4 if bad` line corrected; its 71 checks hold.
+
+| Run (2026-12-14) | XSH first shot | XSH within three | XSH − TS first shot | XSH static rejections | XSH completed but wrong |
+|---|---|---|---|---|---|
+| explore, round 2 + `luna-9` (`luna-explore-10-branch`) | 77% | 86% | −17% [−30, −5] | 8/109 | 14/109 |
+| explore, round 1 + `luna-8` (`luna-explore-9-branch`) | 77% | 90% | −11% [−21, −2] | 17/118 | 9/118 |
+| pre3, round 2 + registered `luna-7` (`luna-pre3-branch-2`, exploratory) | 84.7% | 93.1% | −4.2% [−16.7, +8.3] | 8/81 | 5/81 |
+| pre3, round 1 + registered `luna-7` (`luna-pre3-branch-1`) | 75% | 97.2% | −13.9% [−26.4, −1.4] | 16/90 | 2/90 |
+
+TypeScript scored 88.9% on pre3 in both branch runs and 94% (round 2) against 88% (round 1)
+on explore; the runs were not concurrent. Round 2 halved static rejections on both splits.
+On pre3 the first-shot interval now includes zero. On explore the XSH first-shot rate did
+not move: the rejections it removed came back as programs that ran and were wrong
+(`dev-log-bundle` 3 of 5, `held-dns-plan` 3 of 5, `held-deploy-waves` and
+`held-hosts-block` 2 of 5 each). A wrong program gets no repair feedback. Among the
+remaining rejections are a missing `use svc`, an ignored `Path` value, `Bytes.byte_len`, an
+assignment to a `let`, and a value `match` that is not exhaustive. Both pre3 branch runs
+read pre3 after its registered result was known, so they are exploratory.
+
 ### muse-ember on explore (2026-12-13)
 
 `muse-explore-1` ran the explore split through `--route muse-ember` on `e5f24f65` with
