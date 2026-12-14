@@ -391,6 +391,55 @@ export proc native(
   }
 }
 
+# Disposable proof on the pinned native ARM64 runner. Never merge.
+proc allocator_shipping_probe(ctx: context.Context) [fs, process, env, error, io] {
+  let triple = ctx.target.triple
+  let paired = fp"{ctx.target_dir}/allocator-dist-pair"
+  let environment = targets.distribution_env(
+    triple, env.get_or("RUSTFLAGS", "")?, env.get_or("CFLAGS_aarch64_unknown_linux_musl", "")?,
+    ctx.darwin_deployment_target,
+  )?
+  let commit = run.capture --text git rev-parse HEAD
+  assert commit.status.ok, commit.stderr
+  print f"allocator-dist source={commit.stdout.trim()} target={triple} profile=dist"
+  for allocator in ["allocator-mimalloc", "allocator-bun"] {
+    let saved = fp"{paired}/{allocator}"
+    saved.mkdir()
+    for name in ["xsh", "xsht"] {
+      let features = if name == "xsh" { f"{allocator},net,ssh,tools" } else { f"{allocator},native-tests" }
+      let graph = run.capture --text --timeout=90s cargo tree --locked --target $triple -p $name --no-default-features --features $features --edges normal --prefix none
+      assert graph.status.ok, graph.stderr
+      let has_mimalloc = "mimalloc v" in graph.stdout
+      let has_xsh_allocator = "xsh-allocator v" in graph.stdout
+      assert has_mimalloc == (allocator == "allocator-mimalloc")
+      assert has_xsh_allocator == (allocator == "allocator-bun")
+      print f"allocator-dist linkage {name} {allocator} passed"
+      cargo_steps.run_build(stages.command(
+        f"dist-allocator-{allocator}-{name}", triple, "cargo",
+        ["cargo", "build", "--locked", "--profile", "dist", "-Z", "build-std=std",
+          "--target", triple, "-p", name, "--no-default-features", "--features", features, "--bin", name],
+        ctx.root, environment,
+      ))
+      let binary = fp"{saved}/{name}"
+      let built = fp"{ctx.target_dir}/{triple}/dist/{name}"
+      stages.execute(stages.command("allocator-dist-copy", triple, "cp",
+        ["cp", built.display(), binary.display()], ctx.root, {}))
+      stages.execute(stages.command("allocator-dist-hash", triple, "sha256sum",
+        ["sha256sum", binary.display()], ctx.root, {}))
+    }
+  }
+  let uid = env.get("HOST_UID")?
+  let gid = env.get("HOST_GID")?
+  assert uid as Int > 0 and gid as Int >= 0
+  let tmp = fp"{ctx.root}/.work/tmp".display()
+  stages.execute(stages.command("allocator-dist-oracles", triple, "setpriv",
+    ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
+      "/opt/cpython/bin/python3", "dev/allocator_shipping_probe.py",
+      fp"{paired}/allocator-mimalloc".display(), fp"{paired}/allocator-bun".display()],
+    ctx.root, {HOME: tmp, TMPDIR: tmp, XSH_PREPARED_CACHE: "off"},
+  ))
+}
+
 ## Holds the timing records of the most recent full contract run.
 export pure test_records(ctx: context.Context) -> Path {
   fp"{ctx.root}/.work/test-records/latest"
@@ -404,6 +453,9 @@ export proc full(
   privileged = false,
   part = All,
 ) [fs, process, env, error, io] -> Result[Unit, Error] {
+  if part == Native and ctx.target.triple == "aarch64-unknown-linux-musl" {
+    return allocator_shipping_probe(ctx)
+  }
   let records = test_records(ctx)
   records.remove()
   let cargo_records = fp"{records}/cargo"
