@@ -383,7 +383,37 @@ the pinned test image, the util-linux ones inside private namespaces.
   lacks, move the others to XSH and leave the Python with that scenario only,
   naming its ticket: `syslog_sender.py` now only passes descriptors
   (XSH-406). A kept TLS server is probed with `net.request` and
-  `ca_certificate:` instead of a second Python process (XSH-407).
+  `ca_certificate:` instead of a second Python process (XSH-407). `net.listen`
+  and `net.udp_bind` are plain IP sockets: they replace a Python TCP or UDP
+  peer, not a TLS server or a Unix socket that carries descriptors.
+- **Set a process name by executing a link.** `prctl(PR_SET_NAME)` has no XSH
+  call, but the kernel takes `comm` from the last component of the executed
+  path. `lslocks-comm-keeper.xsh` links the xsh binary under the requested
+  bytes in a private directory, executes the link with `unix.exec`, removes
+  the directory in the second run and asserts `/proc/self/comm`. A name holds
+  at most 15 bytes and no NUL or slash.
+- **Clear the dumpable flag with a UID round trip.** `PR_SET_DUMPABLE 0` has no
+  XSH call, but the kernel resets the flag to `fs.suid_dumpable` whenever the
+  effective UID changes. `unix.set_resuid(real: null, effective: 65534, saved:
+  null)` and back does it for a root fixture. To see the flag, read
+  `/proc/PID/fd/N` from a root process that lacks `CAP_SYS_PTRACE`, as both
+  have lost it (`setpriv --bounding-set=-sys_ptrace`): it is readable only
+  while the target is dumpable. A reader in a user namespace is refused either
+  way, so it does not show the flag.
+- **A fixture's blocking wait must poll.** `unix.read_fd` retries on EINTR, so
+  a TERM sent during it waits for the read, and the `defer` that unmounts waits
+  too. Loop on `unix.poll_fd(fd, ["readable"], timeout_ms: 200)` and read when
+  it reports. `unix.close_fd` refuses descriptors 0 to 2; give standard input
+  back with `unix.dup_fd(saved, 0)` before the mounts under it go.
+- **Script `main` takes `Str` and `Path` parameters.** A `proc main(n: Int)`
+  fails the check ("fixed parameter of this type cannot bind script
+  arguments"); take `Str` and convert with `as Int`.
+- **Run a Python fixture's twin in a privileged container.** Build the Linux
+  products with `cargo build --target aarch64-unknown-linux-musl` in the pinned
+  image, run both keepers on the same arguments and compare the ready line
+  after dropping the pid. The native tests need the private namespaces:
+  `unshare --mount --ipc --pid --fork --mount-proc` with `XSH_UTIL_LINUX_PRIVATE=1`
+  and the three `XSH_UTIL_LINUX_PARENT_*` variables, then `xsht test`.
 ## Port a container adapter with leases and signals
 The util-linux acceptance adapter (`dev/util-linux/check.xsh` over
 `dev/util_linux.xsh` and `dev/leases.xsh`, campaign slice P5) ran containers
