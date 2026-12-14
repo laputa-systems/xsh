@@ -197,3 +197,26 @@ print unreachable
   )?
   assert output.stdout == "1 3 true\n", output.stdout
 }
+
+test test_named_arguments_of_a_method_on_a_result_unwrap_it { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure text(ok: Bool) -> Result[Str] {
+  if !ok { return Err(error.failure("no text")) }
+  Ok("a b c")
+}
+proc limit() -> Int { print evaluated; 1 }
+let value = text(true)
+print ${value.split(" ", maxsplit: limit()).len()}
+# `context` is the Result`s own method, so it keeps the Result.
+print ${value.context("kind", message: "note")?.byte_len()}
+let caught = try { text(false).split(" ", maxsplit: limit()) }
+print ${caught is Err(_)}
+print ${text(false).split(" ", maxsplit: limit()).len()}
+print unreachable
+""",
+    status: 3,
+    stderr: ["no text"],
+  )?
+  assert output.stdout == "evaluated\n2\n5\ntrue\n", output.stdout
+}
