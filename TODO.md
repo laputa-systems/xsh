@@ -1242,15 +1242,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** L
 
-### XSH-405 · P4 · No way to stop a child at a chosen system call
-
-- **Area:** stdlib, Linux host boundary
-- **Where:** no ptrace operation exists (`linux.set_ptracer` only sets the Yama ptracer)
-- **Problem:** `core/tests/fixtures/util-linux/races/owner_disappearance.py` makes the lock owner exit between `lslocks` reading `/proc/locks` and reading the owner's `/proc/PID` entries. It forks each tracee with `PTRACE_TRACEME`, follows its threads with `PTRACE_SYSCALL` and `PTRACE_GET_SYSCALL_INFO`, reads the `read(2)` buffer with `PTRACE_PEEKDATA` and holds the tracee after the read that returned the holder's row. XSH has no ptrace operation, so the fixture stays Python after the Python-to-XSH slice P4. `test-util-linux-race-boundaries.xsh` is its only caller.
-- **Recommendation:** Decide whether a general ptrace binding belongs in the stdlib. A narrower host boundary would serve this test: spawn a traced child that stops after its Nth return from a named system call on a named path, and resume it on request. Otherwise keep the fixture and record it as a permanent exception in the roadmap.
-- **Fix with:** none
-- **Effort:** L
-
 ### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
 
 - **Area:** stdlib, sockets

@@ -3492,6 +3492,12 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "trim",
     "lower",
     "upper",
+    "nfc",
+    "nfd",
+    "nfkc",
+    "nfkd",
+    "remove_combining",
+    "close_matches",
     "reverse",
     "lines",
     "bytes_lines",
@@ -6154,12 +6160,15 @@ impl Evaluator {
             CliLowering::SelectedEntry => self.prepare_signature_cli(program, &declarations)?,
             CliLowering::EveryEntry => None,
         };
-        let mut selected_scope = None;
-        if let Some(cli) = signature_cli.as_mut() {
-            let selected = self.select_signature_cli_command(cli);
-            let definition = selected.map(|index| declarations.cli_entries[index].definition);
-            selected_scope = Some(scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition));
-        }
+        let selected_scope = match (signature_cli.as_mut(), cli_lowering) {
+            (Some(cli), _) => {
+                let selected = self.select_signature_cli_command(cli);
+                let definition = selected.map(|index| declarations.cli_entries[index].definition);
+                Some(scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition))
+            }
+            (None, CliLowering::SelectedEntry) => Some(scope.clone().reachable_from_root(program, &declarations.bodies, &self.sources)),
+            (None, CliLowering::EveryEntry) => None,
+        };
         let scope = selected_scope.as_ref().unwrap_or(scope);
         let indexed = FullBuilder::build_compact_with_scope(
             program,

@@ -26,3 +26,19 @@ impl core::fmt::Display for Error {
         write!(f, "{}", self.msg)
     }
 }
+
+/// A search of a pattern with look-around or backreferences took more steps
+/// than its haystack's length allows, so it has no answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BacktrackLimitExceeded;
+
+#[cfg(feature = "std")]
+impl std::error::Error for BacktrackLimitExceeded {}
+
+impl core::fmt::Display for BacktrackLimitExceeded {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.write_str(
+            "look-around or backreference search exceeded its backtracking limit",
+        )
+    }
+}

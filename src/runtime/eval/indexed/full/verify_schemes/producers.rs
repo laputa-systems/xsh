@@ -4612,7 +4612,7 @@ impl<'a> ProducerProof<'a> {
             schema::ExprView::ValueBlock { mut body, .. } => {
                 return match decoder.checked_value_block_result(&mut body)? {
                     super::super::CheckedValueBlockResult::Tail(tail) => {
-                        self.need_context(decoder, tail)
+                        self.yielded_value_type(decoder, tail)
                     }
                     super::super::CheckedValueBlockResult::Unit => {
                         Ok(Some(Arc::new(Type::Unit)))
@@ -4840,6 +4840,17 @@ impl<'a> ProducerProof<'a> {
     fn is_erased_record_field(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<bool, IrVerifyError> {
         let schema::ExprView::Field { base, .. } = decoder.expression_view(instruction)? else { return Ok(false) };
         Ok(self.need_context(decoder, base.raw() as usize)?.is_some_and(|base| base.unvalidated() == &Type::ErasedRecord))
+    }
+
+    fn yielded_value_type(&mut self, decoder: &FullDecoder<'a>, value: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        let Some(ty) = self.need_context(decoder, value)? else { return Ok(None) };
+        if let Type::Optional(payload) = ty.as_ref()
+            && self.optional_read_is_narrowed(decoder, value, &ty)?
+        {
+            self.budget.charge_clone(payload)?;
+            return Ok(Some(Arc::new((**payload).clone())));
+        }
+        Ok(Some(ty))
     }
 
     fn need_context(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
@@ -6413,7 +6424,10 @@ impl<'a> ProducerProof<'a> {
                         && let Some(stored) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
                         && !same_type(&stored, &expected)
                     {
-                        if !decoder.checked_declared_type_matches_narrowed_fact_with(instruction, (slot, Vec::new()), &stored, &expected, &mut |amount| self.budget.charge(amount))? {
+                        let index = &self.index;
+                        if !decoder.checked_declared_type_matches_narrowed_fact_with_optional_proof((slot, Vec::new()), &stored, &expected,
+                            &mut |target, payload, charge| index.owners[&decoder.owner].optional_path_read_is_narrowed(&decoder, instruction, target, payload, binding, decoder.producer_prefix.as_ref(), None, charge),
+                            &mut |amount| self.budget.charge(amount))? {
                             return Err(IrVerifyError::new("ground producer read has no authenticated narrowed storage view"));
                         }
                         return self.binding_slot(owner, binding, slot, stored);

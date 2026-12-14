@@ -1224,42 +1224,61 @@ mod tests {
             );
             return;
         }
-        let is_resident = |address: usize| {
-            let start = address / os::page_size() * os::page_size();
-            let (page, mut state) = (core::ptr::without_provenance_mut(start), 0);
-            // SAFETY: the range is one page.
-            assert_eq!(unsafe { libc::mincore(page, 1, &raw mut state) }, 0);
-            state & 1 != 0
+        // `mincore` cannot tell a purged page from a resident one: when another
+        // process reads this one's memory, as GitHub's hosted runner agent does
+        // through `/proc/<pid>/mem`, the kernel maps the shared zero page into the
+        // purged pages it reads, and `mincore` counts that page as resident. It
+        // holds no memory of this process, and is never mapped exclusively.
+        let pagemap = std::fs::File::open("/proc/self/pagemap").unwrap();
+        let page_size = os::page_size();
+        let entry = |page: usize| {
+            let mut entry = [0; 8];
+            let offset = (page / page_size * size_of::<u64>()) as u64;
+            std::os::unix::fs::FileExt::read_exact_at(&pagemap, &mut entry, offset).unwrap();
+            u64::from_le_bytes(entry)
         };
+        // Bit 63 is "present" and bit 56 "exclusively mapped", as in the kernel's
+        // Documentation/admin-guide/mm/pagemap.rst.
+        let is_present = |page: usize| entry(page) >> 63 == 1;
+        let is_owned = |page: usize| entry(page) >> 56 & 0b1000_0001 == 0b1000_0001;
         let heap = crate::mi_heap_new().unwrap();
         let blocks = (0..8000).map(|_| crate::mi_heap_malloc(heap, 16_000).addr());
         let pages = blocks.map(|it| Page::containing(it).unwrap());
         let places: Vec<_> = pages
             .map(|it| [core::ptr::from_ref(it).addr(), it.words().as_ptr().addr()])
             .collect();
-        let resident =
-            || [0, 1].map(|kind| places.iter().filter(|it| is_resident(it[kind])).count());
-        assert_eq!(resident(), [places.len(); 2]);
+        // A system page has the records of 64 slices, and the bitmaps of many
+        // pages, so count each system page once.
+        let system_pages = [0, 1].map(|kind| {
+            places
+                .iter()
+                .map(|addresses| addresses[kind] / page_size * page_size)
+                .collect::<std::collections::BTreeSet<_>>()
+        });
+        let count = |test: &dyn Fn(usize) -> bool| {
+            system_pages
+                .each_ref()
+                .map(|pages| pages.iter().filter(|&&page| test(page)).count())
+        };
+        let totals = system_pages.each_ref().map(std::collections::BTreeSet::len);
+        assert_eq!(count(&is_owned), totals);
         // SAFETY: the blocks are not used.
         unsafe { crate::mi_heap_destroy(heap) };
         crate::mi_collect(true);
-        let after = resident();
-        if after.iter().any(|&it| it >= places.len() / 4) {
-            crate::mi_collect(true);
-            let collected_again = resident();
-            let page_size = os::page_size();
-            let distinct = [0, 1].map(|kind| {
-                places.iter().map(|addresses| addresses[kind] / page_size)
-                    .collect::<std::collections::BTreeSet<_>>().len()
-            });
-            panic!(
-                "post-purge record/bitmap resident samples {after:?} of {}, \
-                 {collected_again:?} after another collect; \
-                 distinct pages {distinct:?}, page size {page_size}, \
-                 scavenger {}, purge delay {}, minimum purge size {}, THP {}",
-                places.len(), Opt::Scavenger.get(), Opt::PurgeDelay.get(),
-                Opt::MinimalPurgeSize.get(), Opt::AllowThp.get(),
-            );
-        }
+        let owned = count(&is_owned);
+        assert!(
+            owned
+                .iter()
+                .zip(totals)
+                .all(|(&owned, total)| owned < total / 4),
+            "post-purge record/bitmap system pages still owned {owned:?} of {totals:?}, \
+             present {:?}; page size {page_size}, \
+             scavenger {}, purge delay {}, minimum purge size {}, THP {}",
+            count(&is_present),
+            Opt::Scavenger.get(),
+            Opt::PurgeDelay.get(),
+            Opt::MinimalPurgeSize.get(),
+            Opt::AllowThp.get(),
+        );
     }
 }

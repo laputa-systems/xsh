@@ -669,9 +669,8 @@ test test_frozen_sample_counts_and_completion_remain_distinct_from_attribution {
   }
 
   let entry = report["summary"].require(Map[Any])?["xsh/cold"].require(Map[Any])?
-  assert entry["samples"] == 1 and entry["max_rss_bytes"] == 4096 and entry["median_cpu_ns"] == 7
-  # Python's statistics.median of an even count is a float; json.decode
-  # reads 7.0 back as an Int, so the published text is checked.
+  assert entry["samples"] == 1 and entry["max_rss_bytes"] == 4096 and entry["median_cpu_ns"] == 7.0
+  # Python's statistics.median of an even count is a float.
   assert "\"median_cpu_ns\": 7.0," in fp"{root}/report.json".read_text()?
   assert entry["cpu_range_ns"] == [7, 7] and entry["first_useful_stdout_range_ns"] == [3, 3]
   assert report["timed_batch_cgroup_before"] == report["timed_batch_cgroup_after"]
@@ -846,8 +845,8 @@ test test_expected_records_count_lines_and_json_values_as_python_does { |ctx|
 }
 
 test test_integral_floats_are_not_integers_in_a_trace {
-  # Python's `type(value) is int` refuses 1.0, which XSH's native decoder
-  # reads as an Int; the trace reader of `results` keeps it a Float.
+  # Python's `type(value) is int` refuses 1.0, so the trace reader of
+  # `results` keeps it a Float.
   let floated = results.decode_json("{\"type\": \"syscall.summary\", \"syscall_count\": 1.0}", true)?.require(Map[Any])?
   assert rejected([floated], "syscall attribution unavailable")
   let start = results.decode_json(
