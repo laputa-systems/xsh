@@ -221,7 +221,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ),
     (
         "method.Path.executable",
-        &["does not follow a symbolic link in the last component", "fs-executable"],
+        &["follows symbolic links, as test -x does", "a dangling link", "fs-executable"],
     ),
     (
         "method.Path.write",
