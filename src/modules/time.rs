@@ -112,11 +112,15 @@ pub(crate) struct Calendar {
 }
 
 pub(crate) fn to_calendar(epoch_ns: i64, utc: bool) -> Result<Calendar, String> {
-    let tm = calendar(epoch_ns.div_euclid(NANOS_PER_SECOND), utc)?;
-    #[cfg(target_pointer_width = "64")]
-    let offset_seconds = tm.tm_gmtoff;
-    #[cfg(target_pointer_width = "32")]
-    let offset_seconds = tm.tm_gmtoff as i64;
+    calendar_parts(epoch_ns.div_euclid(NANOS_PER_SECOND), epoch_ns.rem_euclid(NANOS_PER_SECOND), utc)
+}
+
+pub(crate) fn to_calendar_ms(epoch_ms: i64, utc: bool) -> Result<Calendar, String> {
+    calendar_parts(epoch_ms.div_euclid(1000), epoch_ms.rem_euclid(1000) * 1_000_000, utc)
+}
+
+fn calendar_parts(seconds: i64, nanosecond: i64, utc: bool) -> Result<Calendar, String> {
+    let tm = calendar(seconds, utc)?;
     Ok(Calendar {
         year: tm.tm_year as i64 + 1900,
         month: tm.tm_mon as i64 + 1,
@@ -125,8 +129,8 @@ pub(crate) fn to_calendar(epoch_ns: i64, utc: bool) -> Result<Calendar, String> 
         minute: tm.tm_min as i64,
         second: tm.tm_sec as i64,
         weekday: tm.tm_wday as i64,
-        offset_seconds,
-        nanosecond: epoch_ns.rem_euclid(NANOS_PER_SECOND),
+        offset_seconds: tm_offset(&tm),
+        nanosecond,
     })
 }
 

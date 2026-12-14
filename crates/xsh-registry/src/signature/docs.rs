@@ -1784,7 +1784,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("time", "now") => Some((
             "Reads the current wall-clock time.",
-            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use time.format_ms to display it, not time.format, which expects nanoseconds.",
+            "The value is a host clock observation and is not a monotonic duration source. It is wall-clock epoch milliseconds and may step in either direction; use time.format_ms for text or time.to_calendar_ms for calendar fields. The unsuffixed conversion functions expect nanoseconds.",
             &["time", "clock", "host-state"],
         )),
         ("time", "monotonic") => Some((
@@ -1808,6 +1808,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["time", "calendar", "timezone"],
         )),
         ("time", "to_calendar") => Some(("Converts a Unix nanosecond timestamp into calendar fields.", "utc false selects the host local timezone. weekday uses Sunday zero and offset_seconds is the UTC offset. Native calendar conversion errors remain Result data.", &["time", "calendar"])),
+        ("time", "to_calendar_ms") => Some((
+            "Converts a Unix millisecond timestamp into calendar fields.",
+            "Accepts the milliseconds returned by time.now. Uses the same fields and timezone selection as time.to_calendar. The nanosecond field represents the millisecond remainder in nanoseconds.",
+            &["time", "calendar", "timezone"],
+        )),
         ("time", "from_calendar") => Some((
             "Converts typed calendar fields to nanoseconds since the Unix epoch.",
             "Month is 1 through 12; day is validated against the month and leap year. Hour, minute and second default to zero. Local TZ and DST rules apply unless utc is true; impossible dates and missing DST hours are rejected. Ambiguous DST hours follow the host calendar library. The signed Int nanosecond range is approximately 1677 through 2262. By default, nonexistent local times and invalid calendar fields fail. normalize true explicitly permits libc calendar normalization, including DST gaps.",

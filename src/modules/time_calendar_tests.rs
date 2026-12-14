@@ -1,4 +1,13 @@
-use super::{Calendar, clock_resolution, format, from_calendar, to_calendar};
+use super::{Calendar, clock_resolution, format, from_calendar, to_calendar, to_calendar_ms};
+
+#[test]
+fn calendar_millisecond_precision_and_range() {
+    for time in [-1001, -1000, -1, 0, 1, 1797171959801] {
+        assert_eq!(to_calendar_ms(time, true).unwrap(), to_calendar(time * 1_000_000, true).unwrap());
+    }
+    let fields = to_calendar_ms(16725225600000, true).unwrap();
+    assert_eq!((fields.year, fields.month, fields.day, fields.nanosecond), (2500, 1, 1, 0));
+}
 
 #[test]
 fn calendar_nanosecond_precision_and_negative_epoch() {

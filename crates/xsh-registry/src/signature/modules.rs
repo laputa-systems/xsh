@@ -4606,6 +4606,7 @@ fn template_module() -> ModuleSig {
 fn time_module() -> ModuleSig {
     module_sig(vec![
         ("to_calendar", sig(vec![param("epoch_ns", Type::Int), default_param("utc", Type::Bool)], result(crate::records::time_calendar_type()), false, RuntimeOp::TimeToCalendar)),
+        ("to_calendar_ms", sig(vec![param("epoch_ms", Type::Int), default_param("utc", Type::Bool)], result(crate::records::time_calendar_type()), false, RuntimeOp::TimeToCalendarMs)),
 
         ("now", sig(Vec::new(), Type::Int, false, RuntimeOp::TimeNow)),
         ("monotonic", sig(Vec::new(), result(Type::Int), false, RuntimeOp::TimeMonotonic)),
