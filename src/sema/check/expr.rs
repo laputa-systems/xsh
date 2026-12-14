@@ -1381,6 +1381,10 @@ impl Checker {
                 {
                     self.discardable_values.insert(expr.span);
                 }
+                if self.plain_postfix_operand(&ty) {
+                    self.plain_propagations.insert(expr.span);
+                    ty
+                } else {
                 let reported = self.diagnostics.len();
                 let propagated = self.check_propagation(&ty, expr.span);
                 self.explain_written_try(arena, source, reported, expr.span, *inner, &ty);
@@ -1406,6 +1410,7 @@ impl Checker {
                     return self.reject_generic_callable_module_value(expr.span);
                 }
                 propagated
+                }
             }
             ArenaExprKind::Convert { value, target } => {
                 self.check_conversion_arena(arena, source, *value, *target, expr.span)
@@ -3462,6 +3467,18 @@ impl Checker {
                     return self.check_wrapper_requirement(WrapperRequirementKind::Fallback { source: left_ty, fallback, result: result.clone() }, span, DiagnosticCode::CheckResultFallback, result);
                 }
                 if let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(right) {
+                    if self.plain_postfix_operand(&left_ty) {
+                        // The handler of a plain value never runs: it is checked
+                        // as the handler of a `Result[T, Error]` would be.
+                        self.proven_nonnull_fallback_receivers.insert(left_span);
+                        let shape = Type::Result(Box::new(left_ty.clone()), Box::new(Type::Error));
+                        let saved_scopes = self.scopes.clone();
+                        self.check_result_fallback_block_arena(
+                            arena, source, right, block, &shape, ResultHandlerContext::Projected, left_span, expected,
+                        );
+                        self.scopes = saved_scopes;
+                        return left_ty;
+                    }
                     return self.check_result_fallback_block_arena(
                         arena, source, right, block, &left_ty, ResultHandlerContext::Projected, left_span, expected,
                     );
@@ -3470,7 +3487,7 @@ impl Checker {
                     ok_ty
                 } else if let Some(inner) = left_ty.optional_inner().cloned() {
                     inner
-                } else if self.is_proven_nonnull_subject_arena(arena, left) {
+                } else if self.is_proven_nonnull_subject_arena(arena, left) || self.plain_postfix_operand(&left_ty) {
                     self.proven_nonnull_fallback_receivers.insert(left_span);
                     left_ty.clone()
                 } else {
@@ -4067,12 +4084,26 @@ impl Checker {
             }
             Type::Unknown => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
+            // A field read on a `Result` propagates its failure as `?.` does.
             receiver @ Type::Result(_, _) => {
-                let subject = Self::operand_subject(source, arena.arena.expr_span(base));
-                let nested = self.nested_result_tail_read(arena, base);
-                let initializer = self.result_initializer_read(arena, base);
-                self.report_field_access_on_result(&receiver, subject, nested.as_ref(), initializer.map(|initializer| (source, initializer)), span);
-                Type::Unknown
+                let held = self.check_propagation(&receiver, span);
+                if matches!(held, Type::Optional(_)) {
+                    self.error(
+                        span,
+                        "Result propagation leaves an Optional receiver; guard the next hop explicitly",
+                        DiagnosticCode::CheckNullSafeField,
+                    );
+                    return Type::Unknown;
+                }
+                // One layer is unwrapped; a `Result` held inside one is not.
+                if held.is_result() {
+                    let subject = Self::operand_subject(source, arena.arena.expr_span(base));
+                    let nested = self.nested_result_tail_read(arena, base);
+                    let initializer = self.result_initializer_read(arena, base);
+                    self.report_field_access_on_result(&held, subject, nested.as_ref(), initializer.map(|initializer| (source, initializer)), span);
+                    return Type::Unknown;
+                }
+                self.held_field_type(arena, base, &held, name, span)
             }
             _ => {
                 self.error(
@@ -4297,6 +4328,7 @@ impl Checker {
                 return Type::Unknown;
             }
             Type::Unknown => return Type::Unknown,
+            plain if self.plain_postfix_operand(&plain) => (plain, false),
             plain => {
                 self.reject_null_safe_field_on_plain_value(source, &plain, arena.arena.expr_span(base), span);
                 return Type::Unknown;
@@ -4313,8 +4345,18 @@ impl Checker {
             );
             return Type::Unknown;
         }
+        let field_ty = self.held_field_type(arena, base, &inner, name, span);
+        if wrap_optional && !matches!(field_ty, Type::Optional(_)) {
+            Type::Optional(Box::new(field_ty))
+        } else {
+            field_ty
+        }
+    }
+
+    /// The field `name` of the value a `?.` or an unwrapped `Result` holds.
+    fn held_field_type(&mut self, arena: &ArenaProgram, base: ExprId, inner: &Type, name: Name, span: Span) -> Type {
         // A field is read from the value, which is a value of the base.
-        let field_ty = match inner.unvalidated() {
+        match inner.unvalidated() {
             Type::ErasedRecord => Type::Any,
             Type::Record(fields) => match fields.get(&name) {
                 Some(ty) => self.resolve_field_type(ty, span).unwrap_or(Type::Invalid),
@@ -4351,11 +4393,6 @@ impl Checker {
                 );
                 Type::Unknown
             }
-        };
-        if wrap_optional && !matches!(field_ty, Type::Optional(_)) {
-            Type::Optional(Box::new(field_ty))
-        } else {
-            field_ty
         }
     }
 
@@ -4909,7 +4946,7 @@ mod optional_fallback_inference_tests {
             ("inferred null observation with plain success argument", "pure fallback(offset) { let seen = offset != null; let _ = seen; -(offset ?? 0) }\nlet number: Int = fallback(7)\nlet zero: Int = fallback(null)\n", true),
             ("inferred plain success argument without null observation", "pure fallback(offset) { -(offset ?? 0) }\nlet number: Int = fallback(7)\nlet zero: Int = fallback(null)\n", true),
             ("fallback argument retains independent numeric requirements", "pure fallback(offset) { let _ = offset ?? 0; offset + 1 }\nlet number = fallback(7)\n", false),
-            ("plain integer is not optional", "pure fallback(offset: Int) -> Int { -(offset ?? 0) }\n", false),
+            ("plain integer fallback is the integer", "pure fallback(offset: Int) -> Int { -(offset ?? 0) }\n", true),
             ("string fallback cannot establish numeric source", "pure fallback(offset) { -(offset ?? \"wrong\") }\nlet present: Str? = \"wrong\"\nlet number = fallback(present)\n", false),
         ] {
             let parsed = crate::syntax::parser::Parser::parse_source_arena_only(crate::source::SourceId::new(0), source);

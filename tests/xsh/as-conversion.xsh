@@ -195,10 +195,11 @@ proc quiet(field: Str) [io] -> Int {
 print ${width("4")} ${quiet("4")}
 """,
   )?
-  assert count(stderr, "err[check.try-context]") == 2, stderr
+  # A pure function may fail like a proc; only an effect clause without `error` rejects it.
+  assert count(stderr, "err[check.try-context]") == 0, stderr
   assert count(stderr, "err[check.effect-violation]") == 1, stderr
-  assert count(stderr, "`as` fails the enclosing function") == 3, stderr
-  assert ":2:17" in stderr, stderr
+  assert count(stderr, "`as` fails the enclosing function") == 1, stderr
+  assert ":7:17" in stderr, stderr
 }
 
 test test_as_fails_the_script_at_top_level { |ctx|

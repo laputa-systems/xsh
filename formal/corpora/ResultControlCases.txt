@@ -28,7 +28,7 @@ assert 1, 2
 assert-pure-result	-	-	-
 pure inspect() -> Result[Unit] { assert true; Ok() }
 
-assert-pure-value	check.try-context	-	-
+assert-pure-value	-	-	-
 pure inspect() -> Int { assert true; 2 }
 
 assert-captured	-	-	-
@@ -52,8 +52,14 @@ pure retrieve(data: Int?) -> Int { data ?? 2 }
 fallback-fitting-right	-	data ?? default	Int
 pure retrieve(data: Result[Int], default: UInt) -> Int { data ?? default }
 
-fallback-bare	check.result-fallback	-	-
+fallback-bare	-	1 ?? 2	Int
 let selected = 1 ?? 2
+
+fallback-bare-mismatch	check.type-mismatch	-	-
+let selected = 1 ?? "bad"
+
+handler-plain	-	failure	Error
+let selected = 1 ?? { |failure| failure.message.byte_len() }
 
 fallback-mismatch	check.type-mismatch	-	-
 pure data() -> Result[Int] { Ok(1) }
@@ -92,8 +98,11 @@ question-script-result	-	data()?	Int
 pure data() -> Result[Int] { Ok(1) }
 let selected = data()?
 
-question-plain-value	check.try-result	-	-
+question-plain-value	-	1?	Int
 let selected = 1?
+
+question-pure-plain-value	-	data?	Int
+pure retrieve(data: Int) -> Int { data? }
 
 question-optional	check.try-result	-	-
 let data: Int? = null
@@ -103,7 +112,7 @@ question-any	check.dynamic-boundary	-	-
 let data: Any = 1
 let selected = data?
 
-question-pure-value	check.try-context	-	-
+question-pure-value	-	-	-
 pure retrieve(data: Result[Int]) -> Int { data? }
 
 question-pure-result	-	data?	Int
@@ -125,11 +134,11 @@ proc retrieve(data: Result[Int]) [error] -> Int { data? }
 question-proc-missing-effect	check.effect-violation	-	-
 proc retrieve(data: Result[Int]) [] -> Result[Int] { let selected = data?; Ok(selected) }
 
-question-proc-missing-context-and-effect	check.effect-violation,check.try-context	-	-
+question-proc-missing-context-and-effect	check.effect-violation	-	-
 proc retrieve(data: Result[Int]) [] -> Int { data? }
 
 question-capture	-	data?	Int
 pure retrieve(data: Result[Int]) -> Int { let outcome = try { data? }; outcome ?? 0 }
 
-question-handler-no-capture	check.try-context	-	-
+question-handler-no-capture	-	-	-
 pure retrieve(data: Result[Int], other: Result[Int]) -> Int { data ?? { |_| other? } }
