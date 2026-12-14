@@ -33,7 +33,7 @@ export enum Program: Str {
 }
 
 ## The cell measure a registered comparison reads.
-export enum Key: Str { First = "first", Final = "final", TokensRatio = "tokens_ratio" }
+export enum Key: Str { First = "first", Final = "final", FirstExecuted = "first_executed", TokensRatio = "tokens_ratio" }
 
 ## The route a plan requested.
 export type Route = {provider: Str, model: Str, reasoning: Str}
@@ -608,12 +608,22 @@ export pure tasks_of(cells: List[Cell]) -> List[Str] {
   cells |> map .task |> unique-by . |> sort()
 }
 
+pure ran(status: Program) -> Bool {
+  status != Rejected and status != NoAnswer
+}
+
+## Whether the first program that ran was correct; a cell that ran none is not.
+export pure first_executed(cell: Cell) -> Bool {
+  let executed = cell.statuses |> where(ran)
+  !executed.is_empty() and executed[0] == .Correct
+}
+
 ## The per-task rates of one key.
 export pure rate_table(cells: List[Cell], tasks: List[Str], key: Key) -> Result[RateTable, Error] {
   let rates: List[Float] = collect {
     for task in tasks {
       let mine = cells |> where .task == task
-      let hits = mine |> where { |cell| if key == First { cell.first } else { cell.final } } |> count()
+      let hits = mine |> where { |cell| if key == First { cell.first } else if key == FirstExecuted { first_executed(cell) } else { cell.final } } |> count()
       yield pynum.ratio(hits, mine.len())?
     }
   }
@@ -742,6 +752,37 @@ export pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track:
   rows += [
     f"| {candidate} − {baseline} | {size} | {pct(evaluate(first, all_of(size))?)} {interval(bootstrap(size, first, draws)?)} "
       + f"| {pct(evaluate(final, all_of(size))?)} {interval(bootstrap(size, final, draws)?)} | {ratio_text} |",
+  ]
+  Ok(rows)
+}
+
+## The first-executed table of one track: a row per condition, then the candidate minus the baseline.
+export pure first_executed_rows(cells: List[Cell], conditions: List[Str], candidate: Str, baseline: Str, track: Track?, draws: List[Float]) -> Result[List[Str], Error] {
+  var rows = [
+    "| Condition | Trials | First-executed correct [95% CI] | Trials with no executed program |",
+    "|---|---|---|---|",
+  ]
+  for condition in conditions {
+    let mine = cells |> where { |cell| cell.condition == condition and in_track(cell, track) }
+    continue when mine.is_empty()
+    let tasks = tasks_of(mine)
+    let size = tasks.len()
+    let rate = Rate(rate_table(mine, tasks, .FirstExecuted)?)
+    let idle = mine |> where { |cell| !(cell.statuses |> any(ran)) } |> count()
+    rows += [f"| {condition} | {mine.len()} | {pct(evaluate(rate, all_of(size))?)} {interval(bootstrap(size, rate, draws)?)} | {idle} |"]
+  }
+  let mine = cells |> where { |cell| in_track(cell, track) }
+  let a = mine |> where .condition == candidate
+  let b = mine |> where .condition == baseline
+  let tasks = matched(mine, candidate, baseline)
+  return Ok(rows) when tasks.is_empty()
+  let size = tasks.len()
+  let difference = Difference(rate_table(a, tasks, .FirstExecuted)?, rate_table(b, tasks, .FirstExecuted)?)
+  rows += [
+    "",
+    "| Comparison | Matched tasks | First-executed difference [95% CI] |",
+    "|---|---|---|",
+    f"| {candidate} − {baseline} | {size} | {pct(evaluate(difference, all_of(size))?)} {interval(bootstrap(size, difference, draws)?)} |",
   ]
   Ok(rows)
 }
@@ -897,7 +938,7 @@ pure decision_rows(
 }
 
 ## report.render_luna over the records found for every scheduled cell, in schedule order.
-export pure render(plan: Plan, found: List[Found], registration: Registration?) -> Result[Rendered, Error] {
+export pure render(plan: Plan, found: List[Found], registration: Registration?, first_executed: Bool) -> Result[Rendered, Error] {
   let preregistered = registration != null
   let wanted = plan.requested
   var lines = match plan.route {
@@ -991,6 +1032,17 @@ export pure render(plan: Plan, found: List[Found], registration: Registration?) 
       @paired_rows(cells, xsh, TS_CONDITION, track, true, draws)?,
       "",
     ]
+  }
+  if first_executed {
+    lines += [
+      "## First executed program",
+      "",
+      "A trial counts when the first program that ran was correct; static rejections before it and replies with no program are repaired for free.",
+      "",
+    ]
+    for index in range(tracks.len()) {
+      lines += [f"### {titles[index]}", "", @first_executed_rows(cells, conditions, xsh, TS_CONDITION, tracks[index], draws)?, ""]
+    }
   }
   lines += [
     "## Per task",

@@ -114,7 +114,7 @@ test the_report_names_the_muse_route {
     route: .MuseEmber, requested: route, required_evidence: "provider-response", budget: luna.Budget(3),
     contexts: {}, tasks: {t: "d"}, schedule: [item], conditions: ["xsh-luna", "ts"],
   )
-  let rendered = luna.render(stored, [luna.Found(item:, record: null)], null)?
+  let rendered = luna.render(stored, [luna.Found(item:, record: null)], null, false)?
   assert rendered.text.starts_with("# muse-ember-1.1 medium exploratory report (route muse-ember)\n\nRequested meta \x60muse-ember-1.1\x60 at \x60medium\x60 through muse exec.")
   assert "- t/ts/0: missing\n\n1 cells have no trial record yet: luna-trials has not reached them" in rendered.text
 }
