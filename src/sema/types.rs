@@ -132,6 +132,8 @@ pub enum Type {
     FsLock,
     SshSession,
     SqliteDb,
+    TcpListener,
+    TcpConnection,
     Unit,
     Tag(Name),
     Optional(Box<Type>),
@@ -926,7 +928,7 @@ impl Type {
             | Self::Str | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::ErasedRecord
             | Self::DynamicModule | Self::Status | Self::EnvPathList | Self::Error | Self::ErrorFamily(_)
             | Self::ErrorVariant { .. } | Self::ErrorFacet(_) | Self::ProcessError | Self::Function(_) | Self::SchemeCallable(_)
-            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::Unit | Self::Tag(_) => {}
+            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::Unit | Self::Tag(_) => {}
         }
     }
 
@@ -1182,6 +1184,8 @@ impl Type {
             BuiltinTypeName::FsLock => Self::FsLock,
             BuiltinTypeName::SshSession => Self::SshSession,
             BuiltinTypeName::SqliteDb => Self::SqliteDb,
+            BuiltinTypeName::TcpListener => Self::TcpListener,
+            BuiltinTypeName::TcpConnection => Self::TcpConnection,
             BuiltinTypeName::Result => Self::Result(Box::new(Self::Unknown), Box::new(Self::Error)),
             BuiltinTypeName::Unit => Self::Unit,
             BuiltinTypeName::RelPath => Self::rel_path(),
@@ -1220,6 +1224,8 @@ impl Type {
             Self::FsLock => Some(BuiltinTypeName::FsLock),
             Self::SshSession => Some(BuiltinTypeName::SshSession),
             Self::SqliteDb => Some(BuiltinTypeName::SqliteDb),
+            Self::TcpListener => Some(BuiltinTypeName::TcpListener),
+            Self::TcpConnection => Some(BuiltinTypeName::TcpConnection),
             Self::Result(_, _) => Some(BuiltinTypeName::Result),
             Self::Unit => Some(BuiltinTypeName::Unit),
             Self::BuiltinParameter(_)
@@ -1815,6 +1821,8 @@ impl Type {
             Self::FsLock => Some("FsLock".to_string()),
             Self::SshSession => Some("SshSession".to_string()),
             Self::SqliteDb => Some("SqliteDb".to_string()),
+            Self::TcpListener => Some("TcpListener".to_string()),
+            Self::TcpConnection => Some("TcpConnection".to_string()),
             Self::Tag(name) => Some(name.to_string()),
             Self::Optional(inner) => Some(format!("{}?", inner.annotation_source()?)),
             Self::Union(members) => Some(format!(
@@ -1915,6 +1923,8 @@ impl fmt::Display for Type {
             Self::FsLock => write!(f, "FsLock"),
             Self::SshSession => write!(f, "SshSession"),
             Self::SqliteDb => write!(f, "SqliteDb"),
+            Self::TcpListener => write!(f, "TcpListener"),
+            Self::TcpConnection => write!(f, "TcpConnection"),
             Self::Unit => write!(f, "Unit"),
             Self::Tag(name) => {
                 let identity = name.as_str();

@@ -15,7 +15,7 @@ use crate::enums::{
 };
 use crate::types::BuiltinTypeParameter;
 use super::modules::{
-    archive_enum, archive_result, archive_source_type, process_command_environment_type,
+    archive_enum, archive_result, archive_source_type, net_result, process_command_environment_type,
     sqlite_cell, sqlite_result, sqlite_table,
 };
 
@@ -1391,6 +1391,64 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::TcpListener,
+            methods: method_map(vec![
+                method(
+                    "accept",
+                    vec![default_param("timeout", Type::Duration)],
+                    net_result(Type::TcpConnection),
+                    Effectful,
+                    RuntimeOp::NetTcpAccept,
+                ),
+                method(
+                    "close",
+                    Vec::new(),
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetSocketClose,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
+            receiver: MethodReceiver::TcpConnection,
+            methods: method_map(vec![
+                method(
+                    "read",
+                    vec![
+                        param("max_bytes", Type::Int),
+                        default_param("timeout", Type::Duration),
+                    ],
+                    net_result(Type::Bytes),
+                    Effectful,
+                    RuntimeOp::NetTcpRead,
+                ),
+                method(
+                    "write",
+                    vec![
+                        param("data", Type::Bytes),
+                        default_param("timeout", Type::Duration),
+                    ],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetTcpWrite,
+                ),
+                method(
+                    "shutdown",
+                    vec![default_param("how", Type::Enum(crate::enums::NET_SHUTDOWN))],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetTcpShutdown,
+                ),
+                method(
+                    "close",
+                    Vec::new(),
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetSocketClose,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::NetJob,
             methods: method_map(vec![
                 method(
@@ -1634,6 +1692,8 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     MethodReceiver::NetJob => Some(Type::NetJob),
                     MethodReceiver::FsRoot => Some(Type::FsRoot),
                     MethodReceiver::SqliteDb => Some(Type::SqliteDb),
+                    MethodReceiver::TcpListener => Some(Type::TcpListener),
+                    MethodReceiver::TcpConnection => Some(Type::TcpConnection),
                 };
             }
         }

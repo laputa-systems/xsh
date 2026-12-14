@@ -4565,6 +4565,8 @@ enum ValueClass {
     Module,
     Tag(Name),
     FsLock,
+    TcpListener,
+    TcpConnection,
     SshSession,
     SqliteDb,
 }
@@ -4619,6 +4621,8 @@ fn value_classes(ty: &Type) -> Option<Vec<ValueClass>> {
         Type::NetJob => ValueClass::NetJob,
         Type::FsRoot => ValueClass::FsRoot,
         Type::FsLock => ValueClass::FsLock,
+        Type::TcpListener => ValueClass::TcpListener,
+        Type::TcpConnection => ValueClass::TcpConnection,
         Type::SshSession => ValueClass::SshSession,
         Type::SqliteDb => ValueClass::SqliteDb,
         Type::EnvPathList => ValueClass::EnvPathList,

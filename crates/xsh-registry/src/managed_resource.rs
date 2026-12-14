@@ -130,6 +130,20 @@ resource_table! {
         scope_release: ResourceScopeRelease::CloseRoot,
         with_release: Some(RuntimeOp::SqliteCloseIfOpen),
     }),
+    TcpListener => (Type::TcpListener, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::NetSocketClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::NetSocketCloseIfOpen),
+    }),
+    TcpConnection => (Type::TcpConnection, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::NetSocketClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::NetSocketCloseIfOpen),
+    }),
 }
 
 impl ManagedResource {
@@ -177,7 +191,9 @@ mod tests {
                 ManagedResource::FsRoot,
                 ManagedResource::FsLock,
                 ManagedResource::SshSession,
-                ManagedResource::SqliteDb
+                ManagedResource::SqliteDb,
+                ManagedResource::TcpListener,
+                ManagedResource::TcpConnection
             ]
         );
         assert_eq!(ManagedResource::for_with_type(&Type::FsLock), Some(ManagedResource::FsLock));

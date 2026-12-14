@@ -69,7 +69,7 @@ pub fn method_effects(receiver: MethodReceiver, pure: bool) -> &'static [Effect]
 
 /// Every method receiver, in the order of the Lean `MethodReceiver`.
 #[cfg(test)]
-const RECEIVERS: [MethodReceiver; 22] = [
+const RECEIVERS: [MethodReceiver; 24] = [
     MethodReceiver::PathConstructor,
     MethodReceiver::Result,
     MethodReceiver::EnvPathList,
@@ -92,6 +92,8 @@ const RECEIVERS: [MethodReceiver; 22] = [
     MethodReceiver::RelPath,
     MethodReceiver::Set,
     MethodReceiver::SqliteDb,
+    MethodReceiver::TcpListener,
+    MethodReceiver::TcpConnection,
 ];
 
 /// The Lean constructor of `receiver`. The match has no wildcard, so a new
@@ -122,6 +124,8 @@ fn receiver_lean_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::RelPath => "relPath",
         MethodReceiver::Set => "set",
         MethodReceiver::SqliteDb => "sqliteDb",
+        MethodReceiver::TcpListener => "tcpListener",
+        MethodReceiver::TcpConnection => "tcpConnection",
     }
 }
 

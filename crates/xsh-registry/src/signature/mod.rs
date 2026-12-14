@@ -659,6 +659,8 @@ pub enum MethodReceiver {
     RelPath,
     Set,
     SqliteDb,
+    TcpListener,
+    TcpConnection,
 }
 
 #[derive(Clone, Debug)]

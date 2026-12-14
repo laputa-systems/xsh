@@ -74,6 +74,7 @@ mod module_host;
 mod module_linux;
 mod module_loading;
 mod module_net;
+mod module_net_socket;
 mod module_process;
 mod module_ssh;
 mod module_sqlite;
@@ -3139,7 +3140,7 @@ impl Evaluator {
             Err(error) => return Ok(lowered_result_err_value(error)),
         };
         let rel = pathbuf_from_path_value(&lowered_path_arg(path, "FsRoot.command", span)?);
-        match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &values[0], span)
+        match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &values[0], span)
             .and_then(|root| fs_module::rooted_command_executable(root, &rel, span))
         {
             Ok(executable) => {
@@ -4014,7 +4015,7 @@ fn lowered_status_segment_record(segment: &ProcessSegmentStatus) -> LoweredValue
 }
 
 fn lowered_fs_root_dir<'a>(
-    roots: &'a [Option<super::OwnedFsCapability>],
+    roots: &'a [Option<super::OwnedHostCapability>],
     owner: &Arc<()>,
     root: &LoweredValue,
     span: Span,
@@ -4029,8 +4030,8 @@ fn lowered_fs_root_dir<'a>(
     };
     slot.as_ref()
         .and_then(|owned| match &owned.value {
-            super::FsCapability::Root(root) => Some(root.root()),
-            super::FsCapability::Lock(_) | super::FsCapability::Sqlite(_) => None,
+            super::HostCapability::Root(root) => Some(root.root()),
+            super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => None,
         })
         .ok_or_else(|| RuntimeError::new("fs-root", "root handle is not active").with_span(span))
 }
@@ -5080,7 +5081,7 @@ impl Evaluator {
     }
 
     fn push_lowered_fs_root(&mut self, root: FsRootHandle) -> LoweredValue {
-        let id = self.push_fs_capability(super::FsCapability::Root(Box::new(root)));
+        let id = self.push_host_capability(super::HostCapability::Root(Box::new(root)));
         LoweredValue::FsRoot(super::FsRootValue {
             id,
             owner: self.resource_owner.clone(),
@@ -5689,7 +5690,7 @@ impl Evaluator {
             callable; RuntimeOp::FsCloseRoot | RuntimeOp::FsCloseRootIfOpen if values.len() == 1 => return self.eval_lowered_fs_close_root_values(op, values, span),
             callable; RuntimeOp::FsRootPath if values.len() == 1 => {
                 let root = values.pop().expect("checked value length");
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| root_path_from_dir(dir, span))
                 {
                     Ok(path) => lowered_result_ok(LoweredValue::Path(path)),
@@ -5701,7 +5702,7 @@ impl Evaluator {
                     lowered_path_arg(values.pop().expect("checked value length"), "fs.root", span)?;
                 let root = values.pop().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_open_root(dir, &rel, span))
                 {
                     Ok(dir) => lowered_result_ok(self.push_lowered_fs_root(FsRootHandle::Dir(dir))),
@@ -5720,7 +5721,7 @@ impl Evaluator {
                 )?;
                 let root = values.first().cloned().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_children(dir, &rel, max_entries, ordered, span))
                 {
                     Ok(result) => lowered_result_ok(lowered_fs_root_children_result(result, span)?),
@@ -5735,7 +5736,7 @@ impl Evaluator {
                 )?;
                 let root = values.pop().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_read(dir, &rel, span))
                 {
                     Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
@@ -5753,7 +5754,7 @@ impl Evaluator {
                 )?;
                 let root = values.first().cloned().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_filesystem_stats(dir, &rel, span))
                 {
                     Ok(result) => lowered_result_ok(lowered_fs_root_filesystem_stats(result)),
@@ -5775,7 +5776,7 @@ impl Evaluator {
                 )?;
                 let root = values.remove(0);
                 let rel = pathbuf_from_path_value(&path);
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_exists(dir, &rel, follow_symlinks, span))
                 {
                     Ok(exists) => lowered_result_ok(LoweredValue::Bool(exists)),
@@ -5798,7 +5799,7 @@ impl Evaluator {
                 let root = values.first().cloned().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
                 lowered_unit_result(
-                    lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                    lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                         .and_then(|dir| fs_module::rooted_mkdir(dir, &rel, mode, parents, span)),
                 )
             }
@@ -5813,7 +5814,7 @@ impl Evaluator {
                 let root = values.first().cloned().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
                 lowered_unit_result(
-                    lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                    lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                         .and_then(|root| fs_module::rooted_remove(root, &rel, dir, span)),
                 )
             }
@@ -5825,7 +5826,7 @@ impl Evaluator {
                 )?;
                 let root = values.pop().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_readlink(dir, &rel, span))
                     .and_then(|path| {
                         path_value_from_pathbuf(path).map_err(|error| error.with_span(span))
@@ -5842,7 +5843,7 @@ impl Evaluator {
                 )?;
                 let root = values.pop().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| fs_module::rooted_readlink_result(dir, &rel, span))
                 {
                     Ok(result) => lowered_result_ok(lowered_fs_root_readlink_result(result, span)?),
@@ -5860,7 +5861,7 @@ impl Evaluator {
                 let root = values.pop().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
                 lowered_unit_result(
-                    lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                    lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                         .and_then(|dir| fs_module::rooted_chmod(dir, &rel, mode, span)),
                 )
             }
@@ -5881,7 +5882,7 @@ impl Evaluator {
                 let from = pathbuf_from_path_value(&from);
                 let to = pathbuf_from_path_value(&to);
                 lowered_unit_result(
-                    lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                    lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                         .and_then(|dir| fs_module::rooted_rename(dir, &from, &to, replace, span)),
                 )
             }
@@ -5896,14 +5897,14 @@ impl Evaluator {
                 let root = values.pop().expect("checked value length");
                 let rel = pathbuf_from_path_value(&path);
                 lowered_unit_result(
-                    lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                    lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                         .and_then(|dir| fs_module::rooted_fsync(dir, &rel, durability, span)),
                 )
             }
             callable; RuntimeOp::FsRootSyncfs if values.len() == 1 => {
                 let root = values.pop().expect("checked value length");
                 lowered_unit_result(
-                    lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                    lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                         .and_then(|dir| fs_module::rooted_syncfs(dir, span)),
                 )
             }
@@ -5911,7 +5912,7 @@ impl Evaluator {
                 let prefix =
                     lowered_str_arg_owned(values.get(1).cloned(), ".tmp-", "fs.root_tempdir", span)?;
                 let root = values.first().cloned().expect("checked value length");
-                match lowered_fs_root_dir(&self.fs_capabilities, &self.resource_owner, &root, span)
+                match lowered_fs_root_dir(&self.host_capabilities, &self.resource_owner, &root, span)
                     .and_then(|dir| {
                         crate::modules::fs::TempRoot::create_in(dir, &prefix)
                             .map_err(|error| RuntimeError::host("fs-root-tempdir", &error).with_span(span))
@@ -6291,7 +6292,7 @@ impl Evaluator {
                 let path = lowered_path_arg(values.remove(0), "fs.lock", span)?;
                 match fs_module::lock_path(self.host_path(&path), shared, nonblocking, span) {
                     Ok(file) => {
-                        let id = self.push_fs_capability(super::FsCapability::Lock(file));
+                        let id = self.push_host_capability(super::HostCapability::Lock(file));
                         lowered_result_ok(LoweredValue::FsLock(Box::new(super::FsLockValue {
                             id,
                             owner: self.resource_owner.clone(),
@@ -7018,6 +7019,7 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Unit)
             }
             callable; RuntimeOp::NetStart if values.len() == 1 => return self.eval_lowered_net_start_values(values, span),
+            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRead | RuntimeOp::NetTcpWrite | RuntimeOp::NetTcpShutdown | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
             callable; RuntimeOp::SshConnect if values.len() == 1 => return self.eval_lowered_ssh_connect_values(values, span),
             callable; RuntimeOp::SshConnectAll if values.len() == 1 => return self.eval_lowered_ssh_connect_all_values(values, span),
             callable; RuntimeOp::SshExec if values.len() == 3 => return self.eval_lowered_ssh_exec_values(values, span),

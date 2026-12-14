@@ -173,7 +173,7 @@ pub(super) const METHOD_ROWS: [MethodRow; 5] = [
         effects: &[Effect::Process],
     },
     MethodRow {
-        receivers: &[MethodReceiver::NetJob],
+        receivers: &[MethodReceiver::NetJob, MethodReceiver::TcpListener, MethodReceiver::TcpConnection],
         impure_only: false,
         effects: &[Effect::Net],
     },

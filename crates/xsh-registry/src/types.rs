@@ -61,6 +61,8 @@ builtin_type_names!(
     (RelPath, "RelPath"),
     (Result, "Result"),
     (SqliteDb, "SqliteDb"),
+    (TcpListener, "TcpListener"),
+    (TcpConnection, "TcpConnection"),
 );
 
 /// Fixed relationships used only by builtin signature templates.
@@ -124,6 +126,8 @@ pub enum Type {
     FsLock,
     SshSession,
     SqliteDb,
+    TcpListener,
+    TcpConnection,
     Unit,
     Optional(Box<Type>),
     /// A closed union of member types, in the order a dynamic value is
@@ -154,7 +158,8 @@ impl Type {
             | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::Status
             | Self::EnvPathList | Self::Error | Self::ProcessError | Self::ErrorFamily(_)
             | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock
-            | Self::SshSession | Self::SqliteDb | Self::Unit | Self::RelPath => false,
+            | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection
+            | Self::Unit | Self::RelPath => false,
         }
     }
 }

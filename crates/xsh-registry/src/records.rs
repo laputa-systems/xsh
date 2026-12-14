@@ -453,6 +453,22 @@ pub fn net_pool_type() -> Type {
     ]))
 }
 
+pub fn tcp_listener_fields() -> BTreeMap<String, Type> {
+    name_type_map(vec![
+        ("host".to_string(), Type::Str),
+        ("port".to_string(), Type::Int),
+    ])
+}
+
+pub fn tcp_connection_fields() -> BTreeMap<String, Type> {
+    name_type_map(vec![
+        ("local_host".to_string(), Type::Str),
+        ("local_port".to_string(), Type::Int),
+        ("peer_host".to_string(), Type::Str),
+        ("peer_port".to_string(), Type::Int),
+    ])
+}
+
 pub fn patch_result_type() -> Type {
     Type::Record(name_type_map(vec![
         ("files".to_string(), Type::Int),

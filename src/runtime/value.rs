@@ -976,6 +976,7 @@ pub enum Value {
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
+    NetSocket(Box<NetSocketValue>),
     Unit,
     Tag {
         type_name: Name,
@@ -1205,6 +1206,44 @@ impl PartialEq for SqliteDbValue {
     }
 }
 impl Eq for SqliteDbValue {}
+
+/// A live socket of this evaluator. The addresses are the ones the socket had
+/// when it was opened, so they stay readable after it is closed.
+#[derive(Clone, Debug)]
+pub struct NetSocketValue {
+    pub(crate) id: i64,
+    pub(crate) owner: Arc<()>,
+    pub(crate) endpoint: NetEndpoint,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum NetEndpoint {
+    TcpListener { local: std::net::SocketAddr },
+    TcpConnection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
+}
+
+impl NetEndpoint {
+    pub(crate) fn type_name(self) -> &'static str {
+        match self {
+            Self::TcpListener { .. } => "TcpListener",
+            Self::TcpConnection { .. } => "TcpConnection",
+        }
+    }
+
+    pub(crate) fn value_type(self) -> crate::sema::types::Type {
+        match self {
+            Self::TcpListener { .. } => crate::sema::types::Type::TcpListener,
+            Self::TcpConnection { .. } => crate::sema::types::Type::TcpConnection,
+        }
+    }
+}
+
+impl PartialEq for NetSocketValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.owner, &other.owner)
+    }
+}
+impl Eq for NetSocketValue {}
 
 /// Lock identity is evaluator-local. Metadata can be read without exposing
 /// the live table index or allowing records to forge a release capability.

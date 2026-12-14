@@ -16,6 +16,7 @@ pub mod json;
 pub(crate) mod linux;
 pub(crate) mod mime;
 pub(crate) mod net;
+pub(crate) mod net_socket;
 pub(crate) mod numeric;
 pub(crate) mod locale;
 pub(crate) mod patch;

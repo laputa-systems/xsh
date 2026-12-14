@@ -18,7 +18,7 @@ use crate::runtime::signal::{
 };
 use xsh_registry::managed_resource::ResourceKind;
 use crate::runtime::value::{
-    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue,
+    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue, NetSocketValue,
     CallableValue, EnvPathListSnapshot, FunctionName, NetJobValue, PathValue, ProcessHandleValue, RecordMap, RegexValue, ResultValue,
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
@@ -2065,6 +2065,8 @@ enum LoweredType {
     FsLock,
     SshSession,
     SqliteDb,
+    TcpListener,
+    TcpConnection,
     Stream,
     Function(CallableKind),
     SchemeCallable,
@@ -2603,6 +2605,7 @@ enum LoweredValue {
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
+    NetSocket(Box<NetSocketValue>),
     Stream(Box<StreamValue>),
     Callable(CallableValue),
     Error(Box<Value>),
@@ -2968,6 +2971,7 @@ impl PartialEq for LoweredValue {
             (Self::NetJob(left), Self::NetJob(right)) => left == right,
             (Self::FsRoot(left), Self::FsRoot(right)) => left == right,
             (Self::SqliteDb(left), Self::SqliteDb(right)) => left == right,
+            (Self::NetSocket(left), Self::NetSocket(right)) => left == right,
             (Self::FsLock(left), Self::FsLock(right)) => left == right,
             (Self::Stream(left), Self::Stream(right)) => left == right,
             (Self::Callable(left), Self::Callable(right)) => left == right,
@@ -3401,6 +3405,7 @@ impl LoweredValue {
             Self::FsLock(value) => Value::FsLock(value),
             Self::SshSession(value) => Value::SshSession(value),
             Self::SqliteDb(value) => Value::SqliteDb(value),
+            Self::NetSocket(value) => Value::NetSocket(value),
             Self::Stream(value) => Value::Stream(value),
             Self::Callable(value) => Value::Callable(value),
             Self::Error(value) => *value,
@@ -3805,7 +3810,7 @@ pub struct Evaluator {
     // error it is reported for.
     pending_traceback: Option<Traceback>,
     unix_next_pid: i64,
-    fs_capabilities: Vec<Option<OwnedFsCapability>>,
+    host_capabilities: Vec<Option<OwnedHostCapability>>,
     resource_owner: Arc<()>,
     net_runtime: Option<NetRuntimeOwner>,
     net_agents: FxHashMap<NetAgentKey, NetAgent>,
@@ -4305,12 +4310,12 @@ impl OwnedHostCounts {
     }
 }
 
-/// The shared slot order is creation order across roots and locks. Ownership
+/// The shared slot order is creation order across roots, locks, databases and sockets. Ownership
 /// belongs to the live slot, so aliases cannot disagree about their lifetime.
-struct OwnedFsCapability { owner_scope: u64, value: FsCapability }
+struct OwnedHostCapability { owner_scope: u64, value: HostCapability }
 
 // Root payloads are larger than files; keep released capability slots compact.
-enum FsCapability { Root(Box<FsRootHandle>), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database) }
+enum HostCapability { Root(Box<FsRootHandle>), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
 
 #[derive(Clone)]
 enum OwnedHostResource { Process(u64), Net(u64), Capability(usize), Ssh(u64) }
@@ -4475,7 +4480,7 @@ impl Evaluator {
             call_stack: Vec::new(),
             pending_traceback: None,
             unix_next_pid: 1000,
-            fs_capabilities: Vec::new(),
+            host_capabilities: Vec::new(),
             resource_owner: Arc::new(()),
             net_runtime: None,
             net_agents: FxHashMap::default(),
@@ -4959,7 +4964,7 @@ impl Evaluator {
             call_stack: Vec::new(),
             pending_traceback: None,
             unix_next_pid: 1000,
-            fs_capabilities: Vec::new(),
+            host_capabilities: Vec::new(),
             resource_owner: Arc::new(()),
             net_runtime: None,
             net_agents: FxHashMap::default(),
@@ -8237,15 +8242,15 @@ impl Evaluator {
         true
     }
 
-    fn push_fs_capability(&mut self, value: FsCapability) -> i64 {
+    fn push_host_capability(&mut self, value: HostCapability) -> i64 {
         let owner_scope = self.current_scope_id();
         self.register_owned_resource(owner_scope, ResourceKind::Capability);
-        self.fs_capabilities.push(Some(OwnedFsCapability { owner_scope, value }));
-        self.fs_capabilities.len() as i64
+        self.host_capabilities.push(Some(OwnedHostCapability { owner_scope, value }));
+        self.host_capabilities.len() as i64
     }
 
-    fn take_fs_capability(&mut self, index: usize) -> Option<FsCapability> {
-        let owned = self.fs_capabilities.get_mut(index)?.take()?;
+    fn take_host_capability(&mut self, index: usize) -> Option<HostCapability> {
+        let owned = self.host_capabilities.get_mut(index)?.take()?;
         self.forget_owned_resource(owned.owner_scope, ResourceKind::Capability);
         Some(owned.value)
     }
@@ -8302,9 +8307,9 @@ impl Evaluator {
 
     fn release_owned_capabilities(&mut self, scope: u64) {
         if self.owned_resource_count(scope, ResourceKind::Capability) == 0 { return; }
-        for index in (0..self.fs_capabilities.len()).rev() {
-            if self.fs_capabilities[index].as_ref().is_some_and(|live| live.owner_scope == scope)
-                && let Some(FsCapability::Lock(file)) = self.take_fs_capability(index)
+        for index in (0..self.host_capabilities.len()).rev() {
+            if self.host_capabilities[index].as_ref().is_some_and(|live| live.owner_scope == scope)
+                && let Some(HostCapability::Lock(file)) = self.take_host_capability(index)
             { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
         }
         for _ in crate::modules::ssh::take_scope(&self.resource_owner, scope) {
@@ -8400,7 +8405,7 @@ impl Evaluator {
         let owner = match resource {
             OwnedHostResource::Process(id) => self.process_handles.get(&id).map(|live| live.owner_scope),
             OwnedHostResource::Net(id) => self.net_jobs.get(&id).map(|live| live.owner_scope),
-            OwnedHostResource::Capability(index) => self.fs_capabilities.get(index).and_then(Option::as_ref).map(|live| live.owner_scope),
+            OwnedHostResource::Capability(index) => self.host_capabilities.get(index).and_then(Option::as_ref).map(|live| live.owner_scope),
             OwnedHostResource::Ssh(id) => crate::modules::ssh::owner_scope(id, &self.resource_owner),
         };
         let Some(owner) = owner else { return; };
@@ -8408,7 +8413,7 @@ impl Evaluator {
         let kind = match resource {
             OwnedHostResource::Process(id) => { self.process_handles.get_mut(&id).expect("live owner checked").owner_scope = target; ResourceKind::Activity }
             OwnedHostResource::Net(id) => { self.net_jobs.get_mut(&id).expect("live owner checked").owner_scope = target; ResourceKind::Activity }
-            OwnedHostResource::Capability(index) => { self.fs_capabilities[index].as_mut().expect("live owner checked").owner_scope = target; ResourceKind::Capability }
+            OwnedHostResource::Capability(index) => { self.host_capabilities[index].as_mut().expect("live owner checked").owner_scope = target; ResourceKind::Capability }
             OwnedHostResource::Ssh(id) => { crate::modules::ssh::transfer(id, &self.resource_owner, target); ResourceKind::Capability }
         };
         self.forget_owned_resource(owner, kind);
@@ -8495,6 +8500,9 @@ impl Evaluator {
             LoweredValue::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
+            LoweredValue::NetSocket(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                self.collect_capability(handle.id, worklist);
+            }
             LoweredValue::FsLock(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
@@ -8544,6 +8552,9 @@ impl Evaluator {
                     self.collect_capability(handle.id, worklist);
                 }
                 Value::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                    self.collect_capability(handle.id, worklist);
+                }
+                Value::NetSocket(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                     self.collect_capability(handle.id, worklist);
                 }
                 Value::FsLock(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
@@ -10802,7 +10813,7 @@ mod capture_transfer_tests {
             }
             if let Some((capability_index, expected_scope)) = self.expected_capability_scope {
                 assert_eq!(
-                    evaluator.fs_capabilities[capability_index]
+                    evaluator.host_capabilities[capability_index]
                         .as_ref()
                         .expect("captured capability remains live")
                         .owner_scope,
@@ -10819,7 +10830,7 @@ mod capture_transfer_tests {
         let root_scope = evaluator.current_scope_id();
         let child_scope = evaluator.enter_owned_host_scope();
         let temp_root = tempfile::tempdir().unwrap();
-        let root_id = evaluator.push_fs_capability(FsCapability::Root(Box::new(
+        let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
             FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp_root).unwrap()),
         )));
         let root_value = Value::FsRoot(FsRootValue {
@@ -10866,7 +10877,7 @@ mod capture_transfer_tests {
         assert_eq!(evaluator.owned_streams[&outer_id].owner_scope, root_scope);
         assert!(evaluator.pending_stream_captures.is_empty());
         assert_eq!(evaluator.owned_streams[&inner_id].owner_scope, root_scope);
-        assert_eq!(evaluator.fs_capabilities[0].as_ref().unwrap().owner_scope, root_scope);
+        assert_eq!(evaluator.host_capabilities[0].as_ref().unwrap().owner_scope, root_scope);
         *self_stream.lock().expect("test stream holder") = None;
         evaluator.exit_owned_host_scope(child_scope).unwrap();
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
@@ -10951,7 +10962,7 @@ mod capture_transfer_tests {
     fn inactive_stream_owner_does_not_hide_local_prefix_resources() {
         fn temp_root_value(evaluator: &mut Evaluator) -> (usize, Value) {
             let temp = tempfile::tempdir().unwrap();
-            let id = evaluator.push_fs_capability(FsCapability::Root(Box::new(
+            let id = evaluator.push_host_capability(HostCapability::Root(Box::new(
                 FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
             )));
             let value = Value::FsRoot(FsRootValue {
@@ -10993,7 +11004,7 @@ mod capture_transfer_tests {
         let foreign_scope = foreign_evaluator.owned_streams[&foreign_owner.id].owner_scope;
         evaluator.transfer_owned_host_resources_in_stream(&foreign_stream, root_scope);
         assert_eq!(
-            evaluator.fs_capabilities[foreign_capability]
+            evaluator.host_capabilities[foreign_capability]
                 .as_ref()
                 .unwrap()
                 .owner_scope,
@@ -11001,7 +11012,7 @@ mod capture_transfer_tests {
         );
         assert_eq!(foreign_evaluator.owned_streams[&foreign_owner.id].owner_scope, foreign_scope);
         assert_eq!(
-            evaluator.fs_capabilities[foreign_capture_capability]
+            evaluator.host_capabilities[foreign_capture_capability]
                 .as_ref()
                 .unwrap()
                 .owner_scope,
@@ -11015,7 +11026,7 @@ mod capture_transfer_tests {
         });
         evaluator.transfer_owned_host_resources_in_stream(&missing_stream, root_scope);
         assert_eq!(
-            evaluator.fs_capabilities[missing_capability]
+            evaluator.host_capabilities[missing_capability]
                 .as_ref()
                 .unwrap()
                 .owner_scope,
@@ -11032,7 +11043,7 @@ mod capture_transfer_tests {
         let root_scope = evaluator.current_scope_id();
         let child_scope = evaluator.enter_owned_host_scope();
         let temp = tempfile::tempdir().unwrap();
-        let root_id = evaluator.push_fs_capability(FsCapability::Root(Box::new(
+        let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
             FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
         )));
         let retained_root = Value::FsRoot(FsRootValue {
@@ -11066,7 +11077,7 @@ mod capture_transfer_tests {
         assert_eq!(error.kind, "stream-capture-active");
         assert_eq!(evaluator.current_scope_id(), root_scope);
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
-        assert!(evaluator.fs_capabilities[0].is_none());
+        assert!(evaluator.host_capabilities[0].is_none());
         assert_eq!(evaluator.owned_streams[&owner_id].owner_scope, root_scope);
         drop(guard);
         assert!(evaluator.finish_owned_resources().is_none());
@@ -11079,7 +11090,7 @@ mod capture_transfer_tests {
         let root_scope = evaluator.current_scope_id();
         let child_scope = evaluator.enter_owned_host_scope();
         let temp = tempfile::tempdir().unwrap();
-        let root_id = evaluator.push_fs_capability(FsCapability::Root(Box::new(
+        let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
             FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
         )));
         let root_value = Value::FsRoot(FsRootValue {
@@ -11114,7 +11125,7 @@ mod capture_transfer_tests {
         assert_eq!(error.kind, "stream-state");
         assert_eq!(evaluator.current_scope_id(), root_scope);
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
-        assert!(evaluator.fs_capabilities[0].is_none());
+        assert!(evaluator.host_capabilities[0].is_none());
         assert!(!evaluator.owned_scope_counts.contains_key(&child_scope));
     }
 }

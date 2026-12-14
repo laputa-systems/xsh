@@ -16,6 +16,8 @@ pub fn associated_module_functions(
 ) -> &'static [(&'static str, &'static str)] {
     match receiver {
         MethodReceiver::Map => &[("map", "empty")],
+        MethodReceiver::TcpListener => &[("net", "listen")],
+        MethodReceiver::TcpConnection => &[("net", "connect")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -47,6 +49,8 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
         MethodReceiver::SqliteDb => "SqliteDb",
+        MethodReceiver::TcpListener => "TcpListener",
+        MethodReceiver::TcpConnection => "TcpConnection",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -536,6 +540,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Closes an SSH session.",
             "Closing is explicit release; the owning scope closes a session that is still open. Fails with SshError.Busy while a command runs on the session and SshError.Session once it is closed. Closing the connection does not prove that remote descendants ended.",
             &["ssh", "session", "cleanup"],
+        )),
+        ("net", "listen") => Some((
+            "Listens for TCP connections and returns an owned TcpListener.",
+            "host is an IP address or a name, and the listener is reachable only through the address it binds: use 127.0.0.1 or ::1 for loopback, 0.0.0.0 or :: to accept from the network. port 0 picks a free port; listener.port and listener.host report the address bound. The socket is opened with SO_REUSEADDR. The scope that receives the listener closes it, as does listener.close(). Failure is a NetError: Dns for a name that does not resolve, Io when no resolved address can be bound.",
+            &["net", "tcp", "server", "ownership"],
+        )),
+        ("net", "connect") => Some((
+            "Opens a TCP connection and returns an owned TcpConnection.",
+            "host is an IP address or a name; each resolved address is tried in order until one connects. timeout bounds the whole call after name resolution and fails with NetError.ConnectTimeout; without it the host's own connect timeout applies. A refused or unreachable destination is NetError.Connect. The scope that receives the connection closes it, as does connection.close().",
+            &["net", "tcp", "client", "ownership"],
         )),
         ("net", "validate_root_bundle") => Some((
             "Validate a PEM certificate bundle without changing trust.",
@@ -2856,6 +2870,36 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Consumes an owned network job and returns its buffered response.",
             "A wait consumes every terminal result, including an error, so aliases cannot observe it again.",
             &["net", "http", "ownership", "wait"],
+        )),
+        ("TcpListener", "accept") => Some((
+            "Waits for the next connection and returns it as an owned TcpConnection.",
+            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait.",
+            &["net", "tcp", "server"],
+        )),
+        ("TcpListener", "close") => Some((
+            "Closes the listening socket.",
+            "Connections already accepted stay open. A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
+        )),
+        ("TcpConnection", "read") => Some((
+            "Reads up to max_bytes bytes, waiting until some arrive.",
+            "Returns as soon as any bytes are available, so one read need not hold a whole message. An empty result means the peer finished writing. max_bytes must be positive; one call returns at most 1 MiB. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "tcp", "read"],
+        )),
+        ("TcpConnection", "write") => Some((
+            "Writes all of data to the connection.",
+            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Writing to a connection the peer has closed fails with NetError.Io.",
+            &["net", "tcp", "write"],
+        )),
+        ("TcpConnection", "shutdown") => Some((
+            "Ends one or both directions without releasing the connection.",
+            "how defaults to .Write, which lets the peer read end of stream while this side keeps reading.",
+            &["net", "tcp", "shutdown"],
+        )),
+        ("TcpConnection", "close") => Some((
+            "Closes the connection.",
+            "A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
         )),
         ("NetJob", "cancel") => Some((
             "Cancels and consumes an owned network job.",

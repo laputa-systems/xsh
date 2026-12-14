@@ -464,6 +464,26 @@ impl Checker {
                 self.schema_expectation_for_expr(arena, base),
             );
         }
+        let socket_receiver = match base_ty {
+            Type::TcpListener => Some(MethodReceiver::TcpListener),
+            Type::TcpConnection => Some(MethodReceiver::TcpConnection),
+            _ => None,
+        };
+        if let Some(receiver) = socket_receiver {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                receiver,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
         if base_ty == Type::SqliteDb {
             return self.check_registered_method_arena(
                 arena,

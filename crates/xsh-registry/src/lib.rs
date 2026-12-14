@@ -53,6 +53,8 @@ pub const CORE_BUILTIN_SYMBOLS: &[&str] = &[
     "RelPath",
     "Result",
     "SqliteDb",
+    "TcpListener",
+    "TcpConnection",
 ];
 
 pub const FIXED_SEMANTIC_SYMBOLS: &[&str] =
