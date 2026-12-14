@@ -280,6 +280,7 @@ pub const PROCESS_ERROR_VARIANTS: &[ErrorVariant] = &[
 /// `ConnectTimeout` and `Timeout` for the phase that ran out of time,
 /// `Certificate` for a peer certificate that was rejected and `Tls` for any
 /// other handshake failure, `TrustStore` for an unusable CA file,
+/// `Credentials` for an unusable server certificate chain or private key,
 /// `EmptyReply` for a connection closed before a response, `Status` for a
 /// response the request asked to treat as a failure (`status` carries its
 /// code), `Redirect` for a redirect that was not followed, `Unsupported` for
@@ -341,6 +342,10 @@ pub const NET_ERROR_VARIANTS: &[ErrorVariant] = &[
     },
     ErrorVariant {
         name: "TrustStore",
+        facets: &[],
+    },
+    ErrorVariant {
+        name: "Credentials",
         facets: &[],
     },
     ErrorVariant {

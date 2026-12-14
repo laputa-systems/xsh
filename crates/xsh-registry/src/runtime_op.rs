@@ -759,6 +759,7 @@ pub enum RuntimeOp {
     NetTcpRecv,
     NetTcpSend,
     NetTcpShutdown,
+    NetTcpTlsAccept,
     NetUdpBind,
     NetUdpSendTo,
     NetUdpRecvFrom,

@@ -270,6 +270,7 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "Tls", facets := [] },
       { name := "Certificate", facets := [] },
       { name := "TrustStore", facets := [] },
+      { name := "Credentials", facets := [] },
       { name := "EmptyReply", facets := [] },
       { name := "Status", facets := [] },
       { name := "Redirect", facets := [] },

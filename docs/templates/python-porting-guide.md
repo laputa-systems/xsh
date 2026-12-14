@@ -368,10 +368,11 @@ the pinned test image, the util-linux ones inside private namespaces.
 - **Keep what must stay narrow.** When one scenario needs a host call that XSH
   lacks, move the others to XSH and leave the Python with that scenario only,
   naming its ticket: `syslog_sender.py` now only passes descriptors
-  (XSH-406). A kept TLS server is probed with `net.request` and
-  `ca_certificate:` instead of a second Python process (XSH-407). `net.listen`
-  and `net.udp_bind` are plain IP sockets: they replace a Python TCP or UDP
-  peer, not a TLS server or a Unix socket that carries descriptors.
+  (XSH-406). `net.listen` and `net.udp_bind` are IP sockets: they replace a
+  Python TCP or UDP peer, not a Unix socket that carries descriptors.
+  `tls_accept` on an accepted `TcpConnection` replaces a Python TLS server.
+  Probe a TLS peer with `net.request` and `ca_certificate:`, not with a second
+  Python process.
 - **Set a process name by executing a link.** `prctl(PR_SET_NAME)` has no XSH
   call, but the kernel takes `comm` from the last component of the executed
   path. `lslocks-comm-keeper.xsh` links the xsh binary under the requested

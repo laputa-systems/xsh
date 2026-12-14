@@ -39,12 +39,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod rooted_download;
 mod runtime;
+mod tls_server;
 mod trust;
 
 pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,
     NetRuntimeState, receive_any,
 };
+pub use tls_server::{TlsServerCredentials, TlsServerStream, TlsStep};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetError {

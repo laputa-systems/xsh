@@ -1260,14 +1260,14 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-407 · P4 · XSH can make TLS requests but cannot serve TLS
+### XSH-407 · P4 · The curl and wget TLS peer is still Python
 
-- **Area:** stdlib, net
-- **Where:** `net` (crates/xsh-net); `net.listen` and `net.connect` give plain TCP only, and `linux.listen` and `linux.accept` plain sockets
-- **Problem:** `net.request` verifies a server against `ca_certificate`, and rustls is linked, but no function completes a server-side TLS handshake with a certificate chain and key. `net.listen` accepts TCP connections without TLS, so it does not help: the fixture would need a TLS record layer in XSH. The curl and wget TLS tests need a local HTTPS peer, so `core/tests/fixtures/http-tls/server.py` stays Python (it needs a Python whose `ssl` is backed by Rustls). `core/tests/support/http_tls.xsh` probes the server with `net.request` instead of a second Python process.
-- **Recommendation:** Add a minimal TLS listener, for example `net.tls_accept(fd, cert_chain: Path, key: Path)` returning a stream that `unix.read_fd`/`unix.write_fd` or a new stream type can use, enough for a one-route HTTP/1.1 fixture. Then port `server.py` to XSH.
+- **Area:** tests
+- **Where:** `core/tests/fixtures/http-tls/server.py`, started by `core/tests/support/http_tls.xsh`
+- **Problem:** The curl and wget TLS tests need a local HTTPS peer, and theirs is a Python server that needs a Python whose `ssl` is backed by Rustls. XSH can serve it: `TcpConnection.tls_accept` takes the server side of a handshake on a connection from `net.listen`.
+- **Recommendation:** Port `server.py` to XSH with `net.listen` and `tls_accept`, and drop the Rustls Python requirement that only this fixture needs.
 - **Fix with:** none
-- **Effort:** M
+- **Effort:** S
 
 ### XSH-420 · P4 · Files have no exclusive create
 

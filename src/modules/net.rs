@@ -377,6 +377,7 @@ pub(crate) enum SocketFailure {
     Connect,
     ConnectTimeout,
     Timeout,
+    Tls,
     Io,
     Closed,
 }
@@ -388,6 +389,7 @@ impl SocketFailure {
             Self::Connect => "net-connect",
             Self::ConnectTimeout => "net-connect-timeout",
             Self::Timeout => "net-timeout",
+            Self::Tls => "net-tls",
             Self::Io => "net-io",
             Self::Closed => "net-closed",
         }
@@ -413,6 +415,7 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-hardware" => "Hardware",
         "net-certificate" => "Certificate",
         "net-ca-certificate" => "TrustStore",
+        "net-credentials" => "Credentials",
         "net-empty-reply" => "EmptyReply",
         "net-status" => "Status",
         "net-redirect" => "Redirect",
