@@ -280,7 +280,7 @@ export pure kept_events(stdout: Str) -> Str {
 export proc luna_agent_dir(directory: Path) [fs, error] -> Result[Path, Error] {
   directory.mkdir()
   let profile = fp"{directory}/auth.json"
-  if profile.exists()? {
+  if profile.exists() {
     guard let held = json.decode(profile.read_text()?)?.require(Map[Any]) else {
       fail f"{profile} is not a JSON object"
     }
