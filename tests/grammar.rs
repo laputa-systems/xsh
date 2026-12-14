@@ -1547,6 +1547,13 @@ fn a_run_form_propagation_does_not_continue_with_a_member() {
 }
 
 #[test]
+fn empty_parentheses_are_unit() {
+    for source in ["let u = ()\n", "match r {\n  Ok(_) => ()\n  else => f()\n}\n"] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
 fn a_type_name_before_a_range_is_not_a_qualified_name() {
     assert_parser_and_grammar_agree("let v = c[y as T ..]\n", true);
     assert_parser_and_grammar_agree("let v = c[y as T.U ..]\n", true);

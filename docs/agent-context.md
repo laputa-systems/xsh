@@ -33,6 +33,7 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   `text.parse_int() ?? 0` falls back.
 - Parentheses that change nothing are a check error (`check.redundant-parens`): write
   `x += a + "\n"` and `if ok and id not in seen`, not `(a + "\n")` or `(id not in seen)`.
+  `()` is the Unit value: `Ok(_) => ()`.
 - `Str` has `byte_len()` and `count_chars()`, not `len()`; lists have `len()`. Loop over
   indices with `for i in range(n)`; `0..n` is only a slice bound, as in `xs[1..3]`.
 - A closed choice is an enum written with a leading dot where the parameter's type is

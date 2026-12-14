@@ -1311,6 +1311,14 @@ mod tests {
                 let Some(scope) = generator.sentence("resource_scope", seed, depth) else {
                     continue;
                 };
+                // The generator does not honour lookaheads, so its text may
+                // not be a scope at all. A statement that starts with `with`
+                // can only be one: text the grammar rejects there is skipped
+                // in every form, since as an operand (`let bound = ...`) it
+                // may be a scope followed by an operator.
+                if lex_grammar_tokens(&format!("{scope}\n")).is_none_or(|tokens| recognizer.recognize(&tokens).is_err()) {
+                    continue;
+                }
                 for (source, value) in [
                     (format!("{scope}\n"), false),
                     (format!("{scope} ?\n"), false),
