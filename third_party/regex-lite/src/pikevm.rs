@@ -1,6 +1,8 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 
 use crate::{
+    backtrack,
+    error::BacktrackLimitExceeded,
     hir::{Hir, HirKind, Look},
     int::{NonMaxUsize, U32},
     nfa::{State, StateID, NFA},
@@ -25,7 +27,7 @@ impl AsciiSet {
     }
 
     fn from_class(class: &crate::hir::Class) -> Option<Self> {
-        if class.ranges.is_empty() {
+        if class.ranges.is_empty() || !class.predicates.is_empty() {
             return None;
         }
         let mut bits = [0u64; 2];
@@ -351,7 +353,11 @@ pub(crate) struct PikeVM {
 impl PikeVM {
     /// Create a new PikeVM searcher that uses the given NFA.
     pub(crate) fn new(nfa: NFA, hir: &Hir) -> PikeVM {
-        let fast = FastAnchored::compile(hir);
+        let fast = if nfa.is_backtracking() {
+            FastAnchored::None
+        } else {
+            FastAnchored::compile(hir)
+        };
         PikeVM { nfa, fast }
     }
 
@@ -408,12 +414,51 @@ impl PikeVM {
         }
     }
 
+    /// Searches for the leftmost match, running patterns with look-around or
+    /// backreferences on the backtracking executor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if such a search exceeds its backtracking limit.
+    pub(crate) fn search(
+        &self,
+        cache: &mut Cache,
+        haystack: &[u8],
+        start: usize,
+        end: usize,
+        earliest: bool,
+        slots: &mut [Option<NonMaxUsize>],
+    ) -> bool {
+        self.try_search(cache, haystack, start, end, earliest, slots)
+            .expect("backtracking limit exceeded in an infallible search")
+    }
+
+    pub(crate) fn try_search(
+        &self,
+        cache: &mut Cache,
+        haystack: &[u8],
+        start: usize,
+        end: usize,
+        earliest: bool,
+        slots: &mut [Option<NonMaxUsize>],
+    ) -> Result<bool, BacktrackLimitExceeded> {
+        if !self.nfa.is_backtracking() {
+            return Ok(self.linear_search(
+                cache, haystack, start, end, earliest, slots,
+            ));
+        }
+        if start > end {
+            return Ok(false);
+        }
+        backtrack::search(&self.nfa, &haystack[..end], start, slots)
+    }
+
     /// The implementation of standard leftmost search.
     ///
     /// Capturing group spans are written to `slots`, but only if requested.
     /// `slots` can be any length. Any slot in the NFA that is activated but
     /// which is out of bounds for the given `slots` is ignored.
-    pub(crate) fn search(
+    fn linear_search(
         &self,
         cache: &mut Cache,
         haystack: &[u8],
@@ -597,6 +642,9 @@ impl PikeVM {
         sid: StateID,
     ) -> bool {
         match *self.nfa.state(sid) {
+            State::Backref { .. } | State::Lookaround { .. } => {
+                unreachable!("backtracking states never reach the PikeVM")
+            }
             State::Fail
             | State::Goto { .. }
             | State::Splits { .. }
@@ -631,6 +679,16 @@ impl PikeVM {
                             stack, slots, next, haystack, at, target,
                         );
                     }
+                }
+                false
+            }
+            State::Set { target, ref set } => {
+                if at_len > 0 && set.matches(at_ch) {
+                    let slots = curr_slot_table.for_state(sid);
+                    let at = at.wrapping_add(at_len);
+                    self.epsilon_closure(
+                        stack, slots, next, haystack, at, target,
+                    );
                 }
                 false
             }
@@ -724,9 +782,13 @@ impl PikeVM {
                 State::Fail
                 | State::Match { .. }
                 | State::Char { .. }
-                | State::Ranges { .. } => {
+                | State::Ranges { .. }
+                | State::Set { .. } => {
                     next.slot_table.for_state(sid).copy_from_slice(curr_slots);
                     return;
+                }
+                State::Backref { .. } | State::Lookaround { .. } => {
+                    unreachable!("backtracking states never reach the PikeVM")
                 }
                 State::Goto { target, look: None } => {
                     sid = target;
@@ -800,24 +862,36 @@ impl<'r, 'h> Iterator for FindMatches<'r, 'h> {
     type Item = (usize, usize);
 
     fn next(&mut self) -> Option<(usize, usize)> {
-        if !self.pikevm.search(
+        self.try_next()
+            .expect("backtracking limit exceeded in an infallible search")
+    }
+}
+
+impl<'r, 'h> FindMatches<'r, 'h> {
+    pub(crate) fn try_next(
+        &mut self,
+    ) -> Result<Option<(usize, usize)>, BacktrackLimitExceeded> {
+        if !self.pikevm.try_search(
             &mut self.cache,
             self.haystack,
             self.at,
             self.haystack.len(),
             false,
             &mut self.slots,
-        ) {
-            return None;
+        )? {
+            return Ok(None);
         }
         let mut m =
             (self.slots[0].unwrap().get(), self.slots[1].unwrap().get());
         if m.0 >= m.1 {
-            m = self.handle_overlapping_empty_match(m)?;
+            m = match self.handle_overlapping_empty_match(m)? {
+                Some(m) => m,
+                None => return Ok(None),
+            };
         }
         self.at = m.1;
         self.last_match_end = Some(m.1);
-        Some(m)
+        Ok(Some(m))
     }
 }
 
@@ -835,25 +909,25 @@ impl<'r, 'h> FindMatches<'r, 'h> {
     fn handle_overlapping_empty_match(
         &mut self,
         mut m: (usize, usize),
-    ) -> Option<(usize, usize)> {
+    ) -> Result<Option<(usize, usize)>, BacktrackLimitExceeded> {
         assert!(m.0 >= m.1);
         if Some(m.1) == self.last_match_end {
             let len =
                 core::cmp::max(1, utf8::decode(&self.haystack[self.at..]).1);
             self.at = self.at.checked_add(len).unwrap();
-            if !self.pikevm.search(
+            if !self.pikevm.try_search(
                 &mut self.cache,
                 self.haystack,
                 self.at,
                 self.haystack.len(),
                 false,
                 &mut self.slots,
-            ) {
-                return None;
+            )? {
+                return Ok(None);
             }
             m = (self.slots[0].unwrap().get(), self.slots[1].unwrap().get());
         }
-        Some(m)
+        Ok(Some(m))
     }
 }
 
@@ -863,6 +937,14 @@ impl<'r, 'h> FindMatches<'r, 'h> {
 #[derive(Debug)]
 pub(crate) struct CapturesMatches<'r, 'h> {
     it: FindMatches<'r, 'h>,
+}
+
+impl<'r, 'h> CapturesMatches<'r, 'h> {
+    pub(crate) fn try_next(
+        &mut self,
+    ) -> Result<Option<Vec<Option<NonMaxUsize>>>, BacktrackLimitExceeded> {
+        Ok(self.it.try_next()?.map(|_| self.it.slots.clone()))
+    }
 }
 
 impl<'r, 'h> Iterator for CapturesMatches<'r, 'h> {

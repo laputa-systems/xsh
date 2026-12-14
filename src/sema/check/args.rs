@@ -406,7 +406,7 @@ impl Checker {
             vec![expanded_checked_argument(argument)]
         } else {
             let expanded = match crate::sema::arguments::expand_named_arguments(arena, args, |expression| {
-                self.expr_types.get_expr(arena, expression).cloned()
+                self.argument_type(arena, expression)
             }) {
                 Ok(expanded) => expanded,
                 Err(error) => {
@@ -1421,6 +1421,15 @@ impl Checker {
         self.expect_type(expected, actual, span);
     }
 
+    /// A field that a record spread supplies has its type here and no
+    /// expression fact: its node exists only in the expanded copy of the arena.
+    fn argument_type(&self, arena: &ArenaProgram, expression: ExprId) -> Option<Type> {
+        self.argument_projection_types
+            .get(&expression)
+            .or_else(|| self.expr_types.get_expr(arena, expression))
+            .cloned()
+    }
+
     pub(super) fn check_argument_values_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -1435,7 +1444,7 @@ impl Checker {
             self.boundary.expected_schema = previous;
         }
         match crate::sema::arguments::expand_named_arguments(arena, args, |expression| {
-            self.expr_types.get_expr(arena, expression).cloned()
+            self.argument_type(arena, expression)
         }) {
             Ok(arguments) => {
                 let contexts = arguments.iter().map(|argument| contexts[argument.entry_index].clone()).collect();

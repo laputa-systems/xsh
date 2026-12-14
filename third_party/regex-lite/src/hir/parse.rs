@@ -31,7 +31,7 @@ const ERR_UNCLOSED_GROUP: &str = "found open group without closing ')'";
 const ERR_UNCLOSED_GROUP_QUESTION: &str =
     "expected closing ')', but got end of pattern";
 const ERR_UNOPENED_GROUP: &str = "found closing ')' without matching '('";
-const ERR_LOOK_UNSUPPORTED: &str = "look-around is not supported";
+const ERR_LOOKBEHIND_WIDTH: &str = "look-behind requires fixed-width pattern";
 const ERR_EMPTY_FLAGS: &str = "empty flag directive '(?)' is not allowed";
 const ERR_MISSING_GROUP_NAME: &str =
     "expected capture group name, but got end of pattern";
@@ -67,7 +67,7 @@ const ERR_HEX_UNEXPECTED_EOF: &str =
     "expected hexadecimal number, but saw end of pattern first";
 const ERR_ESCAPE_UNEXPECTED_EOF: &str =
     "saw start of escape sequence, but saw end of pattern before it finished";
-const ERR_BACKREF_UNSUPPORTED: &str = "backreferences are not supported";
+const ERR_GROUP_REFERENCE: &str = "invalid group reference";
 const ERR_UNICODE_CLASS_UNSUPPORTED: &str =
     "Unicode character classes are not supported";
 const ERR_ESCAPE_UNRECOGNIZED: &str = "unrecognized escape sequence";
@@ -149,6 +149,8 @@ pub(super) struct Parser<'a> {
     /// A sorted sequence of capture names. This is used to detect duplicate
     /// capture names and report an error if one is detected.
     capture_names: RefCell<Vec<String>>,
+    /// The groups already closed, which are those a backreference may name.
+    closed_groups: RefCell<Vec<(u32, Option<Box<str>>)>>,
 }
 
 /// The constructor and a variety of helper routines.
@@ -164,6 +166,7 @@ impl<'a> Parser<'a> {
             capture_index: Cell::new(0),
             flags: RefCell::new(config.flags),
             capture_names: RefCell::new(vec![]),
+            closed_groups: RefCell::new(vec![]),
         }
     }
 
@@ -358,19 +361,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Returns true if and only if the parser is positioned at a look-around
-    /// prefix. The conditions under which this returns true must always
-    /// correspond to a regular expression that would otherwise be consider
-    /// invalid.
-    ///
-    /// This should only be called immediately after parsing the opening of
-    /// a group or a set of flags.
-    fn is_lookaround_prefix(&self) -> bool {
-        self.bump_if("?=")
-            || self.bump_if("?!")
-            || self.bump_if("?<=")
-            || self.bump_if("?<!")
-    }
 }
 
 /// The actual parser. We try to break out each kind of regex syntax into its
@@ -477,7 +467,7 @@ impl<'a> Parser<'a> {
         let ch = self.char();
         // Put some of the more complicated routines into helpers.
         match ch {
-            '0'..='9' => return Err(Error::new(ERR_BACKREF_UNSUPPORTED)),
+            '0'..='9' => return self.parse_backref(),
             'p' | 'P' => {
                 return Err(Error::new(ERR_UNICODE_CLASS_UNSUPPORTED))
             }
@@ -504,7 +494,7 @@ impl<'a> Parser<'a> {
             'A' => Ok(Hir::look(hir::Look::Start)),
             'z' => Ok(Hir::look(hir::Look::End)),
             'b' => {
-                let mut hir = Hir::look(hir::Look::Word);
+                let mut hir = self.hir_look(hir::Look::Word);
                 if !self.is_done() && self.char() == '{' {
                     if let Some(special) =
                         self.maybe_parse_special_word_boundary()?
@@ -514,9 +504,9 @@ impl<'a> Parser<'a> {
                 }
                 Ok(hir)
             }
-            'B' => Ok(Hir::look(hir::Look::WordNegate)),
-            '<' => Ok(Hir::look(hir::Look::WordStart)),
-            '>' => Ok(Hir::look(hir::Look::WordEnd)),
+            'B' => Ok(self.hir_look(hir::Look::WordNegate)),
+            '<' => Ok(self.hir_look(hir::Look::WordStart)),
+            '>' => Ok(self.hir_look(hir::Look::WordEnd)),
             _ => Err(Error::new(ERR_ESCAPE_UNRECOGNIZED)),
         }
     }
@@ -580,7 +570,7 @@ impl<'a> Parser<'a> {
                 return Err(Error::new(ERR_SPECIAL_WORD_BOUNDARY_UNRECOGNIZED))
             }
         };
-        Ok(Some(Hir::look(kind)))
+        Ok(Some(self.hir_look(kind)))
     }
 
     /// Parse a hex representation of a Unicode codepoint. This handles both
@@ -817,13 +807,25 @@ impl<'a> Parser<'a> {
     fn parse_group(&self) -> Result<Option<Hir>, Error> {
         assert_eq!(self.char(), '(');
         self.bump_and_bump_space();
-        if self.is_lookaround_prefix() {
-            return Err(Error::new(ERR_LOOK_UNSUPPORTED));
+        for (prefix, behind, negate) in [
+            ("?=", false, false),
+            ("?!", false, true),
+            ("?<=", true, false),
+            ("?<!", true, true),
+        ] {
+            if self.bump_if(prefix) {
+                return self.parse_lookaround(behind, negate).map(Some);
+            }
+        }
+        if self.bump_if("?P=") {
+            return self.parse_named_backref().map(Some);
         }
         if self.bump_if("?P<") || self.bump_if("?<") {
             let index = self.next_capture_index()?;
-            let name = Some(Box::from(self.parse_capture_name()?));
+            let name: Box<str> = Box::from(self.parse_capture_name()?);
             let sub = Box::new(self.parse_inner()?);
+            self.closed_groups.borrow_mut().push((index, Some(name.clone())));
+            let name = Some(name);
             let cap = hir::Capture { index, name, sub };
             Ok(Some(Hir::capture(cap)))
         } else if self.bump_if("?") {
@@ -848,9 +850,58 @@ impl<'a> Parser<'a> {
         } else {
             let index = self.next_capture_index()?;
             let sub = Box::new(self.parse_inner()?);
+            self.closed_groups.borrow_mut().push((index, None));
             let cap = hir::Capture { index, name: None, sub };
             Ok(Some(Hir::capture(cap)))
         }
+    }
+
+    fn parse_lookaround(&self, behind: bool, negate: bool) -> Result<Hir, Error> {
+        let sub = Box::new(self.parse_inner()?);
+        let behind = if behind {
+            Some(sub.fixed_width().ok_or_else(|| Error::new(ERR_LOOKBEHIND_WIDTH))?)
+        } else {
+            None
+        };
+        Ok(Hir::lookaround(hir::Lookaround { behind, negate, sub }))
+    }
+
+    /// Parses `\N`, taking a second digit when there is one, as CPython does.
+    fn parse_backref(&self) -> Result<Hir, Error> {
+        if self.char() == '0' {
+            return Err(Error::new(ERR_GROUP_REFERENCE));
+        }
+        let mut group = 0;
+        for _ in 0..2 {
+            if self.is_done() {
+                break;
+            }
+            let Some(digit) = self.char().to_digit(10) else { break };
+            group = group * 10 + digit;
+            self.bump();
+        }
+        if !self.closed_groups.borrow().iter().any(|&(index, _)| index == group)
+        {
+            return Err(Error::new(ERR_GROUP_REFERENCE));
+        }
+        Ok(Hir::backref(group, self.flags().case_insensitive))
+    }
+
+    /// Parses the `name)` of `(?P=name)`, stopping at the `)`.
+    fn parse_named_backref(&self) -> Result<Hir, Error> {
+        let start = self.pos();
+        while !self.is_done() && self.char() != ')' {
+            self.bump();
+        }
+        let name = &self.pattern()[start..self.pos()];
+        let group = self
+            .closed_groups
+            .borrow()
+            .iter()
+            .find(|(_, closed)| closed.as_deref() == Some(name))
+            .map(|&(index, _)| index)
+            .ok_or_else(|| Error::new(ERR_GROUP_REFERENCE))?;
+        Ok(Hir::backref(group, self.flags().case_insensitive))
     }
 
     /// Parses a capture group name. Assumes that the parser is positioned at
@@ -959,12 +1010,7 @@ impl<'a> Parser<'a> {
             'U' => flags.swap_greed = enabled,
             'R' => flags.crlf = enabled,
             'x' => flags.ignore_whitespace = enabled,
-            // We make a special exception for this flag where we let it
-            // through as a recognized flag, but treat it as a no-op. This in
-            // practice retains some compatibility with the regex crate. It is
-            // a little suspect to do this, but for example, '(?-u:\b).+' in
-            // the regex crate is equivalent to '\b.+' in regex-lite.
-            'u' => {}
+            'u' => flags.unicode = enabled,
             _ => return Err(Error::new(ERR_FLAG_UNRECOGNIZED)),
         }
         Ok(())
@@ -980,6 +1026,7 @@ impl<'a> Parser<'a> {
         assert_eq!(self.char(), '[');
 
         let mut union = vec![];
+        let mut predicates = vec![];
         if !self.bump_and_bump_space() {
             return Err(Error::new(ERR_CLASS_UNCLOSED));
         }
@@ -1027,6 +1074,7 @@ impl<'a> Parser<'a> {
                 ']' => {
                     self.bump();
                     let mut class = hir::Class::new(union);
+                    class.predicates = core::mem::take(&mut predicates);
                     // Note that we must apply case folding before negation!
                     // Consider `(?i)[^x]`. If we applied negation first, then
                     // the result would be the character class that matched any
@@ -1052,7 +1100,7 @@ impl<'a> Parser<'a> {
                         ERR_CLASS_SYMDIFFERENCE_UNSUPPORTED,
                     ));
                 }
-                _ => self.parse_class_range(&mut union)?,
+                _ => self.parse_class_range(&mut union, &mut predicates)?,
             }
         }
     }
@@ -1071,6 +1119,7 @@ impl<'a> Parser<'a> {
     fn parse_class_range(
         &self,
         union: &mut Vec<hir::ClassRange>,
+        predicates: &mut Vec<hir::PredicateItem>,
     ) -> Result<(), Error> {
         let prim1 = self.parse_class_item()?;
         self.bump_space();
@@ -1088,7 +1137,9 @@ impl<'a> Parser<'a> {
             || self.peek_space() == Some(']')
             || self.peek_space() == Some('-')
         {
-            union.extend_from_slice(&into_class_item_ranges(prim1)?);
+            let (ranges, items) = into_class_item_ranges(prim1)?;
+            union.extend_from_slice(&ranges);
+            predicates.extend_from_slice(&items);
             return Ok(());
         }
         // OK, now we're parsing a range, so bump past the `-` and parse the
@@ -1211,6 +1262,19 @@ impl<'a> Parser<'a> {
     fn parse_perl_class(&self) -> Hir {
         let ch = self.char();
         self.bump();
+        if self.flags().unicode {
+            let predicate = match ch {
+                'd' | 'D' => hir::Predicate::Digit,
+                's' | 'S' => hir::Predicate::Space,
+                _ => hir::Predicate::Word,
+            };
+            let mut class = hir::Class::new([]);
+            class.predicates.push(hir::PredicateItem {
+                predicate,
+                negated: ch.is_ascii_uppercase(),
+            });
+            return Hir::class(class);
+        }
         let mut class = hir::Class::new(match ch {
             'd' | 'D' => posix_class("digit").unwrap(),
             's' | 'S' => posix_class("space").unwrap(),
@@ -1221,6 +1285,22 @@ impl<'a> Parser<'a> {
             class.negate();
         }
         Hir::class(class)
+    }
+
+    /// A word assertion, over Unicode word characters under the `u` flag.
+    fn hir_look(&self, look: hir::Look) -> Hir {
+        use hir::Look::*;
+
+        let look = match look {
+            Word if self.flags().unicode => WordUnicode,
+            WordNegate if self.flags().unicode => WordNegateUnicode,
+            WordStart if self.flags().unicode => WordStartUnicode,
+            WordEnd if self.flags().unicode => WordEndUnicode,
+            WordStartHalf if self.flags().unicode => WordStartHalfUnicode,
+            WordEndHalf if self.flags().unicode => WordEndHalfUnicode,
+            other => other,
+        };
+        Hir::look(look)
     }
 
     fn hir_dot(&self) -> Hir {
@@ -1294,7 +1374,11 @@ fn check_hir_nesting(hir: &Hir, limit: u32) -> Result<(), Error> {
             HirKind::Empty
             | HirKind::Char(_)
             | HirKind::Class(_)
-            | HirKind::Look(_) => Ok(()),
+            | HirKind::Look(_)
+            | HirKind::Backref { .. } => Ok(()),
+            HirKind::Lookaround(hir::Lookaround { ref sub, .. }) => {
+                recurse(sub, limit, next_depth)
+            }
             HirKind::Repetition(hir::Repetition { ref sub, .. }) => {
                 recurse(sub, limit, next_depth)
             }
@@ -1329,10 +1413,14 @@ fn into_class_item_range(hir: Hir) -> Result<char, Error> {
 
 fn into_class_item_ranges(
     mut hir: Hir,
-) -> Result<Vec<hir::ClassRange>, Error> {
+) -> Result<(Vec<hir::ClassRange>, Vec<hir::PredicateItem>), Error> {
     match core::mem::replace(&mut hir.kind, HirKind::Empty) {
-        HirKind::Char(ch) => Ok(vec![hir::ClassRange { start: ch, end: ch }]),
-        HirKind::Class(hir::Class { ranges }) => Ok(ranges),
+        HirKind::Char(ch) => {
+            Ok((vec![hir::ClassRange { start: ch, end: ch }], vec![]))
+        }
+        HirKind::Class(hir::Class { ranges, predicates, .. }) => {
+            Ok((ranges, predicates))
+        }
         _ => Err(Error::new(ERR_CLASS_INVALID_ITEM)),
     }
 }
@@ -2037,10 +2125,9 @@ bar
         assert_eq!(ERR_UNCLOSED_GROUP, perr("("));
         assert_eq!(ERR_UNCLOSED_GROUP_QUESTION, perr("(?"));
         assert_eq!(ERR_UNOPENED_GROUP, perr(")"));
-        assert_eq!(ERR_LOOK_UNSUPPORTED, perr(r"(?=a)"));
-        assert_eq!(ERR_LOOK_UNSUPPORTED, perr(r"(?!a)"));
-        assert_eq!(ERR_LOOK_UNSUPPORTED, perr(r"(?<=a)"));
-        assert_eq!(ERR_LOOK_UNSUPPORTED, perr(r"(?<!a)"));
+        assert_eq!(ERR_LOOKBEHIND_WIDTH, perr(r"(?<=a+)"));
+        assert_eq!(ERR_LOOKBEHIND_WIDTH, perr(r"(?<!a|bc)"));
+        assert_eq!(ERR_LOOKBEHIND_WIDTH, perr(r"(a)(?<=\1)"));
         assert_eq!(ERR_EMPTY_FLAGS, perr(r"(?)"));
         assert_eq!(ERR_MISSING_GROUP_NAME, perr(r"(?P<"));
         assert_eq!(ERR_MISSING_GROUP_NAME, perr(r"(?<"));
@@ -2073,9 +2160,9 @@ bar
         assert_eq!(ERR_HEX_FIXED_INVALID, perr(r"\UFFFFFFFF"));
         assert_eq!(ERR_HEX_UNEXPECTED_EOF, perr(r"\x"));
         assert_eq!(ERR_ESCAPE_UNEXPECTED_EOF, perr(r"\"));
-        assert_eq!(ERR_BACKREF_UNSUPPORTED, perr(r"\0"));
-        assert_eq!(ERR_BACKREF_UNSUPPORTED, perr(r"\1"));
-        assert_eq!(ERR_BACKREF_UNSUPPORTED, perr(r"\8"));
+        assert_eq!(ERR_GROUP_REFERENCE, perr(r"(a)\0"));
+        assert_eq!(ERR_GROUP_REFERENCE, perr(r"(a\1)"));
+        assert_eq!(ERR_GROUP_REFERENCE, perr(r"(?P=name)(?<name>a)"));
         assert_eq!(ERR_UNICODE_CLASS_UNSUPPORTED, perr(r"\pL"));
         assert_eq!(ERR_UNICODE_CLASS_UNSUPPORTED, perr(r"\p{L}"));
         assert_eq!(ERR_ESCAPE_UNRECOGNIZED, perr(r"\i"));

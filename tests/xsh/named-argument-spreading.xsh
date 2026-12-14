@@ -339,3 +339,18 @@ test test_named_argument_spreads_preserve_native_omitted_slots { |ctx|
   archive.decompress(compressed, restored, ...{collision: replace})
   assert restored.read_text()? == "spread defaults"
 }
+
+test test_named_argument_spread_into_an_overloaded_method { |ctx|
+  let target = fp"{test.temp_dir(ctx)?}/out.txt"
+  target.write(...{data: "spread"})
+  assert target.read_text()? == "spread"
+  let options = {data: "again"}
+  target.write(...options)
+  assert target.read_text()? == "again"
+
+  let names = ["quickstart", "quick-start-guide", "start-quick", "stack"]
+  assert "quick-start".close_matches(...{candidates: names, limit: 1}) == ["quickstart"]
+  assert "quick-start".close_matches(names, ...{cutoff: 0.8}) == ["quickstart"]
+  let both = {limit: 1, cutoff: 0.5}
+  assert "quick-start".close_matches(names, ...both) == ["quickstart"]
+}

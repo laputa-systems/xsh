@@ -1,6 +1,8 @@
 use core::{cell::RefCell, mem::size_of};
 
-use alloc::{string::String, sync::Arc, vec, vec::Vec};
+use alloc::{
+    boxed::Box, collections::BTreeSet, string::String, sync::Arc, vec, vec::Vec,
+};
 
 use crate::{
     error::Error,
@@ -48,6 +50,10 @@ pub(crate) struct NFA {
     /// might use a different amount of heap, we need to keep track of this
     /// incrementally.
     memory_extra: usize,
+    /// Whether the states include any the PikeVM cannot run.
+    is_backtracking: bool,
+    /// The splits that repeat their sub-expression, when it can match nothing.
+    empty_loops: BTreeSet<StateID>,
 }
 
 impl NFA {
@@ -63,6 +69,16 @@ impl NFA {
     /// Returns the pattern string used to construct this NFA.
     pub(crate) fn pattern(&self) -> &str {
         &self.pattern
+    }
+
+    /// Returns true if a path can reach this split again without consuming.
+    pub(crate) fn is_empty_loop(&self, id: StateID) -> bool {
+        self.empty_loops.contains(&id)
+    }
+
+    /// Returns true if the pattern has look-around or backreferences.
+    pub(crate) fn is_backtracking(&self) -> bool {
+        self.is_backtracking
     }
 
     /// Returns the state corresponding to the given ID.
@@ -160,10 +176,35 @@ impl<'a> Iterator for CaptureNames<'a> {
     }
 }
 
+/// A class with Unicode items, which no list of ranges stands for cheaply.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CharSet {
+    ranges: Vec<(char, char)>,
+    predicates: Vec<hir::PredicateItem>,
+    negated: bool,
+}
+
+impl CharSet {
+    pub(crate) fn matches(&self, ch: char) -> bool {
+        let found = self
+            .ranges
+            .iter()
+            .any(|&(start, end)| start <= ch && ch <= end)
+            || self
+                .predicates
+                .iter()
+                .any(|item| item.predicate.matches(ch) != item.negated);
+        found != self.negated
+    }
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) enum State {
     Char { target: StateID, ch: char },
     Ranges { target: StateID, ranges: Vec<(char, char)> },
+    Set { target: StateID, set: Box<CharSet> },
+    Backref { target: StateID, group: u32, case_insensitive: bool },
+    Lookaround { target: StateID, start: StateID, behind: Option<usize>, negate: bool },
     Splits { targets: Vec<StateID>, reverse: bool },
     Goto { target: StateID, look: Option<hir::Look> },
     Capture { target: StateID, slot: u32 },
@@ -178,10 +219,17 @@ impl State {
             State::Char { .. }
             | State::Goto { .. }
             | State::Capture { .. }
+            | State::Backref { .. }
+            | State::Lookaround { .. }
             | State::Fail { .. }
             | State::Match => 0,
             State::Splits { ref targets, .. } => {
                 targets.len() * size_of::<StateID>()
+            }
+            State::Set { ref set, .. } => {
+                size_of::<CharSet>()
+                    + set.ranges.len() * size_of::<(char, char)>()
+                    + set.predicates.len() * size_of::<hir::PredicateItem>()
             }
             State::Ranges { ref ranges, .. } => {
                 ranges.len() * size_of::<(char, char)>()
@@ -216,6 +264,18 @@ impl core::fmt::Debug for State {
                     write!(f, "{start:?}-{end:?} => {target:?}")?;
                 }
                 Ok(())
+            }
+            State::Set { target, ref set } => {
+                write!(f, "{set:?} => {target:?}")
+            }
+            State::Backref { target, group, .. } => {
+                write!(f, "backref({group}) => {target:?}")
+            }
+            State::Lookaround { target, start, behind, negate } => {
+                write!(
+                    f,
+                    "lookaround({start:?}, behind={behind:?}, negate={negate}) => {target:?}"
+                )
             }
             State::Splits { ref targets, reverse } => {
                 write!(f, "splits(")?;
@@ -270,6 +330,8 @@ impl Compiler {
             cap_name_to_index: CaptureNameMap::default(),
             cap_index_to_name: vec![],
             memory_extra: 0,
+            is_backtracking: false,
+            empty_loops: BTreeSet::new(),
         });
         Compiler { config, nfa }
     }
@@ -302,6 +364,12 @@ impl Compiler {
             HirKind::Alternation(ref subs) => {
                 self.c_alternation(subs.iter().map(|s| self.c(s)))
             }
+            HirKind::Backref { group, case_insensitive } => {
+                self.c_backref(group, case_insensitive)
+            }
+            HirKind::Lookaround(ref lookaround) => {
+                self.c_lookaround(lookaround)
+            }
         }
     }
 
@@ -331,7 +399,16 @@ impl Compiler {
     ///
     /// If the class is empty, then this compiles to a `Fail` state.
     fn c_class(&self, class: &hir::Class) -> Result<ThompsonRef, Error> {
-        let id = if class.ranges.is_empty() {
+        let id = if !class.predicates.is_empty() {
+            let ranges =
+                class.ranges.iter().map(|r| (r.start, r.end)).collect();
+            let set = Box::new(CharSet {
+                ranges,
+                predicates: class.predicates.clone(),
+                negated: class.negated,
+            });
+            self.add(State::Set { target: 0, set })
+        } else if class.ranges.is_empty() {
             // Technically using an explicit fail state probably isn't
             // necessary. Because if you try to match against an empty Ranges,
             // then it should turn up with nothing regardless of input, and
@@ -343,6 +420,39 @@ impl Compiler {
                 class.ranges.iter().map(|r| (r.start, r.end)).collect();
             self.add(State::Ranges { target: 0, ranges })
         }?;
+        Ok(ThompsonRef { start: id, end: id })
+    }
+
+    fn c_backref(
+        &self,
+        group: u32,
+        case_insensitive: bool,
+    ) -> Result<ThompsonRef, Error> {
+        self.nfa.borrow_mut().is_backtracking = true;
+        let id = self.add(State::Backref {
+            target: 0,
+            group,
+            case_insensitive,
+        })?;
+        Ok(ThompsonRef { start: id, end: id })
+    }
+
+    /// Compiles the sub-expression as a program of its own, ending in its own
+    /// match state, and the assertion that runs it.
+    fn c_lookaround(
+        &self,
+        lookaround: &hir::Lookaround,
+    ) -> Result<ThompsonRef, Error> {
+        self.nfa.borrow_mut().is_backtracking = true;
+        let compiled = self.c(&lookaround.sub)?;
+        let matched = self.add(State::Match)?;
+        self.patch(compiled.end, matched)?;
+        let id = self.add(State::Lookaround {
+            target: 0,
+            start: compiled.start,
+            behind: lookaround.behind,
+            negate: lookaround.negate,
+        })?;
         Ok(ThompsonRef { start: id, end: id })
     }
 
@@ -470,6 +580,7 @@ impl Compiler {
             let plus =
                 self.add(State::Splits { targets: vec![], reverse: !greedy })?;
             self.patch(compiled.end, plus)?;
+            self.nfa.borrow_mut().empty_loops.insert(plus);
             self.patch(plus, compiled.start)?;
 
             let question =
@@ -484,6 +595,9 @@ impl Compiler {
             let splits =
                 self.add(State::Splits { targets: vec![], reverse: !greedy })?;
             self.patch(compiled.end, splits)?;
+            if hir.is_match_empty() {
+                self.nfa.borrow_mut().empty_loops.insert(splits);
+            }
             self.patch(splits, compiled.start)?;
             Ok(ThompsonRef { start: compiled.start, end: splits })
         } else {
@@ -493,6 +607,9 @@ impl Compiler {
                 self.add(State::Splits { targets: vec![], reverse: !greedy })?;
             self.patch(prefix.end, last.start)?;
             self.patch(last.end, splits)?;
+            if hir.is_match_empty() {
+                self.nfa.borrow_mut().empty_loops.insert(splits);
+            }
             self.patch(splits, last.start)?;
             Ok(ThompsonRef { start: prefix.start, end: splits })
         }
@@ -662,6 +779,11 @@ impl Compiler {
         let mut new_memory_extra = self.nfa.borrow().memory_extra;
         match self.nfa.borrow_mut().states[from.as_usize()] {
             State::Char { ref mut target, .. } => {
+                *target = to;
+            }
+            State::Set { ref mut target, .. }
+            | State::Backref { ref mut target, .. }
+            | State::Lookaround { ref mut target, .. } => {
                 *target = to;
             }
             State::Ranges { ref mut target, .. } => {

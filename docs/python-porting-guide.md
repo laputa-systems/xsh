@@ -51,6 +51,8 @@ Python wheel independently of the spike.
 | `pathlib.Path`, `TemporaryDirectory`, and `try/finally` | Use `Path`, `p"…"` and `fp"…"`, `tempdir` and `defer`. Host predicates such as `file.exists()?` can fail. Use `write_atomic` for atomic file replacement, not as a substitute for a lock or a lossless config editor. |
 | `subprocess.run(argv, check=True)` or `capture_output=True` | `run` and `run.text` fail on nonzero status by default. Use `run.capture --text` to inspect status and both outputs, and `try run.capture --text` if you also need to handle launch failure in place. Splice a bound argument list with `@argv`; values aren't split or globbed. Use `cd` and `env` scopes for cwd and environment. |
 | Importable library with an `argparse` entry point | Use `pure` for host-independent work, `proc` for effects and `use name` to import a sibling module. Use `cli` when its generated arguments match the old interface; otherwise parse `args` explicitly and test the existing flags, defaults, and usage errors. |
+| `unicodedata.normalize("NFKD", s)`, then dropping `unicodedata.combining` characters | Call `s.nfkd()` (or `nfc`, `nfd`, `nfkc`), then `.remove_combining()`. The tables are Unicode 18, so a recently assigned character can differ from an older Python. |
+| `difflib.get_close_matches(word, names, n, cutoff)` | `word.close_matches(names, limit: n, cutoff: cutoff)`, with the same defaults and results. |
 
 For example, this script validates a decoded list, projects sorted names, and
 passes them to a command without splitting a name that contains a space:
@@ -166,22 +168,19 @@ The repository contract checks in `dev/checks` (campaign slice P2, XSH
 `94e4443` on Linux x86-64; tests in `dev/tests/test-repository-checks.xsh`)
 showed these differences from Python's `re` and `json`:
 
-- **Classes are ASCII.** XSH regexes use regex-lite: `\w`, `\d`, `\s` and
-  `\b` match ASCII only, `(?u)` changes nothing, and `\p{...}` is rejected.
-  Python's `str` patterns are Unicode by default, so `\bfoo` matches in
-  `éfoo` under XSH but not under Python. Source code and test names rarely
-  put a non-ASCII letter next to an identifier, and the checks agreed on the
-  whole tree, but state the difference where it can matter.
-- **There is no lookaround and no backreference.** For a search, replace a
-  lookahead such as `"x"(?=\s*[,)])` with the consumed suffix
-  `"x"\s*[,)]`: the text matches either way. For a count of guarded words,
-  such as `(?<![\w-])mount(?![\w-])`, loop over `text.find(word, start:)`
-  and test the neighboring bytes with `byte_at`. Advance past a rejected
-  match by one character, not by the word, or overlapping candidates such as
-  `aa` in `aaa aa` give a different count.
+- **Classes are ASCII unless the pattern says `(?u)`.** XSH regexes use
+  regex-lite: `\w`, `\d`, `\s` and `\b` match ASCII only, and `\p{...}` is
+  rejected. Python's `str` patterns are Unicode by default, so `\bfoo`
+  matches in `éfoo` under XSH but not under Python. Write `(?u)` at the start
+  of a pattern that needs Python's classes. `(?i)` still folds only ASCII.
+- **Look-around and backreferences work as in Python, and backtrack.** A
+  look-behind has a fixed width. A pattern with either of them can take
+  exponential time, and a search that passes its step limit is a runtime
+  error (`xsht api module:regex` states the limit).
 - **`finditer` with groups is `find`, then `captures`.** `Regex.find` returns
   match spans and text without groups. Run `captures` again on each match's
-  text; a pattern that matched there matches again from its start.
+  text. That sees nothing around the match, so it can miss for a pattern
+  with look-around, `^`, `$` or `\b`.
 - **Put a literal test in front of a pattern over large text.** regex-lite has
   no literal prefilter. Checking that `"name"` occurs with `in` before running
   five patterns over 544 test files cut the inventory check from 6.4 s to 3.2 s

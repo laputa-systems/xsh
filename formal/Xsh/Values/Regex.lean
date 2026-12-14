@@ -2,7 +2,8 @@ namespace Xsh.Values.Regex
 
 /-- A regex in the subset the model reads: the Rust regex surface's literals,
 `.`, bracket and ASCII Perl classes, `^`, `$`, `\b`, groups, alternation,
-greedy or lazy repetition and the `i`, `m`, `s`, `U`, `R` and `u` flags. -/
+greedy or lazy repetition, the `i`, `m`, `s`, `U` and `R` flags and `-u`.
+The `u` flag, look-around and backreferences are outside it. -/
 inductive Node where
   | literal (char : Char)
   | ranges (negated : Bool) (spans : List (Nat × Nat))
@@ -196,7 +197,7 @@ def parseFlags (flags : Flags) : Nat → List Char → Bool → Bool → List Ch
         | 's' => some { flags with dotAll := enabled }
         | 'U' => some { flags with swapGreed := enabled }
         | 'R' => some { flags with crlf := enabled }
-        | 'u' => some flags
+        | 'u' => if enabled then none else some flags
         | _ => none
       next.bind fun updated => parseFlags updated fuel rest negate false (flag :: seen)
 
