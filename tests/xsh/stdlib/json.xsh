@@ -550,9 +550,10 @@ test test_json_set_keeps_path_segments_and_runtime_validation {
 test test_json_codec_rejects_duplicates_and_preserves_numeric_boundaries {
   assert json.decode("-9223372036854775808")?.require(Int)? == -9223372036854775807 - 1
   assert json.decode("9223372036854775807")?.require(Int)? == 9223372036854775807
-  assert json.decode("-0.0")?.require(Int)? == 0
-  assert json.decode("1e2")?.require(Int)? == 100
-  assert json.decode("1.0000000000000000000001")?.require(Int)? == 1
+  assert json.decode("-0")?.require(Int)? == 0
+  assert json.decode("-0.0")?.require(Float)? == -0.0
+  assert json.decode("1e2")?.require(Float)? == 100.0
+  assert json.decode("1.0000000000000000000001")?.require(Float)? == 1.0
   test.error_kind(json.decode("-9223372036854775809"), "CodecError.Overflow")
   test.error_kind(json.decode("1e999"), "CodecError.Overflow")
   test.error_kind(json.decode("18446744073709551616"), "CodecError.Overflow")

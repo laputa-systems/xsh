@@ -32,7 +32,7 @@ test test_json_decode_require_rows_report_paths_and_decode_failures {
     {label: "not-list", text: """{"index":0}""", expected: "not-list: schema check failed at $: expected List, found Record"},
     {label: "not-record", text: "[1]", expected: "not-record: schema check failed at $[0]: expected Record, found Int"},
     {label: "null-item", text: "[null]", expected: "null-item: schema check failed at $[0]: expected Record, found Null"},
-    {label: "whole-float", text: """[{"index":1.0,"value":1,"label":"a"}]""", expected: "whole-float: ok"},
+    {label: "whole-float", text: """[{"index":1.0,"value":1,"label":"a"}]""", expected: "whole-float: schema check failed at $[0].index: expected Int, found Float"},
     {label: "duplicate", text: """[{"index":0,"index":1,"value":1,"label":"a"}]""", expected: "duplicate decode: duplicate key `index`"},
     {label: "overflow", text: """[{"index":99999999999999999999,"value":1,"label":"a"}]""", expected: "overflow decode: integer exceeds i64"},
     {label: "trailing", text: f"[{row}] x", expected: "trailing decode: garbage after input"},
