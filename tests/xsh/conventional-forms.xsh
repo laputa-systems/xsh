@@ -46,12 +46,8 @@ print $a $b $c $same
   assert ran.stdout == "/opt/bin /opt/tools/x /opt/share true\n", ran.stdout
   check_clean(ctx, "path_join", source)
   # Text stays text: `/` on two Strs is still an error, as is a non-name.
-  let text = test.run_script(ctx, "let a = \"x\"\nlet b = a / \"y\"\n")?
-  assert text.status == 2, text.stderr
-  assert "`/` is not defined for Str" in text.stderr, text.stderr
-  let number = test.run_script(ctx, "let c = p\"/opt\" / 3\n")?
-  assert number.status == 2, number.stderr
-  assert "`/` joins a Path with a Str or Path, found Int" in number.stderr, number.stderr
+  test.expect(ctx, "let a = \"x\"\nlet b = a / \"y\"\n", status: 2, stderr: ["`/` is not defined for Str"])?
+  test.expect(ctx, "let c = p\"/opt\" / 3\n", status: 2, stderr: ["`/` joins a Path with a Str or Path, found Int"])?
 }
 
 test test_if_after_a_control_statement_is_its_guard { |ctx|
@@ -82,8 +78,7 @@ print unreachable
   assert ran.stdout == "-1 1 2 0\n1\n3\nvalue\n4 -1\n", ran.stdout
   check_clean(ctx, "if_guard", source)
   # After a bare `return`, `if` begins the value: the guard is `when`.
-  let bare = test.run_script(ctx, "let ready = true\nproc f() { return if ready }\nf()\n")?
-  assert bare.status == 2, bare.stderr
+  test.expect(ctx, "let ready = true\nproc f() { return if ready }\nf()\n", status: 2)?
 }
 
 test test_square_type_arguments_may_close_with_angle_in_a_declared_type { |ctx|

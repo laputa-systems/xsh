@@ -473,10 +473,9 @@ let caught = try { length(true) }
 print ${caught is Err(_)}
 print ${length(true)}
 """
-    let checked = test.run_script(ctx, PRELUDE.replace("proc step", with: "pure step") + body + call)?
-    assert checked.status == 3, checked.stderr
+    let source = PRELUDE.replace("proc step", with: "pure step") + body + call
+    let checked = test.expect(ctx, source, status: 3, stderr: ["Step.Bad: stopped"])?
     assert checked.stdout == "1\ntrue\n", checked.stdout
-    assert "Step.Bad: stopped" in checked.stderr, checked.stderr
   }
 
   # A capture gives the failure somewhere to go, and so does a `Result`.
