@@ -85,3 +85,30 @@ print unreachable
   let bare = test.run_script(ctx, "let ready = true\nproc f() { return if ready }\nf()\n")?
   assert bare.status == 2, bare.stderr
 }
+
+test test_square_type_arguments_may_close_with_angle_in_a_declared_type { |ctx|
+  let source = r"""type Row = {name: Str}
+type Rows = List[Row>
+var rows: Rows = []
+rows += [{name: "a"}]
+let counts: Map[Int> = {x: 2}
+let nested: Map[Str, List[Int>> = {y: [3]}
+let deep: List[List[Int>> = [[5]]
+proc count(xs: List[Int>) -> Int { xs.len() }
+print ${rows[0].name} ${counts["x"]} ${nested["y"][0]} ${deep[0][0]} ${count([7])}
+# `>` and `>=` outside type arguments stay comparisons.
+let n = "3"
+print ${2 > 1} ${n as Int > 2} ${3 >= 3} ${[1][0] > 0}
+"""
+  let ran = test.expect(ctx, source, status: 0)?
+  assert ran.stdout == "a 2 3 5 1\ntrue true true true\n", ran.stdout
+  check_clean(ctx, "square_angle_close", source)
+  # Inside an expression a type's `[` closes with `]` only.
+  let in_expression = test.run_script(ctx, "let any: Any = [1]\nlet listed = any is List[Int>\n")?
+  assert ! in_expression.success, in_expression.stderr
+  assert "type arguments close with `]`, not `>`" in in_expression.stderr, in_expression.stderr
+  # A `>>` closes two lists, so one list cannot end with it.
+  let extra = test.run_script(ctx, "let xs: List[Int>> = [1]\n")?
+  assert ! extra.success, extra.stderr
+  assert "`>>` closes two type argument lists, but only one is open" in extra.stderr, extra.stderr
+}

@@ -974,23 +974,23 @@ print ${r.jan}
     },
     {
       name: "angle_bracket_type_arguments",
-      source: "var xs: List[Int> = []\nprint \${xs.len()}\n",
+      source: "let v: Any = [1]\nlet ok = v is List[Int>\nprint $ok\n",
       code: "parse.expected-token",
       cause: "write `]` here",
       origin: null,
       note: "the rule: type arguments are written in square brackets",
       fix: "close the type arguments with `]`",
-      becomes: "var xs: List[Int] = []",
+      becomes: "let ok = v is List[Int]",
     },
     {
       name: "angle_brackets_lexed_as_shift",
-      source: "var xs: List[List[Int>> = []\nprint \${xs.len()}\n",
+      source: "let v: Any = [[1]]\nlet ok = v is List[List[Int>>\nprint $ok\n",
       code: "parse.expected-token",
       cause: "write `]` here",
       origin: null,
       note: "the rule: type arguments are written in square brackets",
       fix: "close the type arguments with `]`",
-      becomes: "var xs: List[List[Int]] = []",
+      becomes: "let ok = v is List[List[Int]]",
     },
     {
       name: "angle_bracket_lexed_with_equals",
@@ -1047,7 +1047,7 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   var programs = [{name: mistake.name, source: bytes.from_text(mistake.source)} for mistake in explained_mistakes()]
   for extra in [
     {name: "crlf_detached_else", source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n".replace("\n", with: "\r\n")},
-    {name: "map_angle_bracket", source: "var m: Map[Str, Int> = {}\nprint \${m.len()}\n"},
+    {name: "map_angle_bracket", source: "let v: Any = {}\nlet ok = v is Map[Str, Int>\nprint $ok\n"},
     {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
   ] {
     programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
