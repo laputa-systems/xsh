@@ -820,8 +820,7 @@ proc temporary_directory(parent: Path, prefix: Str) [fs, env, error] -> Result[P
 }
 
 # Fences the next run until the container is proven gone: the marker beside
-# the native lease file and its text in the lease file (`leases.py`
-# `prepare_cleanup_unresolved`).
+# the native lease file and its text in the lease file.
 proc prepare_cleanup_unresolved(lease: leases.NativeLease, detail: Str) [fs, error] -> Result[Quarantine, Error] {
   leases.mark_cleanup_unresolved(lease, detail)
   let marker = leases.marker_path(lease.native)

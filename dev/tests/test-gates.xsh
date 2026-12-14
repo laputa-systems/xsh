@@ -95,8 +95,6 @@ proc init_laputa_gate_repository(root: Path, repository: Path) [fs, process, env
   }
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   fp"{root}/dev/musl-linker.sh".write(fp"{repository}/dev/musl-linker.sh".read_bytes()?, mode: 0o755)
-  fp"{root}/dev/util-linux".mkdir()
-  fp"{root}/dev/util-linux/leases.py".write(fp"{repository}/dev/util-linux/leases.py".read_bytes()?)
   let _ = run.capture --text git -C $root add .
   let _ = run.capture --text git -C $root -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m fixture-performance
 }
@@ -3023,15 +3021,6 @@ test test_performance_python_owners_select_contract_tests {
       assert spec.argv[1..] == ["test", "dev/tests/test-performance-laputa-plan.xsh"]
     } else {
       test.fail("Laputa adapter did not select its contract test")
-    }
-  }
-  for changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
-    let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
-    assert [entry.id for entry in plan.cases] == ["verification/native-leases"]
-    if let .RunCommand(spec) = plan.cases[0].execution {
-      assert spec.argv[1..] == ["-B", "dev/util-linux/test_leases.py"]
-    } else {
-      test.fail("native lease Python owner did not select its contract test")
     }
   }
 }

@@ -771,14 +771,6 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-467 · P3 · Port the lease helpers together with dev/performance
-
-- **Area:** dev tooling · Python port
-- **Where:** dev/util-linux/leases.py, dev/util-linux/test_leases.py, dev/gates.xsh, dev/tests/test-gates.xsh
-- **Problem:** dev/util-linux/leases.py and its test stay Python because dev/performance/focused.py and owned_case.py import them in process, and dev/gates.xsh and dev/tests/test-gates.xsh name them. A native dev/leases.xsh already exists, so there are two lease owners.
-- **Recommendation:** Port leases.py together with the dev/performance files that import it, make dev/leases.xsh the only lease owner, delete the Python copies, and switch dev/gates.xsh and its test. Acceptance: no .py under dev/util-linux, and the gates tests pass.
-- **Fix with:** single-source-of-truth
-- **Effort:** M
 ```xsh
 pure fails() -> Result[Int, Error] { fail "no" }
 proc main() {

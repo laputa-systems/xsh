@@ -387,7 +387,6 @@ const benchmark_cases = [
 const tokei_corpus_case_id = "verification/tokei-corpus"
 const tokei_adapter_case_id = "verification/tokei-scenario"
 const laputa_adapter_case_id = "verification/laputa-adapter"
-const native_leases_case_id = "verification/native-leases"
 const focused_json_case_id = "performance/json-n/correctness"
 const frontend_scenario_case_id = "performance/frontend-edit/correctness"
 
@@ -1179,12 +1178,6 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     limit: RuntimeSeconds(90), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["Laputa host adapter contract"],
     execution: RunCommand(native_gate(ctx, profile, "dev/tests/test-performance-laputa-plan.xsh")))]
-  entries += [CatalogCase(id: native_leases_case_id, tier: Change,
-    limit: RuntimeSeconds(90), products: [], prerequisite_ids: [],
-    reasons: ["native lease and cleanup quarantine contract"],
-    execution: RunCommand(stages.command(native_leases_case_id, ctx.target.triple, "python3",
-      ["python3", "-B", "dev/util-linux/test_leases.py"], ctx.root,
-      {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
   entries += [CatalogCase(id: laputa_case_id, tier: Scenario,
     limit: RuntimeSeconds(300), products: laputa_products(laputa_case_id), prerequisite_ids: [],
     reasons: ["Laputa pure PM task graph planning contract; explicit absolute Git root required"],
@@ -1446,10 +1439,6 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += [laputa_adapter_case_id] when laputa_adapter_case_id not in selected_ids
       continue
     }
-    if changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
-      selected_ids += [native_leases_case_id] when native_leases_case_id not in selected_ids
-      continue
-    }
     if changed_path in ["showcase/tokei.xsh", "core/lsmem.xsh"] {
       let id = if changed_path == "showcase/tokei.xsh" { "showcase/tokei/correctness" } else { "core/lsmem/correctness" }
       selected_ids += [id] when id not in selected_ids
@@ -1533,8 +1522,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       RunCommand(_) | DocumentationCheck | Alias => {}
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
-      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/closure-rows", "verification/worker-dag", "verification/pinned-launch", "verification/par-map", "verification/consolidation-harness", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", tokei_corpus_case_id, tokei_adapter_case_id, laputa_adapter_case_id,
-      native_leases_case_id]
+      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/closure-rows", "verification/worker-dag", "verification/pinned-launch", "verification/par-map", "verification/consolidation-harness", "verification/core-cases", "verification/frontend-cases", "verification/inference-measurement", "verification/inference-workloads", "verification/frozen-witnesses", tokei_corpus_case_id, tokei_adapter_case_id, laputa_adapter_case_id]
     continue when entry.id in [item.id for item in analysis_cases] or entry.id in [item.id for item in benchmark_cases]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario

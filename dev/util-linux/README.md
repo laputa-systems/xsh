@@ -37,9 +37,7 @@ qualification.
 The adapter is `dev/util_linux.xsh`, with its lease protocol in
 `dev/leases.xsh`. The exit status is 0 on success, 1 on a failure, 2 for a
 refused command line, 75 when another run holds a lease, and 128 plus the
-signal number when TERM or INT stops it. `leases.py` keeps the same protocol
-for the Python performance harnesses in `dev/performance/` that import it; the
-two implementations share the lock files and the cleanup markers.
+signal number when TERM or INT stops it.
 
 Native comparisons preserve stdout and stderr bytes, arguments, status, and
 fixture state. Reference and candidate see the same fixture. Only version
