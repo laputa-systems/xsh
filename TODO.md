@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 467
+Next: 469
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -771,6 +771,20 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-467 · P3 · Port the lease helpers together with dev/performance
+
+- **Area:** dev tooling · Python port
+- **Where:** dev/util-linux/leases.py, dev/util-linux/test_leases.py, dev/gates.xsh, dev/tests/test-gates.xsh
+- **Problem:** dev/util-linux/leases.py and its test stay Python because dev/performance/focused.py and owned_case.py import them in process, and dev/gates.xsh and dev/tests/test-gates.xsh name them. A native dev/leases.xsh already exists, so there are two lease owners.
+- **Recommendation:** Port leases.py together with the dev/performance files that import it, make dev/leases.xsh the only lease owner, delete the Python copies, and switch dev/gates.xsh and its test. Acceptance: no .py under dev/util-linux, and the gates tests pass.
+- **Fix with:** single-source-of-truth
+- **Effort:** M
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -779,12 +793,6 @@ proc main() {
 - **Recommendation:** State the rule in SPEC 12.2 (edit the template, then `make docs`), or decide that such an assignment should be a check error and say that instead.
 - **Fix with:** technical-writing
 - **Effort:** S
-```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
-proc main() {
-  print f"{try { fails() } is Err(_)}"
-}
-```
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -793,6 +801,7 @@ proc main() {
 - **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
 - **Fix with:** single-source-of-truth
 - **Effort:** S
+
 ### XSH-304 · P4 · The temporary-writer and module-pattern-cycle guards have no test that reaches them
 
 - **Area:** Runtime, IR verifier, tests
@@ -1153,6 +1162,13 @@ proc main() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-402 · P4 · No byte-range or lease file locks: only whole-file `flock` through `fs.lock`
 
 - **Area:** stdlib, Linux host boundary
@@ -1161,13 +1177,6 @@ proc main() {
 - **Recommendation:** Add a lock handle over a descriptor the script owns: `F_SETLK`/`F_SETLKW` and the OFD variants with a type, start and length, and `F_SETLEASE`, all released with their owning scope like `FsLock`. Give the blocking forms a cancellable wait that a script can start and observe, for example a handle that `unix.poll_fds` or a task can wait on. Then port `locks/keeper.py` and drop the Python wrappers around it.
 - **Fix with:** none
 - **Effort:** M
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-403 · P4 · No prctl for the process name or the dumpable flag
 
@@ -1285,3 +1294,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Add a way to name the current module's own file (for example `module.path()`), so a module can read data files beside it; add a native test importing it from another directory.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
+
+### XSH-468 · P4 · Replace the ctypes kmod helpers once XSH can reach libcrypto and libkmod
+
+- **Area:** dev tooling · Python port
+- **Where:** support/kmod/generate-oid-table.py, support/kmod/install-signature-metadata.py, tests/kmod/signature-metadata.py
+- **Problem:** The kmod helpers call libcrypto and libkmod through ctypes, XSH has no FFI, and the Docker stage that runs them ships no xsh. install-signature-metadata.py only patches files and could become a patch, but the stage keeps python3 for the other two anyway.
+- **Recommendation:** Once the stage ships xsh and XSH has a way to reach these libraries (FFI or a native module), port all three and drop python3 from that stage. Until then they stay Python. Acceptance: the stage builds with no python3.
+- **Fix with:** none
+- **Effort:** M
+
