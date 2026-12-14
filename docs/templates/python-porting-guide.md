@@ -574,6 +574,55 @@ macOS arm64 build; Linux paths ran in a container) taught these lessons.
   of imported modules that another lane was editing. Fix by file list and
   review the diff.
 
+## Port a benchmark driver that launches containers and compares binaries
+
+The consolidation runner and preparer and the stdlib-port runner and parity
+check (`dev/performance/{consolidation,stdlib}_*.xsh`, campaign slice P8; XSH
+`780e54e`, macOS arm64 build, Linux checked in the pinned test image) taught
+these lessons.
+
+- **A driver that compares two binaries is not an oracle.** `parity.py` and
+  `run.py` ran two xsh builds against each other, so both port. A file that
+  runs CPython as the subject (`bench/consolidation/python/*`) stays Python;
+  say so in the roadmap and the README.
+- **Launch the container runner with `env -i`.** `env:` on a command only
+  overlays the parent's environment (XSH-478), and the benchmark measures a
+  clean one.
+- **Mount one directory, so import file-relative.** The container mounts
+  `dev/performance` read-only at `/harness`, so the in-container module uses
+  `use cli_options as options` while tests import `performance.X`.
+- **Capture with a FIFO and `poll_fds`; keep chunks in a list.** Repeated
+  `bytes.concat` in the read loop is quadratic; push chunks and join once.
+- **There is no rusage for a spawned child.** `cpu_ns` and `max_rss_bytes`
+  are null (XSH-476); say so in the report's `resource_scope` and the commit.
+- **Reserved words and small spellings.** `run` is reserved, so name the
+  module `harness` or the function `launch`. A `const` cannot call a
+  constructor: return a list from a `pure fn`. Map literals take no `name:`
+  puns. A raw triple string cannot end with a quote. `Float` has no sort
+  (XSH-470), so keep a short insertion sort for medians. `f"{x:.2f}"` is
+  rejected: use `Float.format` and pad with `:>N`. Build a multi-line
+  string with a list and `join("\n")`.
+- **`Path.exists()` before `is_file()`.** A missing path is an error, not
+  false (XSH-421). `Path.resolve()` of a missing path also fails (XSH-477).
+- **Do not branch on `Any == false`.** It failed the compile with
+  `compact.indexed-build` (XSH-475); read the value into a `Bool?` first.
+- **Test host orchestration with a fake `docker` first on `PATH`.** The
+  fake logs its argv and prints canned output, so a native test asserts the
+  exact docker calls, the effects tar and the parsed rounds. Real containers
+  prove only the part the fake cannot: say which kernel limits remained (Docker
+  Desktop cannot bind-mount `/proc/modules`).
+- **Show parity by diffing the JSON, then mask the clock.** Run the Python and
+  XSH drivers on the same inputs, `cmp` the result files, and for timing
+  runs compare keys, types, sample orders and verdicts instead of values. The
+  XSH spawn measured about 2 ms slower on both sides of a comparison.
+- **Symlink modes depend on the mount.** A test that pins a symlink's mode
+  passes on a Linux disk and fails on macOS and on a virtiofs mount, in Python
+  and XSH alike. Run it with `TMPDIR=/tmp` in the container.
+- **Drop tests that pin Python internals.** `Popen` and `pthread_sigmask`
+  tests become real-signal tests of the entry (INT 130, TERM 143).
+- **`xsht lint --fix` is safe on your own new files.** Give it the file list
+  and review the diff.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the
