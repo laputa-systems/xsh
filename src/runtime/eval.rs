@@ -3491,6 +3491,7 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "nfkc",
     "nfkd",
     "remove_combining",
+    "close_matches",
     "reverse",
     "lines",
     "bytes_lines",

@@ -2310,6 +2310,7 @@
         "TextNfkc",
         "TextNfkd",
         "TextRemoveCombining",
+        "TextCloseMatches",
         "TextDelete",
         "TextSqueeze",
         "TextReverse",

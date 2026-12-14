@@ -2021,6 +2021,46 @@ fn lowered_non_ascii_str(
     }
 }
 
+fn lowered_close_matches(
+    word: &str,
+    args: Vec<LoweredValue>,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let type_error = |expected: &str| RuntimeError::new("type-error", expected).with_span(span);
+    let mut args = args.into_iter();
+    let candidates = args
+        .next()
+        .and_then(LoweredValue::into_list_items)
+        .ok_or_else(|| type_error("close_matches expected List[Str]"))?;
+    // A lone option is a limit or a cutoff, and its type says which.
+    let (mut limit, mut cutoff) = (3, 0.6);
+    for option in args {
+        match option {
+            LoweredValue::Int(value) => limit = value,
+            LoweredValue::Float(value) => cutoff = value.0,
+            _ => return Err(type_error("close_matches expected an Int limit and a Float cutoff")),
+        }
+    }
+    let invalid = |message: &str| RuntimeError::new("text-close-matches", message).with_span(span);
+    let limit = usize::try_from(limit)
+        .ok()
+        .filter(|&limit| limit > 0)
+        .ok_or_else(|| invalid("limit must be positive"))?;
+    if !(0.0..=1.0).contains(&cutoff) {
+        return Err(invalid("cutoff must be between 0.0 and 1.0"));
+    }
+    let candidates = candidates
+        .iter()
+        .map(|candidate| lowered_str_arg(candidate, "close_matches", span))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(LoweredValue::List(
+        crate::modules::close_matches::close_matches(word, candidates, limit, cutoff)
+            .into_iter()
+            .map(|candidate| LoweredValue::Str(candidate.into()))
+            .collect(),
+    ))
+}
+
 pub(super) fn lowered_str_method_value(
     text: &LoweredValue,
     name: &str,
@@ -2054,6 +2094,9 @@ pub(super) fn lowered_str_method_value(
             text_value,
             crate::modules::text::remove_combining_text,
         )),
+        "close_matches" if (1..=3).contains(&args.len()) => {
+            lowered_close_matches(text_value, args, span)
+        }
         "reverse" if args.is_empty() => Ok(LoweredValue::Str(
             text_value.chars().rev().collect::<String>().into(),
         )),

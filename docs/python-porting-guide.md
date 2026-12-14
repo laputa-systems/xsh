@@ -52,6 +52,7 @@ Python wheel independently of the spike.
 | `subprocess.run(argv, check=True)` or `capture_output=True` | `run` and `run.text` fail on nonzero status by default. Use `run.capture --text` to inspect status and both outputs, and `try run.capture --text` if you also need to handle launch failure in place. Splice a bound argument list with `@argv`; values aren't split or globbed. Use `cd` and `env` scopes for cwd and environment. |
 | Importable library with an `argparse` entry point | Use `pure` for host-independent work, `proc` for effects and `use name` to import a sibling module. Use `cli` when its generated arguments match the old interface; otherwise parse `args` explicitly and test the existing flags, defaults, and usage errors. |
 | `unicodedata.normalize("NFKD", s)`, then dropping `unicodedata.combining` characters | Call `s.nfkd()` (or `nfc`, `nfd`, `nfkc`), then `.remove_combining()`. The tables are Unicode 18, so a recently assigned character can differ from an older Python. |
+| `difflib.get_close_matches(word, names, n, cutoff)` | `word.close_matches(names, limit: n, cutoff: cutoff)`, with the same defaults and results. |
 
 For example, this script validates a decoded list, projects sorted names, and
 passes them to a command without splitting a name that contains a space:

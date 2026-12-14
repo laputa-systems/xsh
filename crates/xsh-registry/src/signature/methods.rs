@@ -750,6 +750,39 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Value,
                     RuntimeOp::TextSplit,
                 ),
+                // No two of these accept the same call, and none leaves a gap
+                // before a given option: method lowering cannot express one.
+                method(
+                    "close_matches",
+                    vec![
+                        param("candidates", Type::List(Box::new(Type::Str))),
+                        default_param("limit", Type::Int),
+                    ],
+                    Type::List(Box::new(Type::Str)),
+                    Value,
+                    RuntimeOp::TextCloseMatches,
+                ),
+                method(
+                    "close_matches",
+                    vec![
+                        param("candidates", Type::List(Box::new(Type::Str))),
+                        param("limit", Type::Int),
+                        param("cutoff", Type::Float),
+                    ],
+                    Type::List(Box::new(Type::Str)),
+                    Value,
+                    RuntimeOp::TextCloseMatches,
+                ),
+                method(
+                    "close_matches",
+                    vec![
+                        param("candidates", Type::List(Box::new(Type::Str))),
+                        labeled_param("cutoff", Type::Float),
+                    ],
+                    Type::List(Box::new(Type::Str)),
+                    Value,
+                    RuntimeOp::TextCloseMatches,
+                ),
                 method(
                     "fields",
                     vec![default_param("delimiter", Type::Str)],

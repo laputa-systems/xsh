@@ -2667,6 +2667,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Removes every character whose canonical combining class is not zero, as filtering on Python's unicodedata.combining() does. Apply nfd() or nfkd() first to strip accents from precomposed letters. Spacing and enclosing marks with combining class zero are kept, including many vowel signs of Indic scripts.",
             &["text", "unicode", "normalize", "accent", "slug"],
         )),
+        ("Str", "close_matches") => Some((
+            "Lists the candidates that are most similar to the text.",
+            "Returns what Python's difflib.get_close_matches returns for the text as word: candidates whose SequenceMatcher ratio is at least cutoff (default 0.6), best first and at most limit (default 3, Python's n). Equal scores are ordered by descending text, repeated candidates are kept, comparison is by code point and case-sensitive, and for a word of 200 characters or more its frequent characters cannot start a match. A limit below 1 or a cutoff outside 0.0 to 1.0 is an error. Comparing one candidate takes time at least proportional to the product of the two lengths, unless length and character counts already rule it out.",
+            &["text", "similarity", "suggestion", "search"],
+        )),
         ("Str", "delete" | "squeeze" | "reverse") => Some((
             "Transforms text characters.",
             "The method returns a new value and applies its character policy without changing byte data in place.",

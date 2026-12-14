@@ -620,6 +620,7 @@ pub enum RuntimeOp {
     TextNfkc,
     TextNfkd,
     TextRemoveCombining,
+    TextCloseMatches,
     TextDelete,
     TextSqueeze,
     TextReverse,
