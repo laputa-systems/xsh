@@ -1022,7 +1022,7 @@ impl Regex {
         let mut new = String::new();
         let mut last_match = None;
         while let Some(captures) = matches.try_next()? {
-            let Some(found) = captures.get(0) else { continue };
+            let found = captures.get(0).expect("group 0 spans every match");
             new.push_str(&haystack[last_match.unwrap_or(0)..found.start()]);
             captures.expand(replacement, &mut new);
             last_match = Some(found.end());
