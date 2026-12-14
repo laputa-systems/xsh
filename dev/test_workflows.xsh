@@ -432,7 +432,21 @@ proc allocator_pair_smoke(ctx: context.Context, profile: TestProfile) [fs, proce
     for child in allocators {
       let xsht = fp"{roots}/{runner}/xsht"
       let child_binary = fp"{roots}/{child}/xsh"
-      let fixture = "tests/xsh/allocator-pair-smoke.xsh::ordinary_child_stdout_agrees"
+      let fixtures = [
+        "tests/xsh/allocator-pair-smoke.xsh::ordinary_child_stdout_agrees",
+        "tests/xsh/project-module-path.xsh::xsh_resolves_use_through_the_project_module_path",
+        "tests/xsh/stdlib/json.xsh::test_json_require_preserves_extra_and_nested_fields_roundtrip",
+        "tests/xsh/stdlib/json.xsh::test_json_read_write_lines_and_paths",
+        "tests/xsh/stdlib/fs.xsh::test_fs_walk_stat_true_matches_direct_record_and_snapshots_metadata",
+        "tests/xsh/stdlib/streams.xsh::test_parallel_stream_preserves_filtered_order",
+        "tests/xsh/module-load-prepared-cache.xsh::test_module_load_reuses_a_cached_module_program",
+        "dev/tests/test-core-cases.xsh::test_the_command_line_prepares_one_case_and_refuses_bad_arguments",
+      ]
+      let exact = collect {
+        for fixture in fixtures {
+          yield @["--exact-id", fixture]
+        }
+      }
       let environment = {
         ...codegen.test_environment(),
         CARGO_BIN_EXE_xsh: child_binary.display(),
@@ -450,7 +464,7 @@ proc allocator_pair_smoke(ctx: context.Context, profile: TestProfile) [fs, proce
       let status = stages.execute(stages.command(
         f"allocator-pair-runner={runner}-child={child}", target, shell,
         [shell, f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
-          xsht.display(), "test", "--jobs", "1", "--timeout", "15s", "--exact", fixture],
+          xsht.display(), "test", "--jobs", "1", "--timeout", "30s", @exact],
         ctx.root, environment,
       ))
       if let Err(error) = status {
