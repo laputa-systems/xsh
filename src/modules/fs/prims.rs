@@ -495,7 +495,11 @@ pub(crate) fn statvfs_record(path: PathBuf, span: Span) -> Result<Value, Runtime
             .map_err(|error| RuntimeError::host("fs-statvfs", &error).with_span(span)),
     )?;
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-    let type_magic = rfs::statfs(&path).map_or(Value::Null, |fs| Value::Int(fs.f_type));
+    let type_magic = rfs::statfs(&path).map_or(Value::Null, |fs| {
+        // Raw Rustix returns the kernel's signed word; libc may expose it
+        // unsigned. Keep the same filesystem magic bits in the XSH Int.
+        Value::Int(i64::from_ne_bytes(fs.f_type.to_ne_bytes()))
+    });
     #[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
     let type_magic = rfs::statfs(&path).map_or(Value::Null, |fs| Value::Int(fs.f_type as i64));
     #[cfg(not(target_os = "linux"))]
