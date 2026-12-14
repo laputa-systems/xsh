@@ -1475,9 +1475,11 @@ Every hit runs the structural verifier, which re-establishes each invariant an
 contents. A unit test fails when an `unsafe` site in `src/runtime/eval` names
 no structural invariant. The first hit of an entry image runs the full verifier
 and stores the semantic proof it derives beside the image, bound to the proof
-format, the executable's BLAKE3 and the image's BLAKE3. Later hits check every
-index of that proof against the program and install it instead of running the
-full verifier. A refused proof is replaced by the one the hit
+format, the executable's BLAKE3 and the image's BLAKE3. Later hits check that
+every row, block, statement, instruction, node, branch, arm, lazy row, range and
+string index of that proof lies inside the program and that every slot is below
+the largest slot count of any function or driver step, then install it instead
+of running the full verifier. A refused proof is replaced by the one the hit
 derives, except a proof of another executable or proof format, which stays: two
 executables with one ELF build-id and different bytes share entries and would
 otherwise rewrite them on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
@@ -1489,9 +1491,12 @@ entry images keep it too.
 The full verifier guarantees that running a program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at
 `.require`, and nominal construction. A cache writer can make a trusted hit
-violate the semantic ones, which ends in a panic or a wrong result in safe Rust
-and grants nothing beyond the substitution it already has: a substituted image
-can still run a different valid program than its source.
+violate the semantic ones. A slot past the frame of the function that owns it
+reaches only a checked read, and nothing checks the proof's nodes and rows for
+cycles, so a forged proof can end in a panic, an abort such as a stack
+overflow, a run that never ends, or a wrong result, all in safe Rust. That
+grants nothing beyond the substitution the writer already has: a substituted
+image can still run a different valid program than its source.
 
 An entry image's command line binds to the parsed entry. It has one command for
 each `cli main` statement, in order, with that statement's span, function name

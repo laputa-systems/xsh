@@ -198,7 +198,11 @@ fn damaged_program_images_decode_without_panicking() {
 
 const PROOF_EXECUTABLE: [u8; 32] = [3; 32];
 
+const PROOF_TABLES_SCRIPT: &str = "tests/fixtures/runtime/proof-tables.xsh";
+
 struct ProofFixture {
+    script: &'static str,
+    args: &'static [&'static str],
     image: Vec<u8>,
     sources: Arc<SourceMap>,
     digests: SourceDigests,
@@ -212,15 +216,19 @@ fn trusting(executable: &[u8], oracle: bool) -> ProofPolicy<'_> {
 }
 
 fn proof_fixture() -> ProofFixture {
-    let image = encode_checked(&prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM])).bytes;
-    let LoadedEntry { sources, arena, source_id, module_roots } = load_entry(AWK_SCRIPT);
+    proof_fixture_of(AWK_SCRIPT, &[AWK_PROGRAM])
+}
+
+fn proof_fixture_of(script: &'static str, args: &'static [&'static str]) -> ProofFixture {
+    let image = encode_checked(&prepare_checked(script, args)).bytes;
+    let LoadedEntry { sources, arena, source_id, module_roots } = load_entry(script);
     drop(arena);
     let sources = Arc::new(sources);
     let digests = source_digests(&sources);
     let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, None, &sources, &digests, trusting(&PROOF_EXECUTABLE, true)) else {
         panic!("a first hit derives the proof of its image");
     };
-    ProofFixture { image, sources, digests, source_id, module_roots, proof }
+    ProofFixture { script, args, image, sources, digests, source_id, module_roots, proof }
 }
 
 impl ProofFixture {
@@ -229,9 +237,9 @@ impl ProofFixture {
     }
 
     fn run(&self, program: VerifiedProgram, state: ImageRunState) -> crate::runtime::eval::EvalOutput {
-        let mut evaluator = script_evaluator(AWK_SCRIPT, &[AWK_PROGRAM], Arc::clone(&self.sources), self.module_roots.clone());
+        let mut evaluator = script_evaluator(self.script, self.args, Arc::clone(&self.sources), self.module_roots.clone());
         let plan = evaluator.install_prepared_image(PreparedImage { program, state }, self.source_id).expect("the program installs");
-        evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("the AWK program runs"))
+        evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("{} runs", self.script))
     }
 
     fn tables(&self) -> (FullProgram, Vec<bool>, ImmediateRows) {
@@ -351,25 +359,20 @@ const PROOF_FORGERIES: [(&str, ProofForgery); 15] = [
 #[test]
 fn a_proof_naming_anything_outside_the_program_is_refused() {
     super::super::super::tests::run_with_large_stack(|| {
-        let fixture = proof_fixture();
+        let fixture = proof_fixture_of(PROOF_TABLES_SCRIPT, &[]);
         let (program, in_place, immediate) = fixture.tables();
         let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image };
         assert!(encode_tables(&in_place, &immediate, &program, &binding).unwrap() == fixture.proof, "decoded tables encode the proof again");
         let (tags, pool) = (program.store.tags.len() as u32, program.store.string_bytes.len() as u32);
-        let mut skipped = Vec::new();
         for (label, forge) in PROOF_FORGERIES {
             let (mut marks, mut table) = (in_place.clone(), immediate.clone());
-            if !forge(&mut marks, &mut table, tags, pool) {
-                skipped.push(label);
-                continue;
-            }
+            assert!(forge(&mut marks, &mut table, tags, pool), "{label}: the fixture's proof has nothing to forge");
             let forged = encode_tables(&marks, &table, &program, &binding).unwrap();
             match fixture.load(&forged, &PROOF_EXECUTABLE, true).2 {
                 ImageProof::Refused(Some(derived)) => assert!(derived == fixture.proof, "{label}: the hit derives the honest proof again"),
                 outcome => panic!("{label}: a forged proof gave {outcome:?}"),
             }
         }
-        assert!(skipped.len() <= 3, "the AWK proof has nothing to forge for {skipped:?}");
     });
 }
 
