@@ -43,6 +43,9 @@ report exits 2 and shows missing cells. A measured report requires both arms at
 the same task and sample, with complete attestation for every call. Program
 failures remain in those pairs and all their tokens count toward tokens per
 solve. Missing, unscored, and unmatched cells are listed separately.
+`luna-report --first-executed` adds a section that counts a trial as correct when the
+first program that actually ran was correct, so a static rejection before it is repaired
+for free; it reports each condition and the XSH − TS difference with the first-shot intervals, and without the flag the report is unchanged.
 
 Provider availability is **unverified**. The plan does not launch a provider.
 `luna-trials` runs the development cells against the live route through
