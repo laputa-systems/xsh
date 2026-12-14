@@ -12,6 +12,28 @@ use performance.workloads as traces
 # sys.platform; these run the real runner against shell scripts that stand in
 # for xsh, xsht and the native awk.
 
+# A stand-in xsht: a script that logs its arguments, copies the trace file
+# to the --trace-file it is given, shows the lease file (if its directory
+# names one), prints the stdout and stderr files and exits with status.
+const FAKE_XSHT = r"""dir=$(dirname "$0")
+: > "$dir/arguments"
+previous=
+for word in "$@"; do
+  printf '%s\n' "$word" >> "$dir/arguments"
+  if [ "$previous" = --trace-file ]; then file=$word; fi
+  previous=$word
+done
+if [ -f "$dir/trace" ]; then cp "$dir/trace" "$file"; fi
+if [ -f "$dir/lease" ]; then cat "$(cat "$dir/lease")" >&2; fi
+if [ -f "$dir/sleep" ]; then sleep "$(cat "$dir/sleep")"; fi
+cat "$dir/stdout"
+cat "$dir/stderr" >&2
+exit "$(cat "$dir/status")"
+"""
+
+const BENCH = "dev/performance/cli/core_bench.xsh"
+const TRACE = "dev/performance/core_trace.xsh"
+
 # The checkout whose scripts the cases name.
 pure source_root(ctx: TestContext) -> Path {
   ctx.file.parent().parent().parent()
@@ -123,8 +145,8 @@ test test_unequal_or_partial_samples_are_rejected {
     assert false, "partial cycles must be rejected"
   }
 
-  let none: Map[List[core_bench.Sample]] = {}
-  if let Err(core_bench.BenchError.Samples {message}) = core_bench.evaluate(none) {
+  let unmeasured: Map[List[core_bench.Sample]] = {}
+  if let Err(core_bench.BenchError.Samples {message}) = core_bench.evaluate(unmeasured) {
     assert "no cases measured" in message
   } else {
     assert false, "no cases must be rejected"
@@ -358,25 +380,6 @@ pure run_rows() -> List[Map[Any]] {
   ]
 }
 
-# A stand-in xsht: a script that logs its arguments, copies the trace file
-# to the --trace-file it is given, shows the lease file (if its directory
-# names one), prints the stdout and stderr files and exits with status.
-const FAKE_XSHT = r"""dir=$(dirname "$0")
-: > "$dir/arguments"
-previous=
-for word in "$@"; do
-  printf '%s\n' "$word" >> "$dir/arguments"
-  if [ "$previous" = --trace-file ]; then file=$word; fi
-  previous=$word
-done
-if [ -f "$dir/trace" ]; then cp "$dir/trace" "$file"; fi
-if [ -f "$dir/lease" ]; then cat "$(cat "$dir/lease")" >&2; fi
-if [ -f "$dir/sleep" ]; then sleep "$(cat "$dir/sleep")"; fi
-cat "$dir/stdout"
-cat "$dir/stderr" >&2
-exit "$(cat "$dir/status")"
-"""
-
 # Where the stand-in lives and works.
 type Fake = {xsht: Path, directory: Path, scratch: Path}
 
@@ -570,9 +573,6 @@ proc entry(xsh: Path, script_path: Str, arguments: List[Str]) [fs, process, env,
   }?
   Ok(Outcome(status: launched.status.shell_code()?, stdout: launched.stdout, stderr: launched.stderr))
 }
-
-const BENCH = "dev/performance/cli/core_bench.xsh"
-const TRACE = "dev/performance/core_trace.xsh"
 
 # A stand-in xsh for the wc cases: it prints the lines and path of its last argument.
 proc counting_xsh(ctx: TestContext, name: Str) [fs, error] -> Result[Path, Error] {

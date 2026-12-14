@@ -108,7 +108,7 @@ pure checked(option: Option, value: Str) -> Result[Unit, Error] {
   }
 
   if ! option.choices.is_empty() and value not in option.choices {
-    let listed = [quoted(choice) for choice in option.choices].join(", ")
+    let listed = [quoted(candidate) for candidate in option.choices].join(", ")
     return Err(Refusal.Invalid(f"argument {option.name}: invalid choice: {quoted(value)} (choose from {listed})"))
   }
 }

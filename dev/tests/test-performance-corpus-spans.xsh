@@ -51,140 +51,6 @@ type Row = {
   needle: Str,
 }
 
-pure row(
-  site: Int,
-  project: Str,
-  path: Str,
-  source: Str,
-  needle: Str,
-  kind = "parameter",
-  declaration = "pure",
-  visibility = "private",
-  initializer = "none",
-) -> Row {
-  Row(site:, project:, path:, kind:, declaration:, visibility:, initializer:, owner: f"owner {site}", source:, needle:)
-}
-
-pure render(row: Row, revision: Str) -> Str {
-  let start = row.source.find(row.needle) ?? -1
-  let fields = [
-    f"{row.site}",
-    row.project,
-    revision,
-    row.path,
-    row.kind,
-    row.declaration,
-    row.visibility,
-    row.initializer,
-    "1",
-    row.owner,
-    f"{start}",
-    f"{start + row.needle.byte_len()}",
-    row.needle,
-  ]
-  fields.join("\t")
-}
-
-# The sites of the fixture, by id.
-pure rows() -> List[Row] {
-  [
-    row(0, "xsh", "core/wc.xsh", WC, ": Int"),
-    row(1, "xsh", "core/wc.xsh", WC, "-> Int", kind: "return"),
-    row(2, "xsh", "core/sort.xsh", SORT, ": Int", declaration: "proc"),
-    row(3, "xsh", "core/sort.xsh", SORT, "-> Str", kind: "return", declaration: "proc"),
-    row(4, "xsh", "core/awk.xsh", AWK, ": Str", visibility: "exported"),
-    row(5, "laputa", "pm/generation.xsh", GENERATION, ": List[Str]"),
-    row(6, "xsh", "core/sort.xsh", SORT, ": Int", kind: "local", declaration: "local", initializer: "map-typed"),
-    row(7, "xsh", "core/sort.xsh", SORT, ": Int", kind: "field"),
-    row(8, "xsh", "core/sort.xsh", SORT, ": Int", declaration: "schema"),
-    row(9, "xsh", "core/cut.xsh", WC, ": Int"),
-    row(10, "xsh", "core/sort.xsh", SORT, "e: Int"),
-    row(11, "xsh", "core/awk.xsh", AWK, ": Str"),
-  ]
-}
-
-proc repository(ctx: TestContext) [fs, error] -> Result[Path, Error] {
-  Ok(ctx.file.resolve()?.parent().parent().parent())
-}
-
-# Runs one entry of the corpus tools with the xsh of this test.
-proc entry(ctx: TestContext, script: Str, args: List[Str]) [fs, process, env, error] -> Result[Run, Error] {
-  let repo = repository(ctx)?
-  let path = fp"{repo}/dev/performance/corpus/{script}.xsh"
-  let result = run.capture --text --timeout=120s $ctx.xsh_bin $path -- @args
-  Ok(Run(code: result.status.shell_code()?, stdout: result.stdout, stderr: result.stderr))
-}
-
-proc put(location: Path, text: Str) [fs, error] {
-  location.parent().mkdir()
-  location.write(text)
-}
-
-# Writes the reduced roots and the inventory below `.work/tmp` of the checkout.
-proc fixture(ctx: TestContext, name: Str) [fs, error] -> Result[Fixture, Error] {
-  let checkout = repository(ctx)?
-  let base = fp"{checkout}/.work/tmp/corpus-spans-test-{name}"
-  base.remove()
-  let xsh = fp"{base}/xsh"
-  let laputa = fp"{base}/laputa"
-  put(fp"{xsh}/core/wc.xsh", WC)
-  put(fp"{xsh}/core/sort.xsh", SORT)
-  put(fp"{xsh}/core/awk.xsh", AWK)
-  put(fp"{laputa}/pm/generation.xsh", GENERATION)
-  let lines = [render(site, if site.project == "xsh" { XSH_REVISION } else { LAPUTA_REVISION }) for site in rows()]
-  let inventory = fp"{base}/sites.tsv"
-  put(inventory, HEADER.join("\t") + "\n" + lines.join("\n") + "\n")
-  Ok(Fixture(base:, inventory:, xsh:, laputa:, checkout:))
-}
-
-# The arguments of `apply_spans.xsh` for the fixture and a site selection.
-pure apply_args(fixed: Fixture, sites: Str) -> List[Str] {
-  [f"{fixed.inventory}", sites, XSH_REVISION, LAPUTA_REVISION, f"{fixed.xsh}", f"{fixed.laputa}"]
-}
-
-# The text of each file of the reduced roots, in order.
-proc tree(fixed: Fixture) [fs, error] -> Result[List[Str], Error] {
-  Ok(
-    [
-      fp"{fixed.xsh}/core/wc.xsh".read_text()?,
-      fp"{fixed.xsh}/core/sort.xsh".read_text()?,
-      fp"{fixed.xsh}/core/awk.xsh".read_text()?,
-      fp"{fixed.laputa}/pm/generation.xsh".read_text()?,
-    ],
-  )
-}
-
-const ORIGINAL = [WC, SORT, AWK, GENERATION]
-
-test test_apply_spans_erases_the_selected_sites_in_every_file_and_prints_nothing { |ctx|
-  let fixed = fixture(ctx, "apply")?
-  defer { let _ = fixed.base.remove() }
-  let applied = entry(ctx, "apply_spans", apply_args(fixed, "0,1,2,5,11"))?
-  assert applied.code == 0, applied.stderr
-  assert applied.stdout == "" and applied.stderr == ""
-  assert tree(fixed)? == [
-    "pure byte_count(size)  { size }\n",
-    "pure padded_decimal(value, width: Int) -> Str { f\"{value}\" }\npure other(x: Int) -> Int { x }\n",
-    "pure directive_operand(line, directive: Str) -> Str? { null }\npure newlines(count: Int) -> Str { \"\" }\n",
-    "pure generation_sorted_unique(values) -> List[Str] { values }\npure generation_plan_dto(value: Int) -> Int { value }\n",
-  ]
-}
-
-test test_selectors_name_a_site_by_project_path_kind_line_and_owner { |ctx|
-  let fixed = fixture(ctx, "selectors")?
-  defer { let _ = fixed.base.remove() }
-  let applied = entry(
-    ctx,
-    "apply_spans",
-    apply_args(fixed, "xsh|core/wc.xsh|parameter|1|owner 0,laputa|pm/generation.xsh|parameter|1|owner 5"),
-  )?
-  assert applied.code == 0, applied.stderr
-  let after = tree(fixed)?
-  assert after[0] == "pure byte_count(size) -> Int { size }\n"
-  assert after[3] == "pure generation_sorted_unique(values) -> List[Str] { values }\npure generation_plan_dto(value: Int) -> Int { value }\n"
-  assert after[1] == SORT and after[2] == AWK
-}
-
 # Each refusal: the selection, the root arguments to replace, the message and
 # whether it leaves the reduced roots untouched.
 const REFUSALS = [
@@ -241,6 +107,143 @@ const REFUSALS = [
     message: "selected annotation spans overlap in core/sort.xsh",
   },
 ]
+
+const APPLY_USAGE = "usage: apply_spans.xsh [-h]\n                       inventory site_ids xsh_revision laputa_revision\n                       xsh_root laputa_root\n"
+const PROBES_USAGE = "usage: append_probes.xsh [-h]\n                         inventory xsh_revision laputa_revision views output\n"
+
+pure row(
+  site: Int,
+  project: Str,
+  path: Str,
+  source: Str,
+  needle: Str,
+  kind = "parameter",
+  declaration = "pure",
+  visibility = "private",
+  initializer = "none",
+) -> Row {
+  Row(site:, project:, path:, kind:, declaration:, visibility:, initializer:, owner: f"owner {site}", source:, needle:)
+}
+
+pure render_row(site: Row, revision: Str) -> Str {
+  let start = site.source.find(site.needle) ?? -1
+  let fields = [
+    f"{site.site}",
+    site.project,
+    revision,
+    site.path,
+    site.kind,
+    site.declaration,
+    site.visibility,
+    site.initializer,
+    "1",
+    site.owner,
+    f"{start}",
+    f"{start + site.needle.byte_len()}",
+    site.needle,
+  ]
+  fields.join("\t")
+}
+
+# The sites of the fixture, by id.
+pure rows() -> List[Row] {
+  [
+    row(0, "xsh", "core/wc.xsh", WC, ": Int"),
+    row(1, "xsh", "core/wc.xsh", WC, "-> Int", kind: "return"),
+    row(2, "xsh", "core/sort.xsh", SORT, ": Int", declaration: "proc"),
+    row(3, "xsh", "core/sort.xsh", SORT, "-> Str", kind: "return", declaration: "proc"),
+    row(4, "xsh", "core/awk.xsh", AWK, ": Str", visibility: "exported"),
+    row(5, "laputa", "pm/generation.xsh", GENERATION, ": List[Str]"),
+    row(6, "xsh", "core/sort.xsh", SORT, ": Int", kind: "local", declaration: "local", initializer: "map-typed"),
+    row(7, "xsh", "core/sort.xsh", SORT, ": Int", kind: "field"),
+    row(8, "xsh", "core/sort.xsh", SORT, ": Int", declaration: "schema"),
+    row(9, "xsh", "core/cut.xsh", WC, ": Int"),
+    row(10, "xsh", "core/sort.xsh", SORT, "e: Int"),
+    row(11, "xsh", "core/awk.xsh", AWK, ": Str"),
+  ]
+}
+
+proc repository(ctx: TestContext) [fs, error] -> Result[Path, Error] {
+  Ok(ctx.file.resolve()?.parent().parent().parent())
+}
+
+# Runs one entry of the corpus tools with the xsh of this test.
+proc entry(ctx: TestContext, script: Str, args: List[Str]) [fs, process, env, error] -> Result[Run, Error] {
+  let repo = repository(ctx)?
+  let path = fp"{repo}/dev/performance/corpus/{script}.xsh"
+  let result = run.capture --text --timeout=120s $ctx.xsh_bin $path -- @args
+  Ok(Run(code: result.status.shell_code()?, stdout: result.stdout, stderr: result.stderr))
+}
+
+proc put(location: Path, text: Str) [fs, error] {
+  location.parent().mkdir()
+  location.write(text)
+}
+
+# Writes the reduced roots and the inventory below `.work/tmp` of the checkout.
+proc fixture(ctx: TestContext, name: Str) [fs, error] -> Result[Fixture, Error] {
+  let checkout = repository(ctx)?
+  let base = fp"{checkout}/.work/tmp/corpus-spans-test-{name}"
+  base.remove()
+  let xsh = fp"{base}/xsh"
+  let laputa = fp"{base}/laputa"
+  put(fp"{xsh}/core/wc.xsh", WC)
+  put(fp"{xsh}/core/sort.xsh", SORT)
+  put(fp"{xsh}/core/awk.xsh", AWK)
+  put(fp"{laputa}/pm/generation.xsh", GENERATION)
+  let lines = [render_row(site, if site.project == "xsh" { XSH_REVISION } else { LAPUTA_REVISION }) for site in rows()]
+  let inventory = fp"{base}/sites.tsv"
+  put(inventory, HEADER.join("\t") + "\n" + lines.join("\n") + "\n")
+  Ok(Fixture(base:, inventory:, xsh:, laputa:, checkout:))
+}
+
+# The arguments of `apply_spans.xsh` for the fixture and a site selection.
+pure apply_args(fixed: Fixture, sites: Str) -> List[Str] {
+  [f"{fixed.inventory}", sites, XSH_REVISION, LAPUTA_REVISION, f"{fixed.xsh}", f"{fixed.laputa}"]
+}
+
+# The text of each file of the reduced roots, in order.
+proc tree(fixed: Fixture) [fs, error] -> Result[List[Str], Error] {
+  Ok(
+    [
+      fp"{fixed.xsh}/core/wc.xsh".read_text()?,
+      fp"{fixed.xsh}/core/sort.xsh".read_text()?,
+      fp"{fixed.xsh}/core/awk.xsh".read_text()?,
+      fp"{fixed.laputa}/pm/generation.xsh".read_text()?,
+    ],
+  )
+}
+
+const ORIGINAL = [WC, SORT, AWK, GENERATION]
+
+test test_apply_spans_erases_the_selected_sites_in_every_file_and_prints_nothing { |ctx|
+  let fixed = fixture(ctx, "apply")?
+  defer { let _ = fixed.base.remove() }
+  let applied = entry(ctx, "apply_spans", apply_args(fixed, "0,1,2,5,11"))?
+  assert applied.code == 0, applied.stderr
+  assert applied.stdout == "" and applied.stderr == ""
+  assert tree(fixed)? == [
+    "pure byte_count(size)  { size }\n",
+    "pure padded_decimal(value, width: Int) -> Str { f\"{value}\" }\npure other(x: Int) -> Int { x }\n",
+    "pure directive_operand(line, directive: Str) -> Str? { null }\npure newlines(count: Int) -> Str { \"\" }\n",
+    "pure generation_sorted_unique(values) -> List[Str] { values }\npure generation_plan_dto(value: Int) -> Int { value }\n",
+  ]
+}
+
+test test_selectors_name_a_site_by_project_path_kind_line_and_owner { |ctx|
+  let fixed = fixture(ctx, "selectors")?
+  defer { let _ = fixed.base.remove() }
+  let applied = entry(
+    ctx,
+    "apply_spans",
+    apply_args(fixed, "xsh|core/wc.xsh|parameter|1|owner 0,laputa|pm/generation.xsh|parameter|1|owner 5"),
+  )?
+  assert applied.code == 0, applied.stderr
+  let after = tree(fixed)?
+  assert after[0] == "pure byte_count(size) -> Int { size }\n"
+  assert after[3] == "pure generation_sorted_unique(values) -> List[Str] { values }\npure generation_plan_dto(value: Int) -> Int { value }\n"
+  assert after[1] == SORT and after[2] == AWK
+}
 
 test test_apply_spans_refuses_what_it_must_and_leaves_the_roots_untouched { |ctx|
   let fixed = fixture(ctx, "refusals")?
@@ -389,9 +392,6 @@ pure usage(program: Str, shape: Str, refusal: Str) -> Str {
   shape + f"{program}: error: {refusal}\n"
 }
 
-const APPLY_USAGE = "usage: apply_spans.xsh [-h]\n                       inventory site_ids xsh_revision laputa_revision\n                       xsh_root laputa_root\n"
-const PROBES_USAGE = "usage: append_probes.xsh [-h]\n                         inventory xsh_revision laputa_revision views output\n"
-
 test test_both_entries_print_the_python_help_and_refuse_a_bad_command_line { |ctx|
   let apply_help = APPLY_USAGE + "\npositional arguments:\n  inventory\n  site_ids         comma-separated inventory ids or exact\n                   project|path|kind|line|owner selectors\n  xsh_revision\n  laputa_revision\n  xsh_root\n  laputa_root\n\noptions:\n  -h, --help       show this help message and exit\n"
   let probes_help = PROBES_USAGE + "\npositional arguments:\n  inventory\n  xsh_revision\n  laputa_revision\n  views\n  output\n\noptions:\n  -h, --help       show this help message and exit\n"
@@ -425,19 +425,19 @@ test test_both_entries_print_the_python_help_and_refuse_a_bad_command_line { |ct
 
 # The signature views below the fixture: original and reduced copies of both roots.
 proc views(fixed: Fixture) [fs, error] -> Result[Path, Error] {
-  let views = fp"{fixed.base}/views"
+  let base = fp"{fixed.base}/views"
   for view in ["original", "reduced"] {
-    put(fp"{views}/{view}/xsh/core/wc.xsh", WC)
-    put(fp"{views}/{view}/xsh/core/sort.xsh", SORT)
-    put(fp"{views}/{view}/xsh/core/awk.xsh", AWK)
-    put(fp"{views}/{view}/laputa/pm/generation.xsh", GENERATION)
+    put(fp"{base}/{view}/xsh/core/wc.xsh", WC)
+    put(fp"{base}/{view}/xsh/core/sort.xsh", SORT)
+    put(fp"{base}/{view}/xsh/core/awk.xsh", AWK)
+    put(fp"{base}/{view}/laputa/pm/generation.xsh", GENERATION)
   }
 
-  Ok(views)
+  Ok(base)
 }
 
-pure probe_args(fixed: Fixture, views: Path, output: Path) -> List[Str] {
-  [f"{fixed.inventory}", XSH_REVISION, LAPUTA_REVISION, f"{views}", f"{output}"]
+pure probe_args(fixed: Fixture, source: Path, output: Path) -> List[Str] {
+  [f"{fixed.inventory}", XSH_REVISION, LAPUTA_REVISION, f"{source}", f"{output}"]
 }
 
 test test_append_probes_copies_every_view_and_appends_one_probe_per_declaration { |ctx|

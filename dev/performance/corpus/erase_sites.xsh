@@ -151,7 +151,7 @@ proc link_tree(source: Path, destination: Path) [fs, error] {
     let target = fp"{destination}/{relative}"
     match entry.kind {
       "dir" => target.mkdir()
-      "symlink" => fs.symlink(entry.path.readlink()?, target)
+      "symlink" => target.symlink(to: entry.path.readlink()?)
       "file" => fs.link(entry.path, target)
       else => fail f"cannot link {entry.path}: unsupported file kind"
     }

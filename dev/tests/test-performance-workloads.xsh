@@ -529,6 +529,7 @@ proc fake_invoke(
   measured: Bool,
   useful_prefix: Bytes,
 ) [fs, process, env, time, error, io] -> Result[Map[Any], Error] {
+  let _ = directory
   let root = fp"{env.get("FAKE_COHORT_ROOT")?}"
   let settings = settings_of(root)?
   let log = fp"{root}/calls.jsonl"

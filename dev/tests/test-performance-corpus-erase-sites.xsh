@@ -35,6 +35,8 @@ esac
 exit 0
 """
 
+const USAGE = "usage: erase_sites.xsh [-h] --root PROJECT=DIR --xsht XSHT --scratch SCRATCH\n                       [--jobs JOBS] [--timeout TIMEOUT] [--kind KIND]\n                       inventory\n"
+
 pure at(text: Str, needle: Str, from = 0) -> Int {
   text.find(needle, start: from) ?? -1
 }
@@ -209,8 +211,6 @@ test test_a_missing_project_root_or_inventory_or_compiler_is_a_failure_that_clea
   assert "max_workers must be greater than 0\n" in workerless.run.stderr, workerless.run.stderr
   assert scratch_entries(workerless.scratch)? == 0
 }
-
-const USAGE = "usage: erase_sites.xsh [-h] --root PROJECT=DIR --xsht XSHT --scratch SCRATCH\n                       [--jobs JOBS] [--timeout TIMEOUT] [--kind KIND]\n                       inventory\n"
 
 test test_help_prints_the_python_help_text_and_exits_zero { |ctx|
   let expected = USAGE + "\nMeasure how many inventory annotation sites a compiler lets a source tree\ndrop. Each site is erased alone, then every site that passed alone is erased\ntogether. Nothing is recorded: the summary goes to standard output and the\nscratch trees, built from hard links, are removed on exit.\n\npositional arguments:\n  inventory\n\noptions:\n  -h, --help          show this help message and exit\n  --root PROJECT=DIR\n  --xsht XSHT\n  --scratch SCRATCH\n  --jobs JOBS\n  --timeout TIMEOUT\n  --kind KIND         measure only these site kinds\n"

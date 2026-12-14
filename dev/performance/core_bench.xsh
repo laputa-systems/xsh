@@ -402,8 +402,8 @@ export proc native_identity(
   window_lock: Path?,
   scratch: Path,
 ) [fs, process, env, time, error] -> Result[Str, Error] {
-  let resolved = (executable.resolve() ?? executable).display()
-  return Ok(resolved) when family != "awk"
+  let located = (executable.resolve() ?? executable).display()
+  return Ok(located) when family != "awk"
   for arguments in [["--version"], ["-W", "version"]] {
     let probe = launched([executable.display(), @arguments], fs.cwd()?, PROBE_TIMEOUT, window_lock, scratch) ?? { |_|
       continue
@@ -433,7 +433,7 @@ export proc native_identity(
     return Ok(identity) when probe.status == 0 and identity != ""
   }
 
-  Ok(resolved)
+  Ok(located)
 }
 
 ## The order that round `index` of a comparison measures its rows in: rotated by
@@ -657,10 +657,10 @@ export pure parse_request(argv: List[Str]) -> Result[Request, Error] {
   let values = options.parse(specification, argv)?
   let repeats = options.integer_value(options.last(values, "--repeats") ?? "7") ?? 7
   guard repeats >= 1 else { return Err(options.Refusal.Invalid("--repeats must be positive")) }
-  let comparators = "--comparators" in values.keys()
+  let compared = "--comparators" in values.keys()
   let source_root = if let text = options.last(values, "--source-root") { options.normalized(text) } else { null }
   let window_lock = if let text = options.last(values, "--window-lock") { options.normalized(text) } else { null }
-  if ! comparators and (source_root != null or window_lock != null) {
+  if ! compared and (source_root != null or window_lock != null) {
     return Err(options.Refusal.Invalid("--source-root and --window-lock require --comparators"))
   }
 
@@ -678,7 +678,7 @@ export pure parse_request(argv: List[Str]) -> Result[Request, Error] {
       json:,
       source_root:,
       window_lock:,
-      comparators:,
+      comparators: compared,
     ),
   )
 }

@@ -81,28 +81,22 @@ export proc resolve(target: Path) [fs, error] -> Result[Path, Error] {
   var rest = []
   var links = 0
   while true {
-    match head.resolve() {
-      Ok(found) => {
-        let tail = rest.join("/")
-        return Ok(if rest.is_empty() { found } else if found == p"/" { fp"/{tail}" } else { fp"{found}/{tail}" })
-      }
-      Err(_) => {
-        let parent = head.parent()
-        match head.readlink() {
-          Ok(pointed) => {
-            # A dangling symlink resolves to its target.
-            links += 1
-            fail f"too many levels of symbolic links: {target}" when links > 40
-            let anchored = if pointed.starts_with(p"/") { pointed } else { fp"{parent}/{pointed}" }
-            head = path.absolute(anchored)?.normalize()
-          }
-          Err(_) => {
-            return Ok(head) when parent == head
-            rest = [head.name(), @rest]
-            head = parent
-          }
-        }
-      }
+    if let Ok(found) = head.resolve() {
+      let tail = rest.join("/")
+      return Ok(if rest.is_empty() { found } else if found == p"/" { fp"/{tail}" } else { fp"{found}/{tail}" })
+    }
+
+    let parent = head.parent()
+    if let Ok(pointed) = head.readlink() {
+      # A dangling symlink resolves to its target.
+      links += 1
+      fail f"too many levels of symbolic links: {target}" when links > 40
+      let anchored = if pointed.starts_with(p"/") { pointed } else { fp"{parent}/{pointed}" }
+      head = path.absolute(anchored)?.normalize()
+    } else {
+      return Ok(head) when parent == head
+      rest = [head.name(), @rest]
+      head = parent
     }
   }
 

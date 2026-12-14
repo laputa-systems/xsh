@@ -28,7 +28,7 @@ pure observation(stdout: Bytes) -> measurement.ProcessRow {
 proc refusal(outcome: Result[Any, Error]) -> Str {
   match outcome {
     Ok(_) => "accepted"
-    Err(failure) => failure.message
+    Err(problem) => problem.message
   }
 }
 

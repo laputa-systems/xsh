@@ -6,6 +6,43 @@ use performance.owned_containers as owned
 # image (skipped when Docker or the image is unavailable), real process
 # groups, and real signals in a child xsh.
 
+# A Docker client stand-in: `ps` lists the IDs in `$state/ps-ids`, `inspect ID`
+# prints `$state/inspect-ID` (or reports no such object), `rm` removes that
+# file unless `sticky` exists, and `stop` sleeps for `$state/stop-sleep`
+# seconds. `ps-fails` makes `ps` fail. Every call is logged to `$state/log`.
+const FAKE_DOCKER = r"""echo "$*" >> "$state/log"
+command="$1"
+shift
+case "$command" in
+ps)
+  if [ -e "$state/ps-fails" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+  if [ -e "$state/ps-ids" ]; then cat "$state/ps-ids"; fi
+  exit 0
+  ;;
+inspect)
+  if [ -e "$state/inspect-$1" ]; then cat "$state/inspect-$1"; exit 0; fi
+  echo "Error: No such object: $1" >&2
+  exit 1
+  ;;
+stop)
+  if [ -e "$state/stop-sleep" ]; then sleep "$(cat "$state/stop-sleep")"; fi
+  echo "$3"
+  exit 0
+  ;;
+rm)
+  if [ ! -e "$state/sticky" ]; then rm -f "$state/inspect-$2"; fi
+  echo "$2"
+  exit 0
+  ;;
+esac
+echo "unexpected docker command: $command" >&2
+exit 2
+"""
+
+const FIRST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const SECOND = "fedcba9876543210fedcba9876543210"
+const OWNED_LABELS = r"""[{"Id": "x", "Image": "sha256:img", "Config": {"Labels": {"org.xsh.final-performance.owner": "o1", "org.xsh.final-performance.stage": "s1"}}}]"""
+
 proc pinned_image() [fs, process, error] -> Result[Str?, Error] {
   let lock = fp"{fs.cwd()?}/dev/images.lock"
   return Ok(null) unless lock.exists() and process.which("docker") is Ok(_)
@@ -254,45 +291,6 @@ assert owned.pending_signal()? == null
 """
   expect_signal(ctx, body, ["false {\"resolved\":false}"])
 }
-
-# A Docker client stand-in: `ps` lists the IDs in `$state/ps-ids`, `inspect ID`
-# prints `$state/inspect-ID` (or reports no such object), `rm` removes that
-# file unless `sticky` exists, and `stop` sleeps for `$state/stop-sleep`
-# seconds. `ps-fails` makes `ps` fail. Every call is logged to `$state/log`.
-const FAKE_DOCKER = r"""echo "$*" >> "$state/log"
-command="$1"
-shift
-case "$command" in
-ps)
-  if [ -e "$state/ps-fails" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
-  if [ -e "$state/ps-ids" ]; then cat "$state/ps-ids"; fi
-  exit 0
-  ;;
-inspect)
-  if [ -e "$state/inspect-$1" ]; then cat "$state/inspect-$1"; exit 0; fi
-  echo "Error: No such object: $1" >&2
-  exit 1
-  ;;
-stop)
-  if [ -e "$state/stop-sleep" ]; then sleep "$(cat "$state/stop-sleep")"; fi
-  echo "$3"
-  exit 0
-  ;;
-rm)
-  if [ ! -e "$state/sticky" ]; then rm -f "$state/inspect-$2"; fi
-  echo "$2"
-  exit 0
-  ;;
-esac
-echo "unexpected docker command: $command" >&2
-exit 2
-"""
-
-const FIRST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-
-const SECOND = "fedcba9876543210fedcba9876543210"
-
-const OWNED_LABELS = r"""[{"Id": "x", "Image": "sha256:img", "Config": {"Labels": {"org.xsh.final-performance.owner": "o1", "org.xsh.final-performance.stage": "s1"}}}]"""
 
 type Fake = {bin: Path, state: Path}
 
