@@ -97,7 +97,12 @@ jobs:
           retention-days: 1
 
   test-x86_64-pilot:
-    if: github.event_name == 'workflow_dispatch' && inputs.x86_64_pilot
+    # REMOVE BEFORE MERGE: temporary hosted qualification for this review branch only.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'review/gha1-native-ci-container-target') ||
+      (github.event_name == 'workflow_dispatch' && inputs.x86_64_pilot)
     name: Native x86-64 pilot (${{ matrix.part }})
     runs-on: ubuntu-26.04
     timeout-minutes: 120
