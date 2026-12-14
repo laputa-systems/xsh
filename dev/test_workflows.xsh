@@ -402,6 +402,19 @@ proc allocator_shipping_probe(ctx: context.Context) [fs, process, env, error, io
   let commit = run.capture --text git rev-parse HEAD
   assert commit.status.ok, commit.stderr
   print f"allocator-dist source={commit.stdout.trim()} target={triple} profile=dist"
+  let uid = env.get("HOST_UID")?
+  let gid = env.get("HOST_GID")?
+  assert uid as Int > 0 and gid as Int >= 0
+  let tmp = fp"{ctx.root}/.work/tmp".display()
+  let apps = fp"{tmp}/allocator-apps".display()
+  let probe = "dev/allocator_application_probe.py"
+  let privileges = ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups"]
+  stages.execute(stages.command("allocator-apps-isolation", triple, "unshare",
+    ["unshare", "--net", "--", "true"], ctx.root, {}))
+  stages.execute(stages.command("allocator-apps-stage", triple, "setpriv",
+    privileges + ["/opt/cpython/bin/python3", probe, "stage", apps],
+    ctx.root, {HOME: tmp, TMPDIR: tmp},
+  ))
   for allocator in ["allocator-mimalloc", "allocator-bun"] {
     let saved = fp"{paired}/{allocator}"
     saved.mkdir()
@@ -428,15 +441,16 @@ proc allocator_shipping_probe(ctx: context.Context) [fs, process, env, error, io
         ["sha256sum", binary.display()], ctx.root, {}))
     }
   }
-  let uid = env.get("HOST_UID")?
-  let gid = env.get("HOST_GID")?
-  assert uid as Int > 0 and gid as Int >= 0
-  let tmp = fp"{ctx.root}/.work/tmp".display()
   stages.execute(stages.command("allocator-dist-oracles", triple, "setpriv",
     ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
       "/opt/cpython/bin/python3", "dev/allocator_shipping_probe.py",
       fp"{paired}/allocator-mimalloc".display(), fp"{paired}/allocator-bun".display()],
     ctx.root, {HOME: tmp, TMPDIR: tmp, XSH_PREPARED_CACHE: "off"},
+  ))
+  stages.execute(stages.command("allocator-apps-oracles", triple, "unshare",
+    ["unshare", "--net", "--"] + privileges + ["/opt/cpython/bin/python3", probe, "run", apps, triple,
+      fp"{paired}/allocator-mimalloc/xsh".display(), fp"{paired}/allocator-bun/xsh".display()],
+    ctx.root, {HOME: tmp, TMPDIR: tmp},
   ))
 }
 

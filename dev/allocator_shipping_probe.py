@@ -10,10 +10,10 @@ import tempfile
 import time
 
 
-def sample(argv):
+def sample(argv, *, cwd=None, env=None):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         start = time.monotonic_ns()
-        child = subprocess.Popen(argv, stdout=out, stderr=err)
+        child = subprocess.Popen(argv, stdout=out, stderr=err, cwd=cwd, env=env)
         try:
             while True:
                 pid, status, usage = os.wait4(child.pid, os.WNOHANG)
