@@ -2938,6 +2938,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "how defaults to .Write, which lets the peer receive end of stream while this side keeps receiving.",
             &["net", "tcp", "shutdown"],
         )),
+        ("TcpConnection", "tls_accept") => Some((
+            "Takes the server side of a TLS handshake on the connection.",
+            "cert_chain is a PEM file of certificates, the server's own first, and key is the PEM private key of that certificate. After success recv, send, shutdown and close work as before and carry TLS; no client certificate is requested. recv returns an empty result when the client ends the TLS session, and fails with NetError.Io when the connection closes without that. A file that cannot be read or used fails with NetError.Credentials and leaves the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Tls when either side refuses it, NetError.Io when the client leaves during it, and NetError.Timeout when timeout passes.",
+            &["net", "tcp", "tls", "server"],
+        )),
         ("TcpConnection", "close") => Some((
             "Closes the connection.",
             "A second close fails with NetError.Io.",

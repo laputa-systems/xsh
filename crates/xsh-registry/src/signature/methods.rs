@@ -1491,6 +1491,17 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::NetTcpShutdown,
                 ),
                 method(
+                    "tls_accept",
+                    vec![
+                        param("cert_chain", Type::Path),
+                        param("key", Type::Path),
+                        default_param("timeout", Type::Duration),
+                    ],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetTcpTlsAccept,
+                ),
+                method(
                     "close",
                     Vec::new(),
                     net_result(Type::Unit),

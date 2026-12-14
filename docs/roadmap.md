@@ -311,10 +311,10 @@ Parked start: branch `port/dev-python-1` (`5df4cff16`) holds an unverified first
 Port by default. Keep a file only when Python is the subject or the oracle, and record each kept file and its reason in this section when its slice runs:
 
 - `bench/consolidation/python/*` and the Python side of `bench/codemode` are comparison baselines for "XSH versus Python". They stay, and only their drivers (`run.py`, `prepare.py`, `fixtures.py`, the harness) port. Confirm against `bench/codemode/README.md` before touching the harness, since it is an active experiment (Status: SX clean-room authoring).
-- `core/tests/fixtures/http-tls/server.py` needs a TLS server. Port it if the XSH stdlib can serve TLS; otherwise keep it and file the capability gap.
+- `core/tests/fixtures/http-tls/server.py` needs a TLS server. It is not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407).
 - `core/tests/fixtures/util-linux/*` and `core/tests/data/lslocks-*.py` hold SysV IPC objects, POSIX/OFD locks, non-dumpable processes and terminals for `lsipc`, `lslocks` and the contexts tests. Port each one whose syscall XSH exposes. For the rest, file the missing host boundary as a ticket instead of keeping a permanent exception.
 - Kept by P4 until XSH has the host boundary that its ticket names. Each file goes when its ticket is fixed. Decided 2026-12-14: none of these boundaries is added only to port a test fixture, because the core stays small ([Design](DESIGN.md)). Each port waits until a product or core command needs the boundary:
-  - `core/tests/fixtures/http-tls/server.py`: XSH cannot accept TLS connections (XSH-407). Only the server is left; `core/tests/support/http_tls.xsh` probes it with `net.request`.
+  - `core/tests/fixtures/http-tls/server.py`: not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407). Only the server is left; `core/tests/support/http_tls.xsh` probes it with `net.request`.
   - `core/tests/fixtures/util-linux/locks/keeper.py`: POSIX and OFD record locks, leases, and a blocking wait whose kernel record is observed before it is granted (XSH-402).
   - `core/tests/data/lslocks-nondumpable.py`: wraps the lock keeper and clears the dumpable flag (XSH-402, XSH-403).
   - `core/tests/fixtures/util-linux/ipc/keeper.py`, `core/tests/fixtures/util-linux/waiters/keeper.py` and `core/tests/fixtures/util-linux/contexts/identity_ipc.py`: create and use System V and POSIX IPC objects (XSH-404).

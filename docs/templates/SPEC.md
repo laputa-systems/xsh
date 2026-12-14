@@ -1281,7 +1281,8 @@ return. Every variant carries `message` and `status: Int?`, the HTTP status of
 phase that ran out of time (both implement the `Timeout` facet), `Certificate`
 a rejected peer certificate, `Tls` any other handshake failure, `Hardware` a
 missing CPU feature named in the message, `TrustStore`
-an unusable CA bundle or trust policy, `EmptyReply` a connection closed before a
+an unusable CA bundle or trust policy, `Credentials` an unusable server
+certificate chain or private key, `EmptyReply` a connection closed before a
 response, `Status` a response that `fail_status` turned into a failure,
 `Redirect` a redirect that was not followed (more than `redirects` of them, or
 none naming a `Location`), `Unsupported` a scheme or method the module does not

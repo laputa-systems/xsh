@@ -2458,6 +2458,7 @@
         "NetTcpRecv",
         "NetTcpSend",
         "NetTcpShutdown",
+        "NetTcpTlsAccept",
         "NetUdpBind",
         "NetUdpSendTo",
         "NetUdpRecvFrom",

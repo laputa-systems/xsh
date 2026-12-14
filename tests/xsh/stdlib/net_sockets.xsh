@@ -239,3 +239,157 @@ test test_udp_bind_requires_the_net_effect { |ctx|
     stderr: ["`net`"],
   )?
 }
+
+type TlsFiles = {cert_chain: Path, key: Path, ca: Path}
+
+pure tls_files(repo: Path) -> TlsFiles {
+  let root = fp"{repo}/core/tests/fixtures/http-tls"
+  {cert_chain: fp"{root}/leaf.pem", key: fp"{root}/leaf.key", ca: fp"{root}/ca.pem"}
+}
+
+# Reads one request, headers and the body its Content-Length announces.
+proc read_request(connection: TcpConnection, body_bytes: Int) [net, error] -> Result[Bytes] {
+  var request = b""
+  while b"\r\n\r\n" not in request or request.len() < body_bytes {
+    let chunk = connection.recv(65536, timeout: 10s)?
+    assert chunk != b""
+    request = bytes.concat([request, chunk])
+  }
+
+  Ok(request)
+}
+
+test test_tls_serves_an_https_request { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let job = net.start(
+    {method: "GET", url: f"https://127.0.0.1:{listener.port}/greeting", ca_certificate: files.ca, timeout: 10s},
+  )?
+  with connection = listener.accept(timeout: 10s)? {
+    connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+    assert connection.tls_accept(cert_chain: files.cert_chain, key: files.key) is Err(.Tls {..})
+    assert read_request(connection, 0)?.utf8()?.starts_with("GET /greeting HTTP/1.1\r\n")
+    connection.send(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+  }
+
+  assert job.wait()?.body == b"hello"
+}
+
+test test_tls_close_ends_the_session { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let url = f"https://127.0.0.1:{listener.port}/"
+  # A response without Content-Length ends with the session, which the client
+  # accepts only when the server ends it before closing the socket.
+  let job = net.start({method: "GET", url: url, ca_certificate: files.ca, timeout: 10s})?
+  let connection = listener.accept(timeout: 10s)?
+  connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+  let _ = read_request(connection, 0)?
+  connection.send(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nto the end")
+  connection.close()
+
+  assert job.wait()?.body == b"to the end"
+}
+
+test test_tls_moves_bodies_larger_than_the_socket_buffers { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  var block = b"x"
+  while block.len() < 8MiB {
+    block = bytes.concat([block, block])
+  }
+
+  let job = net.start(
+    {
+      method: "POST",
+      url: f"https://127.0.0.1:{listener.port}/",
+      ca_certificate: files.ca,
+      body: block,
+      max_body_bytes: 16777216,
+      timeout: 60s,
+    },
+  )?
+  with connection = listener.accept(timeout: 10s)? {
+    connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+    let request = read_request(connection, block.len() + 1)?
+    assert request.len() > block.len()
+    connection.send(bytes.concat([bytes.from_text(f"HTTP/1.1 200 OK\r\nContent-Length: {block.len()}\r\n\r\n"), block]))
+    connection.shutdown(how: .Write)
+    assert connection.send(b"late") is Err(.Io {..})
+    assert job.wait()?.body == block
+  }
+}
+
+test test_tls_rejects_unusable_credentials { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let garbage = fp"{test.temp_dir(ctx, name: "tls-credentials")?}/garbage.pem"
+  garbage.write("-----BEGIN PRIVATE KEY-----\nnot base64\n-----END PRIVATE KEY-----\n")
+  let pair = loopback_pair()?
+  let unusable = [
+    {cert_chain: p"/nonexistent/leaf.pem", key: files.key},
+    {cert_chain: files.cert_chain, key: p"/nonexistent/leaf.key"},
+    {cert_chain: files.key, key: files.key},
+    {cert_chain: files.cert_chain, key: files.cert_chain},
+    {cert_chain: files.cert_chain, key: garbage},
+    {cert_chain: garbage, key: files.key},
+    {cert_chain: files.ca, key: files.key},
+  ]
+  for entry in unusable {
+    assert pair.server.tls_accept(...entry) is Err(.Credentials {..})
+  }
+
+  # Nothing reached the wire, so the connection is still the plain one.
+  pair.client.send(b"plain")
+  assert pair.server.recv(64, timeout: 5s)? == b"plain"
+}
+
+test test_tls_accept_fails_when_the_client_does_not_speak_tls { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let pair = loopback_pair()?
+  pair.client.send(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  assert pair.server.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 5s) is Err(.Tls {..})
+  assert pair.server.send(b"in the clear") is Err(.Io {..})
+  assert pair.server.close() is Err(.Io {..})
+  assert b"HTTP" not in recv_to_end(pair.client)?
+}
+
+test test_tls_accept_fails_when_the_client_rejects_the_certificate { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let other_ca = fp"{ctx.file.parent()}/../../../crates/xsh-net/tests/fixtures/root-a.pem"
+  let url = f"https://127.0.0.1:{listener.port}/"
+  let job = net.start({method: "GET", url: url, ca_certificate: other_ca, timeout: 10s})?
+  let connection = listener.accept(timeout: 10s)?
+  assert connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s) is Err(.Tls {..})
+  assert job.wait() is Err(NetError.Certificate {..})
+}
+
+test test_tls_accept_fails_when_the_client_leaves { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let silent = loopback_pair()?
+  silent.client.close()
+  assert silent.server.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 5s) is Err(.Io {..})
+
+  let partial = loopback_pair()?
+  partial.client.send(b"\x16\x03\x01")
+  partial.client.close()
+  assert partial.server.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 5s) is Err(.Io {..})
+}
+
+test test_tls_accept_times_out_and_closes_the_connection { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let pair = loopback_pair()?
+  assert pair.server.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 50ms) is Err(.Timeout {..})
+  assert pair.client.recv(64, timeout: 5s)? == b""
+  assert pair.server.tls_accept(cert_chain: files.cert_chain, key: files.key) is Err(.Io {..})
+}
+
+test test_within_ends_a_blocked_tls_accept { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let pair = loopback_pair()?
+  let outcome = within 50ms {
+    pair.server.tls_accept(cert_chain: files.cert_chain, key: files.key)?
+  }
+  assert outcome is Err(_)
+  assert pair.client.recv(64, timeout: 5s)? == b""
+}

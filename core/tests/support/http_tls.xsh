@@ -5,8 +5,8 @@ export type TlsFixture = {url: Str, ca: Path, handle: ProcessHandle}
 
 ## Starts a peer and verifies its certificate and response before returning it.
 ## A peer that exits before it is ready fails at once with its status and stderr.
-## The server stays in Python because XSH cannot accept TLS connections yet
-## (XSH-407); the readiness probe is XSH and trusts only the fixture's CA.
+## The server is not yet ported from Python (XSH-407); the readiness probe is
+## XSH and trusts only the fixture's CA.
 export proc start(ctx: TestContext) [fs, process, net, time, error] -> Result[TlsFixture, Error] {
   let root = test.temp_dir(ctx, name: "http-tls")?
   let fixture = fp"{ctx.core_dir}/tests/fixtures/http-tls"
