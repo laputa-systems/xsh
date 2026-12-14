@@ -13,6 +13,7 @@ from allocator_shipping_probe import sample
 
 PINS = {
     "laputa": ("laputa-systems/laputa", "3ef1e24f6dc31c8bf0e8158de114d5557dc36c55"),
+    "stuff": ("laputa-systems/stuff", "3b6825cadd45cd9fcf54ba8d61898f6d1020ccc2"),
     "usr": ("joshuarli/usr", "52ae93bc9e18eea444fb7bd0fe7b2d41ed140384"),
 }
 WHEEL = ("https://pypi.17166969.xyz/current/wheels/laputa_buildlib-0.13.0-py3-none-any.whl",
@@ -59,6 +60,65 @@ def stage(root):
                       "buildlib_wheel_sha256": digest}), flush=True)
 
 
+
+def make_fleet_workspace(root):
+    repo = root / "laputa-systems/stuff"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "TODO.md").write_text("# TODO\n\n- one open item\n")
+    git(repo, "add", "TODO.md")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=qualify",
+                    "-c", "user.email=qualify@example.invalid", "commit", "-qm", "fixture"],
+                   env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+                        "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"},
+                   timeout=20, check=True)
+    git(repo, "remote", "add", "origin", "https://github.com/laputa-systems/stuff.git")
+    (repo / "dirty.txt").write_text("uncommitted\n")
+    return repo
+
+
+def run_fleet(root, binaries):
+    stuff = root / "stuff"
+    if git(stuff, "rev-parse", "HEAD").decode().strip() != PINS["stuff"][1]:
+        raise RuntimeError("Stuff pin changed")
+    if git(stuff, "status", "--porcelain"):
+        raise RuntimeError("Stuff input is dirty")
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        checkout = make_fleet_workspace(work / "workspace")
+        for limit in (None, 1536 * 1024 * 1024):
+            outcomes = []
+            normalized = None
+            for iteration in range(3):
+                pair = {}
+                for arm in ([0, 1] if iteration % 2 == 0 else [1, 0]):
+                    binary = str(binaries[arm])
+                    with tempfile.TemporaryDirectory(dir=work) as scratch:
+                        scratch = Path(scratch)
+                        env = {**os.environ, "HOME": str(scratch), "XDG_CACHE_HOME": str(scratch),
+                               "REPOMOD_ROOT": str(work / "workspace"), "XSH_PREPARED_CACHE": "off",
+                               "XSH_MODULE_PATH": str(stuff / "xsh")}
+                        stdout, stderr, wall, peak = sample(
+                            [binary, "xsh/fleet/qualify.xsh", binary, str(scratch / "receipt")],
+                            cwd=stuff, env=env, timeout=120, address_limit=limit)
+                    if (stderr or not stdout.endswith(b"qualification: passed\n")
+                            or stdout.count(b"warm repeat identical, sha256 ") != 12
+                            or b"negative control: a changed blocker reference differs\n" not in stdout
+                            or b"observation caches: known head observed, neither cache changed\n" not in stdout):
+                        raise RuntimeError(("Fleet oracle disagreed", stdout[:3000], stderr[:1000]))
+                    if normalized is not None and stdout != normalized:
+                        raise RuntimeError(("Fleet normalized output changed", stdout[:3000]))
+                    normalized = stdout
+                    if git(checkout, "status", "--porcelain") != b"?? dirty.txt\n" or git(stuff, "status", "--porcelain"):
+                        raise RuntimeError("Fleet qualification changed a checkout")
+                    pair[arm] = [wall, peak]
+                outcomes.append([pair[0], pair[1]])
+            print(json.dumps({"case": "stuff-fleet-qualification", "arms": ["mimalloc", "xsh-allocator"],
+                              "address_space_limit_bytes": limit, "sample_fields": ["wall_ms", "peak_kib"],
+                              "pairs": outcomes, "cli_rows": 12, "warm_repeats": 12,
+                              "output_sha256": hashlib.sha256(normalized).hexdigest()}), flush=True)
+
+
 def run(root, binaries, target):
     laputa, usr = root / "laputa", root / "usr"
     for name, checkout in [("laputa", laputa), ("usr", usr)]:
@@ -99,6 +159,8 @@ def run(root, binaries, target):
                           "sample_fields": ["wall_ms", "peak_kib"], "pairs": pairs,
                           "output_sha256": hashlib.sha256(expected).hexdigest(),
                           "catalog_packages": len(entries), "layer_files": [len(p) for p in precedence]}), flush=True)
+
+    run_fleet(root, binaries)
 
 
 if __name__ == "__main__":

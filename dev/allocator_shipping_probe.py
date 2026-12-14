@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import resource
 import signal
 from pathlib import Path
 import subprocess
@@ -10,23 +11,28 @@ import tempfile
 import time
 
 
-def sample(argv, *, cwd=None, env=None):
+def sample(argv, *, cwd=None, env=None, timeout=15, address_limit=None):
+    def cap_address_space():
+        resource.setrlimit(resource.RLIMIT_AS, (address_limit, address_limit))
+
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         start = time.monotonic_ns()
-        child = subprocess.Popen(argv, stdout=out, stderr=err, cwd=cwd, env=env)
+        child = subprocess.Popen(argv, stdout=out, stderr=err, cwd=cwd, env=env,
+                                 start_new_session=True,
+                                 preexec_fn=cap_address_space if address_limit else None)
         try:
             while True:
                 pid, status, usage = os.wait4(child.pid, os.WNOHANG)
                 if pid:
                     child.returncode = os.waitstatus_to_exitcode(status)
                     break
-                if time.monotonic_ns() - start > 15_000_000_000:
+                if time.monotonic_ns() - start > timeout * 1_000_000_000:
                     raise TimeoutError(argv[0])
                 time.sleep(0.0002)
             elapsed = time.monotonic_ns() - start
         finally:
             if child.returncode is None:
-                child.kill()
+                os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
         out.seek(0)
         err.seek(0)
