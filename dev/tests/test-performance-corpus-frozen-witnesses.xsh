@@ -7,6 +7,8 @@ use performance.corpus.typing.cohort_sites as cohort
 # tables come from Git at the checkpoint, so these tests run in a checkout that
 # holds it. The command-line test runs frozen_witnesses.xsh with this test's xsh.
 
+const CHECKPOINT_ABSENT = "the frozen checkpoint commit is not in this repository's history"
+
 type Outcome = {code: Int, stderr: Str}
 
 type Change = {site: Int, reason: Str}
@@ -15,8 +17,6 @@ type Change = {site: Int, reason: Str}
 proc repository(ctx: TestContext) [fs, error] -> Result[Path, Error] {
   Ok(ctx.file.resolve()?.parent().parent().parent())
 }
-
-const CHECKPOINT_ABSENT = "the frozen checkpoint commit is not in this repository's history"
 
 # The frozen tables are read from the checkpoint commit, which no branch of the
 # public repository reaches; a clone without it cannot run these tests.
@@ -95,7 +95,7 @@ proc validate_with_cli(ctx: TestContext, root: Path, accepted: Path, candidate: 
 
 test test_frozen_table_ignores_inherited_git_overrides { |ctx|
   let root = repository(ctx)?
-  guard checkpoint_present(root)? else {
+  guard checkpoint_present(root) else {
     test.skip(CHECKPOINT_ABSENT)
     return
   }
@@ -107,7 +107,7 @@ test test_frozen_table_ignores_inherited_git_overrides { |ctx|
 
 test test_candidate_revises_only_the_verified_host_link_context_reason { |ctx|
   let root = repository(ctx)?
-  guard checkpoint_present(root)? else {
+  guard checkpoint_present(root) else {
     test.skip(CHECKPOINT_ABSENT)
     return
   }
@@ -170,7 +170,7 @@ test test_host_link_context_selector_authenticates_the_source_annotation { |ctx|
 
 test test_candidate_restores_only_the_whole_verified_wc_meaning_group { |ctx|
   let root = repository(ctx)?
-  guard checkpoint_present(root)? else {
+  guard checkpoint_present(root) else {
     test.skip(CHECKPOINT_ABSENT)
     return
   }
@@ -192,7 +192,7 @@ test test_candidate_restores_only_the_whole_verified_wc_meaning_group { |ctx|
 
 test test_frozen_candidate_allows_zero_or_all_effects_and_rejects_other_cohorts { |ctx|
   let root = repository(ctx)?
-  guard checkpoint_present(root)? else {
+  guard checkpoint_present(root) else {
     test.skip(CHECKPOINT_ABSENT)
     return
   }
@@ -236,7 +236,7 @@ test test_frozen_candidate_allows_zero_or_all_effects_and_rejects_other_cohorts 
 
 test test_frozen_tables_keep_the_accepted_denominators_and_effect_partition { |ctx|
   let root = repository(ctx)?
-  guard checkpoint_present(root)? else {
+  guard checkpoint_present(root) else {
     test.skip(CHECKPOINT_ABSENT)
     return
   }
@@ -359,7 +359,7 @@ test test_diagnostic_source_shape_priority_is_reproducible {
 
 test test_effect_spelling_candidates_are_not_resolved_edges { |ctx|
   let root = repository(ctx)?
-  guard checkpoint_present(root)? else {
+  guard checkpoint_present(root) else {
     test.skip(CHECKPOINT_ABSENT)
     return
   }
