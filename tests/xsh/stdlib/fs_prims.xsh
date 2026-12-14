@@ -667,6 +667,68 @@ test test_copy_file_reflink_clones_on_apfs_and_keeps_destination_semantics { |ct
   assert ! (fs.walk(root)? |> any ".xsh-clone-" in .name)
 }
 
+test test_copy_file_clone_copies_only_the_creation_mode { |ctx|
+  guard system.uname()?.sysname == "Darwin" else {
+    test.skip("clonefile is macOS only")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-clone-metadata")?
+  let source = fp"{root}/source"
+  let dest = fp"{root}/dest"
+  source.write("clone metadata", mode: 0o640)
+  fs.xattr_set(source, "user.xsh_clone_meta", b"value")
+  let old = 1251486000000000000
+  fs.set_times(source, atime_ns: old, mtime_ns: old)
+  let cloned = fs.copy_file(source, dest, reflink: "always")
+  if let Err(failure) = cloned {
+    assert failure.errno == 45
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+  let report = cloned?
+  assert report.method == "clone"
+  assert fs.xattr_get(dest, "user.xsh_clone_meta") is Err(_)
+  assert "user.xsh_clone_meta" not in fs.xattr_list(dest)?
+  let dest_meta = fs.stat(dest)?
+  let source_meta = fs.stat(source)?
+  assert dest_meta.mtime_ns != source_meta.mtime_ns
+  assert dest_meta.mtime_ns > source_meta.mtime_ns
+  assert dest_meta.mode.bit_and(0o7777) == 0o640.clear_bits(fs.umask()?)
+}
+
+test test_copy_file_auto_clone_respects_sparse_and_existing_destination { |ctx|
+  guard system.uname()?.sysname == "Darwin" else {
+    test.skip("clonefile is macOS only")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-auto-constraints")?
+  let source = fp"{root}/zeros"
+  source.write(bytes.zero(1048576)?)
+  fs.xattr_set(source, "user.xsh_auto_clone", b"value")
+  let probe = fp"{root}/probe"
+  let auto = fs.copy_file(source, probe, reflink: "auto")
+  if let Err(failure) = auto {
+    assert failure.errno == 45
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+  assert auto?.method == "clone"
+  let sparse = fp"{root}/sparse"
+  let sparse_copy = fs.copy_file(source, sparse, reflink: "auto", sparse: "always")?
+  assert sparse_copy.method != "clone"
+  assert fs.stat(sparse)?.blocks_512 * 512 < 1048576
+  assert "user.xsh_auto_clone" not in fs.xattr_list(sparse)?
+  let existing = fp"{root}/existing"
+  existing.write("old")
+  fs.xattr_set(existing, "user.xsh_existing", b"kept")
+  let before = fs.stat(existing)?.ino
+  let overwrite = fs.copy_file(source, existing, reflink: "auto")?
+  assert overwrite.method != "clone"
+  assert fs.stat(existing)?.ino == before
+  assert existing.read_bytes()? == source.read_bytes()?
+  assert "user.xsh_existing" in fs.xattr_list(existing)?
+}
+
 test test_copy_file_clone_reports_the_kernel_errno_across_volumes_and_off_apfs { |ctx|
   if system.uname()?.sysname != "Darwin" or ! p"/usr/bin/hdiutil".exists() {
     test.skip("requires macOS and hdiutil to attach an HFS+ volume")
