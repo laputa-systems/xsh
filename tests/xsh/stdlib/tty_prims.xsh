@@ -179,7 +179,7 @@ test test_fd_stat_fails_with_ebadf_for_a_closed_descriptor { |ctx|
   let file = fp"{root}/data"
   file.write("x")
   let fd = unix.open_fd(file, nonblock: false)?
-  unix.close_fd(fd)?
+  unix.close_fd(fd)
   assert errno_of(unix.fd_stat(fd)) == 9
 }
 
