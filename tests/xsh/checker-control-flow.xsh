@@ -710,3 +710,28 @@ test test_json_lines_may_drop_whitespace_only_input {
   }
   assert visited == 0
 }
+
+test test_a_narrowing_ends_at_a_later_null_assignment { |ctx|
+  expect_flow_cases(
+    ctx,
+    [
+      {
+        name: "reassigned-null-after-guard",
+        source: r"""type Box = {n: Int}
+
+pure choose() -> Box {
+  var x: Box? = null
+  x = {n: 1}
+  if x == null {
+    return {n: 0}
+  }
+
+  x = null
+  x
+}
+""",
+        diagnostics: ["check.type-mismatch"],
+      },
+    ],
+  )
+}
