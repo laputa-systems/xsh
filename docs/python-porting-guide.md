@@ -476,6 +476,48 @@ output independently. They were ported with XSH 0.0.1 on Linux x86_64.
   `Result`, so `try { f() } is Err(_)` is false even when `f` fails
   (XSH-462). Write `try { f()? }`.
 
+## Port a harness family with its tests
+
+`dev/performance` held one Python module per harness, their unittest files
+and shell adapters that called them. The last of it (XSH `060d0d7`,
+macOS arm64 build; Linux paths ran in a container) taught these lessons.
+
+- **Find the importers before you delete.** The Python modules imported each
+  other in process (`check` into `focused`, `core_trace`, `owned_case`;
+  `results` into `workloads`), so the leaf harnesses go first. Gate cases
+  that ran `python3 -m unittest` become native test cases listed beside the
+  XSH sources they cover, and a changed-path test asserts each mapping.
+- **Dump both sides as JSON and diff them.** For each module, write a small
+  Python driver and an XSH driver that print the same structure (workload
+  registry, trace counts, parsed reports, fake `/proc` trees) over the same
+  inputs, including mutated ones, and compare the bytes. One driver found 24 of
+  935 resource trees that differed, all with counters above 2^63.
+- **`Int` is 64-bit and `json.decode` folds floats.** `json.decode` turns
+  `1.0` and `1e2` into `Int` and rejects integers beyond i64 (XSH-467), so a
+  port that must read or write what Python's `json` did keeps a Python-faithful
+  decoder (`results.decode_json`) and encoder (`results.py_dumps`). A counter
+  that no longer fits is an incomplete observation, never a silent zero.
+- **Port argparse once.** Usage text, prefix abbreviations, `--` folding and
+  the order of errors are part of the CLI. Three lanes each wrote a parser
+  (XSH-470): start from `dev/performance/cli_options.xsh`.
+- **A test that patches Python internals has no behavior left.** Map each
+  `unittest.mock.patch` to an injected hook, a fake executable first on `PATH`
+  (docker, `perf-gate-ready`, `flock`) or a fake `/proc` tree, and say which
+  tests were dropped because they pinned `pthread_sigmask` or Popen pipes.
+- **Replace a Python driver embedded in a container by an XSH driver.** The
+  container mounts the `xsh` binary read-only, runs the driver file and prints
+  one JSON row; add `--tmpfs /tmp` when the container is `--read-only` and the
+  driver uses `fs.tempdir`. A cached Linux toolchain can predate the checkout, so
+  say what the container run did and did not cover.
+- **A test that needs an external corpus skips with its reason.** The frozen
+  view adapter takes about 21 minutes and needs a Laputa checkout and Linux
+  file modes; its native test skips elsewhere and names the missing input. Its
+  five Python scenarios share one setup, because the script writes to a fixed
+  scratch path and concurrent native tests would overwrite each other.
+- **`xsht lint --fix` follows imports.** Run on one file, it also rewrote hunks
+  of imported modules that another lane was editing. Fix by file list and
+  review the diff.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the

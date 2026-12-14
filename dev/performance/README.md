@@ -1,13 +1,13 @@
 # Performance tools
 
 This directory holds the workload catalogues, the focused, Tokei and Laputa
-measurement adapters, and their shared helpers. `check.py` owns those helpers:
+measurement adapters, and their shared helpers. `check.xsh` owns those helpers:
 strict JSON reading, explicit absolute paths, bounded Git queries, SHA-256
 digests, and `checked_docker`, which runs one owned container and resolves its
-cleanup. It requires Python 3.11 or newer and adds no production dependency.
+cleanup. It needs no Python and adds no production dependency.
 `xsht runtime-stats` supplies phase diagnostics.
 
-XSH-19 retired the campaign receipt validators that `check.py` used to
+XSH-19 retired the campaign receipt validators that `check.xsh` (then `check.py`) used to
 dispatch: functional close, the inherited baseline close, the representative
 measurement, and the inference performance runner. Each validated
 consolidation receipts through the former campaign gate tools. The owner-approved
@@ -20,7 +20,7 @@ workloads, checks, held-out cases, and gaps. Run `xsh dev/performance/cli/matrix
 
 ## Owned containers
 
-`owned_containers.py` labels each container with an owner and stage, writes a
+`owned_containers.xsh` labels each container with an owner and stage, writes a
 cidfile, and removes exactly the labelled container after the command exits,
 times out or is cancelled. `checked_docker` keeps the child's status and output
 with any cleanup failure. Unresolved cleanup retains the cidfile under the
@@ -80,13 +80,13 @@ uses one `Stream[Int]` producer with inputs 7 and 9; it has one item type.
 Native inference capability fixtures cover independent `Int` and `Str` stream
 instances separately.
 
-`workloads.py` keeps the original fifteen cases first: two startup cases, six
+`workloads.xsh` keeps the original fifteen cases first: two startup cases, six
 streaming cases, three JSON cases, three directory cases, and one 128-child
 spawn case. It appends six demanding data cases: JSON and directory workloads
 at package-range sizes 16,384, 32,768, and 65,536. Case names and shapes
 include the package-range size. The JSON fixture adds one duplicate input
 record, and the workload adds one new record. `completed_records` reports the
-exact output count. `bench/consolidation/fixtures.py` owns the fixture bytes,
+exact output count. `bench/consolidation/fixtures.py` and its native port `dev/performance/consolidation_fixtures.xsh` own the fixture bytes,
 modes, links, and goldens.
 
 The largest directory fixture contains 34,309 entries, including 32,768
