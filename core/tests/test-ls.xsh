@@ -934,10 +934,10 @@ test test_ls_quoting_styles_escape_malformed_bytes_and_q_shows_a_question_mark {
 
 test test_ls_sorts_names_bytewise_whatever_the_collating_locale { |ctx|
   let work = sandbox(ctx)?
-  for name in ["b", "B", "a", "_x"] {
+  for name in ["c", "B", "a", "_x"] {
     fp"{work}/{name}".write("")
   }
   for vars in [{LC_ALL: "C", TZ: "UTC"}, {LC_ALL: "C.UTF-8", TZ: "UTC"}, {LC_ALL: "", LC_COLLATE: "en_US.UTF-8", TZ: "UTC"}] {
-    assert ls_in(ctx, work, [], vars)?.text == "B\n_x\na\nb\n", vars.LC_ALL
+    assert ls_in(ctx, work, [], vars)?.text == "B\n_x\na\nc\n", vars.LC_ALL
   }
 }
