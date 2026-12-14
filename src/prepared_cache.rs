@@ -1,5 +1,5 @@
 use crate::loader::{EntryOperand, EntryProbes, EntryScope};
-use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
+use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, ProofPolicy, SourceDigests, source_digests};
 use crate::source::{SourceId, SourceMap};
 use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
 use rustix::fd::OwnedFd;
@@ -16,8 +16,14 @@ use std::sync::OnceLock;
 pub(crate) mod receipt;
 
 pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
+/// `full` makes every hit run the full verifier, as any value but an empty one does.
+pub(crate) const PREPARED_CACHE_VERIFY_ENV: &str = "XSH_PREPARED_CACHE_VERIFY";
+/// `1` makes a hit check the proof it trusts or derives against the full verifier.
+pub(crate) const PREPARED_CACHE_ORACLE_ENV: &str = "XSH_PREPARED_CACHE_ORACLE";
 
 const ENTRY_MAGIC: &[u8; 8] = b"XSHPREP1";
+/// The header magic of an entry image the first hit promoted with its proof section.
+const PROMOTED_MAGIC: &[u8; 8] = b"XSHPREP2";
 const KEY_DOMAIN: &[u8] = b"xsh prepared entry v3\0";
 const MODULE_KEY_DOMAIN: &[u8] = b"xsh prepared module closure v2\0";
 const CACHE_SUBDIRECTORY: &str = "xsh/prepared";
@@ -63,6 +69,20 @@ pub(crate) enum Unread {
 pub(crate) struct PreparedCache {
     directory: CacheDirectory,
     identity: Vec<u8>,
+    proofs: Proofs,
+}
+
+/// Whether hits trust persisted proofs, and the executable fingerprint a
+/// proof binds.
+enum Proofs {
+    Full,
+    Trust { fingerprint: Fingerprint, oracle: bool },
+}
+
+enum Fingerprint {
+    Executable,
+    #[cfg(test)]
+    Fixed([u8; 32]),
 }
 
 /// `home` is the user's home when `path` derives from `$HOME`; the cache never creates a missing home.
@@ -77,12 +97,21 @@ impl PreparedCache {
         static IDENTITY: OnceLock<Option<Vec<u8>>> = OnceLock::new();
         let directory = cache_directory(std::env::var_os(PREPARED_CACHE_ENV).as_deref(), |name| std::env::var_os(name))?;
         let identity = IDENTITY.get_or_init(|| runtime_identity(&directory)).clone()?;
-        Some(Self { directory, identity })
+        let oracle = std::env::var_os(PREPARED_CACHE_ORACLE_ENV).is_some_and(|value| value == "1");
+        let proofs = match std::env::var_os(PREPARED_CACHE_VERIFY_ENV) {
+            Some(value) if !value.is_empty() => Proofs::Full,
+            _ => Proofs::Trust { fingerprint: Fingerprint::Executable, oracle },
+        };
+        Some(Self { directory, identity, proofs })
     }
 
     #[cfg(test)]
     pub(crate) fn in_directory(directory: PathBuf) -> Self {
-        Self { directory: CacheDirectory { path: directory, home: None }, identity: b"test".to_vec() }
+        Self {
+            directory: CacheDirectory { path: directory, home: None },
+            identity: b"test".to_vec(),
+            proofs: Proofs::Trust { fingerprint: Fingerprint::Fixed([7; 32]), oracle: true },
+        }
     }
 
     pub(crate) fn manifest(&self, operand: &EntryOperand<'_>, roots: &[PathBuf], requested: EntryScope, sources: &SourceMap) -> Option<PreparedCacheEntry<'_>> {
@@ -133,6 +162,22 @@ impl PreparedCache {
         let digests = source_digests(sources);
         hash_sources(&mut hasher, &digests);
         Some(PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests })
+    }
+
+    /// How a hit may verify an entry image: trusting a proof bound to the
+    /// executable's fingerprint unless `XSH_PREPARED_CACHE_VERIFY` is set or
+    /// the fingerprint is unavailable.
+    pub(crate) fn proof_policy(&self) -> ProofPolicy<'_> {
+        let Proofs::Trust { fingerprint, oracle } = &self.proofs else { return ProofPolicy::Full };
+        let executable = match fingerprint {
+            Fingerprint::Executable => {
+                static EXECUTABLE: OnceLock<Option<[u8; 32]>> = OnceLock::new();
+                EXECUTABLE.get_or_init(|| executable_fingerprint(&self.directory)).as_ref()
+            }
+            #[cfg(test)]
+            Fingerprint::Fixed(fingerprint) => Some(fingerprint),
+        };
+        executable.map_or(ProofPolicy::Full, |executable| ProofPolicy::Trust { executable, oracle: *oracle })
     }
 
     fn open_directory(&self) -> Option<OwnedFd> {
@@ -427,6 +472,23 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
     Some((sources, scope))
 }
 
+/// A stored entry image, and its proof section once a hit promoted it.
+pub(crate) struct StoredImage {
+    bytes: Vec<u8>,
+    image: std::ops::Range<usize>,
+    proof: Option<std::ops::Range<usize>>,
+}
+
+impl StoredImage {
+    pub(crate) fn image(&self) -> &[u8] {
+        &self.bytes[self.image.clone()]
+    }
+
+    pub(crate) fn proof(&self) -> Option<&[u8]> {
+        self.proof.clone().map(|proof| &self.bytes[proof])
+    }
+}
+
 pub(crate) struct PreparedCacheEntry<'cache> {
     cache: &'cache PreparedCache,
     key: [u8; 32],
@@ -491,8 +553,39 @@ impl<'cache> PreparedCacheEntry<'cache> {
         &self.digests
     }
 
-    pub(crate) fn read_image(&self, selection: PreparedImageSelection) -> Result<Vec<u8>, Unread> {
-        self.read(EntryKind::Image(selection))
+    /// The entry image of `selection`, with the proof section a hit promoted
+    /// beside it.
+    pub(crate) fn read_image(&self, selection: PreparedImageSelection) -> Result<StoredImage, Unread> {
+        let kind = EntryKind::Image(selection);
+        let directory = self.cache.open_directory().ok_or(Unread::Absent)?;
+        let bytes = read_private_file(&directory, &self.file_name(kind))?;
+        let body = unseal(&bytes).ok_or(Unread::Refused)?.len();
+        let start = self.header(ENTRY_MAGIC, kind, 0).len();
+        let payload_len = body.checked_sub(start).ok_or(Unread::Refused)? as u64;
+        if bytes.starts_with(&self.header(ENTRY_MAGIC, kind, payload_len)) {
+            return Ok(StoredImage { bytes, image: start..body, proof: None });
+        }
+        if !bytes.starts_with(&self.header(PROMOTED_MAGIC, kind, payload_len)) {
+            return Err(Unread::Refused);
+        }
+        let image_len = bytes[start..body].first_chunk::<8>().map(|len| u64::from_le_bytes(*len)).ok_or(Unread::Refused)?;
+        let image_start = start + 8;
+        let image_end = usize::try_from(image_len).ok().and_then(|len| image_start.checked_add(len)).filter(|&end| end <= body).ok_or(Unread::Refused)?;
+        Ok(StoredImage { bytes, image: image_start..image_end, proof: Some(image_end..body) })
+    }
+
+    /// Replaces the entry image of `selection` with the same image and the
+    /// proof section the first hit derived from it, in one sealed file.
+    pub(crate) fn promote_image(&self, selection: PreparedImageSelection, image: &[u8], proof: &[u8]) -> bool {
+        let Some(directory) = self.cache.open_directory() else { return false };
+        let kind = EntryKind::Image(selection);
+        let mut body = self.header(PROMOTED_MAGIC, kind, (8 + image.len() + proof.len()) as u64);
+        body.extend_from_slice(&(image.len() as u64).to_le_bytes());
+        body.extend_from_slice(image);
+        body.extend_from_slice(proof);
+        let promoted = publish_sealed_file(&directory, &self.file_name(kind), body);
+        evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
+        promoted
     }
 
     pub(crate) fn read_cli_index(&self) -> Result<Vec<u8>, Unread> {
@@ -522,10 +615,10 @@ impl<'cache> PreparedCacheEntry<'cache> {
         format!("{}.{}{ENTRY_SUFFIX}", hex(&self.key), kind.file_tag())
     }
 
-    fn header(&self, kind: EntryKind, payload_len: u64) -> Vec<u8> {
+    fn header(&self, magic: &[u8; 8], kind: EntryKind, payload_len: u64) -> Vec<u8> {
         let tag = kind.file_tag();
         let mut header = Vec::with_capacity(64 + self.cache.identity.len() + tag.len());
-        header.extend_from_slice(ENTRY_MAGIC);
+        header.extend_from_slice(magic);
         header.extend_from_slice(&(self.cache.identity.len() as u64).to_le_bytes());
         header.extend_from_slice(&self.cache.identity);
         header.extend_from_slice(&self.key);
@@ -539,13 +632,13 @@ impl<'cache> PreparedCacheEntry<'cache> {
         let directory = self.cache.open_directory().ok_or(Unread::Absent)?;
         let bytes = read_private_file(&directory, &self.file_name(kind))?;
         let body = unseal(&bytes).ok_or(Unread::Refused)?;
-        let payload_len = body.len().checked_sub(self.header(kind, 0).len()).ok_or(Unread::Refused)?;
-        let payload = body.strip_prefix(self.header(kind, payload_len as u64).as_slice()).ok_or(Unread::Refused)?;
+        let payload_len = body.len().checked_sub(self.header(ENTRY_MAGIC, kind, 0).len()).ok_or(Unread::Refused)?;
+        let payload = body.strip_prefix(self.header(ENTRY_MAGIC, kind, payload_len as u64).as_slice()).ok_or(Unread::Refused)?;
         Ok(payload.to_vec())
     }
 
     fn write(&self, directory: &OwnedFd, kind: EntryKind, payload: &[u8]) -> bool {
-        let mut body = self.header(kind, payload.len() as u64);
+        let mut body = self.header(ENTRY_MAGIC, kind, payload.len() as u64);
         body.extend_from_slice(payload);
         publish_sealed_file(directory, &self.file_name(kind), body)
     }
@@ -650,6 +743,20 @@ fn is_decimal(bytes: &[u8]) -> bool {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The BLAKE3 of the running executable, which a stored proof binds so that
+/// a toolchain stamping one build id on two builds cannot share proofs.
+#[cfg(target_os = "linux")]
+fn executable_fingerprint(directory: &CacheDirectory) -> Option<[u8; 32]> {
+    memoized_executable_digest(File::open("/proc/self/exe").ok()?, directory)
+}
+
+/// Until this platform's executable digest is qualified, its hits keep the
+/// full verifier.
+#[cfg(not(target_os = "linux"))]
+fn executable_fingerprint(_directory: &CacheDirectory) -> Option<[u8; 32]> {
+    None
 }
 
 #[cfg(target_os = "linux")]

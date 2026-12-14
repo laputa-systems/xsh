@@ -1,7 +1,7 @@
 use rustix::fs::{FileType, Mode, OFlags};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 pub(crate) const PREPARED_CACHE_RECEIPT_ENV: &str = "XSH_PREPARED_CACHE_RECEIPT";
 
@@ -22,6 +22,30 @@ pub(crate) enum Store {
     Declined,
 }
 
+/// What became of the persisted semantic proof of an entry image hit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Proof {
+    /// No proof was read or written.
+    Absent,
+    /// The hit ran the full verifier and wrote its proof beside the image.
+    Promoted,
+    /// The hit ran the structural verifier and installed the persisted proof.
+    Trusted,
+    /// A persisted proof was refused and the hit ran the full verifier.
+    Refused,
+    /// The hit ran the full verifier and could not write the proof it derived.
+    PromoteFailed,
+}
+
+/// A phase of loading a stored image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ImagePhase {
+    Decode,
+    Structure,
+    Proof,
+    Full,
+}
+
 const LOOKUPS: [(Lookup, &str); 5] = [
     (Lookup::Disabled, "disabled"),
     (Lookup::Hit, "hit"),
@@ -31,10 +55,22 @@ const LOOKUPS: [(Lookup, &str); 5] = [
 ];
 const STORES: [(Store, &str); 4] =
     [(Store::Unattempted, "none"), (Store::Stored, "stored"), (Store::Failed, "store_failed"), (Store::Declined, "store_declined")];
+const PROOFS: [(Proof, &str); 5] = [
+    (Proof::Absent, "none"),
+    (Proof::Promoted, "promoted"),
+    (Proof::Trusted, "trusted"),
+    (Proof::Refused, "refused"),
+    (Proof::PromoteFailed, "promote_failed"),
+];
+const PHASES: [(ImagePhase, &str); 4] =
+    [(ImagePhase::Decode, "decode"), (ImagePhase::Structure, "structure"), (ImagePhase::Proof, "proof"), (ImagePhase::Full, "full")];
 const UNREACHED: u8 = u8::MAX;
 
 static ENTRY_LOOKUP: AtomicU8 = AtomicU8::new(UNREACHED);
 static ENTRY_STORE: AtomicU8 = AtomicU8::new(UNREACHED);
+static ENTRY_PROOF: AtomicU8 = AtomicU8::new(Proof::Absent as u8);
+static PHASE_COUNTS: [AtomicU32; PHASES.len()] = [const { AtomicU32::new(0) }; PHASES.len()];
+static PHASE_NANOS: [AtomicU64; PHASES.len()] = [const { AtomicU64::new(0) }; PHASES.len()];
 static MODULE_LOOKUPS: [AtomicU32; LOOKUPS.len()] = [const { AtomicU32::new(0) }; LOOKUPS.len()];
 static MODULE_STORES: [AtomicU32; STORES.len()] = [const { AtomicU32::new(0) }; STORES.len()];
 
@@ -72,10 +108,26 @@ pub(crate) fn units(lookups: impl IntoIterator<Item = UnitLookup>) {
 pub(crate) fn entry(lookup: Lookup, store: Store) {
     ENTRY_LOOKUP.store(lookup as u8, Ordering::Relaxed);
     ENTRY_STORE.store(store as u8, Ordering::Relaxed);
+    ENTRY_PROOF.store(Proof::Absent as u8, Ordering::Relaxed);
 }
 
 pub(crate) fn entry_store(store: Store) {
     ENTRY_STORE.store(store as u8, Ordering::Relaxed);
+}
+
+pub(crate) fn entry_proof(proof: Proof) {
+    ENTRY_PROOF.store(proof as u8, Ordering::Relaxed);
+}
+
+/// Runs one phase of loading a stored image, counting it and its monotonic
+/// duration.
+pub(crate) fn image_phase<T>(phase: ImagePhase, operation: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let result = operation();
+    let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    PHASE_COUNTS[phase as usize].fetch_add(1, Ordering::Relaxed);
+    PHASE_NANOS[phase as usize].fetch_add(elapsed, Ordering::Relaxed);
+    result
 }
 
 pub(crate) fn module(lookup: Lookup, store: Store) {
@@ -127,8 +179,9 @@ fn take_line(setting: Option<&std::ffi::OsStr>) -> String {
     };
     let lookup = LOOKUPS.get(usize::from(ENTRY_LOOKUP.swap(UNREACHED, Ordering::Relaxed))).map_or("unreached", |(_, name)| *name);
     let store = STORES.get(usize::from(ENTRY_STORE.swap(UNREACHED, Ordering::Relaxed))).map_or("unreached", |(_, name)| *name);
+    let proof = PROOFS[usize::from(ENTRY_PROOF.swap(Proof::Absent as u8, Ordering::Relaxed))].1;
     let mut line = format!(
-        "{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"pid\":{},\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\"}},\"modules\":{{",
+        "{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"pid\":{},\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\",\"proof\":\"{proof}\"}},\"modules\":{{",
         std::process::id(),
     );
     let counts = LOOKUPS.iter().map(|(_, name)| name).zip(&MODULE_LOOKUPS)
@@ -142,6 +195,13 @@ fn take_line(setting: Option<&std::ffi::OsStr>) -> String {
         .map(|(name, count)| format!("\"{name}\":{}", count.swap(0, Ordering::Relaxed)))
         .collect::<Vec<_>>();
     line.push_str(&units.join(","));
+    line.push_str("},\"phases\":{");
+    let phases = PHASES.iter().zip(PHASE_COUNTS.iter().zip(&PHASE_NANOS))
+        .map(|((_, name), (count, nanos))| {
+            format!("\"{name}\":{{\"count\":{},\"ns\":{}}}", count.swap(0, Ordering::Relaxed), nanos.swap(0, Ordering::Relaxed))
+        })
+        .collect::<Vec<_>>();
+    line.push_str(&phases.join(","));
     line.push_str("}}\n");
     line
 }
@@ -155,6 +215,12 @@ mod tests {
         }
         for (index, (store, _)) in super::STORES.iter().enumerate() {
             assert_eq!(*store as usize, index);
+        }
+        for (index, (proof, _)) in super::PROOFS.iter().enumerate() {
+            assert_eq!(*proof as usize, index);
+        }
+        for (index, (phase, _)) in super::PHASES.iter().enumerate() {
+            assert_eq!(*phase as usize, index);
         }
     }
 }

@@ -202,8 +202,7 @@ impl NativeTestRouteWitnessTransport {
             TRANSPORT_MARKER_ENV,
             format!("{child_fd_number}:{}", encode_nonce(&self.nonce)),
         );
-        // SAFETY: both rustix fcntl operations are async-signal-safe, and
-        // child_fd remains owned until spawn completes.
+        // SAFETY: structure(none): reads no prepared IR; both rustix fcntl operations are async-signal-safe, and child_fd remains owned until spawn completes.
         unsafe {
             command.pre_exec(move || {
                 let flags = rustix::io::fcntl_getfd(child_fd.as_fd())?;
@@ -274,13 +273,14 @@ fn inherited_transport_descriptor(
         .ok_or_else(|| "route-witness descriptor marker has an invalid nonce".to_string())?;
 
     let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: structure(none): reads no prepared IR; fstat writes at most one stat structure into the uninitialized buffer it is given.
     if unsafe { libc::fstat(fd, metadata.as_mut_ptr()) } == -1 {
         return Err(format!(
             "failed to inspect route-witness descriptor: {}",
             std::io::Error::last_os_error()
         ));
     }
-    // SAFETY: successful fstat initialized the stat structure.
+    // SAFETY: structure(none): reads no prepared IR; a successful fstat initialized the stat structure.
     let metadata = unsafe { metadata.assume_init() };
     if rustix::fs::FileType::from_raw_mode(metadata.st_mode)
         != rustix::fs::FileType::RegularFile
@@ -290,6 +290,7 @@ fn inherited_transport_descriptor(
         return Ok(None);
     }
     let mut header = [0u8; TRANSPORT_MAGIC.len() + TRANSPORT_NONCE_BYTES];
+    // SAFETY: structure(none): reads no prepared IR; pread writes at most header.len() bytes into the header buffer.
     let read = unsafe {
         libc::pread(
             fd,
@@ -305,8 +306,7 @@ fn inherited_transport_descriptor(
         return Ok(None);
     }
 
-    // SAFETY: the marker nonce and descriptor header authenticate this fd as
-    // the one installed by the harness. The caller now owns it and consumes it.
+    // SAFETY: structure(none): reads no prepared IR; the marker nonce and descriptor header authenticate this fd as the one installed by the harness, and the caller now owns it and consumes it.
     Ok(Some((unsafe { OwnedFd::from_raw_fd(fd) }, nonce)))
 }
 
