@@ -911,8 +911,9 @@ the pinned x86-64 image; that scope does not narrow the product target matrix.
 The [util-linux README](../dev/util-linux/README.md) lists its checks and parity rules.
 
 `cargo dev dist` creates packaging products under `target/$TARGET/dist`.
-`tools/copied-product-smoke.py` checks copied distribution binaries against a
-core archive. Use its `--help` for archive and output paths. Keep test runs in
+`tools/copied_product_smoke.xsh` checks copied distribution binaries against a
+core archive from `cargo dev release core`. Run it from the repository root and
+use its `--help` for archive and output paths. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with
