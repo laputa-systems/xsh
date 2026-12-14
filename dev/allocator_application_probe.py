@@ -119,6 +119,76 @@ def run_fleet(root, binaries):
                               "output_sha256": hashlib.sha256(normalized).hexdigest()}), flush=True)
 
 
+
+def run_repomod(root, binaries):
+    stuff = root / "stuff"
+    command = "xsh/repomod/cli.xsh"
+    repo = "laputa-systems/stuff"
+    missing = "xsh-allocator-probe-no-such-package-20261214"
+    expected = {
+        "repository": repo, "branch": "main", "origin_valid": True, "dirty": True,
+        "local": "dirty (1) on main", "untracked": 1, "staged": 0, "unstaged": 0,
+        "ci_state": "unknown",
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = Path(scratch)
+        workspace = scratch / "workspace"
+        checkout = make_fleet_workspace(workspace)
+        for case, args, code, stderr in [
+            ("repomod-status", ["status", "--offline", "--repo", repo, "--json"], 0, b""),
+            ("repomod-substitute", ["tools", "substitute", "--json", "--", "ripgrep"], 0, b""),
+            ("repomod-unknown", ["tools", "substitute", "--", missing], 1,
+             f"repomod: no owned substitute for '{missing}'\n".encode()),
+        ]:
+            agreed = None
+            pairs = []
+            for iteration in range(4):
+                pair = {}
+                for arm in ([0, 1] if iteration % 2 == 0 else [1, 0]):
+                    with tempfile.TemporaryDirectory(dir=scratch) as home:
+                        directory = Path(home) / "repomod"
+                        directory.mkdir()
+                        visibility = directory / "visibility.json"
+                        seed = json.dumps({"version": 1, "entries": {
+                            repo: {"private": False, "fetched_at": 1767225600}}}).encode()
+                        visibility.write_bytes(seed)
+                        env = {**os.environ, "HOME": home, "XDG_CACHE_HOME": home,
+                               "REPOMOD_ROOT": str(workspace), "XSH_PREPARED_CACHE": "off",
+                               "XSH_MODULE_PATH": str(stuff / "xsh"),
+                               "REPOMOD_CATALOG": str(stuff / "fleet/catalog.toml")}
+                        out, err, wall, peak = sample(
+                            [str(binaries[arm]), command, *args], cwd=stuff, env=env,
+                            expected_status=code)
+                        if list(directory.iterdir()) != [visibility] or visibility.read_bytes() != seed:
+                            raise RuntimeError("repomod modified its offline cache")
+                    if err != stderr:
+                        raise RuntimeError((case, arm, "unexpected stderr", err[:1000]))
+                    if case == "repomod-status":
+                        rows = json.loads(out)
+                        if len(rows) != 1 or any(rows[0].get(key) != value for key, value in expected.items()):
+                            raise RuntimeError(("repomod status oracle disagreed", rows))
+                        if rows[0]["release"]["state"] != "unknown":
+                            raise RuntimeError("repomod unexpectedly had a cached release result")
+                    elif case == "repomod-substitute":
+                        if json.loads(out) != [{"producer": "laputa-systems/rg",
+                                                "kind": "package:apk", "matched": "ripgrep"}]:
+                            raise RuntimeError(("repomod substitute oracle disagreed", out))
+                    elif out:
+                        raise RuntimeError(("unknown repomod substitution produced stdout", out))
+                    if agreed is not None and (out, err) != agreed:
+                        raise RuntimeError((case, "repomod raw output changed"))
+                    agreed = (out, err)
+                    if git(checkout, "status", "--porcelain") != b"?? dirty.txt\n" or git(stuff, "status", "--porcelain"):
+                        raise RuntimeError("repomod changed a checkout")
+                    pair[arm] = [wall, peak]
+                if iteration:
+                    pairs.append([pair[0], pair[1]])
+            print(json.dumps({"case": case, "arms": ["mimalloc", "xsh-allocator"], "exit": code,
+                              "sample_fields": ["wall_ms", "peak_kib"], "pairs": pairs,
+                              "output_sha256": hashlib.sha256(agreed[0]).hexdigest(),
+                              "stderr_sha256": hashlib.sha256(agreed[1]).hexdigest()}), flush=True)
+
+
 def run(root, binaries, target):
     laputa, usr = root / "laputa", root / "usr"
     for name, checkout in [("laputa", laputa), ("usr", usr)]:
@@ -161,6 +231,7 @@ def run(root, binaries, target):
                           "catalog_packages": len(entries), "layer_files": [len(p) for p in precedence]}), flush=True)
 
     run_fleet(root, binaries)
+    run_repomod(root, binaries)
 
 
 if __name__ == "__main__":

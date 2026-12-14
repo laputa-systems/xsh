@@ -11,7 +11,7 @@ import tempfile
 import time
 
 
-def sample(argv, *, cwd=None, env=None, timeout=15, address_limit=None):
+def sample(argv, *, cwd=None, env=None, timeout=15, address_limit=None, expected_status=0):
     def cap_address_space():
         resource.setrlimit(resource.RLIMIT_AS, (address_limit, address_limit))
 
@@ -37,7 +37,7 @@ def sample(argv, *, cwd=None, env=None, timeout=15, address_limit=None):
         out.seek(0)
         err.seek(0)
         stdout, stderr = out.read(), err.read()
-        if child.returncode:
+        if child.returncode != expected_status:
             raise RuntimeError((argv, child.returncode, stderr[:1000]))
         return stdout, stderr, round(elapsed / 1_000_000, 3), usage.ru_maxrss
 
