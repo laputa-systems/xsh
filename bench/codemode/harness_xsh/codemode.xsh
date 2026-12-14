@@ -350,8 +350,8 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
     exit 2
   }
-  if !model.vault_key_readable("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S)) {
-    eprint f"Luna trials blocked: vault get {KEY_NAME} did not answer within {VAULT_UNLOCK_S} s; the vault identity is locked, so unlock it (vault get {KEY_NAME}) and rerun"
+  guard let key = model.vault_key("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S))? else {
+    eprint f"Luna trials blocked: vault get {KEY_NAME} returned no key within {VAULT_UNLOCK_S} s; a locked identity waits for its owner, so unlock it (vault get {KEY_NAME}) and rerun"
     exit 2
   }
   let arch = config.native_arch()?
@@ -399,7 +399,7 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     let shared = model.new_backoff(fp"{scratch}/backoff.json", BACKOFF_BUDGET_S)?
     let state = fp"{scratch}/run.json"
     state.write(json.encode(RunState(code: 0, excluded_in_a_row: 0))?)
-    let author = trial.LiveAuthor(pi: fp"{home}/.local/bin/pi", agent_dir:, backoff: shared)
+    let author = trial.LiveAuthor(pi: fp"{home}/.local/bin/pi", agent_dir:, key:, backoff: shared)
     let live = Run(out:, paths:, plan: stored, ready:, judge: judge_for(paths), author:, rerun_unscored:, state:)
     let task_names = stored.tasks.keys() |> sort()
     log_event(out, [event_name("luna-start")?, pyjson.Member(key: "tasks", value: pyjson.array([json.encode(name)? for name in task_names])), pyjson.Member(key: "pending", value: f"{pending.len()}")])

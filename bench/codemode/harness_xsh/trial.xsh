@@ -14,7 +14,7 @@ const LUNA_TRIAL_SCHEMA = "codemode-luna-trial/1"
 const ALLOWED_CONTENT = ["text", "thinking"]
 
 ## A live author: pi through the run's agent directory and shared backoff.
-export type LiveAuthor = {pi: Path, agent_dir: Path, backoff: model.Backoff}
+export type LiveAuthor = {pi: Path, agent_dir: Path, key: Str, backoff: model.Backoff}
 
 ## Who writes the programs: the live provider, or fixed replies replayed as the smoke's synthetic author.
 export enum Author { Live(LiveAuthor), Replay(List[Str]) }
@@ -77,7 +77,7 @@ proc replay(replies: List[Str], index: Int, arm: luna.Arm, room: Path) [fs, erro
 proc author_call(author: Author, prompt: Str, index: Int, arm: luna.Arm, events: Path) [fs, process, time, error] -> Result[model.Authored, Error] {
   tempdir room {
     match author {
-      Live(live) => model.ask_luna_with_backoff(live.pi, prompt, room, events, live.backoff, live.agent_dir)?
+      Live(live) => model.ask_luna_with_backoff(live.pi, prompt, room, events, live.backoff, live.agent_dir, live.key)?
       Replay(replies) => replay(replies, index, arm, room)?
     }
   }?

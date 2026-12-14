@@ -101,17 +101,31 @@ test replies_are_read_from_the_last_assistant_message {
   assert limited.error == "the model stopped with error: 429" and limited.provider_interruption
 }
 
-test a_locked_vault_blocks_the_run_instead_of_every_author_call {
+test a_run_reads_its_key_once_and_a_locked_vault_blocks_it {
   tempdir scratch {
     let answers = fp"{scratch}/answers"
-    answers.write("#!/bin/sh\nexit 0\n", mode: 0o755)
+    answers.write("#!/bin/sh\n[ \"$1 $2\" = \"get CODEX_API_KEY\" ] && echo sk-test\n", mode: 0o755)
     let refuses = fp"{scratch}/refuses"
     refuses.write("#!/bin/sh\nexit 1\n", mode: 0o755)
     let waits = fp"{scratch}/waits"
     waits.write("#!/bin/sh\nexec sleep 30\n", mode: 0o755)
-    assert model.vault_key_readable(answers.display(), "CODEX_API_KEY", 10s)?
-    assert !model.vault_key_readable(refuses.display(), "CODEX_API_KEY", 10s)?
-    assert !model.vault_key_readable(waits.display(), "CODEX_API_KEY", 200ms)?
+    assert model.vault_key(answers.display(), "CODEX_API_KEY", 10s)? == "sk-test"
+    assert model.vault_key(refuses.display(), "CODEX_API_KEY", 10s)? == null
+    assert model.vault_key(waits.display(), "CODEX_API_KEY", 200ms)? == null
+  }?
+}
+
+test pi_takes_the_run_key_from_its_environment_and_no_auth_profile {
+  tempdir scratch {
+    let pi = fp"{scratch}/pi"
+    pi.write("#!/bin/sh\nprintf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"%s\"}],\"stopReason\":\"stop\"}}\\n' \"$OPENAI_API_KEY\"\n", mode: 0o755)
+    let agent = model.luna_agent_dir(fp"{scratch}/agent")?
+    let authored = model.ask_luna(pi, "prompt", fp"{scratch}/room", fp"{scratch}/events.jsonl", agent, "sk-test")?
+    assert authored.reply.text == "sk-test" and authored.reply.error == null
+    fp"{agent}/auth.json".write("{}")
+    assert model.luna_agent_dir(agent) is Ok(_)
+    fp"{agent}/auth.json".write("{\"openai\":{\"type\":\"api_key\",\"key\":\"!vault get CODEX_API_KEY\"}}")
+    assert model.luna_agent_dir(agent) is Err(_)
   }?
 }
 

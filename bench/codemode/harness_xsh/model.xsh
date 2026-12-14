@@ -7,7 +7,6 @@ use pyjson
 use pytext
 
 const MESSAGE_UPDATE = "\"type\":\"message_update\""
-const AUTH_PROFILE = "{\"openai\":{\"type\":\"api_key\",\"key\":\"!vault get CODEX_API_KEY\"}}\n"
 const BACKOFF_SCHEDULE_S = [60, 120, 240, 480, 900, 1200, 1800, 1800]
 const ERROR_TAIL = 800
 const REASON_LIMIT = 500
@@ -264,16 +263,18 @@ export pure kept_events(stdout: Str) -> Str {
   [line + "\n" for line in pytext.splitlines(stdout) if MESSAGE_UPDATE not in (if line.count_chars() > 40 { line[..40] } else { line })].join("")
 }
 
-## model.luna_agent_dir: pi's agent directory whose auth.json reads the key from the vault.
+## model.luna_agent_dir: pi's agent directory. Its auth.json holds no profile (pi writes `{}` there), so pi takes
+## the key from OPENAI_API_KEY, which ask_luna sets from the key the run read once at launch.
 export proc luna_agent_dir(directory: Path) [fs, error] -> Result[Path, Error] {
   directory.mkdir()
   let profile = fp"{directory}/auth.json"
   if profile.exists() {
-    guard profile.read_text()? == AUTH_PROFILE else {
-      fail f"{profile} holds an unexpected API profile"
+    guard let held = json.decode(profile.read_text()?)?.require(Map[Any]) else {
+      fail f"{profile} is not a JSON object"
     }
-  } else {
-    profile.write(AUTH_PROFILE, mode: 0o600)
+    guard held.is_empty() else {
+      fail f"{profile} holds an API profile, which pi would prefer to the run's key; remove it"
+    }
   }
   Ok(directory)
 }
@@ -289,7 +290,7 @@ pure stderr_file(events: Path) -> Path {
 }
 
 ## model.ask_luna: one stateless pi call in the given room, killed past the per-call budget.
-export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir: Path) [fs, process, time, error] -> Result[Authored, Error] {
+export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir: Path, key: Str) [fs, process, time, error] -> Result[Authored, Error] {
   let argv = [
     pi.display(), "-p", "--mode", "json", @config.PI_ISOLATION, "--agent-dir", agent_dir.display(),
     "--provider", config.LUNA_PROVIDER, "--model", config.LUNA_MODEL, "--thinking", config.LUNA_REASONING,
@@ -301,7 +302,7 @@ export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir:
     let stderr = fp"{capture}/stderr"
     let input = bytes.from_text(prompt.replace("\u{0}", with: "\\u0000"))
     let clock = time.monotonic()?
-    let handle = spawn process.command_argv(argv[0], argv, cwd: room, stdin: input, stdout:, stderr:)?
+    let handle = spawn process.command_argv(argv[0], argv, cwd: room, env: {OPENAI_API_KEY: key}, stdin: input, stdout:, stderr:)?
     let finished = process.wait_timeout([handle], time.seconds(config.LUNA_AUTHOR_TIMEOUT_S))?
     if finished == null {
       handle.cancel(signal: "KILL", kill_after: 0ms)
@@ -326,15 +327,16 @@ export proc ask_luna(pi: Path, prompt: Str, room: Path, events: Path, agent_dir:
   Ok(Authored(ran, .ProviderResponse))
 }
 
-## codemode.vault_key_readable: whether `vault get NAME` answers within the timeout. A locked identity waits
-## for its owner, and pi would then report no key on every author call instead of the run failing once.
-export proc vault_key_readable(vault: Str, name: Str, timeout: Duration) [fs, process, time, error] -> Result[Bool, Error] {
-  let handle = spawn process.command_argv(vault, [vault, "get", name], stdin: b"", stdout: p"/dev/null", stderr: p"/dev/null")?
-  guard let done = process.wait_timeout([handle], timeout)? else {
-    handle.cancel(signal: "KILL", kill_after: 0ms)
-    return Ok(false)
+## model.vault_key: the secret `vault get NAME` prints, or null when it fails or does not answer within the timeout.
+## A run reads its key once: a locked identity waits for its owner, and vault's identity cache expires after
+## 15 idle minutes, which a provider backoff outlasts.
+export proc vault_key(vault: Str, name: Str, timeout: Duration) [process, error] -> Result[Str?, Error] {
+  let got = try run.capture --text --timeout=timeout $vault get $name
+  guard let out = got else {
+    return Ok(null)
   }
-  Ok(done.status.exited() and done.status.exit_code()? == 0)
+  let key = out.stdout.trim()
+  Ok(if out.status.ok and !key.is_empty() { key } else { null })
 }
 
 ## A fresh backoff whose state lives at the given path.
@@ -398,10 +400,10 @@ export proc backoff_log(shared: Backoff) [fs, error] -> Result[Str, Error] {
 }
 
 ## model.ask_luna_with_backoff: a provider-unavailable reply backs off and asks again.
-export proc ask_luna_with_backoff(pi: Path, prompt: Str, room: Path, events: Path, shared: Backoff, agent_dir: Path) [fs, process, time, error] -> Result[Authored, Error] {
+export proc ask_luna_with_backoff(pi: Path, prompt: Str, room: Path, events: Path, shared: Backoff, agent_dir: Path, key: Str) [fs, process, time, error] -> Result[Authored, Error] {
   while true {
     wait_turn(shared)
-    let authored = ask_luna(pi, prompt, room, events, agent_dir)?
+    let authored = ask_luna(pi, prompt, room, events, agent_dir, key)?
     if luna_attestation(authored.reply, authored.source, false).status != .ProviderUnavailable {
       succeeded(shared)
       return Ok(authored)

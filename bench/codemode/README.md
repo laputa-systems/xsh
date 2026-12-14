@@ -48,9 +48,11 @@ Provider availability is **unverified**. The plan does not launch a provider.
 `luna-trials` runs the development cells against the live route through
 `model.ask_luna`, which calls `pi` with the registered provider, model and
 reasoning, the same isolation flags and system prompt as every other author,
-plus a per-run `--agent-dir` whose `auth.json` maps the `openai` provider to
-the `CODEX_API_KEY` vault entry, so no `OPENAI_API_KEY` is needed; the command
-refuses to start when the vault holds no such entry. Each call keeps its raw
+plus a per-run `--agent-dir` with no `auth.json`. `luna-trials` reads the
+`CODEX_API_KEY` vault entry once at launch and gives it to each `pi` call as
+`OPENAI_API_KEY`, so a run that outlasts vault's 15-minute idle cache, as a long
+provider backoff does, never waits on a vault prompt; the command refuses to
+start when the vault holds no such entry or does not answer within 20 seconds. Each call keeps its raw
 JSON events beside the reply, and attestation uses only that
 provider-reported identity: a requested setting or client echo cannot
 supply missing provider evidence. The plan budget lives in
