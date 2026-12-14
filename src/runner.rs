@@ -6,9 +6,9 @@ use crate::loader::{
     EntryOperand, EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::prepared_cache::receipt::{self, Lookup, Store};
-use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, Unread, replay_manifest};
-use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
+use crate::prepared_cache::receipt::{self, Lookup, Proof, Store};
+use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, StoredImage, Unread, replay_manifest};
+use crate::runtime::eval::{CliLowering, Evaluator, ImageProof, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
@@ -685,8 +685,9 @@ fn prepare_entry_source(
         {
             let entry = locator.closure_entry(&sources, manifest);
             match prepared_from_cache(options, &Arc::new(sources), &entry, &module_roots, source_id, cache) {
-                Ok(prepared) => {
+                Ok((prepared, proof)) => {
                     receipt::entry(Lookup::Hit, Store::Unattempted);
+                    receipt::entry_proof(proof);
                     return (scope, true, Ok(prepared));
                 }
                 Err(missed) => lookup = missed,
@@ -830,7 +831,7 @@ fn prepared_from_cache(
     module_roots: &[PathBuf],
     source_id: crate::source::SourceId,
     cache: &Arc<PreparedCache>,
-) -> Result<PreparedRun, Lookup> {
+) -> Result<(PreparedRun, Proof), Lookup> {
     let cached_evaluator = |byte_arguments| {
         evaluator_with_script_arguments(&options.args, byte_arguments, Arc::clone(sources), script_command_name(&options.script))
             .ok()
@@ -843,30 +844,46 @@ fn prepared_from_cache(
         Unread::Absent => Lookup::Miss,
         Unread::Refused => Lookup::Rejected,
     };
-    let (image, mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
-        Ok(bytes) => {
-            let image = PreparedImage::decode(&bytes, sources, entry.digests()).ok_or(Lookup::Rejected)?;
-            let evaluator = cached_evaluator(image.byte_arguments()).ok_or(Lookup::Rejected)?;
-            (image, evaluator)
+    let policy = cache.proof_policy();
+    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), policy);
+    let (stored, selection, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
+        Ok(stored) => {
+            let loaded = load(&stored).ok_or(Lookup::Rejected)?;
+            let evaluator = cached_evaluator(loaded.0.byte_arguments()).ok_or(Lookup::Rejected)?;
+            (stored, PreparedImageSelection::WholeEntry, loaded, evaluator)
         }
         Err(whole) => {
             let index = entry.read_cli_index().map_err(|index| unread(if whole == Unread::Refused { whole } else { index }))?;
             let index = PreparedCliIndex::decode(&index).ok_or(Lookup::Rejected)?;
             let evaluator = cached_evaluator(index.byte_arguments()).ok_or(Lookup::Rejected)?;
             let selection = index.selection(&evaluator).ok_or(Lookup::Rejected)?;
-            let image = PreparedImage::decode(&entry.read_image(selection).map_err(unread)?, sources, entry.digests()).ok_or(Lookup::Rejected)?;
-            (image.byte_arguments() == index.byte_arguments()).then_some((image, evaluator)).ok_or(Lookup::Rejected)?
+            let stored = entry.read_image(selection).map_err(unread)?;
+            let loaded = load(&stored).ok_or(Lookup::Rejected)?;
+            (loaded.0.byte_arguments() == index.byte_arguments()).then_some(()).ok_or(Lookup::Rejected)?;
+            (stored, selection, loaded, evaluator)
         }
     };
     let plan = evaluator.install_prepared_image(image, source_id).ok_or(Lookup::Rejected)?;
-    Ok(PreparedRun {
+    let proof = match proof {
+        ImageProof::Absent => Proof::Absent,
+        ImageProof::Trusted => Proof::Trusted,
+        ImageProof::Derived(proof) if entry.promote_image(selection, stored.image(), &proof) => Proof::Promoted,
+        ImageProof::Derived(_) => Proof::Absent,
+        ImageProof::Refused(proof) => {
+            if let Some(proof) = proof {
+                entry.promote_image(selection, stored.image(), &proof);
+            }
+            Proof::Refused
+        }
+    };
+    Ok((PreparedRun {
         evaluator,
         plan,
         source_id,
         module_roots: module_roots.to_vec(),
         coverage_trace_dir: None,
         route_witness: None,
-    })
+    }, proof))
 }
 
 fn script_output_from_eval(

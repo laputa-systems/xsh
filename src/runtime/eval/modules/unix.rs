@@ -389,5 +389,6 @@ impl Evaluator {
 
 fn signal_from_i32(signal: i32) -> Option<rprocess::Signal> {
     NonZeroI32::new(signal)
+        // SAFETY: structure(none): reads no prepared IR; the number comes from a script Signal value and the kernel refuses a number it does not define.
         .map(|signal| unsafe { rprocess::Signal::from_raw_nonzero_unchecked(signal) })
 }

@@ -1,7 +1,7 @@
 use super::indexed::full::program_image::{
     self, ImageCliPreparation, ImageRunState, ImageSignatureCli,
 };
-use super::indexed::full::{FullProgram, PreparedInvocationBindings};
+use super::indexed::full::{PreparedInvocationBindings, VerifiedProgram};
 use super::{CliPreparationScope, CompactIndexedRunPlan, Evaluator, RuntimeErrorFamily, SignatureCliRunPlan};
 use crate::source::SourceMap;
 use super::{CompactIndexedDriverStepPlan, compact_main_functions_lowered, zero_span};
@@ -20,14 +20,45 @@ pub(crate) enum PreparedImageSelection {
 }
 
 pub(crate) struct PreparedImage {
-    pub(in crate::runtime::eval) program: FullProgram,
+    pub(in crate::runtime::eval) program: VerifiedProgram,
     pub(in crate::runtime::eval) state: ImageRunState,
 }
 
+/// How a hit may verify a stored entry image.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProofPolicy<'a> {
+    /// Run the full verifier and neither read nor derive a persisted proof.
+    Full,
+    /// Trust a persisted proof bound to `executable` that passes its bounds
+    /// checks, and otherwise derive one. With `oracle`, a trusted proof is
+    /// compared with the one the full verifier derives and a derived proof
+    /// with its own decoding, and a difference panics.
+    Trust { executable: &'a [u8], oracle: bool },
+}
+
+/// What a hit did with the semantic proof of its entry image.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ImageProof {
+    /// The full verifier ran and derived no proof to persist.
+    Absent,
+    /// The persisted proof was installed after the structural verifier.
+    Trusted,
+    /// The full verifier ran on an image without a proof and derived this
+    /// proof section of it.
+    Derived(Vec<u8>),
+    /// The persisted proof was refused, the full verifier ran and derived
+    /// this proof section when it could.
+    Refused(Option<Vec<u8>>),
+}
+
 impl PreparedImage {
-    pub(crate) fn decode(bytes: &[u8], sources: &Arc<SourceMap>, digests: &SourceDigests) -> Option<Self> {
-        let (program, state) = program_image::decode_verified_image(bytes, Arc::clone(sources), digests).ok()?;
-        Some(Self { program, state })
+    /// Decodes and verifies a stored entry image. `proof` is the proof section
+    /// stored beside it, which `policy` decides whether to trust.
+    pub(crate) fn load(
+        image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, policy: ProofPolicy<'_>,
+    ) -> Option<(Self, ImageProof)> {
+        let (program, state, outcome) = program_image::load_entry_image(image, proof, sources, digests, policy)?;
+        Some((Self { program, state }, outcome))
     }
 
     pub(crate) fn byte_arguments(&self) -> bool {
@@ -119,6 +150,7 @@ impl Evaluator {
 
     pub(crate) fn install_prepared_image(&mut self, image: PreparedImage, entry: crate::source::SourceId) -> Option<CompactIndexedRunPlan> {
         let PreparedImage { program, state } = image;
+        let program = program.into_program();
         let _symbols = program.symbol_owner().enter();
         let dispatch = program.verified_script_dispatch(state.signature_cli.as_ref(), entry).ok()?;
         let signature_cli = match &state.signature_cli {

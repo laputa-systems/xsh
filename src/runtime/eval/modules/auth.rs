@@ -81,6 +81,7 @@ pub(crate) fn login_session(user: &SessionUser, preserve_env: bool, host: &str) 
 
     let child_user = user.clone();
     let home = user.home.clone();
+    // SAFETY: structure(none): reads no prepared IR; the pre_exec closure only drops privileges and changes directory in the forked child.
     unsafe {
         command.pre_exec(move || {
             drop_privileges(&child_user)?;
@@ -145,6 +146,7 @@ pub(crate) fn su_session(
 
     let child_user = user.clone();
     let home = user.home.clone();
+    // SAFETY: structure(none): reads no prepared IR; the pre_exec closure only drops privileges and changes directory in the forked child.
     unsafe {
         command.pre_exec(move || {
             drop_privileges(&child_user)?;
@@ -174,6 +176,7 @@ pub(crate) fn sulogin_session(root: &SessionUser) -> io::Result<i32> {
 
     let child_user = root.clone();
     let home = root.home.clone();
+    // SAFETY: structure(none): reads no prepared IR; the pre_exec closure only drops privileges and changes directory in the forked child.
     unsafe {
         command.pre_exec(move || {
             drop_privileges(&child_user)?;
@@ -259,6 +262,7 @@ fn drop_privileges(user: &SessionUser) -> io::Result<()> {
     #[cfg(not(target_os = "macos"))]
     let initgroups_gid = user.gid as libc::gid_t;
 
+    // SAFETY: structure(none): reads no prepared IR; the pre_exec closure only changes credentials and directory in the forked child.
     unsafe {
         if libc::initgroups(name.as_ptr(), initgroups_gid) != 0 {
             return Err(io::Error::last_os_error());

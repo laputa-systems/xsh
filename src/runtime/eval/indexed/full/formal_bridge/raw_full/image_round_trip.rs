@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::eval::indexed::full::program_image::*;
-use crate::runtime::eval::{CompactIndexedRunPlan, Evaluator, PreparedImage};
+use crate::runtime::eval::{CompactIndexedRunPlan, Evaluator, ImageProof, PreparedImage, ProofPolicy};
 use crate::symbol::SymbolOwner;
 
 pub(super) fn canonical_document(program: &FullProgram) -> ImageResult<super::document::Document> {
@@ -88,7 +88,7 @@ fn prepare_from_image(
     if through == ImageStage::Decode {
         return Ok(None);
     }
-    FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
+    let program = FullVerifier::verify_entry_image(program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
     if through == ImageStage::Verify {
         return Ok(None);
     }
@@ -183,15 +183,215 @@ fn damaged_program_images_decode_without_panicking() {
         let image = encode_checked(&prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM])).bytes;
         let sources = Arc::new(load_entry(AWK_SCRIPT).sources);
         let digests = source_digests(&sources);
-        assert!(decode_verified_image(&image, Arc::clone(&sources), &digests).is_ok());
+        assert!(load_entry_image(&image, None, &sources, &digests, ProofPolicy::Full).is_some());
         let stride = image.len().div_ceil(DAMAGED_IMAGE_SAMPLES);
         for position in (0..image.len()).step_by(stride) {
             for mask in [0x01, 0x80] {
                 let mut damaged = image.clone();
                 damaged[position] ^= mask;
-                let _ = decode_verified_image(&damaged, Arc::clone(&sources), &digests);
+                let _ = load_entry_image(&damaged, None, &sources, &digests, ProofPolicy::Full);
             }
-            assert!(decode_verified_image(&image[..position], Arc::clone(&sources), &digests).is_err());
+            assert!(load_entry_image(&image[..position], None, &sources, &digests, ProofPolicy::Full).is_none());
+        }
+    });
+}
+
+const PROOF_EXECUTABLE: [u8; 32] = [3; 32];
+
+struct ProofFixture {
+    image: Vec<u8>,
+    sources: Arc<SourceMap>,
+    digests: SourceDigests,
+    source_id: SourceId,
+    module_roots: Vec<std::path::PathBuf>,
+    proof: Vec<u8>,
+}
+
+fn trusting(executable: &[u8], oracle: bool) -> ProofPolicy<'_> {
+    ProofPolicy::Trust { executable, oracle }
+}
+
+fn proof_fixture() -> ProofFixture {
+    let image = encode_checked(&prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM])).bytes;
+    let LoadedEntry { sources, arena, source_id, module_roots } = load_entry(AWK_SCRIPT);
+    drop(arena);
+    let sources = Arc::new(sources);
+    let digests = source_digests(&sources);
+    let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, None, &sources, &digests, trusting(&PROOF_EXECUTABLE, true)) else {
+        panic!("a first hit derives the proof of its image");
+    };
+    ProofFixture { image, sources, digests, source_id, module_roots, proof }
+}
+
+impl ProofFixture {
+    fn load(&self, proof: &[u8], executable: &[u8], oracle: bool) -> (VerifiedProgram, ImageRunState, ImageProof) {
+        load_entry_image(&self.image, Some(proof), &self.sources, &self.digests, trusting(executable, oracle)).expect("the image itself verifies")
+    }
+
+    fn run(&self, program: VerifiedProgram, state: ImageRunState) -> crate::runtime::eval::EvalOutput {
+        let mut evaluator = script_evaluator(AWK_SCRIPT, &[AWK_PROGRAM], Arc::clone(&self.sources), self.module_roots.clone());
+        let plan = evaluator.install_prepared_image(PreparedImage { program, state }, self.source_id).expect("the program installs");
+        evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("the AWK program runs"))
+    }
+
+    fn tables(&self) -> (FullProgram, Vec<bool>, ImmediateRows) {
+        let (program, _) = decode_image(&self.image, Arc::clone(&self.sources), &self.digests).unwrap();
+        let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image: &self.image }).unwrap();
+        (program, in_place, immediate)
+    }
+}
+
+#[test]
+fn a_first_hit_derives_the_proof_a_later_hit_trusts() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let fixture = proof_fixture();
+        let (program, state, outcome) = fixture.load(&fixture.proof, &PROOF_EXECUTABLE, true);
+        assert_eq!(outcome, ImageProof::Trusted);
+        let trusted = fixture.run(program, state);
+        let expected = crate::runner::run_script(awk_options());
+        assert_eq!(trusted.status, expected.status);
+        assert_eq!(trusted.stdout, expected.stdout);
+        assert_eq!(trusted.stderr, expected.stderr);
+        assert_eq!(trusted.stdout, b"1\n");
+        let (_, _, forced) = load_entry_image(&fixture.image, Some(&fixture.proof), &fixture.sources, &fixture.digests, ProofPolicy::Full).unwrap();
+        assert_eq!(forced, ImageProof::Absent, "a forced full verification neither trusts nor derives a proof");
+        let Some((_, _, ImageProof::Derived(again))) = load_entry_image(&fixture.image, None, &fixture.sources, &fixture.digests, trusting(&PROOF_EXECUTABLE, false)) else {
+            panic!("a second derivation derives a proof");
+        };
+        assert!(again == fixture.proof, "two derivations of one image encode the same proof");
+    });
+}
+
+#[test]
+fn a_proof_of_another_executable_format_or_image_is_refused_and_derived_again() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let fixture = proof_fixture();
+        let patched = |at: usize, bytes: &[u8]| {
+            let mut proof = fixture.proof.clone();
+            proof[at..at + bytes.len()].copy_from_slice(bytes);
+            proof
+        };
+        let image_hash = 8 + 4 + 4 + PROOF_EXECUTABLE.len();
+        let other = [4; 32];
+        let cases: [(&str, &[u8], Vec<u8>); 6] = [
+            ("another executable", &other, fixture.proof.clone()),
+            ("another format", &PROOF_EXECUTABLE, patched(8, &(PROOF_FORMAT_VERSION + 1).to_le_bytes())),
+            ("another magic", &PROOF_EXECUTABLE, patched(0, b"XSHPRF00")),
+            ("another image", &PROOF_EXECUTABLE, patched(image_hash, &[!fixture.proof[image_hash]])),
+            ("a truncated proof", &PROOF_EXECUTABLE, fixture.proof[..fixture.proof.len() - 1].to_vec()),
+            ("an extended proof", &PROOF_EXECUTABLE, [fixture.proof.as_slice(), &[0]].concat()),
+        ];
+        for (label, executable, proof) in cases {
+            match fixture.load(&proof, executable, true).2 {
+                ImageProof::Refused(Some(derived)) => {
+                    if executable == PROOF_EXECUTABLE {
+                        assert!(derived == fixture.proof, "{label}: the hit derives the honest proof again");
+                    }
+                }
+                outcome => panic!("{label}: a hit gave {outcome:?}"),
+            }
+        }
+    });
+}
+
+type ProofForgery = fn(&mut Vec<bool>, &mut ImmediateRows, u32, u32) -> bool;
+
+fn first_operand(row: &mut in_place::ImmediateRow) -> Option<&mut in_place::ImmediateOperand> {
+    use in_place::ImmediateRow as R;
+    match row {
+        R::Let { value, .. } | R::Assign { value, .. } | R::AssignSum { value, .. } | R::Select { value, .. } | R::Return { value } => Some(value),
+        _ => None,
+    }
+}
+
+fn row_slot(row: &mut in_place::ImmediateRow) -> Option<&mut u32> {
+    use in_place::ImmediateRow as R;
+    match row {
+        R::Let { slot, .. } | R::Assign { slot, .. } | R::AssignSum { slot, .. } | R::Call { slot, .. } => Some(slot),
+        _ => None,
+    }
+}
+
+const PROOF_FORGERIES: [(&str, ProofForgery); 15] = [
+    ("an in-place table of another length", |marks, _, _, _| { marks.push(false); true }),
+    ("a block table of another length", |_, table, _, _| table.blocks.pop().is_some()),
+    ("a statement table of another length", |_, table, _, _| table.statements.pop().is_some()),
+    ("a block starting past the rows", |_, table, _, _| {
+        let rows = table.rows.len() as u32;
+        table.blocks.iter_mut().find(|start| **start != IR_NONE).map(|start| *start = rows).is_some()
+    }),
+    ("a statement past the instructions", |_, table, tags, _| table.statements.iter_mut().find(|statement| **statement != IR_NONE).map(|statement| *statement = tags).is_some()),
+    ("an end row with a statement", |_, table, _, _| {
+        table.rows.iter().position(|row| *row == in_place::ImmediateRow::End).map(|row| table.statements[row] = 0).is_some()
+    }),
+    ("a slot past every owner's slots", |_, table, _, _| table.rows.iter_mut().find_map(row_slot).map(|slot| *slot = u32::MAX - 1).is_some()),
+    ("an operand past the instructions", |_, table, tags, _| {
+        table.rows.iter_mut().find_map(first_operand).map(|operand| *operand = in_place::ImmediateOperand { instruction: tags, ..*operand }).is_some()
+    }),
+    ("an operand node past the nodes", |_, table, _, _| {
+        let nodes = table.nodes.len() as u32;
+        table.rows.iter_mut().find_map(first_operand).map(|operand| operand.node = nodes).is_some()
+    }),
+    ("a branch body past the rows", |_, table, _, _| {
+        let rows = table.rows.len() as u32;
+        table.branches.first_mut().map(|branch| branch.body = rows).is_some()
+    }),
+    ("an if row past its branches", |_, table, _, _| {
+        let branches = table.branches.len() as u32;
+        table.rows.iter_mut().find_map(|row| match row { in_place::ImmediateRow::If { count, .. } => Some(count), _ => None })
+            .map(|count| *count = branches + 1).is_some()
+    }),
+    ("an arm key past the string pool", |_, table, _, pool| table.arms.first_mut().map(|arm| arm.key = (pool, 1)).is_some()),
+    ("a lazy site past the instructions", |_, table, tags, _| table.lazies.first_mut().map(|lazy| lazy.sites.0 = tags).is_some()),
+    ("a counted range of no admitted block", |_, table, _, _| {
+        let blocks = table.blocks.len() as u32;
+        table.ranges.first_mut().map(|(body, _)| *body = blocks).is_some()
+    }),
+    ("a counted range past the instructions", |_, table, tags, _| table.ranges.first_mut().map(|(_, range)| range.iter = tags).is_some()),
+];
+
+#[test]
+fn a_proof_naming_anything_outside_the_program_is_refused() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let fixture = proof_fixture();
+        let (program, in_place, immediate) = fixture.tables();
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image };
+        assert!(encode_tables(&in_place, &immediate, &program, &binding).unwrap() == fixture.proof, "decoded tables encode the proof again");
+        let (tags, pool) = (program.store.tags.len() as u32, program.store.string_bytes.len() as u32);
+        let mut skipped = Vec::new();
+        for (label, forge) in PROOF_FORGERIES {
+            let (mut marks, mut table) = (in_place.clone(), immediate.clone());
+            if !forge(&mut marks, &mut table, tags, pool) {
+                skipped.push(label);
+                continue;
+            }
+            let forged = encode_tables(&marks, &table, &program, &binding).unwrap();
+            match fixture.load(&forged, &PROOF_EXECUTABLE, true).2 {
+                ImageProof::Refused(Some(derived)) => assert!(derived == fixture.proof, "{label}: the hit derives the honest proof again"),
+                outcome => panic!("{label}: a forged proof gave {outcome:?}"),
+            }
+        }
+        assert!(skipped.len() <= 3, "the AWK proof has nothing to forge for {skipped:?}");
+    });
+}
+
+#[test]
+fn an_in_bounds_forged_proof_is_caught_by_the_oracle_and_can_only_misroute_or_panic_without_it() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let fixture = proof_fixture();
+        let (program, in_place, immediate) = fixture.tables();
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image };
+        for marks in [vec![false; in_place.len()], vec![true; in_place.len()]] {
+            let mut table = immediate.clone();
+            let named = table.statements.iter().enumerate().filter(|(_, statement)| **statement != IR_NONE).map(|(row, _)| row).collect::<Vec<_>>();
+            assert!(named.len() > 1, "the AWK proof has statements to swap");
+            table.statements.swap(named[0], named[named.len() - 1]);
+            let forged = encode_tables(&marks, &table, &program, &binding).unwrap();
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.load(&forged, &PROOF_EXECUTABLE, true)));
+            assert!(caught.is_err(), "the oracle compares a trusted proof with the derived one");
+            let (program, state, outcome) = fixture.load(&forged, &PROOF_EXECUTABLE, false);
+            assert_eq!(outcome, ImageProof::Trusted, "an in-bounds proof passes its bounds checks");
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.run(program, state)));
         }
     });
 }

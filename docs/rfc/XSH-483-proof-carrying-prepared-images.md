@@ -203,6 +203,14 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
   - first hit within +3% (one extra write).
 - **End to end:** buildlib `make campaign` gates 1, 2, 3 and 5 with paired ratios and 95% CIs, against master with #250 and #257. Report honestly whether parity or 0.5x is reached.
 
+## Implementation notes (stages 0-2)
+
+- **Source fingerprint.** A proof binds the BLAKE3 of the running executable, memoized by the executable's stat stamp in the cache directory, instead of a git commit and dirty flag from `build.rs`. It tells two dirty builds of one commit apart and needs no build script. Only Linux computes it today; other platforms keep the full verifier on every hit until their qualification.
+- **File layout.** A promoted entry image is one sealed file with header magic `XSHPREP2`, payload `u64 image length || image || proof section`. Provisional entries keep `XSHPREP1`. The proof section is `XSHPRF01 || PROOF_FORMAT_VERSION || executable fingerprint || BLAKE3(image) || symbol table || in-place marks || ImmediateRows`.
+- **Refusal.** A proof of another format, executable or image, or one that names an index outside the program, makes the hit run the full verifier. The receipt says `refused`, and the hit stores the proof it derived.
+- **Type-state.** Installing a prepared image accepts only a `VerifiedProgram`, which only `FullVerifier::verify_entry_image` (structure, then full verify) or `FullVerifier::trust_entry_image` (structure, then a bounds-checked proof) mint. Programs the builder installs directly still pass as `FullProgram`.
+- **Settings.** `XSH_PREPARED_CACHE_VERIFY` set to any non-empty value, `full` included, keeps the full verifier. `XSH_PREPARED_CACHE_ORACLE=1` compares a trusted proof with the full verifier's and round-trips a derived one, panicking on a difference.
+
 ## Open questions
 
 1. Resolved (2026-12-14): promote on first hit, so the cold store path and its cost stay as they are. Round-trip verification at store time would add about 20% miss CPU here for a first hit that is already fast.

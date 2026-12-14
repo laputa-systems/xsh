@@ -7,6 +7,8 @@ const ENTRY_SUFFIX: &str = ".xshprep";
 const MODULE_SUFFIX: &str = ".module.xshprep";
 const EXECUTABLE_SUFFIX: &str = ".xshexe";
 const CHECKSUM_BYTES: usize = 32;
+const VERIFY_ENV: &str = "XSH_PREPARED_CACHE_VERIFY";
+const ORACLE_ENV: &str = "XSH_PREPARED_CACHE_ORACLE";
 
 const HELPER: &str = "##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n\nproc deny(name: Str) -> Result[Int, Error] {\n  fail f\"cannot build {name}\"\n}\n\n## Refuses a build.\nexport proc refuse(name: Str) -> Result[Int, Error] {\n  let value = deny(name)?\n  Ok(value)\n}\n";
 const PLUGIN: &str = "##! Plugin.\n## Value.\nexport pure value() -> Int { 7 }\n";
@@ -74,8 +76,18 @@ cli main status(...names: List[Str]) {
 }
 "#;
 
-fn xsh(script: &Path, args: &[&str], cache: Option<&Path>) -> Output {
+/// An `xsh` command whose prepared-cache hits run the full verifier, as every
+/// hit did before entry images carried proofs. The tests of promoted and
+/// trusted hits start `xsh` without it, and `assert_cached_runs_match` checks
+/// each cache it fills both ways.
+fn full_verifying_xsh() -> Command {
     let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+    command.env(VERIFY_ENV, "full");
+    command
+}
+
+fn xsh(script: &Path, args: &[&str], cache: Option<&Path>) -> Output {
+    let mut command = full_verifying_xsh();
     command.arg(script).args(args).env(CACHE_ENV, cache.map_or(Path::new("off"), |cache| cache)).stdin(Stdio::null());
     command.output().expect("run xsh")
 }
@@ -135,11 +147,49 @@ fn assert_cached_runs_match(label: &str, script: &Path, args: &[&str], cache: &P
     assert_outcome(&format!("{label} (cold)"), &line, "miss", "stored");
     let stored = stored_entries(cache);
     assert!(!stored.is_empty(), "{label}: the cold run stored no prepared program");
+    let trusting = copied_cache(cache);
     let (warm, line) = xsh_with_receipt(script, args, Some(cache), &receipt);
     assert_same_run(&format!("{label} (warm)"), &expected, &warm);
     assert_outcome(&format!("{label} (warm)"), &line, "hit", "none");
     assert_eq!(stored_entries(cache), stored, "{label}: the warm run rebuilt its prepared program");
+    assert_promoted_then_trusted(label, script, args, &trusting, &expected);
     stored
+}
+
+/// A copy of the cache directory `cache`, under the same owner and modes.
+fn copied_cache(cache: &Path) -> PathBuf {
+    let copy = cache.with_file_name(format!("{}-trusting", cache.file_name().expect("cache directory has a name").to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(&copy).expect("create cache copy");
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).expect("make cache copy private");
+    for entry in std::fs::read_dir(cache).expect("list cache") {
+        let entry = entry.expect("read cache entry");
+        std::fs::copy(entry.path(), copy.join(entry.file_name())).expect("copy cache entry");
+    }
+    copy
+}
+
+/// Asserts that the first default hit on `cache` promotes its entry image and
+/// changes nothing else, and that the next one trusts it and changes nothing.
+fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache: &Path, expected: &Output) {
+    let before = stored_entries(cache);
+    let (first, line) = xsh_in(script, args, cache, &[], None);
+    assert_same_run(&format!("{label} (first default hit)"), expected, &first);
+    assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promoted"), "{label} (first default hit): {line}");
+    let promoted = stored_entries(cache);
+    assert_eq!(promoted.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>(), "{label}: promotion added or removed entries");
+    let mut changed = 0;
+    for (name, entry) in promoted.iter().filter(|(name, entry)| before[*name] != **entry) {
+        let (image, proof) = image_and_proof(&entry.bytes);
+        let (previous_image, previous_proof) = image_and_proof(&before[name].bytes);
+        assert!(previous_proof.is_none() && proof.is_some() && image == previous_image, "{label}: the first default hit rebuilt {name}");
+        changed += 1;
+    }
+    assert_eq!(changed, 1, "{label}: the first default hit promoted one entry image");
+    let (trusted, line) = xsh_in(script, args, cache, &[], None);
+    assert_same_run(&format!("{label} (trusted hit)"), expected, &trusted);
+    assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "trusted"), "{label} (trusted hit): {line}");
+    assert_eq!(stored_entries(cache), promoted, "{label}: a trusted hit changed the cache");
 }
 
 struct Fixture {
@@ -603,7 +653,7 @@ fn prepared_cache_falls_back_from_entry_images_the_verifier_refuses() {
 fn prepared_cache_is_disabled_by_an_empty_setting() {
     let fixture = Fixture::new();
     let greet = fixture.script("greet.xsh", "print \"plain\"\n");
-    let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+    let mut command = full_verifying_xsh();
     let output = command.arg(&greet).env(CACHE_ENV, "").current_dir(fixture.root.path()).output().expect("run xsh");
     assert_same_run("empty setting", &xsh(&greet, &[], None), &output);
     let names = std::fs::read_dir(fixture.root.path()).expect("list fixture").map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
@@ -620,7 +670,7 @@ fn prepared_cache_defaults_to_the_user_cache_directory_and_turns_off_by_setting(
     let receipt = fixture.root.path().join("receipt.jsonl");
     let run = |setting: Option<&str>, xdg_cache: Option<&Path>| {
         let _ = std::fs::remove_file(&receipt);
-        let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+        let mut command = full_verifying_xsh();
         command.arg(&greet).current_dir(fixture.root.path()).env("HOME", &home).env_remove("XDG_CACHE_HOME").env_remove(CACHE_ENV).env(RECEIPT_ENV, &receipt).stdin(Stdio::null());
         if let Some(setting) = setting {
             command.env(CACHE_ENV, setting);
@@ -664,7 +714,7 @@ fn prepared_cache_never_creates_a_missing_home() {
     let fixture = Fixture::new();
     let greet = fixture.script("greet.xsh", "print \"plain\"\n");
     let home = fixture.root.path().join("missing-home");
-    let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+    let output = full_verifying_xsh()
         .arg(&greet)
         .env("HOME", &home)
         .env_remove("XDG_CACHE_HOME")
@@ -693,7 +743,7 @@ fn prepared_cache_keys_include_import_resolution() {
     let cache = fixture.cache("resolution");
     let run = |module_path: &[&Path], cache: Option<&Path>| {
         let joined = std::env::join_paths(module_path).expect("join module path");
-        let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+        let mut command = full_verifying_xsh();
         command.arg(&entry).env("XSH_MODULE_PATH", joined).env(CACHE_ENV, cache.map_or(Path::new("off"), |cache| cache)).stdin(Stdio::null());
         command.output().expect("run xsh")
     };
@@ -1144,7 +1194,7 @@ fn corpus_cases() -> Vec<(String, String, String, String, bool)> {
 
 fn xsh_with_oracle(script: &Path, cache: &Path, receipt: &Path) -> (Output, String) {
     let _ = std::fs::remove_file(receipt);
-    let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(script).env(CACHE_ENV, cache).env(RECEIPT_ENV, receipt)
+    let output = full_verifying_xsh().arg(script).env(CACHE_ENV, cache).env(RECEIPT_ENV, receipt)
         .env("XSH_PREPARED_CACHE_ORACLE", "1").stdin(Stdio::null()).output().expect("run xsh");
     let text = std::fs::read_to_string(receipt).unwrap_or_default();
     (output, text)
@@ -1354,7 +1404,7 @@ fn prepared_cache_serves_concurrent_misses_a_killed_writer_and_an_unwritable_dir
         (0..WRITERS).map(|index| {
             let out = fixture.root.path().join(format!("round{round}-{index}.out"));
             let err = fixture.root.path().join(format!("round{round}-{index}.err"));
-            let child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(&script).env(CACHE_ENV, &cache).env(RECEIPT_ENV, &receipt)
+            let child = full_verifying_xsh().arg(&script).env(CACHE_ENV, &cache).env(RECEIPT_ENV, &receipt)
                 .stdin(Stdio::null()).stdout(std::fs::File::create(&out).expect("create stdout file")).stderr(std::fs::File::create(&err).expect("create stderr file"))
                 .spawn().expect("spawn xsh");
             (child, out, err)
@@ -1500,7 +1550,7 @@ fn prepared_cache_reuses_an_absolute_entry_from_another_working_directory() {
     let receipt_file = receipt_path(&cache);
     let run = |script: &Path, cwd: &Path, roots: &std::ffi::OsStr, policy: &Path| {
         let _ = std::fs::remove_file(&receipt_file);
-        let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(script).current_dir(cwd)
+        let output = full_verifying_xsh().arg(script).current_dir(cwd)
             .env("XSH_MODULE_PATH", roots).env(CACHE_ENV, policy).env(RECEIPT_ENV, &receipt_file).stdin(Stdio::null())
             .output().expect("run xsh");
         let line = std::fs::read_to_string(&receipt_file).expect("read the receipt");
@@ -1556,7 +1606,7 @@ fn prepared_cache_validates_manifest_resolution_before_reuse() {
     let cache = fixture.cache("manifest");
     let run = |label, entry: &Path, cwd: &Path, roots: &str, want: Option<&[u8]>, store| {
         let start = stored_entries(&cache);
-        let invoke = |policy: &Path| Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        let invoke = |policy: &Path| full_verifying_xsh()
             .arg(entry).current_dir(cwd).env("XSH_MODULE_PATH", roots).env(CACHE_ENV, policy).output().unwrap();
         let fresh = invoke(Path::new("off"));
         match want {
@@ -1632,7 +1682,7 @@ fn prepared_cache_follows_a_nearer_import_candidate_through_unreadable_and_remov
     let run = |label: &str, expected: Result<&[u8], ()>, outcome: (&str, &str)| {
         let invoke = |policy: &Path, receipt: Option<&Path>| {
             let _ = receipt.map(std::fs::remove_file);
-            let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+            let mut command = full_verifying_xsh();
             command.arg(&script).env("XSH_MODULE_PATH", &far).env(CACHE_ENV, policy).stdin(Stdio::null());
             if let Some(receipt) = receipt {
                 command.env(RECEIPT_ENV, receipt);
@@ -1808,7 +1858,7 @@ fn prepared_cache_validates_nested_candidates_and_skips_dangling_links() {
     std::fs::write(nested.join("child.xsh"), "##! Child.\nuse helper\n## Value.\nexport pure value() -> Int { helper.value() }\n").unwrap();
     let script = fixture.script("nested-entry.xsh", "use nested.child\nprint (child.value())\n");
     let cache = fixture.cache("nested");
-    let run = |policy: &Path| Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+    let run = |policy: &Path| full_verifying_xsh()
         .arg(&script).env("XSH_MODULE_PATH", root).env(CACHE_ENV, policy).output().unwrap();
     let compare = |expected: &[u8]| {
         let fresh = run(Path::new("off"));
@@ -2150,7 +2200,7 @@ fn prepared_cache_initializes_a_module_in_a_non_utf8_directory_once() {
     let cache = fixture.cache("non-utf8");
     for (label, setting) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
         let _ = std::fs::remove_file(&count);
-        let run = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg("loader.xsh").current_dir(&directory)
+        let run = full_verifying_xsh().arg("loader.xsh").current_dir(&directory)
             .env(CACHE_ENV, setting.map_or(Path::new("off"), PathBuf::as_path)).stdin(Stdio::null())
             .output().expect("run xsh");
         assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n", "{label}: the module initialized more than once: {run:?}");
@@ -2161,14 +2211,32 @@ fn prepared_cache_initializes_a_module_in_a_non_utf8_directory_once() {
 const RECEIPT_ENV: &str = "XSH_PREPARED_CACHE_RECEIPT";
 
 fn xsh_with_receipt(script: &Path, args: &[&str], cache: Option<&Path>, receipt: &Path) -> (Output, String) {
+    let (output, line) = xsh_with_raw_receipt(script, args, cache, receipt);
+    let pid = format!("\"pid\":{},", output_pid(&line));
+    (output, without_phases(&line.replacen(&pid, "", 1)))
+}
+
+fn xsh_with_raw_receipt(script: &Path, args: &[&str], cache: Option<&Path>, receipt: &Path) -> (Output, String) {
     let _ = std::fs::remove_file(receipt);
-    let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+    let mut command = full_verifying_xsh();
     command.arg(script).args(args).env(CACHE_ENV, cache.map_or(Path::new("off"), |cache| cache)).env(RECEIPT_ENV, receipt).stdin(Stdio::null());
     let output = command.output().expect("run xsh");
     let text = std::fs::read_to_string(receipt).unwrap_or_default();
     let [line] = text.lines().collect::<Vec<_>>()[..] else { panic!("expected one receipt line, got {text:?}") };
-    let pid = format!("\"pid\":{},", output_pid(line));
-    (output, line.replacen(&pid, "", 1))
+    (output, line.to_owned())
+}
+
+fn phase_counts(line: &str) -> Vec<(String, u32)> {
+    let phases = &line[line.find("\"phases\":{").unwrap_or_else(|| panic!("receipt lacks phases: {line}")) + 10..];
+    phases.split("},").map(|phase| {
+        let (name, rest) = phase.trim_start_matches('"').split_once("\":{\"count\":").unwrap_or_else(|| panic!("malformed phase in {line}"));
+        (name.to_owned(), rest.split(',').next().and_then(|count| count.parse().ok()).expect("numeric phase count"))
+    }).collect()
+}
+
+fn without_phases(line: &str) -> String {
+    let start = line.find(",\"phases\":").unwrap_or_else(|| panic!("receipt lacks phases: {line}"));
+    format!("{}}}", &line[..start])
 }
 
 fn output_pid(line: &str) -> u32 {
@@ -2202,7 +2270,7 @@ fn receipt_with_units(policy: &str, lookup: &str, store: &str, modules: &[(&str,
     }).collect::<Vec<_>>().join(",");
     let modules = counts(&["disabled", "hit", "hit_checked", "miss", "rejected", "none", "stored", "store_failed", "store_declined"], modules);
     let units = counts(&["shared", "hit", "built", "none", "stored", "store_failed", "store_declined"], units);
-    format!("{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\"}},\"modules\":{{{modules}}},\"units\":{{{units}}}}}")
+    format!("{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\",\"proof\":\"none\"}},\"modules\":{{{modules}}},\"units\":{{{units}}}}}")
 }
 
 #[test]
@@ -2332,14 +2400,295 @@ fn prepared_cache_receipt_changes_neither_the_run_nor_the_cache() {
 
     let inside = observed.join("receipt.jsonl");
     let before = stored_entries(&observed);
-    let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+    let mut command = full_verifying_xsh();
     let output = command.arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &inside).stdin(Stdio::null()).output().expect("run xsh");
     assert_same_run("receipt inside the cache", &xsh(&loader, &[], None), &output);
     assert!(!inside.exists(), "a receipt was written inside the cache directory");
     assert_eq!(stored_entries(&observed), before);
 
     let unwritable = fixture.root.path().join("missing-directory/receipt.jsonl");
-    let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &unwritable)
+    let output = full_verifying_xsh().arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &unwritable)
         .stdin(Stdio::null()).output().expect("run xsh");
     assert_same_run("unwritable receipt", &xsh(&loader, &[], None), &output);
+}
+
+#[test]
+fn prepared_cache_receipt_counts_each_image_load_phase() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
+    let cache = fixture.cache("phases");
+    let counts = |label: &str| {
+        let (output, line) = xsh_in(&greet, &[], &cache, &[], None);
+        assert!(output.status.success(), "{label}: {output:?}");
+        phase_counts(&line)
+    };
+    let expected = |decode: u32, structure: u32, proof: u32, full: u32| {
+        vec![("decode".to_owned(), decode), ("structure".to_owned(), structure), ("proof".to_owned(), proof), ("full".to_owned(), full)]
+    };
+    assert_eq!(counts("cold"), expected(0, 0, 0, 0));
+    assert_eq!(counts("first hit"), expected(1, 1, 0, 1));
+    assert_eq!(counts("trusted hit"), expected(1, 1, 1, 0));
+}
+
+fn entry_proof(line: &str) -> &str {
+    quoted_after(line, "\"proof\":\"")
+}
+
+/// Runs `script` against `cache` with a receipt and extra environment, and
+/// returns its output, receipt line and phase counts.
+fn xsh_in(script: &Path, args: &[&str], cache: &Path, env: &[(&str, &str)], directory: Option<&Path>) -> (Output, String) {
+    let receipt = receipt_path(cache);
+    let _ = std::fs::remove_file(&receipt);
+    let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+    command.arg(script).args(args).env(CACHE_ENV, cache).env(RECEIPT_ENV, &receipt).envs(env.iter().copied()).stdin(Stdio::null());
+    if let Some(directory) = directory {
+        command.current_dir(directory);
+    }
+    let output = command.output().expect("run xsh");
+    let text = std::fs::read_to_string(&receipt).unwrap_or_default();
+    let [line] = text.lines().collect::<Vec<_>>()[..] else { panic!("expected one receipt line, got {text:?}: {output:?}") };
+    (output, line.to_owned())
+}
+
+/// The image payload of a stored entry image and, once promoted, its proof
+/// section.
+fn image_and_proof(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let word = |at: usize| usize::try_from(u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())).unwrap();
+    let identity = 16 + word(8);
+    let tag = identity + 32;
+    let length = tag + 8 + word(tag);
+    let payload = length + 8..length + 8 + word(length);
+    assert_eq!(payload.end + CHECKSUM_BYTES, bytes.len(), "the stored length covers the payload");
+    assert_eq!(*blake3::hash(&bytes[..payload.end]).as_bytes(), bytes[payload.end..], "the entry is sealed");
+    match &bytes[..8] {
+        b"XSHPREP1" => (&bytes[payload], None),
+        b"XSHPREP2" => {
+            let image = payload.start + 8..payload.start + 8 + word(payload.start);
+            (&bytes[image.clone()], Some(&bytes[image.end..payload.end]))
+        }
+        magic => panic!("unknown entry magic {magic:?}"),
+    }
+}
+
+fn phase_count(line: &str, phase: &str) -> u32 {
+    phase_counts(line).into_iter().find(|(name, _)| name == phase).map(|(_, count)| count).unwrap_or_else(|| panic!("receipt lacks phase {phase}: {line}"))
+}
+
+fn image_entries(entries: &BTreeMap<String, StoredEntry>) -> Vec<&String> {
+    entries.keys().filter(|name| name.ends_with(".whole.xshprep") || name.contains(".command-")).collect()
+}
+
+#[test]
+fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    for (label, args) in [("whole", &["--help"][..]), ("command", &["repo", "check", "--repo", "/x"][..])] {
+        let expected = xsh(&tool, args, None);
+        let cache = fixture.cache(label);
+        let (cold, line) = xsh_in(&tool, args, &cache, &[], None);
+        assert_same_run(label, &expected, &cold);
+        assert_eq!((entry_outcome(&line), entry_proof(&line)), (("miss", "stored"), "none"), "{label} cold: {line}");
+        let provisional = stored_entries(&cache);
+        let images = image_entries(&provisional);
+        assert!(!images.is_empty(), "{label}: the cold run stored no entry image");
+
+        let (first, line) = xsh_in(&tool, args, &cache, &[], None);
+        assert_same_run(label, &expected, &first);
+        assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promoted"), "{label} first hit: {line}");
+        assert_eq!((phase_count(&line, "structure"), phase_count(&line, "full"), phase_count(&line, "proof")), (1, 1, 0), "{label}: {line}");
+        let promoted = stored_entries(&cache);
+        assert_eq!(promoted.keys().collect::<Vec<_>>(), provisional.keys().collect::<Vec<_>>(), "{label}: promotion added or removed entries");
+        let mut promotions = 0;
+        for (name, entry) in &promoted {
+            let before = &provisional[name];
+            if entry == before {
+                continue;
+            }
+            let (image, proof) = image_and_proof(&entry.bytes);
+            let (before_image, before_proof) = image_and_proof(&before.bytes);
+            assert!(before_proof.is_none() && image == before_image, "{label}: {name} changed its image");
+            assert!(proof.is_some_and(|proof| proof.starts_with(b"XSHPRF01")), "{label}: {name} changed without a proof section");
+            assert_eq!(std::fs::metadata(cache.join(name)).expect("stat promoted entry").nlink(), 1);
+            promotions += 1;
+        }
+        assert_eq!(promotions, 1, "{label}: the first hit promoted one entry image");
+
+        let (trusted, line) = xsh_in(&tool, args, &cache, &[], None);
+        assert_same_run(label, &expected, &trusted);
+        assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "trusted"), "{label} trusted hit: {line}");
+        assert_eq!((phase_count(&line, "structure"), phase_count(&line, "full"), phase_count(&line, "proof")), (1, 0, 1), "{label}: {line}");
+        assert_eq!(stored_entries(&cache), promoted, "{label}: a trusted hit changed the cache");
+
+        for (mode, env) in [("forced full", &[(VERIFY_ENV, "full")][..]), ("unknown setting", &[(VERIFY_ENV, "fast")][..])] {
+            let (forced, line) = xsh_in(&tool, args, &cache, env, None);
+            assert_same_run(mode, &expected, &forced);
+            assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "none"), "{label} {mode}: {line}");
+            assert_eq!((phase_count(&line, "full"), phase_count(&line, "proof")), (1, 0), "{label} {mode}: {line}");
+            assert_eq!(stored_entries(&cache), promoted, "{label} {mode}: the hit changed the cache");
+        }
+    }
+}
+
+#[test]
+fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_oracle() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint f\"args {args.join(\",\")} {helper.value()}\"\n");
+    let failing = fixture.script("failing.xsh", "proc inner(name: Str) -> Result[Int] {\n  fail f\"no value for {name}\"\n}\nprint \"before\"\nprint (inner(\"key\")?)\n");
+    let tool = fixture.script("tool.xsh", TOOL);
+    let selected = fixture.script("selected.xsh", &format!("# xsh: selected-cli\n{PROJECTED_TOOL}"));
+    let input = fixture.root.path().join("input.txt");
+    std::fs::write(&input, "pear\napple\npear\n").expect("write core command input");
+    let input = input.to_str().expect("fixture path is UTF-8");
+    let core = |name: &str| Path::new(cargo_env!("CARGO_MANIFEST_DIR")).join("core").join(name);
+    let (sort, uniq, awk) = (core("sort.xsh"), core("uniq.xsh"), core("awk.xsh"));
+    let cases: [(&str, &Path, &[&str]); 8] = [
+        ("arguments", &greet, &["a", "b c"]),
+        ("traceback", &failing, &[]),
+        ("subcommand", &tool, &["repo", "sync-all", "mirror"]),
+        ("selected usage error", &selected, &["repo", "check", "--deep-scan=maybe"]),
+        ("core sort", &sort, &[input]),
+        ("core uniq", &uniq, &["-c", input]),
+        ("core awk", &awk, &["{ n += length($0) } END { print n }", input]),
+        ("core awk usage error", &awk, &["--no-such-option"]),
+    ];
+    let other = fixture.root.path().join("elsewhere");
+    std::fs::create_dir_all(&other).expect("create another working directory");
+    for (index, (label, script, args)) in cases.into_iter().enumerate() {
+        let expected = xsh(script, args, None);
+        let cache = fixture.cache(&format!("oracle-{index}"));
+        let oracle = [(ORACLE_ENV, "1")];
+        let states = ["none", "promoted", "trusted", "trusted", "none"];
+        for (step, proof) in states.into_iter().enumerate() {
+            let env: &[(&str, &str)] = match step {
+                3 => &[(ORACLE_ENV, "1"), ("LC_ALL", "C"), ("LANG", "de_DE.UTF-8"), ("XSH_PROOF_DETERMINISM_PROBE", "1")],
+                4 => &[(ORACLE_ENV, "1"), (VERIFY_ENV, "full")],
+                _ => &oracle,
+            };
+            let directory = (step == 3).then_some(other.as_path());
+            let (output, line) = xsh_in(script, args, &cache, env, directory);
+            assert_same_run(&format!("{label} step {step}"), &expected, &output);
+            assert_eq!(entry_proof(&line), proof, "{label} step {step}: {line}");
+        }
+    }
+}
+
+#[test]
+fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let args: &[&str] = &["repo", "check", "--repo", "/x"];
+    let expected = xsh(&tool, args, None);
+    let cache = fixture.cache("damaged-promoted");
+    xsh_in(&tool, args, &cache, &[], None);
+    let provisional = stored_entries(&cache);
+    let (_, line) = xsh_in(&tool, args, &cache, &[], None);
+    assert_eq!(entry_proof(&line), "promoted");
+    let promoted = stored_entries(&cache);
+    let (name, original) = promoted.iter().find(|(name, entry)| provisional[*name] != **entry).expect("a promoted entry");
+    let path = cache.join(name);
+    let bytes = &original.bytes;
+    let (image, proof) = image_and_proof(bytes);
+    let proof = proof.expect("the entry carries a proof");
+    let proof_start = bytes.len() - CHECKSUM_BYTES - proof.len();
+    let image_start = proof_start - image.len();
+    let restore_and_run = |label: &str, damaged: Vec<u8>| {
+        std::fs::write(&path, damaged).expect("damage the promoted entry");
+        let (output, line) = xsh_in(&tool, args, &cache, &[], None);
+        assert_same_run(label, &expected, &output);
+        line
+    };
+    let windows = [(0, "header"), (image_start - 8, "image length"), (image_start + image.len() / 2, "image"), (proof_start, "proof magic"),
+        (proof_start + proof.len() / 2, "proof tables"), (bytes.len() - CHECKSUM_BYTES, "checksum")];
+    for (start, region) in windows {
+        for offset in 0..4 {
+            for bit in [0x01, 0x80] {
+                let mut damaged = bytes.clone();
+                damaged[start + offset] ^= bit;
+                let label = format!("{region} byte {offset} bit {bit:#x}");
+                let line = restore_and_run(&label, damaged);
+                assert_eq!(entry_outcome(&line), ("rejected", "stored"), "{label}: {line}");
+                assert_eq!(stored_entries(&cache)[name].bytes, provisional[name].bytes, "{label}: the rejected entry was rebuilt provisional");
+            }
+        }
+    }
+    let cuts = (1..=64).map(|cut| bytes.len() * cut / 65).chain([0]);
+    for cut in cuts {
+        let line = restore_and_run(&format!("cut at {cut}"), bytes[..cut].to_vec());
+        assert_eq!(entry_outcome(&line), ("rejected", "stored"), "cut at {cut}: {line}");
+    }
+    let line = restore_and_run("appended", [bytes.as_slice(), &b"\0"[..]].concat());
+    assert_eq!(entry_outcome(&line), ("rejected", "stored"), "appended: {line}");
+
+    let binding = [(proof_start + 8, "proof format"), (proof_start + 16, "executable fingerprint"), (proof_start + 16 + 32, "image digest")];
+    for (at, region) in binding {
+        let mut forged = bytes.clone();
+        forged[at] ^= 0x01;
+        let line = restore_and_run(region, reseal(forged));
+        assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "refused"), "{region}: {line}");
+        let repaired = stored_entries(&cache).remove(name).expect("the refused entry");
+        assert_eq!(repaired.bytes, original.bytes, "{region}: the refused proof was replaced by the derived one");
+    }
+}
+
+#[test]
+fn prepared_cache_never_trusts_the_proof_of_another_executable() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let args: &[&str] = &["status", "a"];
+    let expected = xsh(&tool, args, None);
+    let copy = fixture.root.path().join("xsh-copy");
+    let mut binary = std::fs::read(cargo_env!("CARGO_BIN_EXE_xsh")).expect("read the xsh executable");
+    binary.extend_from_slice(b"\0another build");
+    std::fs::write(&copy, binary).expect("write a copied executable");
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).expect("make the copy executable");
+    let cache = fixture.cache("copied");
+    for _ in 0..2 {
+        xsh_in(&tool, args, &cache, &[], None);
+    }
+    let receipt = receipt_path(&cache);
+    let mut shared = false;
+    for run in 0..2 {
+        let _ = std::fs::remove_file(&receipt);
+        let output = Command::new(&copy).arg(&tool).args(args).env(CACHE_ENV, &cache).env(RECEIPT_ENV, &receipt).stdin(Stdio::null())
+            .output().expect("run the copied xsh");
+        assert_same_run("copied executable", &expected, &output);
+        let line = std::fs::read_to_string(&receipt).expect("read receipt");
+        let proof = entry_proof(&line);
+        shared |= run == 0 && entry_outcome(&line).0 == "hit";
+        assert!(matches!((entry_outcome(&line).0, proof), ("miss", "none") | ("hit", "refused" | "promoted")) || run == 1 && proof == "trusted",
+            "run {run}: the copied executable trusted the proof of the original: {line}");
+    }
+    let (output, line) = xsh_in(&tool, args, &cache, &[], None);
+    assert_same_run("original executable", &expected, &output);
+    assert!(!shared || entry_proof(&line) != "trusted", "the original trusted the proof of the copy: {line}");
+}
+
+#[test]
+fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
+    let fixture = Fixture::new();
+    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
+    let expected = xsh(&greet, &[], None);
+    let cache = fixture.cache("concurrent");
+    xsh_in(&greet, &[], &cache, &[], None);
+    let stale = cache.join(format!(".{}.1.1.tmp", stored_entries(&cache).keys().find(|name| name.ends_with(".whole.xshprep")).expect("a whole image")));
+    std::fs::write(&stale, b"XSHPREP2 the leftover of a killed promotion").expect("plant a stale temporary file");
+    let runs = (0..8).map(|_| {
+        let greet = greet.clone();
+        let cache = cache.clone();
+        std::thread::spawn(move || Command::new(cargo_env!("CARGO_BIN_EXE_xsh")).arg(&greet).env(CACHE_ENV, &cache).stdin(Stdio::null()).output().expect("run xsh"))
+    }).collect::<Vec<_>>();
+    for run in runs {
+        assert_same_run("concurrent first hit", &expected, &run.join().expect("join run"));
+    }
+    let entries = entries_matching(&cache, |name| !name.starts_with('.'));
+    for (name, entry) in &entries {
+        assert_eq!(std::fs::metadata(cache.join(name)).expect("stat entry").nlink(), 1, "{name}");
+        if name.ends_with(".whole.xshprep") {
+            assert!(image_and_proof(&entry.bytes).1.is_some(), "the concurrent hits promoted the whole image");
+        }
+    }
+    assert_eq!(std::fs::read(&stale).expect("read stale file"), b"XSHPREP2 the leftover of a killed promotion");
+    let (output, line) = xsh_in(&greet, &[], &cache, &[], None);
+    assert_same_run("after the concurrent hits", &expected, &output);
+    assert_eq!(entry_proof(&line), "trusted", "{line}");
 }
