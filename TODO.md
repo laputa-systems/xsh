@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 482
+Next: 483
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -821,6 +821,15 @@ proc main() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
+### XSH-482 · P3 · test-sleep SEGV default-action case can miss its 2 s exit window on a loaded runner
+
+- **Area:** core/tests
+- **Where:** core/tests/test-sleep.xsh:88-121 (sleep_signal_exit_status, test_sleep_stops_on_default_signal_actions)
+- **Problem:** On PR #246 Linux CI run 49272553772 (first attempt) the SEGV case returned -1: sleep was still alive 2000 ms after SIGSEGV, so the helper killed it. SEGV and BUS default actions dump core, which can take longer than 2 s on a loaded runner. The rerun passed. No earlier failure of this test was found in recent runs.
+- **Recommendation:** Wait for the child without a fixed 2 s window (or a much larger bound, e.g. 30 s) so a slow core dump still yields 128 + 11, or run the child with RLIMIT_CORE 0 so no dump is written.
+- **Fix with:** Reproduce under load in the pinned test image; confirm with the SEGV case repeated in a loop.
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -1145,6 +1154,13 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-396 · P4 · `xsht lint --fix` applies `missing-f-prefix`, which changes a literal's value
 
 - **Area:** Lint
@@ -1153,13 +1169,6 @@ proc main() {
 - **Recommendation:** Keep the warning, but show the `f` prefix as a suggestion that `--fix` does not apply, or offer both `f"..."` and `r"..."` as choices. Add a lint test that `--fix` leaves `"HEAD^{tree}"` unchanged when a binding `tree` is in scope.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
 
