@@ -5,9 +5,12 @@
 ##! `snapshot` records every entry below a root. This is the XSH port of
 ##! `bench/consolidation/fixtures.py`: both write the same bytes, modes and
 ##! links. `dev/performance/consolidation-fixtures.xsh` is the command-line
-##! entry.
-
-use leases
+##! entry. `validate_fixtures` checks a tree against the manifest that
+##! `generate` wrote and the digest that `bench/consolidation/versions.lock.json`
+##! pins; the comparative runner and `dev/performance/bench.xsh` both use it.
+##!
+##! The module imports nothing, so the comparative runner can load it from the
+##! directory it mounts into its container.
 
 ## Package rows of the common fixture shapes.
 export const PACKAGE_ROW_SHAPES = [2048, 4096, 8192]
@@ -23,6 +26,10 @@ export type Entry = List[Any]
 export type Snapshot = Map[Entry]
 
 const capability_pattern = rx"^#define[ \t]+(CAP_[A-Z0-9_]+)[ \t]+([0-9]+)[ \t]*$"
+
+# The errnos of an entry that is not there: ENOENT, EBADF, ENOTDIR and ELOOP,
+# the ones for which Python's `Path.is_dir` answers false instead of failing.
+const ABSENT_ERRNOS = [2, 9, 20, 40]
 
 # The number of permission modes: Python's `stat.S_IMODE` keeps the bits below.
 const MODE_MODULUS = 4096
@@ -84,6 +91,17 @@ pure row_text(name: Str, version: Int) -> Str {
 
 pure rows_text(rows: List[Str]) -> Str {
   "[" + rows.join(",") + "]\n"
+}
+
+# Whether anything, a link included, is at `entry`.
+proc entry_present(entry: Path) [fs, error] -> Result[Bool, Error] {
+  match fs.stat(entry, follow_symlinks: false) {
+    Ok(_) => Ok(true)
+    Err(failure) => {
+      return Ok(false) when (failure.errno ?? 0) in ABSENT_ERRNOS
+      Err(failure)
+    }
+  }
 }
 
 ## The kind, permission bits and content or target of every entry below
@@ -180,7 +198,7 @@ export proc generate(root: Path, package_rows = 2048) [fs, error] -> Result[Unit
     let listed = [f"{count}" for count in shapes].join(", ")
     fail f"package rows must be one of the frozen shapes: ({listed})"
   }
-  fail f"[Errno 17] File exists: '{root}'" when leases.entry_kind(root)? != null
+  fail f"[Errno 17] File exists: '{root}'" when entry_present(root)
   root.mkdir()
   let block = header_block()
   fp"{root}/capability.h".write(repeated(bytes.from_text(block), package_rows * 4))
@@ -203,4 +221,25 @@ export proc generate(root: Path, package_rows = 2048) [fs, error] -> Result[Unit
   fp"{expected}/json".write(rows_text(updated_rows(package_rows)))
   normalize_modes(root)
   fp"{root}/manifest.json".write(json.encode(snapshot(root)?, pretty: true)? + "\n")
+}
+
+## The SHA-256 of the manifest of the fixture tree `root`, after checking the
+## manifest against the `fixtures_sha256` that the lock file `lock` pins and
+## every entry of the tree against the manifest.
+export proc validate_fixtures(root: Path, lock: Path) [fs, error] -> Result[Str, Error] {
+  let pinned = (json.decode(lock.read_text()?)?.require(Map[Any])?.get("fixtures_sha256") ?? null).require(Str)?
+  let manifest_file = fp"{root}/manifest.json"
+  let digest = hash.sha256(manifest_file)?.hex()
+  guard digest == pinned else { fail "fixture manifest differs from the pinned workload" }
+  let manifest = json.decode(manifest_file.read_text()?)?
+  var actual: Snapshot = {}
+  for {key, value} in snapshot(root)? {
+    actual[key] = value unless key == "manifest.json"
+  }
+
+  guard json.encode(actual)? == json.encode(manifest)? else {
+    fail "fixture bytes, modes, entries, or symlink targets differ from manifest"
+  }
+
+  Ok(digest)
 }
