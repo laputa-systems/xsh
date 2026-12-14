@@ -19,7 +19,7 @@ bench/codemode/codemode luna-plan --out .work/codemode-runs/luna-dev
 bench/codemode/codemode luna-report --out .work/codemode-runs/luna-dev
 bench/codemode/codemode luna-smoke --out .work/codemode-runs/luna-smoke
 bench/codemode/codemode luna-trials --out .work/codemode-runs/luna-dev --task dev-audit-errors
-python3 -B -m unittest discover -s bench/codemode/harness -p test_context.py -v
+xsht test harness_xsh
 ```
 
 The offline plan freezes OpenAI `gpt-6-luna` at `medium`, six matched development
@@ -43,6 +43,9 @@ report exits 2 and shows missing cells. A measured report requires both arms at
 the same task and sample, with complete attestation for every call. Program
 failures remain in those pairs and all their tokens count toward tokens per
 solve. Missing, unscored, and unmatched cells are listed separately.
+`luna-report --first-executed` adds a section that counts a trial as correct when the
+first program that actually ran was correct, so a static rejection before it is repaired
+for free; it reports each condition and the XSH − TS difference with the first-shot intervals, and without the flag the report is unchanged.
 
 Provider availability is **unverified**. The plan does not launch a provider.
 `luna-trials` runs the development cells against the live route through
@@ -56,7 +59,7 @@ start when the vault holds no such entry or does not answer within 20 seconds. E
 JSON events beside the reply, and attestation uses only that
 provider-reported identity: a requested setting or client echo cannot
 supply missing provider evidence. The plan budget lives in
-`harness/config.py` and the adapter enforces it the same way on both arms: a
+`harness_xsh/config.xsh` and the adapter enforces it the same way on both arms: a
 call past 180 seconds is killed and scored `author-budget-error`, output past
 8,192 tokens scores `author-budget-error`, and a reply with no reported output
 tokens scores `attestation-unavailable`. Provider outages back off and retry
@@ -64,7 +67,7 @@ inside the same 2-hour budget as the HY4 runner; anything else that leaves a
 cell not done stops the run (exit 3) so a misconfigured route cannot burn
 further calls. Resume after fixing the cause, removing that cell's trial
 directory to retry it.
-Use the XSH and TypeScript products and images pinned in `harness/config.py`.
+Use the XSH and TypeScript products and images pinned in `harness_xsh/config.xsh`.
 
 The real-boundary smoke, `luna-smoke`, replays fixed programs as the author with
 fixture evidence, so its records are synthetic and never scored. Everything after
@@ -243,6 +246,31 @@ The branch's remaining rejections on both splits are led by:
 
 One branch run hit a `compact.indexed-build` verifier error on a valid-looking program.
 
+Round 2 (branch `c1d3318a`, toolchain pinned in `404aba42`) accepts `List[T>` in declared
+types, `exit N if c` and the other guarded control statements, `()` as Unit, `var x: T?`
+without a value, `path / name`, a runtime top-level `const`, `print` of a `Str?`,
+functions named after modules, and Bool statements with a warning. A non-exhaustive
+value `match` on a Result now names the re-raise arm to add instead of adding it, because
+a `pure` function without a Result return has no boundary to raise to. `luna-9.md` is
+`luna-8.md` with the `exit 4 if bad` line corrected; its 71 checks hold.
+
+| Run (2026-12-14) | XSH first shot | XSH within three | XSH − TS first shot | XSH static rejections | XSH completed but wrong |
+|---|---|---|---|---|---|
+| explore, round 2 + `luna-9` (`luna-explore-10-branch`) | 77% | 86% | −17% [−30, −5] | 8/109 | 14/109 |
+| explore, round 1 + `luna-8` (`luna-explore-9-branch`) | 77% | 90% | −11% [−21, −2] | 17/118 | 9/118 |
+| pre3, round 2 + registered `luna-7` (`luna-pre3-branch-2`, exploratory) | 84.7% | 93.1% | −4.2% [−16.7, +8.3] | 8/81 | 5/81 |
+| pre3, round 1 + registered `luna-7` (`luna-pre3-branch-1`) | 75% | 97.2% | −13.9% [−26.4, −1.4] | 16/90 | 2/90 |
+
+TypeScript scored 88.9% on pre3 in both branch runs and 94% (round 2) against 88% (round 1)
+on explore; the runs were not concurrent. Round 2 halved static rejections on both splits.
+On pre3 the first-shot interval now includes zero. On explore the XSH first-shot rate did
+not move: the rejections it removed came back as programs that ran and were wrong
+(`dev-log-bundle` 3 of 5, `held-dns-plan` 3 of 5, `held-deploy-waves` and
+`held-hosts-block` 2 of 5 each). A wrong program gets no repair feedback. Among the
+remaining rejections are a missing `use svc`, an ignored `Path` value, `Bytes.byte_len`, an
+assignment to a `let`, and a value `match` that is not exhaustive. Both pre3 branch runs
+read pre3 after its registered result was known, so they are exploratory.
+
 ### muse-ember on explore (2026-12-13)
 
 `muse-explore-1` ran the explore split through `--route muse-ember` on `e5f24f65` with
@@ -255,7 +283,7 @@ XSH; the run was not concurrent with a Luna run.
 
 ### Checker feedback replay (2026-12-13)
 
-Does better checker feedback repair more XSH programs? `harness/feedback_replay.py` took the
+Does better checker feedback repair more XSH programs? `feedback_replay.xsh` (`codemode feedback-replay --cases feedback-replay-1 --variant current --variant improved --out DIR`) took the
 30 pre3 trials whose first XSH program the checker rejected and sent Luna each trial's first
 prompt, program and feedback in the standard repair prompt, twice per case: once with the
 checker's output as recorded (`current`), once with a rewrite of the same diagnostics that
@@ -289,11 +317,11 @@ cp .work/wt/codemode-base/target/verification/xsh .work/wt/codemode-base/target/
 docker build -t xsh-codemode-ts:local bench/codemode/ts
 ```
 
-The toolchain is the revision `TOOLCHAIN_REVISION` names in `harness/config.py`, built statically for musl inside the pinned image, so it
+The toolchain is the revision `TOOLCHAIN_REVISION` names in `harness_xsh/config.xsh`, built statically for musl inside the pinned image, so it
 does not depend on the host's libc. The binaries embed the `/src` and `/cargo` mount
 paths and the build clock, which `SOURCE_DATE_EPOCH` (that revision's commit time)
 fixes; keep all three to reproduce the pinned SHA-256. Build natively on each
-run machine: the pins in `harness/config.py` are per architecture, and a native
+run machine: the pins in `harness_xsh/config.xsh` are per architecture, and a native
 build reproduces them. To reproduce another architecture's pins, add
 `--platform linux/amd64` (or `arm64`) to the `docker run` and `docker build`
 commands; with emulation, export `DOCKER_DEFAULT_PLATFORM` to match for every
@@ -315,7 +343,7 @@ export CODEMODE_TOOLCHAIN=$PWD/.work/codemode-runs/toolchain
 Behind a TLS-intercepting proxy, give `cargo fetch` the proxy's CA
 (`CARGO_HTTP_CAINFO`) and the TypeScript build `--secret id=ca,src=CA_FILE`.
 Every command refuses a toolchain or image whose digest differs from
-`harness/config.py`. The base node image must be pulled by its pinned digest
+`harness_xsh/config.xsh`. The base node image must be pulled by its pinned digest
 before `verify-images`, or the pinned base layers are not registered locally.
 Records go under `.work/codemode-runs/` (`CODEMODE_RUNS` overrides). Run the
 harness as an ordinary user: the boundary runs programs with the runner's uid
@@ -343,13 +371,14 @@ checker and run records per variant, service ledgers, tree effects, verdicts and
 `--resume` runs only cells with no finished record. Exit status 3 means the provider
 stayed unavailable past the backoff budget; the manifest is kept for a later resume.
 
-`codemode` runs the XSH harness in `harness_xsh/` for `references`, `judges`, `isolation`,
-`verify-guide`, `prompt`, `failures` and the Luna commands. It runs the checkout's
+`codemode` runs the XSH harness in `harness_xsh/` for every command (`luna-report` is `luna_report.xsh`). It runs the checkout's
 `target/debug/xsh` (`cargo dev build`), or the `xsh` that `CODEMODE_XSH` names, because the
-`xsh` on `PATH` can be too old to load the harness. `context`, `measure-contexts`, `trials`, `sessions`, `taxonomy-draft` and `report`
-still run `harness/codemode.py`. `codemode-py` runs the Python harness for every command; it stays the
-reference until its owner retires it. A plan written by one harness pins that harness's files, so
-resume a Python-written Luna run with `codemode-py luna-trials --resume`.
+`xsh` on `PATH` can be too old to load the harness. The Python harness is retired. Only
+`harness/fixtures.py` and `harness/service.mjs` remain beside `harness_xsh/`, because the
+task fixtures import `fixtures.py` and the fixture service runs `service.mjs`. Task fixtures
+stay Python: the preregistered splits (`pre`, `pre2`, `pre3`) pin their digests, and recorded
+runs of every other split pin theirs too. A plan pins the harness files by SHA-256, so a plan
+written before a harness file changed cannot resume; start a fresh run.
 
 `luna-plan` and `luna-trials` take `--route muse-ember` with `--split explore` only: each author call
 then runs `muse exec` with `muse-ember-1.1` at `medium` effort, the empty preset and the harness
@@ -380,10 +409,10 @@ and the final verdict. pi's native tool calls are not used: with
 
 ## XSH report
 
-`harness_xsh/` is the first slice of the harness port: `luna-report` in XSH. `luna.xsh`
+`harness_xsh/` replaced the Python harness in slices; the first was `luna-report`. `luna.xsh`
 scores the run, `pyrandom.xsh` reproduces CPython's `random.Random` (MT19937, `random()`,
 `choices()`) for the bootstrap, and `pynum.xsh` reproduces `statistics.mean`, float `sum()`
-and the format specs the tables print. Python is the reference each slice is compared with.
+and the format specs the tables print. Python was the reference each slice was compared with; `golden/` and `judge-golden/` keep what it printed for the recorded runs.
 
 ```sh
 xsh bench/codemode/harness_xsh/luna_report.xsh -- --out <runs>/luna-pre
@@ -402,17 +431,15 @@ is Python's `luna-report` output from the harness revision whose `harness/` dige
 run's plan pins.
 
 The second slice judges recorded programs. `evaluate.xsh`, `boundary.xsh` and `bindings.xsh`
-port `evaluate.py`, `boundary.py` and `bindings.py` with `tasks.prepare_program` and the
+judge a program, with the program preparation and the
 snapshot of `fixtures.py`; `parity.xsh` holds the repair prompt, its section sizes and the
-continuation rule of `trial.py`. Task fixtures stay Python: `fixture_host.py` runs a task's
+continuation rule of a trial. Task fixtures stay Python: `fixture_host.py` runs a task's
 `setup` and `judge` for the XSH judge.
 
 ```sh
 xsh bench/codemode/harness_xsh/rejudge.xsh -- --run <runs>/luna-pre --out <runs>/port-judge-NAME \
   --toolchain .work/codemode-runs/toolchain-0aedae48
 CODEMODE_RUNS=<runs> CODEMODE_TOOLCHAINS=.work/codemode-runs xsh bench/codemode/harness_xsh/replay_judge.xsh
-CODEMODE_TOOLCHAIN=<toolchain> python3 bench/codemode/harness_xsh/python_rejudge.py <runs>/RUN <runs>/port-judge-NAME
-xsh bench/codemode/harness_xsh/rejudge.xsh -- --run <runs>/RUN --judged <runs>/port-judge-NAME
 ```
 
 `rejudge.xsh` re-judges every recorded program of a run with the toolchain its plan pins and
@@ -421,8 +448,6 @@ whether each trial would ask for another program, and the tokens each cell count
 timings on the closing `xsht check: ...` line of a rejected program's feedback may differ; such
 entries are listed apart and fail nothing. `replay_judge.xsh` requires each run with a
 `judge-golden/RUN.txt` to re-judge with no other difference and the same summary.
-`python_rejudge.py` re-judges with the Python harness into the same layout, so `--judged`
-compares Python's own re-judge with the records.
 
 The third slice plans and runs trials. `plan.xsh`, `prompts.xsh`, `tasks.xsh`, `model.xsh`,
 `trial.xsh` and `smoke.xsh` port `luna-plan`, the Luna author call with its budgets,
@@ -439,13 +464,25 @@ xsh bench/codemode/harness_xsh/codemode.xsh -- luna-trials --out <runs>/port-tri
 ```
 
 The fourth slice ports qualification and guide work and switches `codemode` to the port.
-`qualify.xsh` runs `references`, `judges` and `isolation`, `guidecheck.xsh` ports `guidecheck.py`,
+`qualify.xsh` runs `references`, `judges` and `isolation`, `guidecheck.xsh` checks guides,
 and `codemode.xsh` adds `verify-guide`, `prompt` and `failures`. On toolchain `0d432a80` both
 harnesses gave the same verdict on all 136 `references` rows and all 428 `judges` rows over dev,
 held, pre and pre2, the same isolation report, the same output for every authored guide, and
 byte-identical `prompt` output for 165 task and condition pairs and `failures` output for three Luna
 runs. Judge details that quote measured milliseconds, container hostnames or set order differ from
 run to run in either harness.
+
+The fifth slice ports the pilot route and retires `codemode-py`: `pilot.xsh` (`trials`,
+`measure-contexts`), `session.xsh` (`sessions`), `report.xsh` (`report`, `taxonomy-draft`),
+`contexts.xsh` (`context`), `manifest.xsh` and `feedback_replay.xsh`. With a fake `pi` for
+the author and the real containers, both harnesses wrote identical prompts, replies, tool
+ledgers and stdout for `trials`, `sessions`, `measure-contexts` and `context`, and byte-identical `report` and `taxonomy-draft` output over those
+runs and over recorded Luna runs rearranged into the pilot layout. The XSH `report` of a
+32-cell, four-condition run takes minutes in the debug build because the bootstrap runs
+4,000 rounds in the interpreter. Differences from the retired Python: `trial.json` and `session.json` keys are sorted,
+`manifest.json` records `host.platform` as `SYSNAME-RELEASE-MACHINE` without a Python version, a provider backoff prints a
+`provider unavailable, backing off` line, a zero denominator in a token reduction prints `null` where Python raised, and a runtime
+failure exits 3 where Python exited 1 with a traceback.
 
 ## Tasks
 

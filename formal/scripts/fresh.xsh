@@ -132,8 +132,6 @@ export proc run_guarded(argv: List[Str], cwd: Path, environment: Map[Str], label
   let limited = ["sh", "-c", "ulimit -v \"$1\" || exit 2; shift; exec \"$@\"", "check-fresh", f"{limit}", executable.display(), @argv[1..]]
   var child_environment: Map[Bytes] = {}
   for name in environment.keys() { child_environment = child_environment.set(name, bytes.from_text(environment.get(name)?)) }
-  # Not `new_session`: XSH stops a spawned child's group when an interruption ends this script only if
-  # the child stays in this session (TODO.md XSH-424).
   let command = process.command_argv("/bin/sh", limited, cwd:, env: child_environment, stdout: fifo, stderr: fifo)
   if let file = note { file.write(label) }
   let started = spawn command

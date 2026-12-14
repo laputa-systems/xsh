@@ -11,6 +11,8 @@
 ##! fresh-source child launch (`measured`), a profile report's attribution
 ##! checks, and the `argparse` subset their command lines use.
 
+use performance.results
+
 ## The workload's arguments after the interpreter.
 export const FETCH_ARGS = ["pm.xsh", "--", "sources", "fetch", "--repo", ".", "--all"]
 
@@ -135,8 +137,8 @@ export pure truthy(value: Any) -> Bool {
   true
 }
 
-## Python's `str` of a decoded JSON scalar, for messages: `None`, `True`,
-## `False`, digits or the text itself; other values are their JSON text.
+## Python's `str` of a decoded JSON value, for messages: `None`, `True`,
+## `False`, digits or the text itself; other values are their `repr`.
 export pure python_text(value: Any) -> Str {
   return "None" when value == null
   if let Ok(flag) = value.require(Bool) {
@@ -151,7 +153,7 @@ export pure python_text(value: Any) -> Str {
     return text
   }
 
-  json.encode(value) ?? "?"
+  results.py_str(value) ?? "?"
 }
 
 ## Whether a decoded JSON value is an integer from 0 to 2**64 - 1. Booleans
@@ -210,26 +212,15 @@ pure finite_nonnegative(value: Any) -> Bool {
   }
 }
 
-## The lines of `text` without their endings, like Python's `splitlines`
-## for `\n` and `\r\n` endings.
+## The lines of `text` without their endings, as Python's `splitlines` splits
+## them.
 export pure split_lines(text: Str) -> List[Str] {
-  text.lines()
+  results.py_splitlines(text)
 }
 
 # The lines of `text` with their endings, like `splitlines(keepends=True)`.
 pure lines_with_ends(text: Str) -> List[Str] {
-  return [] when text == ""
-  let parts = text.split("\n")
-  let last = parts.len() - 1
-  collect {
-    for index in range(parts.len()) {
-      if index < last {
-        yield parts[index] + "\n"
-      } else if parts[index] != "" {
-        yield parts[index]
-      }
-    }
-  }
+  results.py_splitlines_keepends(text)
 }
 
 ## The `sources summary ` lines of a run's standard output.
@@ -408,7 +399,7 @@ pure right(text: Str, width: Int) -> Str {
 
 # The final component of a path string, like Python's `Path(text).name`.
 pure base_name(text: Str) -> Str {
-  let parts = [part for part in text.split("/") if part != ""]
+  let parts = [part for part in text.split("/") if part != "" and part != "."]
   return "" when parts.is_empty()
   parts[-1]
 }

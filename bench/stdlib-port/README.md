@@ -1,6 +1,6 @@
 # Standard-library port measurements
 
-`run.py` compares a reference and candidate `xsh` binary on the same frozen
+`dev/performance/stdlib-port-run.xsh` compares a reference and candidate `xsh` binary on the same frozen
 workload scripts. It checks exit status, output, and persistent filesystem
 effects before measuring; each workload interleaves fresh reference and
 candidate processes. The JSON report retains raw samples, binary and fixture
@@ -36,7 +36,7 @@ CARGO_TARGET_DIR="$PWD/.work/target/stdlib-reference" \
   cargo build --manifest-path .work/wt/stdlib-reference/Cargo.toml \
   --release -p xsh --bin xsh
 cargo build --release -p xsh --bin xsh
-python3 -B bench/stdlib-port/run.py \
+target/release/xsh dev/performance/stdlib-port-run.xsh -- \
   --reference "$PWD/.work/target/stdlib-reference/release/xsh" \
   --candidate "$PWD/target/release/xsh" \
   --rounds 5 --out .work/tmp/stdlib-port-host.json
@@ -50,9 +50,12 @@ results but exits on parity failures only; use it for exploratory short runs
 whose timings cannot establish a budget decision.
 At least five rounds are required for a verdict; `json_lines_batch` takes ten samples per
 round because each process is long-running. Other sample counts are fixed by
-`WORKLOADS` in `run.py`. Results report medians of round medians. The
+`workloads()` in `dev/performance/stdlib_port.xsh`. Results report medians of round medians. The
 `failed`, `inconclusive`, `parity_failed`, and `skipped` fields distinguish
 regressions, unresolved results, behavior mismatches, and workloads not run.
+
+`dev/performance/stdlib-port-parity.xsh` runs the parity check alone. The self-tests
+of both programs are `dev/tests/test-stdlib-port.xsh`.
 
 ## Linux run
 
@@ -62,7 +65,7 @@ The runner's `--linux` route is pinned to `linux/arm64` and
 `dev/targets.xsh::docker_test_env`, then pass their absolute paths:
 
 ```sh
-python3 -B bench/stdlib-port/run.py \
+target/release/xsh dev/performance/stdlib-port-run.xsh -- \
   --reference /absolute/path/to/reference/release/xsh \
   --candidate /absolute/path/to/candidate/release/xsh \
   --rounds 5 --linux --out .work/tmp/stdlib-port-linux.json
@@ -71,7 +74,7 @@ python3 -B bench/stdlib-port/run.py \
 `XSH_TEST_IMAGE` selects the Docker image; it defaults to `xsh-test`. Linux
 workloads read committed fixtures mounted at fixed `/proc` paths in the
 container's private mount namespace. `linux-runner.xsh` measures each child,
-excluding container startup and Python aggregation. This ARM64 route is fixed; the general Linux test runner selects its target
+excluding container startup and aggregation. This ARM64 route is fixed; the general Linux test runner selects its target
 from the selected architecture.
 
 ## Fixed-path `system.os_release` test

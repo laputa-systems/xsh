@@ -1,4 +1,4 @@
-##! harness/smoke.py: the non-billable Luna smoke. A replay author returns fixed programs and claims the
+##! The non-billable Luna smoke. A replay author returns fixed programs and claims the
 ##! registered route with fixture evidence, so every record is synthetic; everything after the author is the
 ##! real path.
 

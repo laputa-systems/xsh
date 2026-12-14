@@ -2132,9 +2132,18 @@ pub fn gitroot(start: PathBuf, span: Span) -> Result<PathBuf, RuntimeError> {
 }
 
 pub(crate) fn executable(path: PathBuf, span: Span) -> Result<bool, RuntimeError> {
-    let metadata = std::fs::symlink_metadata(&path)
-        .map_err(|error| RuntimeError::host("fs-executable", &error).with_span(span))?;
-    Ok(metadata.file_type().is_file() && metadata.permissions().mode() & 0o111 != 0)
+    match std::fs::metadata(&path) {
+        Ok(metadata) => Ok(metadata.is_file() && mode_executable(metadata.mode() as i64)),
+        Err(error) if is_unresolvable_link(&path, &error) => Ok(false),
+        Err(error) => Err(RuntimeError::host("fs-executable", &error).with_span(span)),
+    }
+}
+
+fn is_unresolvable_link(path: &Path, error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+    ) && std::fs::symlink_metadata(path).is_ok_and(|entry| entry.file_type().is_symlink())
 }
 
 pub(crate) fn copy_file(

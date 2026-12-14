@@ -1,6 +1,7 @@
 #![allow(clippy::single_call_fn)]
 
 use crate::runtime::cgroup::{CgroupError, CgroupScope};
+use crate::runtime::spawn::{WaitEvent, wait4};
 use crate::runtime::value::{ErrorContext, RunError, Value};
 use rustc_hash::FxHashMap;
 use rustix::{event as revent, fs as rfs, io as rio, process as rprocess, stdio, termios};
@@ -295,7 +296,7 @@ impl TimedChildIdentity {
     fn waitpid(
         &self,
         flags: rprocess::WaitOptions,
-    ) -> Result<Option<(rprocess::Pid, rprocess::WaitStatus)>, RunError> {
+    ) -> Result<Option<WaitEvent>, RunError> {
         let pid = rprocess::Pid::from_raw(self.pid as i32)
             .ok_or_else(|| RunError::new("io", "child pid is out of range"))?;
         let mut authority = child_status_authority();
@@ -306,16 +307,15 @@ impl TimedChildIdentity {
             return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
         }
         loop {
-            match rprocess::waitpid(Some(pid), flags) {
+            match wait4(pid.as_raw_nonzero().get(), flags) {
                 Ok(None) => return Ok(None),
-                Ok(Some((waited, status))) if waited == pid => {
-                    let raw = status.as_raw();
-                    if wifexited(raw) || wifsignaled(raw) {
+                Ok(Some(event)) if event.pid == pid => {
+                    if wifexited(event.status) || wifsignaled(event.status) {
                         authority.invalidate_identity(self);
                     }
-                    return Ok(Some((waited, status)));
+                    return Ok(Some(event));
                 }
-                Ok(Some((_waited, _status))) => {}
+                Ok(Some(_)) => {}
                 Err(rustix::io::Errno::INTR) => {}
                 Err(rustix::io::Errno::CHILD) => {
                     authority.invalidate_identity(self);
@@ -677,6 +677,36 @@ impl CancellationPolicy for DefaultCancellationPolicy {
     }
 }
 
+/// What the kernel charged to a reaped child, including the descendants that
+/// child waited for. CPU times have microsecond resolution and
+/// `max_rss_bytes` is the largest resident set of any one of those processes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ChildUsage {
+    pub user_ns: i64,
+    pub system_ns: i64,
+    pub max_rss_bytes: i64,
+}
+
+impl ChildUsage {
+    fn combined(self, other: Self) -> Self {
+        Self {
+            user_ns: self.user_ns.saturating_add(other.user_ns),
+            system_ns: self.system_ns.saturating_add(other.system_ns),
+            max_rss_bytes: self.max_rss_bytes.max(other.max_rss_bytes),
+        }
+    }
+}
+
+pub(crate) fn timeval_ns(time: libc::timeval) -> i64 {
+    #[cfg(target_os = "linux")]
+    let usec = time.tv_usec;
+    #[cfg(not(target_os = "linux"))]
+    let usec = i64::from(time.tv_usec);
+    time.tv_sec
+        .saturating_mul(1_000_000_000)
+        .saturating_add(usec.saturating_mul(1_000))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessStatus {
     pub success: bool,
@@ -700,6 +730,7 @@ impl ProcessStatus {
                 code: Some(code),
                 error_kind: None,
                 error_message: None,
+                usage: None,
             }],
         }
     }
@@ -718,8 +749,23 @@ impl ProcessStatus {
                 code: Some(signal),
                 error_kind: None,
                 error_message: None,
+                usage: None,
             }],
         }
+    }
+
+    /// The usage of every segment a child was reaped for, or `None` when no
+    /// segment was.
+    pub fn usage(&self) -> Option<ChildUsage> {
+        self.segments.iter().filter_map(|segment| segment.usage).reduce(ChildUsage::combined)
+    }
+
+    /// Records `usage` against a status that describes one child.
+    pub(crate) fn charged(mut self, usage: ChildUsage) -> Self {
+        for segment in &mut self.segments {
+            segment.usage = Some(usage);
+        }
+        self
     }
 
     pub fn from_segments(segments: Vec<ProcessSegmentStatus>) -> Self {
@@ -755,6 +801,7 @@ pub struct ProcessSegmentStatus {
     pub code: Option<i32>,
     pub error_kind: Option<String>,
     pub error_message: Option<String>,
+    pub usage: Option<ChildUsage>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1581,6 +1628,7 @@ pub fn run_pipeline_capture_with_policy(
                             child.index,
                             &child.target,
                             child.pid,
+                            child.child.usage(),
                         ));
                     }
                     None => remaining += 1,
@@ -1617,6 +1665,7 @@ pub fn run_pipeline_capture_with_policy(
                             child.index,
                             &child.target,
                             child.pid,
+                            child.child.usage(),
                         ));
                     }
                 }
@@ -1792,13 +1841,13 @@ fn run_capture_stdio(
                     );
                 }
             }
-            break process_status(status, 0, &invocation.target, pid);
+            break process_status(status, 0, &invocation.target, pid, child.usage());
         }
 
         if timeout_elapsed(deadline) {
             group.kill();
             let status = child.wait().map_err(map_wait_error)?;
-            let status = process_status(status, 0, &invocation.target, pid);
+            let status = process_status(status, 0, &invocation.target, pid, child.usage());
             return Err(RunError::new("timeout", "process timed out").with_status(status));
         }
 
@@ -2020,7 +2069,7 @@ fn spawn_managed_inner(
         } else {
             invocation.timeout.map(|timeout| Instant::now() + timeout)
         },
-        detached: options.spawn.detach || options.spawn.new_session,
+        detached: options.spawn.detach,
         consumed: false,
         cgroup,
         input,
@@ -2630,7 +2679,7 @@ fn terminate_stream_child(
     identity: Option<&TimedChildIdentity>,
     consumed: &mut bool,
     identity_lost: &mut bool,
-) -> Result<Option<std::process::ExitStatus>, RunError> {
+) -> Result<Option<(std::process::ExitStatus, Option<ChildUsage>)>, RunError> {
     if *identity_lost {
         *consumed = true;
         return Ok(None);
@@ -2707,19 +2756,18 @@ fn terminate_stream_child(
         let waited = if let Some(identity) = identity {
             loop {
                 match identity.waitpid(rprocess::WaitOptions::NOHANG) {
-                    Ok(Some((_, status)))
-                        if wifexited(status.as_raw()) || wifsignaled(status.as_raw()) =>
+                    Ok(Some(event))
+                        if wifexited(event.status) || wifsignaled(event.status) =>
                     {
-                        break Ok(<std::process::ExitStatus as ExitStatusExt>::from_raw(
-                            status.as_raw(),
-                        ));
+                        let status = <std::process::ExitStatus as ExitStatusExt>::from_raw(event.status);
+                        break Ok((status, Some(event.usage)));
                     }
                     Ok(Some(_)) | Ok(None) => std::thread::sleep(WAIT_POLL),
                     Err(error) => break Err(error),
                 }
             }
         } else {
-            child.wait().map_err(map_wait_error)
+            child.wait().map_err(map_wait_error).map(|status| (status, child.usage()))
         };
         match waited {
             Ok(status) => {
@@ -2938,8 +2986,8 @@ impl ProcessStream {
             &mut self.child.consumed,
             &mut identity_lost,
         ) {
-            Ok(Some(status)) => {
-                let status = process_status(status, 0, &self.child.target, Some(self.child.pid));
+            Ok(Some((status, usage))) => {
+                let status = process_status(status, 0, &self.child.target, Some(self.child.pid), usage);
                 self.status = Some(status.clone());
                 error = error.with_status(status);
             }
@@ -2954,22 +3002,22 @@ impl ProcessStream {
         if let Some(status) = &self.status {
             return Ok(status.clone());
         }
-        let status = if let Some(identity) = &self.identity {
+        let (status, usage) = if let Some(identity) = &self.identity {
             loop {
                 match identity.waitpid(rprocess::WaitOptions::NOHANG)? {
-                    Some((_, status)) if wifexited(status.as_raw()) || wifsignaled(status.as_raw()) => {
-                        break <std::process::ExitStatus as ExitStatusExt>::from_raw(
-                            status.as_raw(),
-                        );
+                    Some(event) if wifexited(event.status) || wifsignaled(event.status) => {
+                        let status = <std::process::ExitStatus as ExitStatusExt>::from_raw(event.status);
+                        break (status, Some(event.usage));
                     }
                     Some(_) | None => std::thread::sleep(WAIT_POLL),
                 }
             }
         } else {
-            self.child.child.wait().map_err(map_wait_error)?
+            let status = self.child.child.wait().map_err(map_wait_error)?;
+            (status, self.child.child.usage())
         };
         self.child.consumed = true;
-        let status = process_status(status, 0, &self.child.target, Some(self.child.pid));
+        let status = process_status(status, 0, &self.child.target, Some(self.child.pid), usage);
         self.status = Some(status.clone());
         Ok(status)
     }
@@ -3049,12 +3097,13 @@ impl ProcessStream {
                 &mut self.child.consumed,
                 &mut identity_lost,
             ) {
-                Ok(Some(status)) => {
+                Ok(Some((status, usage))) => {
                     self.status = Some(process_status(
                         status,
                         0,
                         &self.child.target,
                         Some(self.child.pid),
+                        usage,
                     ));
                 }
                 Ok(None) => {}
@@ -3109,13 +3158,14 @@ fn poll_stream_child(
     loop {
         match identity.waitpid(flags)? {
             None => return Ok(ChildWaitOutcome::StillRunning),
-            Some((waited, status)) if waited.as_raw_pid() as u32 == child.pid => {
+            Some(event) if event.pid.as_raw_pid() as u32 == child.pid => {
                 let outcome = child_wait_outcome_from_raw(
-                    status.as_raw(),
+                    event.status,
                     0,
                     &child.target,
                     Some(child.pid),
-                );
+                )
+                .charged(event.usage);
                 if matches!(
                     outcome,
                     ChildWaitOutcome::Exited(_) | ChildWaitOutcome::Signaled(_)
@@ -3125,7 +3175,7 @@ fn poll_stream_child(
                 }
                 return Ok(outcome);
             }
-            Some((_waited, _status)) => {}
+            Some(_) => {}
         }
     }
 }
@@ -3605,11 +3655,11 @@ impl PipelineJob {
                 | rprocess::WaitOptions::UNTRACED
                 | rprocess::WaitOptions::CONTINUED;
             loop {
-                match rprocess::waitpid(Some(pid), flags) {
+                match wait4(pid.as_raw_nonzero().get(), flags) {
                     Ok(None) => break,
-                    Ok(Some((_, status))) => {
-                        let continued = status.continued();
-                        stopped |= record_job_stage(stage, status);
+                    Ok(Some(event)) => {
+                        let continued = wifcontinued(event.status);
+                        stopped |= record_job_stage(stage, &event);
                         if !continued {
                             break;
                         }
@@ -3627,14 +3677,14 @@ impl PipelineJob {
             .ok_or_else(|| RunError::new("wait", "job process group is out of range"))?;
         let flags = rprocess::WaitOptions::UNTRACED | rprocess::WaitOptions::CONTINUED;
         loop {
-            match rprocess::waitpgid(pgid, flags) {
-                Ok(Some((waited, status))) => {
-                    let pid = waited.as_raw_pid() as u32;
+            match wait4(-pgid.as_raw_nonzero().get(), flags) {
+                Ok(Some(event)) => {
+                    let pid = event.pid.as_raw_pid() as u32;
                     return Ok(self
                         .stages
                         .iter_mut()
                         .find(|stage| stage.pid == Some(pid))
-                        .is_some_and(|stage| record_job_stage(stage, status)));
+                        .is_some_and(|stage| record_job_stage(stage, &event)));
                 }
                 Ok(None) => return Ok(false),
                 Err(rustix::io::Errno::INTR) => {}
@@ -3661,11 +3711,11 @@ fn job_stage_terminated(outcome: &ChildWaitOutcome) -> bool {
     )
 }
 
-fn record_job_stage(stage: &mut JobStage, status: rprocess::WaitStatus) -> bool {
+fn record_job_stage(stage: &mut JobStage, event: &WaitEvent) -> bool {
     let Some(pid) = stage.pid else {
         return false;
     };
-    stage.outcome = job_wait_outcome(status, stage.index, &stage.target, pid);
+    stage.outcome = job_wait_outcome(event, stage.index, &stage.target, pid);
     if job_stage_terminated(&stage.outcome) {
         stage.input = None;
         stage.child = None;
@@ -3674,15 +3724,15 @@ fn record_job_stage(stage: &mut JobStage, status: rprocess::WaitStatus) -> bool 
 }
 
 fn job_wait_outcome(
-    status: rprocess::WaitStatus,
+    event: &WaitEvent,
     index: usize,
     target: &[u8],
     pid: u32,
 ) -> ChildWaitOutcome {
-    if status.continued() {
+    if wifcontinued(event.status) {
         ChildWaitOutcome::StillRunning
     } else {
-        child_wait_outcome_from_raw(status.as_raw(), index, target, Some(pid))
+        child_wait_outcome_from_raw(event.status, index, target, Some(pid)).charged(event.usage)
     }
 }
 
@@ -3712,9 +3762,9 @@ fn reap_job_stage(stage: &mut JobStage) -> Result<(), RunError> {
         return Ok(());
     };
     loop {
-        match rprocess::waitpid(Some(pid), rprocess::WaitOptions::empty()) {
-            Ok(Some((_, status))) => {
-                record_job_stage(stage, status);
+        match wait4(pid.as_raw_nonzero().get(), rprocess::WaitOptions::empty()) {
+            Ok(Some(event)) => {
+                record_job_stage(stage, &event);
                 return Ok(());
             }
             Ok(None) => return Ok(()),
@@ -3754,6 +3804,7 @@ fn wait_children(
                     started.index,
                     &started.target,
                     started.pid,
+                    started.child.usage(),
                 ));
                 remaining -= 1;
             }
@@ -3771,6 +3822,7 @@ fn wait_children(
                         started.index,
                         &started.target,
                         started.pid,
+                        started.child.usage(),
                     ));
                 }
             }
@@ -3821,11 +3873,12 @@ fn waitpid_managed(child: &mut ManagedChild, mode: WaitMode) -> Result<ChildWait
         let Some(pid) = rprocess::Pid::from_raw(pid as i32) else {
             return Err(RunError::new("wait", "child pid is out of range"));
         };
-        match rprocess::waitpid(Some(pid), flags) {
+        match wait4(pid.as_raw_nonzero().get(), flags) {
             Ok(None) => return Ok(ChildWaitOutcome::StillRunning),
-            Ok(Some((waited, status))) if waited == pid => {
+            Ok(Some(event)) if event.pid == pid => {
                 let outcome =
-                    child_wait_outcome_from_raw(status.as_raw(), 0, &child.target, Some(child.pid));
+                    child_wait_outcome_from_raw(event.status, 0, &child.target, Some(child.pid))
+                        .charged(event.usage);
                 if matches!(
                     outcome,
                     ChildWaitOutcome::Exited(_) | ChildWaitOutcome::Signaled(_)
@@ -3835,7 +3888,7 @@ fn waitpid_managed(child: &mut ManagedChild, mode: WaitMode) -> Result<ChildWait
                 }
                 return Ok(outcome);
             }
-            Ok(Some((_waited, _status))) => {}
+            Ok(Some(_)) => {}
             Err(error) => {
                 let error = io::Error::from(error);
                 if error.kind() == io::ErrorKind::Interrupted {
@@ -3885,6 +3938,24 @@ const fn wifstopped(status: i32) -> bool {
 const fn wstopsig(status: i32) -> i32 {
     (status >> 8) & 0xff
 }
+const fn wifcontinued(status: i32) -> bool {
+    // Linux has a status of its own; macOS reports a stop by `SIGCONT`.
+    if cfg!(target_os = "linux") {
+        status == 0xffff
+    } else {
+        wifstopped(status) && wstopsig(status) == libc::SIGCONT
+    }
+}
+
+impl ChildWaitOutcome {
+    fn charged(self, usage: ChildUsage) -> Self {
+        match self {
+            Self::Exited(status) => Self::Exited(status.charged(usage)),
+            Self::Signaled(status) => Self::Signaled(status.charged(usage)),
+            other => other,
+        }
+    }
+}
 
 fn child_wait_outcome_from_raw(
     status: libc::c_int,
@@ -3903,6 +3974,7 @@ fn child_wait_outcome_from_raw(
                 code: Some(wexitstatus(status)),
                 error_kind: None,
                 error_message: None,
+                usage: None,
             },
         ]));
     }
@@ -3917,6 +3989,7 @@ fn child_wait_outcome_from_raw(
                 code: Some(wtermsig(status)),
                 error_kind: None,
                 error_message: None,
+                usage: None,
             },
         ]));
     }
@@ -3934,6 +4007,7 @@ fn child_wait_outcome_from_raw(
         code: None,
         error_kind: None,
         error_message: None,
+        usage: None,
     }]))
 }
 
@@ -4470,8 +4544,9 @@ fn process_status(
     index: usize,
     target: &[u8],
     pid: Option<u32>,
+    usage: Option<ChildUsage>,
 ) -> ProcessStatus {
-    ProcessStatus::from_segments(vec![process_segment_status(status, index, target, pid)])
+    ProcessStatus::from_segments(vec![process_segment_status(status, index, target, pid, usage)])
 }
 
 fn process_segment_status(
@@ -4479,6 +4554,7 @@ fn process_segment_status(
     index: usize,
     target: &[u8],
     pid: Option<u32>,
+    usage: Option<ChildUsage>,
 ) -> ProcessSegmentStatus {
     if let Some(code) = status.code() {
         ProcessSegmentStatus {
@@ -4490,6 +4566,7 @@ fn process_segment_status(
             code: Some(code),
             error_kind: None,
             error_message: None,
+            usage,
         }
     } else if let Some(signal) = status.signal() {
         ProcessSegmentStatus {
@@ -4501,6 +4578,7 @@ fn process_segment_status(
             code: Some(signal),
             error_kind: None,
             error_message: None,
+            usage,
         }
     } else {
         ProcessSegmentStatus {
@@ -4512,6 +4590,7 @@ fn process_segment_status(
             code: None,
             error_kind: None,
             error_message: None,
+            usage,
         }
     }
 }
@@ -4536,6 +4615,7 @@ fn exec_failure_segment(index: usize, target: &[u8], error: RunError) -> Process
         code: None,
         error_kind: Some(error.kind),
         error_message: Some(error.message),
+        usage: None,
     }
 }
 
@@ -4956,6 +5036,25 @@ mod tests {
             let _ = rprocess::waitpid(Some(pid), rprocess::WaitOptions::empty());
         }
         assert!(matches!(result, Err(rustix::io::Errno::CHILD)), "started child was still running or unreaped: {result:?}");
+    }
+
+    #[test]
+    fn a_continued_child_is_told_apart_from_a_stopped_one() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = rprocess::Pid::from_child(&child);
+        let next_status = |signal| {
+            rprocess::kill_process(pid, signal).unwrap();
+            let flags = rprocess::WaitOptions::UNTRACED | rprocess::WaitOptions::CONTINUED;
+            let event = wait4(pid.as_raw_nonzero().get(), flags).unwrap();
+            event.expect("a blocking wait returns an event").status
+        };
+        let stopped = next_status(rprocess::Signal::STOP);
+        let continued = next_status(rprocess::Signal::CONT);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert!(wifstopped(stopped) && !wifcontinued(stopped));
+        assert!(wifcontinued(continued));
     }
 
     #[test]

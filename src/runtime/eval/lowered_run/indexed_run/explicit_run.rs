@@ -16325,14 +16325,14 @@ proc parent() {
             let root_scope = evaluator.current_scope_id();
             let child_scope = evaluator.enter_owned_host_scope();
             let temp = tempfile::tempdir().unwrap();
-            let root_id = evaluator.push_fs_capability(crate::runtime::eval::FsCapability::Root(
+            let root_id = evaluator.push_host_capability(crate::runtime::eval::HostCapability::Root(
                 Box::new(super::super::super::FsRootHandle::TempDir(
                         crate::modules::fs::TempRoot::adopt(temp).unwrap(),
                     )),
             ));
             let apply_temp = tempfile::tempdir().unwrap();
             let apply_root_id =
-                evaluator.push_fs_capability(crate::runtime::eval::FsCapability::Root(Box::new(
+                evaluator.push_host_capability(crate::runtime::eval::HostCapability::Root(Box::new(
                     super::super::super::FsRootHandle::TempDir(
                         crate::modules::fs::TempRoot::adopt(apply_temp).unwrap(),
                     ),
@@ -16392,11 +16392,11 @@ proc parent() {
             evaluator.transfer_owned_host_resources_in_stream(&stream, root_scope);
 
             assert_eq!(
-                evaluator.fs_capabilities[0].as_ref().unwrap().owner_scope,
+                evaluator.host_capabilities[0].as_ref().unwrap().owner_scope,
                 root_scope
             );
             assert_eq!(
-                evaluator.fs_capabilities[1].as_ref().unwrap().owner_scope,
+                evaluator.host_capabilities[1].as_ref().unwrap().owner_scope,
                 root_scope
             );
             evaluator.exit_owned_host_scope(child_scope).unwrap();
@@ -16432,16 +16432,16 @@ proc parent() {
             let root_scope = evaluator.current_scope_id();
             let child_scope = evaluator.enter_owned_host_scope();
             let stage_temp = tempfile::tempdir().unwrap();
-            let stage_root_id = evaluator.push_fs_capability(
-                crate::runtime::eval::FsCapability::Root(Box::new(
+            let stage_root_id = evaluator.push_host_capability(
+                crate::runtime::eval::HostCapability::Root(Box::new(
                     super::super::super::FsRootHandle::TempDir(
                         crate::modules::fs::TempRoot::adopt(stage_temp).unwrap(),
                     ),
                 )),
             );
             let continuation_temp = tempfile::tempdir().unwrap();
-            let continuation_root_id = evaluator.push_fs_capability(
-                crate::runtime::eval::FsCapability::Root(Box::new(
+            let continuation_root_id = evaluator.push_host_capability(
+                crate::runtime::eval::HostCapability::Root(Box::new(
                     super::super::super::FsRootHandle::TempDir(
                         crate::modules::fs::TempRoot::adopt(continuation_temp).unwrap(),
                     ),
@@ -16504,7 +16504,7 @@ proc parent() {
 
             for root_id in [stage_root_id, continuation_root_id] {
                 assert_eq!(
-                    evaluator.fs_capabilities[root_id as usize - 1]
+                    evaluator.host_capabilities[root_id as usize - 1]
                         .as_ref()
                         .unwrap()
                         .owner_scope,
@@ -16512,8 +16512,8 @@ proc parent() {
                 );
             }
             evaluator.exit_owned_host_scope(child_scope).unwrap();
-            assert!(evaluator.fs_capabilities[stage_root_id as usize - 1].is_some());
-            assert!(evaluator.fs_capabilities[continuation_root_id as usize - 1].is_some());
+            assert!(evaluator.host_capabilities[stage_root_id as usize - 1].is_some());
+            assert!(evaluator.host_capabilities[continuation_root_id as usize - 1].is_some());
         });
     }
 

@@ -613,13 +613,104 @@ test test_copy_file_reflink_clones_or_fails_with_an_errno { |ctx|
     assert strict.read_text()? == "reflink me"
   } else if let Err(failure) = always {
     assert failure.errno != null
-    if system.uname()?.sysname == "Linux" {
-      assert fallback.reflink_error?.errno == failure.errno
-    } else {
-      assert fallback.reflink_error == null
-    }
+    assert fallback.reflink_error?.errno == failure.errno
     assert ! strict.exists()?
   }
+}
+
+test test_copy_file_reflink_clones_on_apfs_and_keeps_destination_semantics { |ctx|
+  guard system.uname()?.sysname == "Darwin" else {
+    test.skip("clonefile is macOS only")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-clonefile")?
+  let source = fp"{root}/source"
+  let dest = fp"{root}/dest"
+  source.write("cloned bytes", mode: 0o640)
+
+  let always = fs.copy_file(source, dest, reflink: "always")
+  if let Err(failure) = always {
+    # A temporary directory outside APFS cannot clone: the refusal is the
+    # kernel's ENOTSUP, the destination is not left behind, and auto copies.
+    assert failure.errno == 45
+    assert ! dest.exists()?
+    let copied = fs.copy_file(source, dest, reflink: "auto")?
+    assert copied.method != "clone" and copied.reflink_error?.errno == 45
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+  let cloned = always?
+  assert cloned.method == "clone"
+  assert cloned.bytes == 12 and cloned.hole_bytes == 0
+  assert cloned.reflink_error == null and cloned.offload_error == null
+  assert dest.read_text()? == "cloned bytes"
+  assert fs.stat(dest)?.mode.bit_and(0o777) == 0o640.clear_bits(fs.umask()?)
+  # A clone is copy-on-write: the files are independent after either changes.
+  source.write("source changed")
+  assert dest.read_text()? == "cloned bytes"
+  dest.write("dest changed")
+  assert source.read_text()? == "source changed"
+
+  # An existing destination keeps its mode and takes the source's content
+  # through the directory entry, so a symlink at the destination is followed.
+  let target = fp"{root}/target"
+  let link = fp"{root}/link"
+  target.write("old", mode: 0o600)
+  link.symlink(to: p"target")
+  let through = fs.copy_file(source, link, reflink: "always")?
+  assert through.method == "clone"
+  assert fs.stat(link)?.kind == "symlink"
+  assert target.read_text()? == "source changed"
+  assert fs.stat(target)?.mode.bit_and(0o777) == 0o600
+
+  # Cloning leaves no staging name behind.
+  assert ! (fs.walk(root)? |> any ".xsh-clone-" in .name)
+}
+
+test test_copy_file_clone_reports_the_kernel_errno_across_volumes_and_off_apfs { |ctx|
+  if system.uname()?.sysname != "Darwin" or ! p"/usr/bin/hdiutil".exists() {
+    test.skip("requires macOS and hdiutil to attach an HFS+ volume")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-clone-volumes")?
+  let source = fp"{root}/source"
+  let mount = fp"{root}/mount"
+  source.write("volume payload")
+  mount.mkdir()
+  let attach = spawn run sh -c "hdiutil create -size 8m -fs HFS+ -volname xshclone \"$2\" > /dev/null 2>&1 && hdiutil attach -nobrowse -mountpoint \"$1\" \"$2\" > /dev/null 2>&1" sh $mount fp"{root}/volume.dmg" ?
+  if ! (wait attach?).ok {
+    test.skip("could not attach an HFS+ volume")
+    return
+  }
+  defer {
+    let detach = spawn run hdiutil detach -force $mount ?
+    let _ = wait detach?
+  }
+  if fs.copy_file(source, fp"{root}/probe", reflink: "always") is Err(_) {
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+
+  # A clone cannot cross volumes (EXDEV), and no filesystem without cloning
+  # (HFS+) can hold one (ENOTSUP). "always" reports it and leaves nothing
+  # behind; "auto" records the same errno and copies.
+  let other = fp"{mount}/other"
+  let crossing = fs.copy_file(source, other, reflink: "always")
+  assert crossing is Err(_)
+  if let Err(failure) = crossing { assert failure.errno == 18 }
+  assert ! other.exists()?
+  let copied = fs.copy_file(source, other, reflink: "auto")?
+  assert copied.method == "read_write" and copied.reflink_error?.errno == 18
+  assert other.read_text()? == "volume payload"
+
+  let inside = fp"{mount}/inside"
+  let refused = fs.copy_file(other, inside, reflink: "always")
+  assert refused is Err(_)
+  if let Err(failure) = refused { assert failure.errno == 45 }
+  assert ! inside.exists()?
+  let fallback = fs.copy_file(other, inside, reflink: "auto")?
+  assert fallback.method == "read_write" and fallback.reflink_error?.errno == 45
+  assert inside.read_text()? == "volume payload"
 }
 
 test test_copy_file_never_clones_by_default { |ctx|
@@ -747,7 +838,8 @@ test test_copy_file_reflink_always_reports_the_kernel_errno_for_devices { |ctx|
   let crossing = fs.copy_file(p"/dev/null", target, reflink: "always")
   assert crossing is Err(_)
   if let Err(failure) = crossing {
-    let expected = if system.uname()?.sysname == "Linux" { 18 } else { 45 }
+    # Linux refuses the clone across mounts (EXDEV); macOS refuses the device source (EINVAL).
+    let expected = if system.uname()?.sysname == "Linux" { 18 } else { 22 }
     assert failure.errno == expected
   }
   assert ! target.exists()?

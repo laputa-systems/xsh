@@ -337,6 +337,10 @@ pub(in crate::signature) fn archive_source_type() -> Type {
     ])
 }
 
+pub(in crate::signature) fn net_result(ok: Type) -> Type {
+    Type::Result(Box::new(ok), Box::new(Type::ErrorFamily("NetError")))
+}
+
 pub(in crate::signature) fn archive_result(ok: Type) -> Type {
     Type::Result(Box::new(ok), Box::new(Type::ErrorFamily("ArchiveError")))
 }
@@ -1131,6 +1135,42 @@ fn module_module() -> ModuleSig {
 
 fn net_module() -> ModuleSig {
     module_sig(vec![
+        (
+            "listen",
+            sig(
+                vec![param("host", Type::Str), param("port", Type::Int)],
+                net_result(Type::TcpListener),
+                false,
+                RuntimeOp::NetListen,
+            ),
+        ),
+        (
+            "connect",
+            sig(
+                vec![
+                    param("host", Type::Str),
+                    param("port", Type::Int),
+                    default_param("timeout", Type::Duration),
+                ],
+                net_result(Type::TcpConnection),
+                false,
+                RuntimeOp::NetConnect,
+            ),
+        ),
+        (
+            "udp_bind",
+            sig(
+                vec![
+                    param("host", Type::Str),
+                    param("port", Type::Int),
+                    default_param("interface", Type::Str),
+                    default_param("broadcast", Type::Bool),
+                ],
+                net_result(Type::UdpSocket),
+                false,
+                RuntimeOp::NetUdpBind,
+            ),
+        ),
         (
             "validate_root_bundle",
             sig(

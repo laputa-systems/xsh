@@ -1,6 +1,6 @@
-##! harness/manifest.py's luna_plan: the offline Luna plan for the dev, pre, pre2, pre3 and explore splits, its
-##! schedules, and the digests it pins, written as Python writes luna-plan.json. The harness map pins this
-##! port's files instead of harness/*.py.
+##! The offline Luna plan for the dev, pre, pre2, pre3 and explore splits, its
+##! schedules, and the digests it pins, written in the layout Python's json.dumps gave recorded plans. The harness map pins this
+##! port's files and the Python the fixtures run on.
 
 use config
 use luna
@@ -23,18 +23,24 @@ export const HARNESS_FILES = [
   "harness_xsh/boundary.xsh",
   "harness_xsh/codemode.xsh",
   "harness_xsh/config.xsh",
+  "harness_xsh/contexts.xsh",
   "harness_xsh/evaluate.xsh",
+  "harness_xsh/feedback_replay.xsh",
   "harness_xsh/fixture_host.py",
   "harness_xsh/luna.xsh",
   "harness_xsh/luna_report.xsh",
+  "harness_xsh/manifest.xsh",
   "harness_xsh/model.xsh",
   "harness_xsh/parity.xsh",
+  "harness_xsh/pilot.xsh",
   "harness_xsh/plan.xsh",
   "harness_xsh/prompts.xsh",
   "harness_xsh/pyjson.xsh",
   "harness_xsh/pynum.xsh",
   "harness_xsh/pyrandom.xsh",
   "harness_xsh/pytext.xsh",
+  "harness_xsh/report.xsh",
+  "harness_xsh/session.xsh",
   "harness_xsh/tasks.xsh",
   "harness_xsh/trial.xsh",
 ]
@@ -236,7 +242,8 @@ pure members(pairs: List[pyjson.Member]) -> Result[Str, Error] {
   pyjson.object(pairs)
 }
 
-pure cell_json(cell: Cell) -> Result[Str, Error] {
+## One scheduled cell as the JSON object a plan or manifest lists.
+export pure cell_json(cell: Cell) -> Result[Str, Error] {
   members([
     pyjson.Member(key: "cell", value: text(cell.cell)?),
     pyjson.Member(key: "task", value: text(cell.task)?),
@@ -354,9 +361,17 @@ proc image_layers(reference: Str) [process, error] -> Result[List[Str], Error] {
   json.decode(found.stdout)?.require()
 }
 
+## The images a run executes in: the pinned names, the IDs they load as and the digest of the TypeScript tree.
+export type Images = {xsh: Str, xsh_id: Str, ts_tag: Str, ts_id: Str, ts_tree: Str, ts_base: Str}
+
 ## manifest.verify_images: the TypeScript image is built on the pinned base and holds the pinned /opt/ts, and
 ## the XSH image is loaded.
 export proc verify_images(arch: config.Arch) [process, time, error] {
+  let _ = image_pins(arch)?
+}
+
+## manifest.verify_images' record of the images it verified.
+export proc image_pins(arch: config.Arch) [process, time, error] -> Result[Images, Error] {
   let base = image_layers(config.TS_BASE_IMAGE)?
   let layers = image_layers(config.TS_IMAGE_TAG)?
   guard layers.len() >= base.len() and layers[..base.len()] == base else {
@@ -373,7 +388,10 @@ export proc verify_images(arch: config.Arch) [process, time, error] {
   guard tree == expected else {
     fail f"{config.TS_IMAGE_TAG} holds /opt/ts {tree}, not the pinned {arch} {expected}; rebuild bench/codemode/ts"
   }
-  let _ = image_id(config.XSH_IMAGE)?
+  Ok(Images(
+    xsh: config.XSH_IMAGE, xsh_id: image_id(config.XSH_IMAGE)?, ts_tag: config.TS_IMAGE_TAG, ts_id: image_id(config.TS_IMAGE_TAG)?,
+    ts_tree: tree, ts_base: config.TS_BASE_IMAGE,
+  ))
 }
 
 ## manifest.image_id: the ID of a loaded image.

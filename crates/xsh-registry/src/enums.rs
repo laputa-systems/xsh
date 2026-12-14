@@ -37,6 +37,7 @@ pub const SSH_CERTAINTY: &str = "ssh.Certainty";
 pub const SQLITE_OPEN_MODE: &str = "sqlite.OpenMode";
 pub const SQLITE_TRANSACTION_MODE: &str = "sqlite.TransactionMode";
 pub const FS_DURABILITY: &str = "fs.Durability";
+pub const NET_SHUTDOWN: &str = "net.Shutdown";
 
 static BUILTIN_ENUMS: &[BuiltinEnum] = &[
     BuiltinEnum {
@@ -45,6 +46,15 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
         variants: &[
             variant("Barrier", "The data reaches the drive and is ordered before every write issued after the call, so a crash or power loss never keeps a later write without it; the drive may still hold it in its cache when the call returns. F_BARRIERFSYNC on macOS; fsync elsewhere, which is as strong as Full there."),
             variant("Full", "The data is on stable storage, with the drive's cache flushed, when the call returns. F_FULLFSYNC on macOS; fsync elsewhere."),
+        ],
+    },
+    BuiltinEnum {
+        name: NET_SHUTDOWN,
+        summary: "Which directions of a TCP connection a shutdown ends.",
+        variants: &[
+            variant("Read", "No further bytes are received; reads report end of stream."),
+            variant("Write", "The peer reads end of stream after the bytes already written; reading stays open."),
+            variant("Both", "Ends both directions."),
         ],
     },
     BuiltinEnum {

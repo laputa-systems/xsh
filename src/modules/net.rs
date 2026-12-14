@@ -1,12 +1,10 @@
 #![allow(clippy::single_call_fn)]
 
-#[cfg(feature = "net")]
 use crate::runtime::value::RecordMap;
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 #[cfg(not(feature = "net"))]
 use std::path::PathBuf;
-#[cfg(feature = "net")]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -372,10 +370,37 @@ pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
     Value::Record(RecordMap::from(fields))
 }
 
+/// The ways a socket operation fails.
+#[derive(Clone, Copy)]
+pub(crate) enum SocketFailure {
+    Resolve,
+    Connect,
+    ConnectTimeout,
+    Timeout,
+    Io,
+    Closed,
+}
+
+impl SocketFailure {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Resolve => "dns-lookup",
+            Self::Connect => "net-connect",
+            Self::ConnectTimeout => "net-connect-timeout",
+            Self::Timeout => "net-timeout",
+            Self::Io => "net-io",
+            Self::Closed => "net-closed",
+        }
+    }
+}
+
+pub(crate) fn socket_error(failure: SocketFailure, message: String, span: Span) -> RuntimeError {
+    net_error(failure.kind(), message, None, span)
+}
+
 /// The `NetError` variant a transport failure kind belongs to. The engine's
 /// kind string stays on the error as its payload `kind`, which traces and
 /// `test.error_kind` report.
-#[cfg(feature = "net")]
 fn net_error_variant(kind: &str) -> &'static str {
     match kind {
         "dns-not-found" | "dns-lookup" => "Dns",
@@ -393,7 +418,7 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-redirect" => "Redirect",
         "net-scheme" | "net-method" => "Unsupported",
         "net-write" | "net-dest" | "net-rename" => "Write",
-        "net-io" => "Io",
+        "net-io" | "net-closed" => "Io",
         _ => "Other",
     }
 }
@@ -401,22 +426,24 @@ fn net_error_variant(kind: &str) -> &'static str {
 /// Converts an engine failure to the `NetError` value scripts match on.
 #[cfg(feature = "net")]
 pub(crate) fn runtime_error(error: xsh_net::NetError, span: Span) -> RuntimeError {
-    let variant = net_error_variant(&error.kind);
+    net_error(&error.kind, error.message, error.status, span)
+}
+
+fn net_error(kind: &str, message: String, status: Option<u16>, span: Span) -> RuntimeError {
+    let variant = net_error_variant(kind);
     let facets = xsh_registry::errors::net_error_facets(variant)
         .iter()
         .map(|facet| facet.name().to_string())
         .collect();
     let payload = RecordMap::from([
-        (Arc::from("message"), Value::Str(error.message.as_str().into())),
+        (Arc::from("message"), Value::Str(message.as_str().into())),
         (
             Arc::from("status"),
-            error
-                .status
-                .map_or(Value::Null, |status| Value::Int(i64::from(status))),
+            status.map_or(Value::Null, |status| Value::Int(i64::from(status))),
         ),
-        (Arc::from("kind"), Value::Str(error.kind.as_str().into())),
+        (Arc::from("kind"), Value::Str(kind.into())),
     ]);
-    RuntimeError::structured("NetError", variant, payload, facets, error.message).with_span(span)
+    RuntimeError::structured("NetError", variant, payload, facets, message).with_span(span)
 }
 
 #[cfg(not(feature = "net"))]

@@ -304,7 +304,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::Status => match name.as_str().as_str() {
-            "exited" | "signaled" | "exit_code" | "signal_number" | "shell_code" => arg_count == 0,
+            "exited" | "signaled" | "exit_code" | "signal_number" | "shell_code" | "usage" => arg_count == 0,
             "exited_with" => arg_count == 1,
             _ => false,
         },

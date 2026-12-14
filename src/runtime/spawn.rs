@@ -1,3 +1,4 @@
+use crate::runtime::process::{ChildUsage, timeval_ns};
 use std::ffi::{OsStr, OsString};
 use rustix::process::{self as rprocess, Pid, Signal, WaitOptions};
 use std::io;
@@ -286,12 +287,45 @@ fn reset_signal_dispositions(reset: SignalReset) {
     }
 }
 
+/// One child event, with what the kernel had charged to that child.
+pub(crate) struct WaitEvent {
+    pub(crate) pid: Pid,
+    pub(crate) status: libc::c_int,
+    pub(crate) usage: ChildUsage,
+}
+
+/// `waitpid(2)` by way of `wait4`, which also reports the child's resource
+/// usage. `target` selects children as it does for `waitpid`.
+pub(crate) fn wait4(target: libc::pid_t, options: WaitOptions) -> rustix::io::Result<Option<WaitEvent>> {
+    let mut status = 0;
+    // SAFETY: `rusage` holds only integers, for which all zeroes is a value.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for writes for the whole call.
+    let waited = unsafe { libc::wait4(target, &mut status, options.bits() as libc::c_int, &mut usage) };
+    if waited == -1 {
+        let error = io::Error::last_os_error();
+        return Err(rustix::io::Errno::from_io_error(&error).unwrap_or(rustix::io::Errno::IO));
+    }
+    Ok(Pid::from_raw(waited).map(|pid| WaitEvent { pid, status, usage: child_usage(&usage) }))
+}
+
+fn child_usage(usage: &libc::rusage) -> ChildUsage {
+    // Linux reports `ru_maxrss` in KiB and macOS in bytes.
+    const MAX_RSS_UNIT: i64 = if cfg!(target_os = "macos") { 1 } else { 1024 };
+    ChildUsage {
+        user_ns: timeval_ns(usage.ru_utime),
+        system_ns: timeval_ns(usage.ru_stime),
+        max_rss_bytes: usage.ru_maxrss.saturating_mul(MAX_RSS_UNIT),
+    }
+}
+
 pub(crate) struct Child {
     pid: u32,
     pub(crate) stdin: Option<ChildStdin>,
     pub(crate) stdout: Option<ChildStdout>,
     pub(crate) stderr: Option<ChildStderr>,
     status: Option<ExitStatus>,
+    usage: Option<ChildUsage>,
 }
 
 impl Child {
@@ -302,6 +336,7 @@ impl Child {
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),
             status: None,
+            usage: None,
         }
     }
 
@@ -317,17 +352,23 @@ impl Child {
     fn reap(&mut self, options: WaitOptions) -> io::Result<Option<ExitStatus>> {
         let pid = self.pid()?;
         loop {
-            match rprocess::waitpid(Some(pid), options) {
+            match wait4(pid.as_raw_nonzero().get(), options) {
                 Ok(None) => return Ok(None),
-                Ok(Some((_, status))) => {
-                    let status = ExitStatus::from_raw(status.as_raw());
+                Ok(Some(event)) => {
+                    let status = ExitStatus::from_raw(event.status);
                     self.status = Some(status);
+                    self.usage = Some(event.usage);
                     return Ok(Some(status));
                 }
                 Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+
+    /// What the kernel charged to the child, once it has been reaped here.
+    pub(crate) fn usage(&self) -> Option<ChildUsage> {
+        self.usage
     }
 
     pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
@@ -598,6 +639,7 @@ mod direct {
             stdout: stdout.map(ChildStdout::from),
             stderr: stderr.map(ChildStderr::from),
             status: None,
+            usage: None,
         })
     }
 }

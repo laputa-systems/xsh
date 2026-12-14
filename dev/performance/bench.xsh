@@ -7,9 +7,10 @@
 ##! `summary.json`. Qualified workloads are judged against
 ##! `dev/performance/anchors.json`, which `--write-anchors` records.
 ##!
-##! Several rows still run other lanes' Python harnesses
-##! (`bench/consolidation/run.py`, `bench/stdlib-port/run.py` and the
-##! consolidation harness unit tests) as external commands.
+##! The comparative rows run `dev/performance/consolidation-run.xsh` on the host
+##! with the xsh that runs this registry, and the stdlib rows run
+##! `dev/performance/stdlib-port-run.xsh` in the pinned test container.
+use performance.consolidation_fixtures as fixtures
 use performance.qualified_bench as qualified
 
 ## The tiers, from the cheapest to the most expensive.
@@ -140,8 +141,14 @@ export const qualified_workloads = ["tree-memory", "tooling-check", "tooling-lin
 ## The comparative overlay image the consolidation workloads run in.
 export const comparative_image = "xsh-comparative:consolidation"
 
-## The native test file that the `harness-tests` workload runs.
-export const native_tests = "dev/tests/test-bench.xsh"
+## The native test files that the `harness-tests` workload runs.
+export const native_tests = [
+  "dev/tests/test-bench.xsh",
+  "dev/tests/test-consolidation-fixtures.xsh",
+  "dev/tests/test-consolidation-harness.xsh",
+  "dev/tests/test-consolidation-prepare.xsh",
+  "dev/tests/test-stdlib-port.xsh",
+]
 
 ## Parsed `cargo dev bench` options. An empty `tier` or `area` is unset.
 export type Options = {
@@ -441,8 +448,7 @@ export proc commands(settings: Config, name: Str, out: Path) -> Result[List[List
   if name == "harness-tests" {
     return Ok(
       [
-        ["python3", "-B", "-m", "unittest", "discover", "-s", "bench/consolidation", "-p", "test_harness.py"],
-        ["cargo", "run", "--quiet", "-p", "xsht", "--", "test", native_tests],
+        ["cargo", "run", "--quiet", "-p", "xsht", "--", "test", @native_tests],
       ],
     )
   }
@@ -469,9 +475,9 @@ export proc commands(settings: Config, name: Str, out: Path) -> Result[List[List
     let commit = git_text(settings.root, ["rev-parse", "HEAD"])?.trim()
     let status = git_text(settings.root, ["status", "--porcelain"])?.trim()
     var argv = [
-      "python3",
-      "-B",
-      "bench/consolidation/run.py",
+      applet.current_exe()?.display(),
+      "dev/performance/consolidation-run.xsh",
+      "--",
       "--image",
       comparative_image,
       "--xsh",
@@ -503,9 +509,9 @@ export proc commands(settings: Config, name: Str, out: Path) -> Result[List[List
       f"TMPDIR={out}",
       @fresh,
       settings.test_image,
-      "python3",
-      "-B",
-      "bench/stdlib-port/run.py",
+      settings.binary.display(),
+      "dev/performance/stdlib-port-run.xsh",
+      "--",
       "--reference",
       settings.binary.display(),
       "--candidate",
@@ -553,15 +559,15 @@ export pure shell_line(argv: List[Str]) -> Str {
 ## What a workload needs on the host, as `--list` prints it.
 export pure requirements(name: Str) -> Str {
   return "git, docker, pinned test image, release products, cgroup v2 memory.peak" when name in qualified_workloads
-  return "python3, git, docker, comparative image, release xsh, pinned fixtures, 1 GiB free" when name.starts_with(
+  return "git, docker, comparative image, release xsh, pinned fixtures, 1 GiB free" when name.starts_with(
     "consolidation-",
   )
-  return "python3, git, docker, pinned test image, release xsh, fixtures, 1 GiB free" when name in [
+  return "git, docker, pinned test image, release xsh, fixtures, 1 GiB free" when name in [
     "stdlib-cold",
     "stdlib-full",
   ]
   return "cargo, rustybench, 1 GiB free" when name.starts_with("legacy-")
-  "python3, git, cargo, 1 GiB free"
+  "git, cargo, 1 GiB free"
 }
 
 # Whether a path names an existing regular file, following symlinks; a
@@ -572,44 +578,6 @@ proc regular_file(file: Path) -> Bool {
 
 proc on_path(tool: Str) -> Bool {
   try { process.which(tool)? } is Ok(_)
-}
-
-## The tree's snapshot as `bench/consolidation/fixtures.py` records it in a
-## manifest: each entry's relative path with its kind, permission bits and
-## digest or link target.
-export proc fixture_snapshot(directory: Path) -> Result[Map[Any], Error] {
-  var snapshot: Map[Any] = {}
-  for entry in fs.walk(directory, gitignore: false, stat: false, hidden: true)? {
-    continue when entry.path == directory
-    let relative = entry.path.relative_to(directory).display()
-    let stat = fs.stat(entry.path, follow_symlinks: false)?
-    let mode = stat.mode.bit_and(0o7777)
-    let shown_path = entry.path.display()
-    guard stat.kind in ["symlink", "dir", "file"] else { fail f"unsupported fixture kind: {shown_path}" }
-    let recorded: List[Any] = match stat.kind {
-      "symlink" => ["link", mode, entry.path.readlink()?.display()],
-      "dir" => ["dir", mode],
-      else => ["file", mode, hash.sha256(entry.path)?.hex()],
-    }
-    snapshot[relative] = recorded
-  }
-
-  Ok(snapshot)
-}
-
-## Checks the comparative fixtures against the pinned manifest digest and the
-## manifest against the tree, as `bench/consolidation/run.py` does.
-export proc validate_fixtures(directory: Path, root: Path) -> Result[Unit, Error] {
-  let lock = json.decode(fp"{root}/bench/consolidation/versions.lock.json".read_text()?)?.require(Map[Any])?
-  let pinned = (lock.get("fixtures_sha256") ?? null).require(Str)?
-  let manifest_file = fp"{directory}/manifest.json"
-  guard hash.sha256(manifest_file)?.hex() == pinned else { fail "fixture manifest differs from the pinned workload" }
-  let manifest = json.decode(manifest_file.read_text()?)?
-  var actual = fixture_snapshot(directory)?
-  actual = {name: actual[name] for name in actual.keys() if name != "manifest.json"}
-  guard json.encode(actual)? == json.encode(manifest)? else {
-    fail "fixture bytes, modes, entries, or symlink targets differ from manifest"
-  }
 }
 
 # Why the comparative overlay cannot be used, or null when it can.
@@ -639,7 +607,7 @@ proc active_runners(root: Path, uid: Int) -> Result[List[Str], Error] {
   return Ok([]) unless p"/proc".exists()
   let own = process.current_pid()?
   let pids = [child.name as Int for child in fs.children(p"/proc")? if rx"^[0-9]+$".matches(child.name)] |> sort
-  let runners = [b"bench/consolidation/run.py", b"bench/stdlib-port/run.py"]
+  let runners = [b"dev/performance/consolidation-run.xsh", b"dev/performance/stdlib-port-run.xsh"]
   collect {
     for pid in pids {
       continue when pid == own
@@ -664,15 +632,6 @@ proc active_runners(root: Path, uid: Int) -> Result[List[Str], Error] {
   }
 }
 
-# The host python3's (major, minor) version, or null when it cannot be read.
-proc python_version() -> Result[List[Int]?, Error] {
-  let reported = run.capture --text python3 --version
-  let text = (reported.stdout + reported.stderr).trim()
-  let groups = rx"^Python ([0-9]+)\.([0-9]+)".captures(text)
-  return Ok(null) when groups.is_empty()
-  Ok([groups[1] as Int, groups[2] as Int])
-}
-
 ## Checks every host requirement of the selected rows and returns one message
 ## per problem; an empty list means the selection can run.
 export proc preflight(settings: Config, selected: List[Row]) -> Result[List[Str], Error] {
@@ -687,7 +646,6 @@ export proc preflight(settings: Config, selected: List[Row]) -> Result[List[Str]
     let comparative = name.starts_with("consolidation-")
     let stdlib = name in ["stdlib-cold", "stdlib-full"]
     var tools = []
-    tools += ["python3"] when comparative or name == "harness-tests"
     tools += ["git"]
     tools += ["docker"] when comparative or stdlib or name in qualified_workloads
     if name in qualified_workloads {
@@ -734,11 +692,11 @@ export proc preflight(settings: Config, selected: List[Row]) -> Result[List[Str]
 
     if comparative {
       if ! regular_file(fp"{settings.fixtures}/manifest.json") {
-        failures += [f"{name}: missing fixtures; run python3 -B bench/consolidation/fixtures.py {settings.fixtures}"]
+        failures += [f"{name}: missing fixtures; run xsh dev/performance/consolidation-fixtures.xsh -- {settings.fixtures}"]
       } else {
         if ! fixtures_checked {
           fixtures_checked = true
-          fixture_problem = match try { validate_fixtures(settings.fixtures, root)? } {
+          fixture_problem = match try { fixtures.validate_fixtures(settings.fixtures, fp"{root}/bench/consolidation/versions.lock.json")? } {
             Ok(_) => null,
             Err(cause) => cause.message,
           }
@@ -779,15 +737,6 @@ export proc preflight(settings: Config, selected: List[Row]) -> Result[List[Str]
   for mount in linux.disk_usage(root)? {
     failures += ["selected workloads: less than 1 GiB free; free space and retry"] when mount.available < 1GiB
     break
-  }
-
-  let host_python = ! [name for name in names if name == "harness-tests" or name.starts_with("consolidation-")].is_empty()
-  if host_python and on_path("python3") {
-    if let version = python_version()? {
-      if version[0] < 3 or (version[0] == 3 and version[1] < 11) {
-        failures += ["selected workloads: Python 3.11 or newer required; update Python"]
-      }
-    }
   }
 
   Ok(failures)

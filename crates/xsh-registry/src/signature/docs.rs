@@ -16,6 +16,9 @@ pub fn associated_module_functions(
 ) -> &'static [(&'static str, &'static str)] {
     match receiver {
         MethodReceiver::Map => &[("map", "empty")],
+        MethodReceiver::TcpListener => &[("net", "listen")],
+        MethodReceiver::TcpConnection => &[("net", "connect")],
+        MethodReceiver::UdpSocket => &[("net", "udp_bind")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -47,6 +50,9 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
         MethodReceiver::SqliteDb => "SqliteDb",
+        MethodReceiver::TcpListener => "TcpListener",
+        MethodReceiver::TcpConnection => "TcpConnection",
+        MethodReceiver::UdpSocket => "UdpSocket",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -537,6 +543,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Closing is explicit release; the owning scope closes a session that is still open. Fails with SshError.Busy while a command runs on the session and SshError.Session once it is closed. Closing the connection does not prove that remote descendants ended.",
             &["ssh", "session", "cleanup"],
         )),
+        ("net", "listen") => Some((
+            "Listens for TCP connections and returns an owned TcpListener.",
+            "host is an IP address or a name, and the listener is reachable only through the address it binds: use 127.0.0.1 or ::1 for loopback, 0.0.0.0 or :: to accept from the network. port 0 picks a free port; listener.port and listener.host report the address bound. The socket is opened with SO_REUSEADDR. The scope that receives the listener closes it, as does listener.close(). Failure is a NetError: Dns for a name that does not resolve, Io when no resolved address can be bound.",
+            &["net", "tcp", "server", "ownership"],
+        )),
+        ("net", "connect") => Some((
+            "Opens a TCP connection and returns an owned TcpConnection.",
+            "host is an IP address or a name; each resolved address is tried in order until one connects. timeout bounds the whole call after name resolution and fails with NetError.ConnectTimeout; without it the host's own connect timeout applies. A refused or unreachable destination is NetError.Connect. The scope that receives the connection closes it, as does connection.close().",
+            &["net", "tcp", "client", "ownership"],
+        )),
+        ("net", "udp_bind") => Some((
+            "Binds a UDP socket and returns an owned UdpSocket.",
+            "host is an IP address or a name: 0.0.0.0 or :: receives on every interface, and port 0 picks a free port that socket.port reports. interface restricts the socket to one network interface by name (SO_BINDTODEVICE on Linux, IP_BOUND_IF on macOS). broadcast: true sets SO_BROADCAST, which sending to a broadcast address needs, as for Wake-on-LAN. The scope that receives the socket closes it, as does socket.close(). Failure is a NetError: Dns for a name that does not resolve, Io when the socket cannot be set up or bound.",
+            &["net", "udp", "broadcast", "ownership"],
+        )),
         ("net", "validate_root_bundle") => Some((
             "Validate a PEM certificate bundle without changing trust.",
             "Pure: reads no files, makes no connection and changes no trust settings. Every PEM certificate must decode and be accepted by the TLS root store. Empty bundles, raw DER, malformed certificates, nested or unknown PEM markers and non-certificate PEM sections fail with NetError.TrustStore. UTF-8 explanatory text without control characters is allowed outside PEM sections. Every certificate section is validated. Validation checks bundle structure, not certificate dates, revocation, hostname or trustworthiness.",
@@ -947,8 +968,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "executable" | "world_writable" | "sticky" | "setuid" | "setgid" | "owner_executable"
             | "group_executable" | "other_executable",
         ) => Some((
-            "Inspects one permission bit on a filesystem path.",
-            "The result is metadata observed at the time of the call and does not change the path.",
+            "Tests permission bits of a mode.",
+            "The argument is a mode Int, such as the mode field of an FsEntry; nothing is looked up, so whoever read the mode decided whether a symbolic link was followed. metadata, ls and walk entries describe a link itself, whose own mode is not that of its target and on Linux has every execute bit set: check kind before trusting the bits, or use Path.executable.",
             &["filesystem", "permissions", "metadata"],
         )),
         ("fs", "du") => Some((
@@ -1058,7 +1079,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "copy_file") => Some((
             "Copies file, FIFO, or device bytes with sparse and reflink control.",
-            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null. It copies by FICLONE, copy_file_range, or read and write. reflink defaults to never and sparse to auto; sparse always also turns zero blocks into holes, and physical allocation around holes depends on the filesystem. Equal source and destination identities are refused before any truncation, and force never overrides overwrite: false. On macOS automatic cloning and copy_file_range offloading are not attempted, so reflink_error and offload_error are null.",
+            "Virtual files, FIFOs, and devices stream until EOF using bounded memory. Virtual regular sources attempt kernel copying before streaming unless sparse always is requested; their reported lengths never bound the copied bytes. FIFO and device destinations receive every byte without truncation or sparse seeks, report hole_bytes zero for every sparse policy, and attempt reflink always as a clone request that fails with the kernel's errno (EINVAL for a device, EXDEV across mounts or volumes, ENOTSUP where the filesystem cannot clone) instead of copying. bytes reports the logical length copied, including holes. sparse and reflink accept auto, always, or never; overwrite false creates the destination exclusively; creation mode is the only metadata copied. Source identity is checked before destination truncation. force defaults to false; when true and overwrite is true, only a destination-open failure may unlink and reopen an existing destination after the source is pinned. Source failures and transfer failures never trigger replacement. destination_replaced reports an actual successful force unlink and reopen, without inferring it from inode numbers. reflink_error and offload_error retain actual failed automatic clone and first kernel-copy attempts, including their host errno; mechanisms with no failed attempt report null. It copies by FICLONE (clonefile on macOS), copy_file_range, or read and write. reflink defaults to never and sparse to auto; sparse always also turns zero blocks into holes, and physical allocation around holes depends on the filesystem. Equal source and destination identities are refused before any truncation, and force never overrides overwrite: false. On macOS reflink clones with clonefile(2): the clone is made under a private name beside the destination and renamed over it, so the destination keeps its mode but gets a new inode, a symlink destination is followed, and the source's extended attributes are carried over; a clone needs a regular source and destination on one APFS volume. copy_file_range offloading is not attempted there, so offload_error is null.",
             &["filesystem", "copy", "sparse"],
         )),
         ("fs", "fsync") => Some((
@@ -1480,7 +1501,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "command_argv") => Some((
             "Builds a command plan from an executable and argv list.",
-            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session.",
+            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session. A spawned child otherwise leads its own process group, and optional new_session runs setsid in the child so that it also leads a new session; its handle still owns it, so cancel and scope exit signal its group. Only detach releases a child from its handle. Every child starts with the default actions for HUP, INT, QUIT, TERM, USR1, USR2, ALRM, TSTP, TTIN, TTOU, XCPU, and XFSZ even when the script ignores them; optional ignore_hup starts it ignoring HUP instead, and PIPE follows the action process.set_signal_action holds.",
             &["process", "argv", "plan"],
         )),
         ("process", "run") => Some((
@@ -2317,7 +2338,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "executable") => Some((
             "Checks a filesystem property for a path.",
-            "The result describes the host at lookup time; permission and other lookup failures remain errors. It does not follow a symbolic link in the last component: a link is not executable whatever it names. A missing path fails with kind fs-executable.",
+            "True for a regular file with any execute bit set. It follows symbolic links, as test -x does, so a link answers for what it names; a dangling link and a link loop are false. Unlike test -x it reads the mode bits and does not ask whether this process may execute the file. The result describes the host at lookup time; permission and other lookup failures remain errors. A missing path fails with kind fs-executable. is_dir, is_file, is_symlink and metadata do not follow a link in the last component.",
             &["path", "filesystem", "metadata"],
         )),
         ("Path", "is_dir" | "is_file" | "is_symlink") => Some((
@@ -2822,6 +2843,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The comparison applies only to normal exits; signaled statuses remain distinct.",
             &["process", "status-data", "comparison"],
         )),
+        ("Status", "usage") => Some((
+            "Reports the CPU time and peak memory of the finished command.",
+            "user_ns and system_ns are CPU time in nanoseconds, with microsecond resolution. max_rss_bytes is the largest resident set, in bytes on every platform. The figures include the descendants the command waited for; a pipeline adds the CPU times of its segments and takes the largest resident set. On Linux the kernel also counts the interpreter's memory against a command it starts, so max_rss_bytes is never below the interpreter's resident size at that moment, and may reflect its earlier peak; it measures the command only when the command is the larger of the two. A status without usage fails: the command never started, or the status came from a unix module child event.",
+            &["process", "status-data", "resource"],
+        )),
         ("Status", "shell_code") => Some((
             "Reports a status the way a shell does: the exit code, or 128 plus the signal.",
             "A status whose command never started fails; the value is pure data over the completed status.",
@@ -2871,6 +2897,51 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Consumes an owned network job and returns its buffered response.",
             "A wait consumes every terminal result, including an error, so aliases cannot observe it again.",
             &["net", "http", "ownership", "wait"],
+        )),
+        ("UdpSocket", "send_to") => Some((
+            "Sends data as one datagram and returns the bytes sent.",
+            "host is resolved to an address of the socket's family. Delivery is not acknowledged. Sending to a broadcast address needs a socket bound with broadcast: true.",
+            &["net", "udp", "write", "broadcast"],
+        )),
+        ("UdpSocket", "recv_from") => Some((
+            "Waits for one datagram and returns it with its sender.",
+            "The whole datagram is returned in data, so nothing is cut off. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "udp", "read"],
+        )),
+        ("UdpSocket", "close") => Some((
+            "Closes the socket.",
+            "A second close fails with NetError.Io.",
+            &["net", "udp", "ownership", "cleanup"],
+        )),
+        ("TcpListener", "accept") => Some((
+            "Waits for the next connection and returns it as an owned TcpConnection.",
+            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait.",
+            &["net", "tcp", "server"],
+        )),
+        ("TcpListener", "close") => Some((
+            "Closes the listening socket.",
+            "Connections already accepted stay open. A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
+        )),
+        ("TcpConnection", "recv") => Some((
+            "Receives up to max_bytes bytes, waiting until some arrive.",
+            "Returns as soon as any bytes are available, so one call need not return a whole message. An empty result means the peer finished sending. max_bytes must be positive; one call returns at most 1 MiB. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "tcp", "read"],
+        )),
+        ("TcpConnection", "send") => Some((
+            "Sends all of data on the connection.",
+            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Sending on a connection the peer has closed fails with NetError.Io.",
+            &["net", "tcp", "write"],
+        )),
+        ("TcpConnection", "shutdown") => Some((
+            "Ends one or both directions without releasing the connection.",
+            "how defaults to .Write, which lets the peer receive end of stream while this side keeps receiving.",
+            &["net", "tcp", "shutdown"],
+        )),
+        ("TcpConnection", "close") => Some((
+            "Closes the connection.",
+            "A second close fails with NetError.Io.",
+            &["net", "tcp", "ownership", "cleanup"],
         )),
         ("NetJob", "cancel") => Some((
             "Cancels and consumes an owned network job.",

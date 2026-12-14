@@ -5,14 +5,32 @@ use crate::syntax::arena::ArenaCallableTypeExpr;
 use crate::syntax::token::{Keyword, TokenTag};
 
 impl<'a> Parser<'a> {
-    /// Closes a type argument list. A `>` in place of the `]` is reported
-    /// once with its fix and read as the `]`, so the rest of the line still
-    /// parses and reports nothing that follows only from the typo. The lexer
-    /// reads `>>` and `>=` as one token: the second `>` closes the
-    /// enclosing type arguments, and the `=` begins a binding's value.
+    /// Closes a type argument list. In a declared type a `>` closes it as
+    /// `]` does, and a `>>` closes it and the enclosing arguments: inside
+    /// type arguments neither can be a comparison. Elsewhere a `>` in place
+    /// of the `]` is reported once with its fix and read as the `]`, so the
+    /// rest of the line still parses and reports nothing that follows only
+    /// from the typo. The lexer reads `>>` and `>=` as one token: the second
+    /// `>` closes the enclosing type arguments, and the `=` begins a
+    /// binding's value.
     fn expect_type_arguments_close(&mut self, message: &str) {
         if self.take_split_type_close(super::SplitTypeClose::Bracket) || self.consume(TokenKindMatch::RBracket).is_some() {
             return;
+        }
+        if self.declared_type {
+            match self.current_tag() {
+                TokenTag::Gt => {
+                    self.bump();
+                    return;
+                }
+                TokenTag::GtGt => {
+                    let close = self.current_span();
+                    self.bump();
+                    self.split_type_close = Some((close.end(), super::SplitTypeClose::Bracket));
+                    return;
+                }
+                _ => {}
+            }
         }
         let (replacement, rest) = match self.current_tag() {
             TokenTag::Gt => ("]", None),
@@ -37,11 +55,39 @@ impl<'a> Parser<'a> {
         self.split_type_close = rest.map(|rest| (angle.end(), rest));
     }
 
+    /// Whether the rest of a split `>>` or `>=` stands for the next token:
+    /// the arguments it closes take no further argument, `[` or `?`.
+    fn at_split_type_close(&self) -> bool {
+        self.index > 0 && self.split_type_close.is_some_and(|(end, _)| end == self.previous_end())
+    }
+
     pub(super) fn parse_type_expr(
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<TypeExprId> {
         self.nested(arena, Self::parse_type_expr_form)
+    }
+
+    /// A declared type: a binding's, a declared function's parameter or
+    /// result, or a type alias. Its `[` arguments may close with `>`, or
+    /// two at once with `>>`; a `>>` with no enclosing arguments left to
+    /// close is an error.
+    pub(super) fn parse_declared_type_expr(
+        &mut self,
+        arena: &mut ArenaProgramBuilder<'_>,
+    ) -> Option<TypeExprId> {
+        let outer = std::mem::replace(&mut self.declared_type, true);
+        let ty = self.parse_type_expr(arena);
+        self.declared_type = outer;
+        if !outer && self.take_split_type_close(super::SplitTypeClose::Bracket) {
+            let close = self.span(self.previous_end().saturating_sub(2), self.previous_end());
+            self.diagnostics.push(
+                crate::diagnostic::Diagnostic::error("`>>` closes two type argument lists, but only one is open")
+                    .with_code(crate::diagnostic::DiagnosticCode::ParseExpectedToken)
+                    .with_label(crate::diagnostic::Label::primary(close, "write `>` here")),
+            );
+        }
+        ty
     }
 
     fn parse_type_expr_form(&mut self, arena: &mut ArenaProgramBuilder<'_>) -> Option<TypeExprId> {
@@ -61,7 +107,7 @@ impl<'a> Parser<'a> {
             "Map" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `Map`");
                 let first = self.parse_type_expr(arena)?;
-                let (key, inner) = if self.consume(TokenKindMatch::Comma).is_some() {
+                let (key, inner) = if !self.at_split_type_close() && self.consume(TokenKindMatch::Comma).is_some() {
                     (Some(first), self.parse_type_expr(arena)?)
                 } else {
                     (None, first)
@@ -87,7 +133,7 @@ impl<'a> Parser<'a> {
             "Result" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `Result`");
                 let ok = self.parse_type_expr(arena)?;
-                let err = if self.consume(TokenKindMatch::Comma).is_some() {
+                let err = if !self.at_split_type_close() && self.consume(TokenKindMatch::Comma).is_some() {
                     Some(self.parse_type_expr(arena)?)
                 } else {
                     None
@@ -99,7 +145,7 @@ impl<'a> Parser<'a> {
             "Union" => {
                 self.expect(TokenKindMatch::LBracket, "expected `[` after `Union`");
                 let mut members = vec![self.parse_type_expr(arena)?];
-                while self.consume(TokenKindMatch::Comma).is_some() {
+                while !self.at_split_type_close() && self.consume(TokenKindMatch::Comma).is_some() {
                     members.push(self.parse_type_expr(arena)?);
                 }
                 self.expect_type_arguments_close("expected `]` after union members");
@@ -133,13 +179,12 @@ impl<'a> Parser<'a> {
             }
         };
         // The rest of a split `>>` or `>=` stands for the next token.
-        let split = self.index > 0
-            && self.split_type_close.is_some_and(|(end, _)| end == self.previous_end());
+        let split = self.at_split_type_close();
         if !split && self.consume(TokenKindMatch::LBracket).is_some() {
             let mut arguments = Vec::new();
             if !self.at(TokenKindMatch::RBracket) {
                 arguments.push(self.parse_type_expr(arena)?);
-                while self.consume(TokenKindMatch::Comma).is_some() {
+                while !self.at_split_type_close() && self.consume(TokenKindMatch::Comma).is_some() {
                     arguments.push(self.parse_type_expr(arena)?);
                 }
             }
@@ -147,6 +192,9 @@ impl<'a> Parser<'a> {
             ty =
                 arena.push_applied_type_expr(ty, &arguments, self.span(start, self.previous_end()));
         }
+        // Arguments that closed with `>>` leave its second `>` to the
+        // enclosing arguments, so a `?` after it is theirs.
+        let split = split || self.at_split_type_close();
         if !split && self.consume(TokenKindMatch::Question).is_some() {
             let end = self.previous_end();
             ty = arena.push_optional_type_expr(ty, self.span(start, end));
@@ -158,6 +206,17 @@ impl<'a> Parser<'a> {
     /// is always written, so a trailing `?` belongs to it; an optional
     /// callable is spelled through an alias.
     fn parse_callable_type_expr(
+        &mut self,
+        arena: &mut ArenaProgramBuilder<'_>,
+    ) -> Option<TypeExprId> {
+        // A callable type's parameters and result are not declared types.
+        let declared = std::mem::replace(&mut self.declared_type, false);
+        let callable = self.parse_callable_type_parts(arena);
+        self.declared_type = declared;
+        callable
+    }
+
+    fn parse_callable_type_parts(
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<TypeExprId> {

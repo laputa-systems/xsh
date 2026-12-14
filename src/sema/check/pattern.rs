@@ -32,6 +32,43 @@ impl Checker {
         }
     }
 
+    /// A subject that is not a `Result` but is matched by `Ok`/`Err`
+    /// constructor patterns is matched as `Ok(value)`: its patterns see a
+    /// `Result[T, Error]` whose `Err` arms never match.
+    fn plain_result_subject(
+        &mut self,
+        arena: &ArenaProgram,
+        resolved: Type,
+        patterns: impl Iterator<Item = PatternId>,
+        span: Span,
+    ) -> Type {
+        if !self.plain_postfix_operand(&resolved) {
+            return resolved;
+        }
+        let mut pending: Vec<_> = patterns.collect();
+        let mut constructor = false;
+        while let Some(pattern) = pending.pop() {
+            match arena.arena.pattern(pattern).kind {
+                ArenaPatternKind::Group(child) | ArenaPatternKind::Alias { pattern: child, .. } => pending.push(child),
+                ArenaPatternKind::Alternation(items) => pending.extend(arena.arena.pattern_ids(items)),
+                ArenaPatternKind::Constructor { name, .. } | ArenaPatternKind::TestName { name, .. }
+                    if (name == "Ok" || name == "Err")
+                        && !self.type_defs.contains_key(&name)
+                        && !self.error_facets.contains(&name)
+                        && !self.tag_variants.contains_key(&name) =>
+                {
+                    constructor = true;
+                }
+                _ => {}
+            }
+        }
+        if !constructor {
+            return resolved;
+        }
+        self.plain_result_subjects.insert(span);
+        Type::Result(Box::new(resolved), Box::new(Type::Error))
+    }
+
     pub(super) fn constrain_error_match_subject(
         &mut self,
         arena: &ArenaProgram,
@@ -62,7 +99,7 @@ impl Checker {
     ) -> Type {
         let resolved = self.resolve_pattern_subject_type(value, span);
         if !matches!(resolved, Type::Inference(_)) {
-            return resolved;
+            return self.plain_result_subject(arena, resolved, patterns, span);
         }
         let mut general = general;
         let mut family = None;

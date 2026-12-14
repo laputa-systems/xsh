@@ -18,11 +18,11 @@ The text pattern is
 JSON names are ASCII identifiers and versions are integers. Directory names
 exclude tabs and newlines. These restrictions are shared input contracts,
 not claims about general filename or JSON behavior. Fixtures and expected
-stdout are generated deterministically by `fixtures.py`; every file hash,
+stdout are generated deterministically by `dev/performance/consolidation-fixtures.xsh`; every file hash,
 mode, directory, and link target is checked against its manifest.
 The manifest itself must match its committed hash in `versions.lock.json`.
 
-The seven pinned tools run the same contracts. An explicitly selected Bun executable adds an eighth comparator. Bash and dash share POSIX source.
+The seven pinned tools run the same contracts. The workload scripts in `python/` are the Python comparator and stay Python. An explicitly selected Bun executable adds an eighth comparator. Bash and dash share POSIX source.
 Their text workload uses the image's GNU awk; their JSON workload explicitly
 starts the shared Python implementation. POSIX directory enumeration and
 sorting use image `find` and `sort`, with checked intermediate files removed
@@ -42,8 +42,8 @@ any temporary files:
 mkdir -p .work/tmp .work/consolidation
 export TMPDIR="$PWD/.work/tmp"
 cargo dev build
-python3 -B bench/consolidation/fixtures.py .work/consolidation/comparative-fixtures
-python3 -B bench/consolidation/prepare.py .work/consolidation/comparative-overlay --build
+target/debug/xsh dev/performance/consolidation-fixtures.xsh -- .work/consolidation/comparative-fixtures
+target/debug/xsh dev/performance/consolidation-prepare.xsh -- .work/consolidation/comparative-overlay --build
 ```
 
 Before creating `.work/`, make sure it is ignored through `.git/info/exclude`.
@@ -59,8 +59,8 @@ use a separate overlay tag. For the pinned published image, preparation pulls it
 Check the host orchestration and all 35 observable cases:
 
 ```sh
-python3 -B bench/consolidation/test_harness.py
-python3 -B bench/consolidation/run.py --image xsh-comparative:consolidation \
+target/debug/xsht test test-consolidation
+target/debug/xsh dev/performance/consolidation-run.xsh -- --image xsh-comparative:consolidation \
   --xsh /absolute/release/xsh --fixtures .work/consolidation/comparative-fixtures \
   --output .work/consolidation/parity.json --scratch .work/consolidation/parity-scratch \
   --source-commit FULL_SOURCE_COMMIT
@@ -91,7 +91,7 @@ per tool/workload precedes three rounds of 30 fresh process samples per tool,
 or 60 for startup. Filesystem caches are warm. Tools rotate cyclically across forward and reversed sample pairs, with round offsets. Each workload runs
 serially; other test/build lanes must be idle during measurement.
 
-`perf_counter_ns` measures process creation through stdout and stderr capture.
+The runner's monotonic clock measures process creation through stdout and stderr capture.
 Fixture preparation and report writes are outside the interval. Reports retain
 raw samples and tool, script, helper, image, fixture, and source identities.
 Summaries report pooled medians, median absolute deviation, and round medians.

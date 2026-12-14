@@ -7,7 +7,7 @@
 //! without saying so.
 
 use super::Checker;
-use crate::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Label};
 use crate::sema::types::Type;
 use crate::source::Span;
 use crate::syntax::arena::{ArenaProgram, ExprId, TypeExprId};
@@ -239,23 +239,8 @@ impl Checker {
         // A missing `error` effect may be reported later, from a deferred
         // check, so its note is attached to that check as well.
         let note = "`as` fails the enclosing function when the conversion fails, as `?` does";
-        let recovered = self.diagnostics[reported..]
-            .iter()
-            .any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckTryContext))
-            .then(|| source.get(span.range()))
-            .flatten()
-            .filter(|written| !written.contains('\n'))
-            .and_then(|written| crate::diagnostic::edited_source_line(source, span, &format!("try {{ {written} }} ?? fallback")));
         for diagnostic in &mut self.diagnostics[reported..] {
-            let mut enriched = diagnostic.clone().with_note(note);
-            if enriched.code == Some(DiagnosticCode::CheckTryContext)
-                && let Some(recovered) = &recovered
-            {
-                enriched = enriched.with_fix_hint(FixHint::new(format!(
-                    "or keep a failed conversion as a value and recover from it: `{recovered}`"
-                )));
-            }
-            *diagnostic = enriched;
+            *diagnostic = diagnostic.clone().with_note(note);
         }
         self.add_deferred_required_effect_note(deferred, span, note.into());
         ty

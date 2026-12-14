@@ -4784,7 +4784,7 @@ proc read(marker, root: FsRoot, location: RelPath) [fs, error] { let _ = marker;
             }
             let key = |name: &str| program.symbol_owner().with_current(|| LoweredFunctionKey::Name(Name::intern(name)));
             let rooted = crate::modules::fs::open_root(directory.path().to_path_buf(), span).unwrap();
-            let id = evaluator.push_fs_capability(crate::runtime::eval::FsCapability::Root(Box::new(crate::runtime::eval::FsRootHandle::Dir(rooted))));
+            let id = evaluator.push_host_capability(crate::runtime::eval::HostCapability::Root(Box::new(crate::runtime::eval::FsRootHandle::Dir(rooted))));
             let root = Value::FsRoot(crate::runtime::value::FsRootValue { id, owner: Arc::clone(&evaluator.resource_owner) });
             for (entry, marker, name, text) in [("integer", Value::Int(7), "a", "first"), ("text", Value::Str(Arc::from("independent")), "b", "second")] {
                 let output = evaluator.call_indexed_direct(key(&format!("entry_written_{entry}")), CallableKind::Proc, &[marker, root.clone(), path(name), Value::Str(Arc::from(text))], span).unwrap().unwrap();
