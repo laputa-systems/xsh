@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -77,6 +78,41 @@ def idle_sample(binary, script, fixture, marker):
             if child.poll() is None:
                 child.kill()
                 child.wait()
+
+
+
+def dag_sample(binary, report):
+    rows = {"empty-shared-cache", "prepared-hit"}
+    argv = [str(binary), str(Path("dev/performance/worker_dag.xsh").resolve()),
+            "--", "--xsh", str(binary), "--part", "rows", "--repeats", "1",
+            "--row", "empty-shared-cache", "--row", "prepared-hit", "--json", str(report)]
+    env = {**os.environ, "XSH_MODULE_PATH": str(Path("dev").resolve()),
+           "XSH_PREPARED_CACHE": "off"}
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        child = subprocess.Popen(argv, stdout=out, stderr=err, env=env, start_new_session=True)
+        try:
+            status = child.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            raise
+        err.seek(0)
+        if status or err.read(1):
+            err.seek(0)
+            raise RuntimeError(("worker DAG failed", binary, status, err.read(6000)))
+    data = json.loads(report.read_bytes())
+    with binary.open("rb") as program:
+        binary_hash = hashlib.file_digest(program, "sha256").hexdigest()
+    if data["xsh_sha256"] != binary_hash:
+        raise RuntimeError("worker DAG used the wrong product")
+    actual = {(row["row"], row["jobs"]): row for row in data["samples"]}
+    if len(data["samples"]) != 4 or set(actual) != {(row, jobs) for row in rows for jobs in (1, 4)}:
+        raise RuntimeError("worker DAG omitted a required row")
+    for (row, jobs), sample in sorted(actual.items()):
+        expected = "empty" if row == "empty-shared-cache" else "primed"
+        if sample["workers"] != 16 or sample["cache"]["state"] != expected:
+            raise RuntimeError(("worker DAG evidence mismatch", row, jobs, sample))
+    return [value for _, value in sorted(actual.items())]
 
 
 def main():
@@ -165,6 +201,21 @@ print 42
             idle_pairs.append([pair[0], pair[1]])
         print(json.dumps({"case": "idle-after-ordinary-json", "units": "KiB",
                           "arms": ["mimalloc", "xsh-allocator"], "pairs": idle_pairs}))
+
+        # The canonical harness independently checks task outputs, receipts,
+        # scheduling, and the cache state for both the cold and primed routes.
+        # It cannot observe process-tree peak RSS; leave that field null.
+        for iteration in range(3):
+            for arm in ([0, 1] if iteration % 2 == 0 else [1, 0]):
+                name = ["mimalloc", "xsh-allocator"][arm]
+                evidence = dag_sample(roots[arm] / "xsh", root / f"dag-{iteration}-{arm}.json")
+                for row in evidence:
+                    print(json.dumps({"case": "worker-dag", "arm": name, "pair": iteration,
+                                      "row": row["row"], "jobs": row["jobs"], "wall_s": row["wall"],
+                                      "workers": row["workers"], "cache": row["cache"]["state"],
+                                      "cache_evidence": row["cache"]["evidence"],
+                                      "runtime_receipt": row["cache"]["runtime_receipt"],
+                                      "tree_peak_kib": row["max_rss_kib"]}), flush=True)
 
 
 if __name__ == "__main__":
