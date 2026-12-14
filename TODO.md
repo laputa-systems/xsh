@@ -1182,8 +1182,8 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Area:** stdlib, Linux host boundary
 - **Where:** src/modules/linux (the capability and securebits functions use prctl; `PR_SET_NAME` and `PR_SET_DUMPABLE` are not exposed)
-- **Problem:** A script cannot set its own `comm` (`PR_SET_NAME`) or make itself non-dumpable (`PR_SET_DUMPABLE` 0), which hides its `/proc/PID/fd` from other processes of the same user. The `lslocks` tests use both: `core/tests/data/lslocks-comm-keeper.py` names its holder with arbitrary bytes and spaces, and `core/tests/data/lslocks-nondumpable.py` and `core/tests/data/lslocks-mount-keeper.py` (fallback mode) make the holder non-dumpable before `lslocks` reads it. They stay Python after the Python-to-XSH slice P4. `lslocks-mount-keeper.py` needs nothing else that XSH lacks: `linux.mount`, `fs.lock` and `unix.dup_fd` cover its other steps.
-- **Recommendation:** Add `process.set_name(name: Bytes)` (at most 15 bytes) and `process.set_dumpable(Bool)` on the calling process, with tests that read `/proc/self/comm` and `/proc/self/status`. Then port the three files; `lslocks-nondumpable.py` also needs XSH-402.
+- **Problem:** A script cannot set its own `comm` (`PR_SET_NAME`) or make itself non-dumpable (`PR_SET_DUMPABLE` 0), which hides its `/proc/PID/fd` from other processes of the same user. `core/tests/data/lslocks-nondumpable.py` still makes its holder non-dumpable before `lslocks` reads it, and it wraps `core/tests/fixtures/util-linux/locks/keeper.py` (XSH-402). `lslocks-comm-keeper.xsh` and `lslocks-mount-keeper.xsh` now work around both calls: the first executes a link to the xsh binary named with the requested bytes, since the kernel takes `comm` from the executed file name (at most 15 bytes, no NUL or slash), and the second switches the effective UID to 65534 and back, which resets the dumpable flag to `fs.suid_dumpable`. Both workarounds are indirect, and a `comm` that holds a slash needs `prctl`.
+- **Recommendation:** Add `process.set_name(name: Bytes)` (at most 15 bytes) and `process.set_dumpable(Bool)` on the calling process, with tests that read `/proc/self/comm` and `/proc/self/status`. Then replace the link and UID workarounds in the two keepers and port `lslocks-nondumpable.py` once XSH-402 lands.
 - **Fix with:** none
 - **Effort:** S
 
@@ -1208,7 +1208,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 ### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
 
 - **Area:** stdlib, sockets
-- **Where:** `linux.sendto` (src/modules/linux/net_prims/sockets.rs); `linux.recvfrom` already returns `LinuxControlMessage` records
+- **Where:** `linux.sendto` (src/modules/linux/net_prims/sockets.rs); `linux.recvfrom` already returns `LinuxControlMessage` records; `net.udp_bind` is IP-only and cannot reach the syslog Unix socket
 - **Problem:** A script can receive descriptors and credentials with `linux.recvfrom`, but it cannot send a control message, so it cannot pass descriptors over a Unix socket. `test-syslog-service.xsh` checks that `syslogd` closes descriptors that clients send with their datagrams. After the Python-to-XSH slice P4, `core/tests/support/syslog_sender.xsh` sends every other scenario, and `core/tests/support/syslog_sender.py` stays only for the `rights` scenario.
 - **Recommendation:** Add a `control: List[LinuxControlMessage]` argument to `linux.sendto` (or a `linux.sendmsg`) for `SCM_RIGHTS` and `SCM_CREDENTIALS`, with the same limits as `recvfrom`. Then move the `rights` scenario into `syslog_sender.xsh` and delete the Python sender.
 - **Fix with:** none
@@ -1217,8 +1217,8 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 ### XSH-407 · P4 · XSH can make TLS requests but cannot serve TLS
 
 - **Area:** stdlib, net
-- **Where:** `net` (crates/xsh-net); `linux.listen` and `linux.accept` give plain sockets only
-- **Problem:** `net.request` verifies a server against `ca_certificate`, and rustls is linked, but no function completes a server-side TLS handshake with a certificate chain and key. The curl and wget TLS tests need a local HTTPS peer, so `core/tests/fixtures/http-tls/server.py` stays Python (it needs a Python whose `ssl` is backed by Rustls). After the Python-to-XSH slice P4, `core/tests/support/http_tls.xsh` probes the server with `net.request` instead of a second Python process.
+- **Where:** `net` (crates/xsh-net); `net.listen` and `net.connect` give plain TCP only, and `linux.listen` and `linux.accept` plain sockets
+- **Problem:** `net.request` verifies a server against `ca_certificate`, and rustls is linked, but no function completes a server-side TLS handshake with a certificate chain and key. `net.listen` accepts TCP connections without TLS, so it does not help: the fixture would need a TLS record layer in XSH. The curl and wget TLS tests need a local HTTPS peer, so `core/tests/fixtures/http-tls/server.py` stays Python (it needs a Python whose `ssl` is backed by Rustls). `core/tests/support/http_tls.xsh` probes the server with `net.request` instead of a second Python process.
 - **Recommendation:** Add a minimal TLS listener, for example `net.tls_accept(fd, cert_chain: Path, key: Path)` returning a stream that `unix.read_fd`/`unix.write_fd` or a new stream type can use, enough for a one-route HTTP/1.1 fixture. Then port `server.py` to XSH.
 - **Fix with:** none
 - **Effort:** M
