@@ -109,6 +109,7 @@ test test_user_instructions_and_counted_command { |ctx|
 }
 
 test test_lock_covers_execution_and_is_released { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: the bench lock is util-linux `flock`"); return }
   let root = ctx.temp_root
   let lock = fp"{root}/window.lock"
   let work = fp"{root}/work"
