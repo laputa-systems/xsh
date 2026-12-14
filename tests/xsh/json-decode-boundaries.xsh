@@ -49,14 +49,15 @@ test test_json_decode_keeps_whole_floats_apart_from_integers {
     let decoded = json.decode(text)?
     assert decoded.require(Float) is Ok(_), f"{text} is not a Float"
     assert decoded.require(Int) is Err(_), f"{text} is an Int"
-    let again = json.decode(json.encode(decoded)?)?
+    let encoded = json.encode(decoded)?
+    let again = json.decode(encoded)?
     assert again.require(Float) is Ok(_), f"{text} does not round-trip"
   }
 
   for text in ["2", "2147483648", "-0"] {
     let decoded = json.decode(text)?
     assert decoded.require(Int) is Ok(_), f"{text} is not an Int"
-    assert json.encode(decoded)? == f"{text.parse_int()?}", text
+    assert json.encode(decoded)? == f"{text as Int}", text
   }
 
   let row = json.decode(r"""{"peak": 2147483648.0, "count": 3}""")?.require(MetricRow)?

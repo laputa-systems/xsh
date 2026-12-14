@@ -166,8 +166,7 @@ test test_path_copy_gives_a_new_destination_the_source_mode { |ctx|
   for mode in [0o755, 0o600, 0o4751] {
     let source = fp"{root}/source-{mode}"
     let dest = fp"{root}/dest-{mode}"
-    source.write("#!/bin/sh\n")
-    source.chmod(mode)
+    source.write("#!/bin/sh\n", mode:)
     source.copy(to: dest)
     let copied = dest.metadata()?.mode % 4096
     assert copied == (mode % 512).clear_bits(umask), f"{mode}: {copied}"
@@ -175,11 +174,10 @@ test test_path_copy_gives_a_new_destination_the_source_mode { |ctx|
 
   # An existing destination keeps its own mode, as cp does.
   let existing = fp"{root}/existing"
-  existing.write("old")
-  existing.chmod(0o640)
+  existing.write("old", mode: 0o640)
   fp"{root}/source-{0o755}".copy(to: existing, overwrite: true)
   assert existing.read_text()? == "#!/bin/sh\n"
-  assert existing.metadata()?.mode % 4096 == 0o640
+  assert existing.metadata()?.mode % 4096 == 0o640.clear_bits(umask)
 }
 
 # The parameter keeps the post-close operation on the runtime error path.
