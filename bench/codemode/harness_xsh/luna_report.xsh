@@ -1,5 +1,5 @@
 #!/usr/bin/env -S xsh --
-##! luna-report in XSH: prints the report harness/report.py renders for a Luna run directory.
+##! luna-report in XSH: prints the report of a Luna run directory.
 ##! Usage: xsh bench/codemode/harness-xsh/luna_report.xsh -- --out RUN
 ##! Exits 2 when the plan cannot be read or the run is not complete enough to decide.
 

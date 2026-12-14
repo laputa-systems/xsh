@@ -1,5 +1,5 @@
 #!/usr/bin/env -S xsh --
-##! harness/codemode.py in XSH: the qualification, guide and Luna commands.
+##! The codemode commands: qualification, guide, pilot trials and sessions, reports and Luna.
 ##! Usage: xsh codemode.xsh -- references [--split SPLIT] [--task ID]... [--arm ARM]...
 ##!        xsh codemode.xsh -- judges [--split SPLIT] [--task ID]...
 ##!        xsh codemode.xsh -- isolation [--task ID]
@@ -10,25 +10,33 @@
 ##!        xsh codemode.xsh -- luna-smoke --out DIR [--split SPLIT] [--task ID]...
 ##!        xsh codemode.xsh -- luna-trials --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
 ##!                            [--route ROUTE] [--limit N] [--resume] [--retry-infra]
+##!        xsh codemode.xsh -- feedback-replay --cases DIR --variant NAME... --out DIR [--samples N] [--jobs N]
 ##! --route muse-ember asks muse-ember-1.1 through muse exec instead of Luna through pi; only --split explore takes it.
 ##! luna-report is luna_report.xsh.
 
 use boundary
 use config
+use contexts
 use evaluate
+use feedback_replay
 use guidecheck
 use luna
+use manifest
 use model
+use pilot
 use plan
 use prompts
 use pyjson
 use pytext
 use qualify
+use report
+use session
 use smoke
 use tasks
 use trial
 
 const MAX_JOBS = 8
+const PILOT_MAX_JOBS = 2
 const MAX_EXCLUDED_IN_A_ROW = 3
 const BACKOFF_BUDGET_S = 7200
 const VAULT_TIMEOUT = 120s
@@ -55,11 +63,8 @@ type StoredPlan = {split: plan.Split, tasks: Map[Str], samples: Int, jobs: Int, 
 
 type Budget = {programs: Int, output_tokens_per_call: Int, author_seconds_per_call: Int}
 
-## A task ready to run: what the prompt reads, what the judge reads, and the digest the plan pinned.
-type Ready = {task: tasks.Task, judged: evaluate.Task, digest: Str}
-
 ## What every cell of a live run shares.
-type Run = {out: Path, paths: config.Paths, plan: StoredPlan, ready: Map[Ready], judge: evaluate.Judge, author: trial.LiveAuthor, rerun_unscored: Bool, state: Path}
+type Run = {out: Path, paths: config.Paths, plan: StoredPlan, ready: Map[trial.Ready], judge: evaluate.Judge, author: trial.LiveAuthor, rerun_unscored: Bool, state: Path}
 
 ## The outcome shared by the cells of a live run: the exit status and how many cells in a row stayed unscored.
 type RunState = {code: Int, excluded_in_a_row: Int}
@@ -77,6 +82,41 @@ type IsolationOptions = {task: Str}
 type GuideOptions = {context: Str}
 
 type FailureOptions = {out: Str, condition: List[Str]}
+
+type TrialsOptions = {
+  out: Str?,
+  split: Str,
+  task: List[Str],
+  phase: Str,
+  condition: List[Str],
+  samples: Int,
+  seed: Int,
+  jobs: Int,
+  limit: Int?,
+  resume: Bool,
+  retry_infra: Bool,
+  only_sample: Int?,
+}
+
+type SessionsOptions = {
+  out: Str?,
+  split: Str,
+  task: List[Str],
+  condition: List[Str],
+  samples: Int,
+  seed: Int,
+  resume: Bool,
+}
+
+type ReportOptions = {runs: List[Str], taxonomy: List[Str], thresholds: Str?}
+
+type DraftOptions = {out: Str}
+
+type FeedbackOptions = {cases: Str?, variant: List[Str], samples: Int, jobs: Int, out: Str?}
+
+type ContextOptions = {write: Bool}
+
+type MeasureOptions = {context: List[Str]}
 
 type PlanOptions = {out: Str?, split: Str, task: List[Str], samples: Int, jobs: Int, xsh: Str, route: Str}
 
@@ -120,6 +160,71 @@ proc request(command: Str, options: PlanOptions) [io, error] -> Result[Request, 
   Ok(Request(out: fp"{out}", split:, task: options.task, samples: options.samples, jobs: options.jobs, xsh:, route:))
 }
 
+proc trials_request(options: TrialsOptions) [fs, io, error] -> Result[pilot.Request, Error] {
+  guard let out = options.out else {
+    usage_error("trials", "the following arguments are required: --out")
+    exit 2
+  }
+  let split = task_split("trials", options.split)
+  let conditions: List[prompts.ConditionName] = collect {
+    for name in options.condition {
+      yield name.require(prompts.ConditionName) ?? { |_|
+        usage_error("trials", f"argument --condition: invalid choice: '{name}'")
+        exit 2
+      }
+    }
+  }
+  if conditions.is_empty() and !options.resume {
+    usage_error("trials", "trials needs --condition unless it resumes")
+  }
+  if options.jobs > PILOT_MAX_JOBS {
+    usage_error("trials", f"keep model concurrency at {PILOT_MAX_JOBS} or below on the shared host")
+  }
+  Ok(pilot.Request(
+    out: path.absolute(fp"{out}")?, split:, task: options.task, phase: options.phase, conditions:, samples: options.samples,
+    seed: options.seed, jobs: options.jobs, limit: options.limit, resume: options.resume, retry_infra: options.retry_infra,
+    only_sample: options.only_sample,
+  ))
+}
+
+proc sessions_request(options: SessionsOptions) [fs, io, error] -> Result[session.Request, Error] {
+  guard let out = options.out else {
+    usage_error("sessions", "the following arguments are required: --out")
+    exit 2
+  }
+  let split = task_split("sessions", options.split)
+  let conditions: List[prompts.ConditionName] = collect {
+    for name in options.condition {
+      let chosen = name.require(prompts.ConditionName) ?? { |_|
+        usage_error("sessions", f"argument --condition: invalid choice: '{name}'")
+        exit 2
+      }
+      if chosen == .Ts {
+        usage_error("sessions", f"argument --condition: invalid choice: '{name}'")
+      }
+      yield chosen
+    }
+  }
+  if conditions.is_empty() and !options.resume {
+    usage_error("sessions", "sessions needs --condition unless it resumes")
+  }
+  Ok(session.Request(out: path.absolute(fp"{out}")?, split:, task: options.task, conditions:, samples: options.samples, seed: options.seed, resume: options.resume))
+}
+
+proc context_command(paths: config.Paths, write: Bool) [env, fs, io, process, time, error] {
+  let root = paths.bench.parent().parent()
+  let built = contexts.build_baseline(root, trial.judge_for(paths).toolchain)?
+  let files = contexts.Files(
+    baseline: fp"{paths.bench}/contexts/baseline.md", published: fp"{root}/docs/agent-context.md",
+    held_manifest: fp"{paths.bench}/results/held-manifest.json",
+  )
+  let verdict = contexts.check(built, files, write)?
+  for line in verdict.lines {
+    print $line
+  }
+  exit verdict.status unless verdict.status == 0
+}
+
 proc fresh_out(out: Path) [fs, io, error] {
   out.mkdir()
   let entries = fs.children(out)? |> count()
@@ -137,17 +242,6 @@ proc plan_luna(paths: config.Paths, wanted: Request) [env, fs, io, error] {
   file.write(text)
   let cells = json.get(json.decode(text)?, ["schedule"])?.require(List[Any])?.len()
   print f"{cells} planned cells at {file}; provider availability unverified"
-}
-
-proc judge_for(paths: config.Paths) -> evaluate.Judge {
-  evaluate.Judge(
-    toolchain: boundary.Toolchain(xsh: fp"{paths.toolchain}/xsh", xsht: fp"{paths.toolchain}/xsht"),
-    harness: paths.harness, host: fp"{paths.port}/fixture_host.py",
-  )
-}
-
-proc ready_task(task: tasks.Task) [fs, error] -> Result[Ready, Error] {
-  Ok(Ready(task:, judged: evaluate.load_task(task.directory)?, digest: tasks.digest(task)?))
 }
 
 pure status_list(record: luna.TrialRecord) -> Str {
@@ -168,11 +262,11 @@ proc smoke_luna(paths: config.Paths, wanted: Request) [env, fs, io, process, tim
   let stored = json.decode(text)?.require(StoredPlan)?
   let selected = plan.luna_tasks(fp"{paths.bench}/tasks", wanted.split, wanted.task)?
   fp"{wanted.out}/smoke-plan.json".write(text)
-  let judge = judge_for(paths)
+  let judge = trial.judge_for(paths)
   var rows: List[smoke.Row] = []
   for found in smoke.cases(selected, xsh)? {
     let condition = prompts.luna_condition(found.condition)
-    let ready = ready_task(found.task)?
+    let ready = trial.ready_task(found.task)?
     let cell = trial.Cell(
       task: found.task, judged: ready.judged, digest: ready.digest, condition:, sample: found.sample, out: wanted.out,
       contexts: fp"{paths.bench}/contexts", expected_context: stored.contexts.get(f"{found.condition}")?.sha256, judge:,
@@ -190,20 +284,6 @@ proc smoke_luna(paths: config.Paths, wanted: Request) [env, fs, io, process, tim
   let failed = [row for row in rows if !row.passed].len()
   print f"{rows.len() - failed} of {rows.len()} smoke controls hold; records: {wanted.out} (synthetic, never scored)"
   exit 1 unless failed == 0
-}
-
-proc log_event(out: Path, members: List[pyjson.Member]) [fs, time, error] {
-  let lock = fs.lock(fp"{out}/events.jsonl.lock")?
-  let at = time.format(time.now() * 1000000, "%Y-%m-%dT%H:%M:%SZ", utc: true)?
-  let line = pyjson.object([pyjson.Member(key: "at", value: json.encode(at)?), @members])?
-  let events = fp"{out}/events.jsonl"
-  let before = if events.exists() { events.read_text()? } else { "" }
-  events.write_atomic(before + line + "\n")
-  fs.unlock(lock)
-}
-
-pure event_name(name: Str) -> Result[pyjson.Member, Error] {
-  Ok(pyjson.Member(key: "event", value: json.encode(name)?))
 }
 
 proc read_state(live: Run) [fs, error] -> Result[RunState, Error] {
@@ -242,7 +322,7 @@ pure last_status(record: luna.TrialRecord) -> Str? {
 proc stop(live: Run, code: Int, event: List[pyjson.Member], message: Str) [fs, io, time, error] {
   let state = read_state(live)?
   live.state.write_atomic(json.encode(RunState(code:, excluded_in_a_row: state.excluded_in_a_row))?)
-  log_event(live.out, event)
+  manifest.log_event(live.out, event)
   print $message
   io.flush_stdout()
 }
@@ -255,7 +335,7 @@ proc work(job: Job) [fs, io, process, time, error] {
     Ok(record) => record
     Err(failure is model.AuthorError) => {
       let lock = fs.lock(fp"{live.state}.lock")?
-      stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
+      stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
       fs.unlock(lock)
       return
     }
@@ -274,7 +354,7 @@ proc work(job: Job) [fs, io, process, time, error] {
       Ok(again) => again
       Err(failure is model.AuthorError) => {
         let held = fs.lock(fp"{live.state}.lock")?
-        stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
+        stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
         fs.unlock(held)
         return
       }
@@ -291,18 +371,30 @@ proc work(job: Job) [fs, io, process, time, error] {
     let excluded = state.excluded_in_a_row + 1
     live.state.write_atomic(json.encode(RunState(code: state.code, excluded_in_a_row: excluded))?)
     let status = if let found = last_status(record) { json.encode(found)? } else { "null" }
-    log_event(live.out, [event_name("luna-exclude")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "status", value: status)])
+    manifest.log_event(live.out, [manifest.event_name("luna-exclude")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "status", value: status)])
     if excluded >= MAX_EXCLUDED_IN_A_ROW {
-      stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode("excluded-in-a-row")?)], f"stopping: {excluded} cells in a row stayed unscored after their rerun; fix the cause before resuming")
+      stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode("excluded-in-a-row")?)], f"stopping: {excluded} cells in a row stayed unscored after their rerun; fix the cause before resuming")
     }
     fs.unlock(lock)
     return
   }
   live.state.write_atomic(json.encode(RunState(code: state.code, excluded_in_a_row: 0))?)
   if record.state != .Done {
-    stop(live, 3, [event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode(f"{record.state}")?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"stopping: {item.cell} ended {record.state}; fix the cause, remove its trial directory to retry the cell, then resume")
+    stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode(f"{record.state}")?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"stopping: {item.cell} ended {record.state}; fix the cause, remove its trial directory to retry the cell, then resume")
   }
   fs.unlock(lock)
+}
+
+proc luna_key(who: Str) [process, time, error] -> Result[Str, Error] {
+  guard vault_has_key() else {
+    eprint f"{who} blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
+    exit 2
+  }
+  guard let found = model.vault_key("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S))? else {
+    eprint f"{who} blocked: vault get {KEY_NAME} returned no key within {VAULT_UNLOCK_S} s; a locked identity waits for its owner, so unlock it (vault get {KEY_NAME}) and rerun"
+    exit 2
+  }
+  Ok(found)
 }
 
 proc vault_has_key() [process, time, error] -> Result[Bool, Error] {
@@ -359,19 +451,7 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   }
   let stored = json.decode(text)?.require(StoredPlan)?
   let route = plan.stored_route(text)?
-  let key = if route == .Luna {
-    guard vault_has_key() else {
-      eprint f"Luna trials blocked: the vault holds no {KEY_NAME} entry; run vault set {KEY_NAME} first"
-      exit 2
-    }
-    guard let found = model.vault_key("vault", KEY_NAME, time.seconds(VAULT_UNLOCK_S))? else {
-      eprint f"Luna trials blocked: vault get {KEY_NAME} returned no key within {VAULT_UNLOCK_S} s; a locked identity waits for its owner, so unlock it (vault get {KEY_NAME}) and rerun"
-      exit 2
-    }
-    found
-  } else {
-    ""
-  }
+  let key = if route == .Luna { luna_key("Luna trials")? } else { "" }
   let arch = config.native_arch()?
   plan.verify_toolchain(paths.toolchain, arch)
   plan.verify_images(arch)
@@ -381,9 +461,9 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     config.MuseEmber => .Muse
   }
   let selected = plan.luna_tasks(fp"{paths.bench}/tasks", stored.split, stored.tasks.keys())?
-  var ready: Map[Ready] = {}
+  var ready: Map[trial.Ready] = {}
   for task in selected {
-    let found = ready_task(task)?
+    let found = trial.ready_task(task)?
     guard found.digest == stored.tasks.get(task.id)? else {
       fail f"{task.id} changed since the plan was written"
     }
@@ -426,9 +506,9 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     let state = fp"{scratch}/run.json"
     state.write(json.encode(RunState(code: 0, excluded_in_a_row: 0))?)
     let author = trial.LiveAuthor(caller:, backoff: shared)
-    let live = Run(out:, paths:, plan: stored, ready:, judge: judge_for(paths), author:, rerun_unscored:, state:)
+    let live = Run(out:, paths:, plan: stored, ready:, judge: trial.judge_for(paths), author:, rerun_unscored:, state:)
     let task_names = stored.tasks.keys() |> sort()
-    log_event(out, [event_name("luna-start")?, pyjson.Member(key: "tasks", value: pyjson.array([json.encode(name)? for name in task_names])), pyjson.Member(key: "pending", value: f"{pending.len()}")])
+    manifest.log_event(out, [manifest.event_name("luna-start")?, pyjson.Member(key: "tasks", value: pyjson.array([json.encode(name)? for name in task_names])), pyjson.Member(key: "pending", value: f"{pending.len()}")])
     let jobs = [Job(live:, item:) for item in pending]
     let _ = jobs |> par-map(jobs: stored.jobs) { |job|
       work(job)
@@ -436,7 +516,7 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     }
     let code = read_state(live)?.code
     exit code unless code == 0
-    log_event(out, [event_name("luna-finish")?, pyjson.Member(key: "ran", value: f"{pending.len()}")])
+    manifest.log_event(out, [manifest.event_name("luna-finish")?, pyjson.Member(key: "ran", value: f"{pending.len()}")])
   }?
   if pending.is_empty() {
     print f"no Luna cells pending: every scheduled cell already has a record; score them with luna-report --out {out}"
@@ -467,7 +547,7 @@ proc show_prompt(paths: config.Paths, options: PromptOptions) [env, fs, io, proc
     exit 2
   }
   let task = tasks.load(fp"{paths.bench}/tasks", split, [task_id])?[0]
-  let text = prompts.prompt_for(task, prompts.condition(name), fp"{paths.bench}/contexts", judge_for(paths).toolchain)?
+  let text = prompts.prompt_for(task, prompts.condition(name), fp"{paths.bench}/contexts", trial.judge_for(paths).toolchain)?
   io.write_stdout(text)
 }
 
@@ -484,7 +564,7 @@ proc verify_guide(paths: config.Paths, context: Str) [env, fs, io, process, time
     eprint f"guide verification blocked: {unavailable.message}"
     exit 2
   }
-  let results = guidecheck.verify(fp"{paths.bench}/contexts", paths.runs, judge_for(paths).toolchain, context)?
+  let results = guidecheck.verify(fp"{paths.bench}/contexts", paths.runs, trial.judge_for(paths).toolchain, context)?
   for result in results {
     let mark = if result.ok { "ok  " } else { "FAIL" }
     print f"{mark} {result.name:<40} {result.detail}"
@@ -534,7 +614,7 @@ proc failures(options: FailureOptions) [fs, io, error] {
 
 proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
   guard let command = argv.get(0) else {
-    eprint "usage: codemode.xsh -- {references,judges,isolation,verify-guide,prompt,failures,luna-plan,luna-smoke,luna-trials} ..."
+    eprint "usage: codemode.xsh -- {references,judges,isolation,verify-guide,prompt,failures,report,taxonomy-draft,feedback-replay,context,measure-contexts,trials,sessions,luna-plan,luna-smoke,luna-trials} ..."
     exit 2
   }
   let paths = config.paths(process.script_path()?.resolve()?.parent())?
@@ -553,17 +633,17 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
         }
       }
       let wanted: List[luna.Arm] = if arms.is_empty() { [.Xsh, .Ts] } else { arms }
-      exit 1 unless qualify.references(paths, judge_for(paths), task_split(command, options.split), options.task, wanted)
+      exit 1 unless qualify.references(paths, trial.judge_for(paths), task_split(command, options.split), options.task, wanted)
     }
     "judges" => {
       let options: TaskOptions = cli.parse(argv[1..], {
         split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
       })?
-      exit 1 unless qualify.judges(paths, judge_for(paths), task_split(command, options.split), options.task)
+      exit 1 unless qualify.judges(paths, trial.judge_for(paths), task_split(command, options.split), options.task)
     }
     "isolation" => {
       let options: IsolationOptions = cli.parse(argv[1..], {task: {form: "--task ID", default: "dev-audit-errors"}})?
-      qualify.isolation(paths, judge_for(paths), options.task)
+      qualify.isolation(paths, trial.judge_for(paths), options.task)
     }
     "verify-guide" => {
       let options: GuideOptions = cli.parse(argv[1..], {context: {form: "CONTEXT"}})?
@@ -579,6 +659,80 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
     "failures" => {
       let options: FailureOptions = cli.parse(argv[1..], {out: {form: "OUT"}, condition: {form: "--condition NAME", repeated: true}})?
       failures(options)
+    }
+    "trials" => {
+      let options: TrialsOptions = cli.parse(argv[1..], {
+        out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+        phase: {form: "--phase NAME", default: "dev"}, condition: {form: "--condition NAME", repeated: true},
+        samples: {form: "--samples N", kind: "Int", default: 2}, seed: {form: "--seed N", kind: "Int", default: 20261121},
+        jobs: {form: "--jobs N", kind: "Int", default: 2}, limit: {form: "--limit N", kind: "Int"},
+        resume: {form: "--resume", default: false}, retry_infra: {form: "--retry-infra", default: false},
+        only_sample: {form: "--only-sample N", kind: "Int"},
+      })?
+      let stopped = pilot.run_cells(paths, trials_request(options)?)?
+      exit stopped unless stopped == 0
+    }
+    "sessions" => {
+      let options: SessionsOptions = cli.parse(argv[1..], {
+        out: {form: "--out DIR"}, split: {form: "--split SPLIT", default: "dev"}, task: {form: "--task ID", repeated: true},
+        condition: {form: "--condition NAME", repeated: true}, samples: {form: "--samples N", kind: "Int", default: 1},
+        seed: {form: "--seed N", kind: "Int", default: 20261121}, resume: {form: "--resume", default: false},
+      })?
+      let stopped = session.run_sessions(paths, sessions_request(options)?)?
+      exit stopped unless stopped == 0
+    }
+    "report" => {
+      let options: ReportOptions = cli.parse(argv[1..], {
+        runs: {form: "...RUN"}, taxonomy: {form: "--taxonomy FILE", repeated: true}, thresholds: {form: "--thresholds FILE"},
+      })?
+      if options.runs.is_empty() {
+        usage_error(command, "the following arguments are required: runs")
+      }
+      let runs: List[Path] = collect {
+        for name in options.runs {
+          yield fp"{name}".resolve()?
+        }
+      }
+      let thresholds: Path? = if let file = options.thresholds { fp"{file}" } else { null }
+      io.write_stdout(report.render(runs, [fp"{file}" for file in options.taxonomy], thresholds)?)
+    }
+    "feedback-replay" => {
+      let options: FeedbackOptions = cli.parse(argv[1..], {
+        cases: {form: "--cases DIR"}, variant: {form: "--variant NAME", repeated: true},
+        samples: {form: "--samples N", kind: "Int", default: 2}, jobs: {form: "--jobs N", kind: "Int", default: 6},
+        out: {form: "--out DIR"},
+      })?
+      if options.variant.is_empty() {
+        usage_error(command, "the following arguments are required: --variant")
+      }
+      guard let cases = options.cases else {
+        usage_error(command, "the following arguments are required: --cases")
+        exit 2
+      }
+      guard let target = options.out else {
+        usage_error(command, "the following arguments are required: --out")
+        exit 2
+      }
+      let out = fp"{target}"
+      let caller: model.Caller = .Pi(model.PiCaller(
+        pi: fp"{env.get("HOME")?}/.local/bin/pi", agent_dir: model.luna_agent_dir(fp"{out}/luna-agent")?, key: luna_key("feedback replay")?,
+      ))
+      feedback_replay.replay_all(paths, feedback_replay.Request(cases: fp"{cases}", variants: options.variant, samples: options.samples, jobs: options.jobs, out:), caller)?
+    }
+    "taxonomy-draft" => {
+      let options: DraftOptions = cli.parse(argv[1..], {out: {form: "OUT"}})?
+      io.write_stdout(report.taxonomy_draft(fp"{options.out}".resolve()?)?)
+    }
+    "context" => {
+      let options: ContextOptions = cli.parse(argv[1..], {write: {form: "--write", default: false}})?
+      context_command(paths, options.write)
+    }
+    "measure-contexts" => {
+      let options: MeasureOptions = cli.parse(argv[1..], {context: {form: "...CONTEXT"}})?
+      if options.context.is_empty() {
+        usage_error(command, "the following arguments are required: context")
+      }
+      pilot.measure_contexts(paths, options.context)
     }
     "luna-plan" => {
       let options: PlanOptions = cli.parse(argv[1..], {

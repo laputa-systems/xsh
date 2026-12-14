@@ -1,4 +1,4 @@
-##! The qualification commands of harness/codemode.py: references, judges and isolation, judged by
+##! The qualification commands: references, judges and isolation, judged by
 ##! evaluate.xsh, with Python's progress lines and records under RUNS/qualification.
 
 use config

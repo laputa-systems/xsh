@@ -1,0 +1,16 @@
+# Code mode report
+
+## Sessions
+
+Reported separately from the static trials. Tokens are summed over the session's model turns; `xsht api` bytes are the reference text the session's queries returned.
+
+| Session | Verdict | Turns | Stopped by | api | edit | check | run | api bytes | Input | Output | Model s | Tool s | Effects on the public fixture |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| t-one/xsh-baseline/0 | wrong | 3 | model | 3 | 2 | 1 | 2 | 1,234,567 | 100,000 | 2,000 | 12 | 4 | 3 paths, 4 service calls |
+| t-one/xsh-selected/0 | correct | 3 | model | 2 | 1 | 1 | 2 | 1,234,567 | 100,000 | 2,000 | 12 | 4 | 3 paths, 4 service calls |
+
+| Condition | Sessions | Correct | Mean turns | Mean api queries | Mean checks | Mean runs | Mean tokens |
+|---|---|---|---|---|---|---|---|
+| xsh-baseline | 1 | 0 | 3.0 | 3.0 | 1.0 | 2.0 | 102,000 |
+| xsh-selected | 1 | 1 | 3.0 | 2.0 | 1.0 | 2.0 | 102,000 |
+
