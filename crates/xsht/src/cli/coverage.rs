@@ -1207,6 +1207,7 @@ fn coverage_receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
+        MethodReceiver::UdpSocket => "UdpSocket",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::Set => "Set",
         MethodReceiver::RelPath => "RelPath",

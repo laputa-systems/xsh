@@ -1,9 +1,10 @@
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::collections::BTreeMap;
 
 use super::{
     Arc, ControlFlow, Duration, Evaluator, Instant, LoweredValue, NativeArgumentValues,
-    RuntimeError, RuntimeOp, Span, lowered_duration_arg, lowered_int_arg, lowered_result_err_value,
+    RuntimeError, RuntimeOp, Span, lowered_bool_arg_or, lowered_duration_arg, lowered_int_arg, lowered_result_err_value,
     lowered_result_ok, lowered_str_arg_owned,
 };
 use crate::modules::net::{SocketFailure, socket_error};
@@ -13,6 +14,7 @@ use crate::symbol::Name;
 
 const WAIT_SLICE: Duration = Duration::from_millis(20);
 const MAX_READ: usize = 1 << 20;
+const MAX_DATAGRAM: usize = 1 << 16;
 
 /// How a cancellable wait on a socket ended.
 enum Waited<T> {
@@ -59,6 +61,9 @@ impl Evaluator {
             RuntimeOp::NetTcpRead => self.net_tcp_read(&values, span)?,
             RuntimeOp::NetTcpWrite => self.net_tcp_write(&values, span)?,
             RuntimeOp::NetTcpShutdown => self.net_tcp_shutdown(&values, span)?,
+            RuntimeOp::NetUdpBind => self.net_udp_bind(&values, span)?,
+            RuntimeOp::NetUdpSendTo => self.net_udp_send_to(&values, span)?,
+            RuntimeOp::NetUdpRecvFrom => self.net_udp_recv_from(&values, span)?,
             RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => {
                 match self.socket_index(values.first()).and_then(|index| self.take_host_capability(index)) {
                     Some(_) => lowered_result_ok(LoweredValue::Unit),
@@ -239,6 +244,95 @@ impl Evaluator {
         })
     }
 
+    fn net_udp_bind(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let host = lowered_str_arg_owned(values.first().cloned(), "", "net.udp_bind", span)?;
+        let port = port(values.get(1).cloned(), "net.udp_bind", span)?;
+        let interface = values
+            .get(2)
+            .map(|value| lowered_str_arg_owned(Some(value.clone()), "", "net.udp_bind", span))
+            .transpose()?;
+        let broadcast = lowered_bool_arg_or(values.get(3).cloned(), false, "net.udp_bind", span)?;
+        let addresses = match net_socket::resolve(&host, port) {
+            Ok(addresses) => addresses,
+            Err(error) => return Ok(failed("net.udp_bind", SocketFailure::Resolve, error, span)),
+        };
+        let bound = net_socket::udp_bind(&addresses, interface.as_deref(), broadcast)
+            .and_then(|socket| Ok((socket.local_addr()?, socket)));
+        Ok(match bound {
+            Ok((local, socket)) => self.own_socket(NetSocket::Udp(socket), NetEndpoint::UdpSocket { local }),
+            Err(error) => failed("net.udp_bind", SocketFailure::Io, error, span),
+        })
+    }
+
+    fn net_udp_send_to(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let data = match values.get(1) {
+            Some(value) => super::lowered_bytes_arg(value, "send_to", span)?.to_vec(),
+            None => return Err(RuntimeError::new("arity", "send_to expected data").with_span(span)),
+        };
+        let host = lowered_str_arg_owned(values.get(2).cloned(), "", "send_to", span)?;
+        let port = port(values.get(3).cloned(), "send_to", span)?;
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("send_to", span));
+        };
+        let addresses = match net_socket::resolve(&host, port) {
+            Ok(addresses) => addresses,
+            Err(error) => return Ok(failed("send_to", SocketFailure::Resolve, error, span)),
+        };
+        let local = match self.datagram_socket(index).and_then(UdpSocket::local_addr) {
+            Ok(local) => local,
+            Err(error) => return Ok(failed("send_to", SocketFailure::Io, error, span)),
+        };
+        let Some(address) = addresses.into_iter().find(|address| address.is_ipv4() == local.is_ipv4()) else {
+            return Ok(failed("send_to", SocketFailure::Resolve, format!("{host} has no address of the socket's family"), span));
+        };
+        let sent = self.wait_socket(None, span, |evaluator, slice| {
+            let socket = evaluator.datagram_socket(index)?;
+            match socket.send_to(&data, address) {
+                Ok(count) => Ok(Some(count)),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    net_socket::wait_ready(socket, Readiness::Write, slice)?;
+                    Ok(None)
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+                Err(error) => Err(error),
+            }
+        })?;
+        Ok(match sent {
+            Waited::Ready(count) => lowered_result_ok(LoweredValue::Int(count as i64)),
+            Waited::TimedOut => failed("send_to", SocketFailure::Timeout, "the datagram was not sent in time", span),
+            Waited::Failed(error) => failed("send_to", SocketFailure::Io, format!("{address}: {error}"), span),
+        })
+    }
+
+    fn net_udp_recv_from(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("recv_from", span));
+        };
+        let deadline = deadline(values.get(1), "recv_from", span)?;
+        let mut buffer = vec![0; MAX_DATAGRAM];
+        let received = self.wait_socket(deadline, span, |evaluator, slice| {
+            let socket = evaluator.datagram_socket(index)?;
+            match socket.recv_from(&mut buffer) {
+                Ok(received) => Ok(Some(received)),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    net_socket::wait_ready(socket, Readiness::Read, slice)?;
+                    Ok(None)
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+                Err(error) => Err(error),
+            }
+        })?;
+        Ok(match received {
+            Waited::Ready((count, sender)) => lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
+                (Arc::from("data"), LoweredValue::Bytes(buffer[..count].into())),
+                (Arc::from("host"), LoweredValue::Str(sender.ip().to_string().into())),
+                (Arc::from("port"), LoweredValue::Int(i64::from(sender.port()))),
+            ])))),
+            Waited::TimedOut => failed("recv_from", SocketFailure::Timeout, "no datagram arrived in time", span),
+            Waited::Failed(error) => failed("recv_from", SocketFailure::Io, error, span),
+        })
+    }
+
     /// Repeats `attempt`, which blocks for no longer than the slice it is
     /// given, until it yields a value or `deadline` passes. Signals,
     /// cancellation and `within` deadlines end the wait between attempts.
@@ -301,7 +395,14 @@ impl Evaluator {
     fn connection(&self, index: usize) -> io::Result<&TcpStream> {
         match self.socket(index)? {
             NetSocket::TcpConnection(stream) => Ok(stream),
-            NetSocket::TcpListener(_) => Err(ErrorKind::NotConnected.into()),
+            NetSocket::TcpListener(_) | NetSocket::Udp(_) => Err(ErrorKind::NotConnected.into()),
+        }
+    }
+
+    fn datagram_socket(&self, index: usize) -> io::Result<&UdpSocket> {
+        match self.socket(index)? {
+            NetSocket::Udp(socket) => Ok(socket),
+            NetSocket::TcpListener(_) | NetSocket::TcpConnection(_) => Err(ErrorKind::NotConnected.into()),
         }
     }
 }

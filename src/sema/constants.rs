@@ -4567,6 +4567,7 @@ enum ValueClass {
     FsLock,
     TcpListener,
     TcpConnection,
+    UdpSocket,
     SshSession,
     SqliteDb,
 }
@@ -4623,6 +4624,7 @@ fn value_classes(ty: &Type) -> Option<Vec<ValueClass>> {
         Type::FsLock => ValueClass::FsLock,
         Type::TcpListener => ValueClass::TcpListener,
         Type::TcpConnection => ValueClass::TcpConnection,
+        Type::UdpSocket => ValueClass::UdpSocket,
         Type::SshSession => ValueClass::SshSession,
         Type::SqliteDb => ValueClass::SqliteDb,
         Type::EnvPathList => ValueClass::EnvPathList,

@@ -18,6 +18,7 @@ pub fn associated_module_functions(
         MethodReceiver::Map => &[("map", "empty")],
         MethodReceiver::TcpListener => &[("net", "listen")],
         MethodReceiver::TcpConnection => &[("net", "connect")],
+        MethodReceiver::UdpSocket => &[("net", "udp_bind")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -51,6 +52,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
+        MethodReceiver::UdpSocket => "UdpSocket",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -550,6 +552,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Opens a TCP connection and returns an owned TcpConnection.",
             "host is an IP address or a name; each resolved address is tried in order until one connects. timeout bounds the whole call after name resolution and fails with NetError.ConnectTimeout; without it the host's own connect timeout applies. A refused or unreachable destination is NetError.Connect. The scope that receives the connection closes it, as does connection.close().",
             &["net", "tcp", "client", "ownership"],
+        )),
+        ("net", "udp_bind") => Some((
+            "Binds a UDP socket and returns an owned UdpSocket.",
+            "host is an IP address or a name: 0.0.0.0 or :: receives on every interface, and port 0 picks a free port that socket.port reports. interface restricts the socket to one network interface by name (SO_BINDTODEVICE on Linux, IP_BOUND_IF on macOS). broadcast: true sets SO_BROADCAST, which sending to a broadcast address needs, as for Wake-on-LAN. The scope that receives the socket closes it, as does socket.close(). Failure is a NetError: Dns for a name that does not resolve, Io when the socket cannot be set up or bound.",
+            &["net", "udp", "broadcast", "ownership"],
         )),
         ("net", "validate_root_bundle") => Some((
             "Validate a PEM certificate bundle without changing trust.",
@@ -2870,6 +2877,21 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Consumes an owned network job and returns its buffered response.",
             "A wait consumes every terminal result, including an error, so aliases cannot observe it again.",
             &["net", "http", "ownership", "wait"],
+        )),
+        ("UdpSocket", "send_to") => Some((
+            "Sends data as one datagram and returns the bytes sent.",
+            "host is resolved to an address of the socket's family. Delivery is not acknowledged. Sending to a broadcast address needs a socket bound with broadcast: true.",
+            &["net", "udp", "write", "broadcast"],
+        )),
+        ("UdpSocket", "recv_from") => Some((
+            "Waits for one datagram and returns it with its sender.",
+            "The whole datagram is returned in data, so nothing is cut off. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+            &["net", "udp", "read"],
+        )),
+        ("UdpSocket", "close") => Some((
+            "Closes the socket.",
+            "A second close fails with NetError.Io.",
+            &["net", "udp", "ownership", "cleanup"],
         )),
         ("TcpListener", "accept") => Some((
             "Waits for the next connection and returns it as an owned TcpConnection.",

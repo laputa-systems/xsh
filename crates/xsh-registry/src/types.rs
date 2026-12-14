@@ -63,6 +63,7 @@ builtin_type_names!(
     (SqliteDb, "SqliteDb"),
     (TcpListener, "TcpListener"),
     (TcpConnection, "TcpConnection"),
+    (UdpSocket, "UdpSocket"),
 );
 
 /// Fixed relationships used only by builtin signature templates.
@@ -128,6 +129,7 @@ pub enum Type {
     SqliteDb,
     TcpListener,
     TcpConnection,
+    UdpSocket,
     Unit,
     Optional(Box<Type>),
     /// A closed union of member types, in the order a dynamic value is
@@ -158,7 +160,7 @@ impl Type {
             | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::Status
             | Self::EnvPathList | Self::Error | Self::ProcessError | Self::ErrorFamily(_)
             | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock
-            | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection
+            | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket
             | Self::Unit | Self::RelPath => false,
         }
     }

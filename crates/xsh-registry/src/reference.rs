@@ -104,7 +104,7 @@ pub const EFFECT_REFERENCES: &[EffectReference] = &[
     },
     EffectReference {
         name: "net",
-        covers: &["net.*", "NetJob.wait", "NetJob.cancel", "TcpListener.*", "TcpConnection.*", "dns.*"],
+        covers: &["net.*", "NetJob.wait", "NetJob.cancel", "TcpListener.*", "TcpConnection.*", "UdpSocket.*", "dns.*"],
     },
     EffectReference {
         name: "process",

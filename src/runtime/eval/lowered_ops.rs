@@ -1213,7 +1213,7 @@ impl NetEndpoint {
     /// The readable fields of a socket value.
     pub(super) fn field(self, name: &str) -> Option<LoweredValue> {
         let (address, part) = match self {
-            Self::TcpListener { local } => (local, name),
+            Self::TcpListener { local } | Self::UdpSocket { local } => (local, name),
             Self::TcpConnection { local, peer } => match name.split_once('_')? {
                 ("local", part) => (local, part),
                 ("peer", part) => (peer, part),
@@ -1232,6 +1232,7 @@ fn socket_lowered_type(endpoint: NetEndpoint) -> LoweredType {
     match endpoint {
         NetEndpoint::TcpListener { .. } => LoweredType::TcpListener,
         NetEndpoint::TcpConnection { .. } => LoweredType::TcpConnection,
+        NetEndpoint::UdpSocket { .. } => LoweredType::UdpSocket,
     }
 }
 
@@ -1258,6 +1259,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::SqliteDb => "SqliteDb",
         LoweredType::TcpListener => "TcpListener",
         LoweredType::TcpConnection => "TcpConnection",
+        LoweredType::UdpSocket => "UdpSocket",
         LoweredType::Stream => "Stream",
         LoweredType::Function(kind) => kind.value_type_name(),
         LoweredType::SchemeCallable => "callable",
@@ -1659,7 +1661,7 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
         Domain::Str | Domain::Bytes | Domain::Int | Domain::Float | Domain::Path | Domain::RelPath | Domain::Digest
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
             | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::SqliteDb
-            | Domain::TcpListener | Domain::TcpConnection
+            | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket
     )
 }
 

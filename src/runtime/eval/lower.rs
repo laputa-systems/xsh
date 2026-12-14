@@ -6258,7 +6258,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         };
                         push_build_row!(self, expr, BuildExprRow::ProcessCommandArgv(Box::new(command)))
                     } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb
-                        | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection)) = (receiver, plan.receiver)
+                        | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket)) = (receiver, plan.receiver)
                         && !plan.signature.pure
                         && plan.signature.effects.contains(&crate::syntax::node::Effect::Fs)
                     {

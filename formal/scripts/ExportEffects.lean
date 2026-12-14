@@ -47,6 +47,7 @@ private def receiverName : MethodReceiver → String
   | .processHandle => "processHandle" | .netJob => "netJob" | .fsRoot => "fsRoot"
   | .nonEmpty => "nonEmpty" | .relPath => "relPath" | .set => "set" | .sqliteDb => "sqliteDb"
   | .tcpListener => "tcpListener" | .tcpConnection => "tcpConnection"
+  | .udpSocket => "udpSocket"
 
 private def receiversText (receivers : List MethodReceiver) : String :=
   "&[" ++ ", ".intercalate (receivers.map fun r => "MethodReceiver::" ++ capitalize (receiverName r)) ++ "]"

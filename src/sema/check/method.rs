@@ -467,6 +467,7 @@ impl Checker {
         let socket_receiver = match base_ty {
             Type::TcpListener => Some(MethodReceiver::TcpListener),
             Type::TcpConnection => Some(MethodReceiver::TcpConnection),
+            Type::UdpSocket => Some(MethodReceiver::UdpSocket),
             _ => None,
         };
         if let Some(receiver) = socket_receiver {

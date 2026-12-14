@@ -1220,6 +1220,7 @@ pub struct NetSocketValue {
 pub enum NetEndpoint {
     TcpListener { local: std::net::SocketAddr },
     TcpConnection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
+    UdpSocket { local: std::net::SocketAddr },
 }
 
 impl NetEndpoint {
@@ -1227,6 +1228,7 @@ impl NetEndpoint {
         match self {
             Self::TcpListener { .. } => "TcpListener",
             Self::TcpConnection { .. } => "TcpConnection",
+            Self::UdpSocket { .. } => "UdpSocket",
         }
     }
 
@@ -1234,6 +1236,7 @@ impl NetEndpoint {
         match self {
             Self::TcpListener { .. } => crate::sema::types::Type::TcpListener,
             Self::TcpConnection { .. } => crate::sema::types::Type::TcpConnection,
+            Self::UdpSocket { .. } => crate::sema::types::Type::UdpSocket,
         }
     }
 }

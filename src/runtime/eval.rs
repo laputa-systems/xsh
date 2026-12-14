@@ -2067,6 +2067,7 @@ enum LoweredType {
     SqliteDb,
     TcpListener,
     TcpConnection,
+    UdpSocket,
     Stream,
     Function(CallableKind),
     SchemeCallable,

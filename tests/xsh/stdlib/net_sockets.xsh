@@ -140,3 +140,102 @@ test test_tcp_calls_require_the_net_effect { |ctx|
     stderr: ["`net`"],
   )?
 }
+
+test test_udp_datagrams_over_loopback {
+  let receiver = net.udp_bind("127.0.0.1", 0)?
+  let sender = net.udp_bind("127.0.0.1", 0)?
+  assert receiver.host == "127.0.0.1"
+  assert receiver.port > 0
+
+  assert sender.send_to(b"ping", "127.0.0.1", receiver.port)? == 4
+  let request = receiver.recv_from(timeout: 5s)?
+  assert request.data == b"ping"
+  assert request.host == "127.0.0.1"
+  assert request.port == sender.port
+
+  let _ = receiver.send_to(b"pong", request.host, request.port)?
+  assert sender.recv_from()?.data == b"pong"
+}
+
+test test_udp_keeps_datagrams_whole {
+  let receiver = net.udp_bind("127.0.0.1", 0)?
+  let sender = net.udp_bind("127.0.0.1", 0)?
+  var large = b"x"
+  while large.len() < 32KiB {
+    large = bytes.concat([large, large])
+  }
+
+  let _ = sender.send_to(large, "127.0.0.1", receiver.port)?
+  let _ = sender.send_to(b"y", "127.0.0.1", receiver.port)?
+  assert receiver.recv_from(timeout: 5s)?.data == large
+  assert receiver.recv_from(timeout: 5s)?.data == b"y"
+}
+
+test test_udp_recv_times_out {
+  let socket = net.udp_bind("127.0.0.1", 0)?
+  assert socket.recv_from(timeout: 0ms) is Err(.Timeout {..})
+  assert socket.recv_from(timeout: 20ms) is Err(.Timeout {..})
+}
+
+test test_udp_broadcast_carries_a_wake_on_lan_packet {
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the macOS loopback interface has no broadcast address")
+    return
+  }
+
+  var packet = b"\xff\xff\xff\xff\xff\xff"
+  for _ in range(16) {
+    packet = bytes.concat([packet, b"\x02\0\0\0\0\x01"])
+  }
+
+  let receiver = net.udp_bind("0.0.0.0", 0)?
+  let plain = net.udp_bind("127.0.0.1", 0)?
+  assert plain.send_to(packet, "127.255.255.255", receiver.port) is Err(.Io {..})
+
+  let sender = net.udp_bind("127.0.0.1", 0, broadcast: true)?
+  assert sender.send_to(packet, "127.255.255.255", receiver.port)? == 102
+  assert receiver.recv_from(timeout: 5s)?.data == packet
+}
+
+test test_udp_binds_to_an_interface {
+  let loopback = if system.uname()?.sysname == "Linux" { "lo" } else { "lo0" }
+  let receiver = net.udp_bind("127.0.0.1", 0, interface: loopback)?
+  let sender = net.udp_bind("127.0.0.1", 0, interface: loopback, broadcast: true)?
+  let _ = sender.send_to(b"bound", "127.0.0.1", receiver.port)?
+  assert receiver.recv_from(timeout: 5s)?.data == b"bound"
+  assert net.udp_bind("127.0.0.1", 0, interface: "xsh-absent0") is Err(.Io {..})
+  assert net.udp_bind("127.0.0.1", 0, interface: "a-name-longer-than-any-interface") is Err(.Io {..})
+}
+
+test test_udp_closed_sockets_fail {
+  let socket = net.udp_bind("127.0.0.1", 0)?
+  let alias = socket
+  socket.close()
+  assert alias.send_to(b"late", "127.0.0.1", 9) is Err(.Io {..})
+  assert alias.recv_from(timeout: 0ms) is Err(.Io {..})
+  assert alias.close() is Err(.Io {..})
+}
+
+test test_udp_scope_closes_its_socket {
+  var port = 0
+  with socket = net.udp_bind("127.0.0.1", 0)? {
+    port = socket.port
+  }
+
+  let deadline = time.monotonic()? + 5 * 1000 * 1000 * 1000
+  var free = false
+  while ! free and time.monotonic()? < deadline {
+    free = net.udp_bind("127.0.0.1", port) is Ok(_)
+  }
+
+  assert free
+}
+
+test test_udp_bind_requires_the_net_effect { |ctx|
+  test.expect(
+    ctx,
+    "proc probe() [process, error] { let _ = net.udp_bind(\"127.0.0.1\", 0)? }",
+    status: 2,
+    stderr: ["`net`"],
+  )?
+}

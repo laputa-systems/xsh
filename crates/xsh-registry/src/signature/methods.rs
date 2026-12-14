@@ -1449,6 +1449,36 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::UdpSocket,
+            methods: method_map(vec![
+                method(
+                    "send_to",
+                    vec![
+                        param("data", Type::Bytes),
+                        param("host", Type::Str),
+                        param("port", Type::Int),
+                    ],
+                    net_result(Type::Int),
+                    Effectful,
+                    RuntimeOp::NetUdpSendTo,
+                ),
+                method(
+                    "recv_from",
+                    vec![default_param("timeout", Type::Duration)],
+                    net_result(crate::records::udp_datagram_type()),
+                    Effectful,
+                    RuntimeOp::NetUdpRecvFrom,
+                ),
+                method(
+                    "close",
+                    Vec::new(),
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetSocketClose,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::NetJob,
             methods: method_map(vec![
                 method(
@@ -1694,6 +1724,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     MethodReceiver::SqliteDb => Some(Type::SqliteDb),
                     MethodReceiver::TcpListener => Some(Type::TcpListener),
                     MethodReceiver::TcpConnection => Some(Type::TcpConnection),
+                    MethodReceiver::UdpSocket => Some(Type::UdpSocket),
                 };
             }
         }

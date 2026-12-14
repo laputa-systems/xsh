@@ -128,6 +128,9 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         Type::TcpConnection => {
             output.insert("TcpConnection".to_string());
         }
+        Type::UdpSocket => {
+            output.insert("UdpSocket".to_string());
+        }
         Type::BuiltinParameter(_)
         | Type::Any
         | Type::Unknown
@@ -350,6 +353,7 @@ mod tests {
             | Type::SqliteDb
             | Type::TcpListener
             | Type::TcpConnection
+            | Type::UdpSocket
             | Type::RelPath
             | Type::Unit => {}
         }

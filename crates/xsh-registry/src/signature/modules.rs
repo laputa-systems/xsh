@@ -1158,6 +1158,20 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "udp_bind",
+            sig(
+                vec![
+                    param("host", Type::Str),
+                    param("port", Type::Int),
+                    default_param("interface", Type::Str),
+                    default_param("broadcast", Type::Bool),
+                ],
+                net_result(Type::UdpSocket),
+                false,
+                RuntimeOp::NetUdpBind,
+            ),
+        ),
+        (
             "validate_root_bundle",
             sig(
                 vec![param("pem", Type::Bytes)],

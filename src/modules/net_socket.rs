@@ -1,17 +1,18 @@
-//! Portable TCP sockets. Every descriptor is nonblocking and every call here
+//! Portable TCP and UDP sockets. Every descriptor is nonblocking and every call here
 //! returns at once, so the evaluator owns waiting, deadlines and cancellation.
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{AddressFamily, SocketType, ipproto};
 use std::io;
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::os::fd::{AsFd, OwnedFd};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::time::Duration;
 
 #[derive(Debug)]
 pub(crate) enum NetSocket {
     TcpListener(TcpListener),
     TcpConnection(TcpStream),
+    Udp(UdpSocket),
 }
 
 /// Dropping a listener stops it listening even while a child being spawned
@@ -58,15 +59,80 @@ pub(crate) fn connect_result(stream: &TcpStream) -> io::Result<()> {
     stream.take_error()?.map_or(Ok(()), Err)
 }
 
+/// Binds a datagram socket to the first of `addresses` that accepts it.
+pub(crate) fn udp_bind(addresses: &[SocketAddr], interface: Option<&str>, broadcast: bool) -> io::Result<UdpSocket> {
+    let mut refusal = io::Error::new(io::ErrorKind::AddrNotAvailable, "the name has no address");
+    for &address in addresses {
+        match udp_bind_address(address, interface, broadcast) {
+            Ok(socket) => return Ok(socket),
+            Err(error) => refusal = error,
+        }
+    }
+    Err(refusal)
+}
+
+fn udp_bind_address(address: SocketAddr, interface: Option<&str>, broadcast: bool) -> io::Result<UdpSocket> {
+    let socket = new_socket(address, SocketType::DGRAM, ipproto::UDP)?;
+    if let Some(interface) = interface {
+        // The kernel truncates a longer name, which would bind some other device.
+        if interface.is_empty() || interface.len() >= libc::IFNAMSIZ {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not an interface name"));
+        }
+        bind_interface(&socket, address, interface)?;
+    }
+    if broadcast {
+        rustix::net::sockopt::set_socket_broadcast(&socket, true)?;
+    }
+    rustix::net::bind(&socket, &address)?;
+    let socket = UdpSocket::from(socket);
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+#[cfg(target_os = "linux")]
+fn bind_interface(socket: &OwnedFd, _address: SocketAddr, interface: &str) -> io::Result<()> {
+    set_option(socket, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, interface.as_bytes())
+}
+
+#[cfg(target_vendor = "apple")]
+fn bind_interface(socket: &OwnedFd, address: SocketAddr, interface: &str) -> io::Result<()> {
+    let name = std::ffi::CString::new(interface)?;
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    if index == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (level, option) = if address.is_ipv4() {
+        (libc::IPPROTO_IP, libc::IP_BOUND_IF)
+    } else {
+        (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF)
+    };
+    set_option(socket, level, option, &index.to_ne_bytes())
+}
+
+fn set_option(socket: &OwnedFd, level: libc::c_int, option: libc::c_int, value: &[u8]) -> io::Result<()> {
+    // SAFETY: `socket` is open and `value` is readable for the length passed.
+    let status = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(), level, option, value.as_ptr().cast(), value.len() as libc::socklen_t,
+        )
+    };
+    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 fn stream_socket(address: SocketAddr) -> io::Result<OwnedFd> {
+    new_socket(address, SocketType::STREAM, ipproto::TCP)
+}
+
+fn new_socket(address: SocketAddr, kind: SocketType, protocol: rustix::net::Protocol) -> io::Result<OwnedFd> {
     let family = if address.is_ipv4() { AddressFamily::INET } else { AddressFamily::INET6 };
     #[cfg(target_os = "linux")]
     let socket = rustix::net::socket_with(
-        family, SocketType::STREAM, rustix::net::SocketFlags::CLOEXEC, Some(ipproto::TCP),
+        family, kind, rustix::net::SocketFlags::CLOEXEC, Some(protocol),
     )?;
     #[cfg(not(target_os = "linux"))]
     let socket = {
-        let socket = rustix::net::socket(family, SocketType::STREAM, Some(ipproto::TCP))?;
+        let socket = rustix::net::socket(family, kind, Some(protocol))?;
         rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
         socket
     };

@@ -180,6 +180,7 @@ pub(super) enum TypeTag {
     SqliteDb,
     TcpListener,
     TcpConnection,
+    UdpSocket,
 }
 
 impl TypeTag {
@@ -213,6 +214,7 @@ impl TypeTag {
                 | Self::SqliteDb
                 | Self::TcpListener
                 | Self::TcpConnection
+                | Self::UdpSocket
                 | Self::Unit
         )
     }
@@ -955,6 +957,7 @@ impl SemanticPools {
             TypeTag::SqliteDb => Type::SqliteDb,
             TypeTag::TcpListener => Type::TcpListener,
             TypeTag::TcpConnection => Type::TcpConnection,
+            TypeTag::UdpSocket => Type::UdpSocket,
             TypeTag::Unit => Type::Unit,
             TypeTag::Tag => Type::Tag(Name::from_symbol(Symbol::from_raw(data.lhs))),
             TypeTag::Optional => {
@@ -1099,6 +1102,7 @@ impl SemanticPools {
             TypeTag::SqliteDb => Some("SqliteDb"),
             TypeTag::TcpListener => Some("TcpListener"),
             TypeTag::TcpConnection => Some("TcpConnection"),
+            TypeTag::UdpSocket => Some("UdpSocket"),
             TypeTag::Unit => Some("Unit"),
             _ => None,
         };
@@ -1737,6 +1741,7 @@ impl SemanticPoolBuilder {
             Type::SqliteDb => scalar(TypeTag::SqliteDb),
             Type::TcpListener => scalar(TypeTag::TcpListener),
             Type::TcpConnection => scalar(TypeTag::TcpConnection),
+            Type::UdpSocket => scalar(TypeTag::UdpSocket),
             Type::Unit => scalar(TypeTag::Unit),
             Type::Tag(name) => named(TypeTag::Tag, *name),
             Type::Optional(inner) => self.unary(pools, TypeTag::Optional, inner)?,

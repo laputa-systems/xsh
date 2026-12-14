@@ -1166,7 +1166,7 @@ mod tests {
             30
         );
         assert_eq!(Name::intern("SqliteDb").symbol().raw() as usize, 31);
-        assert_eq!(CORE_BUILTIN_SYMBOLS.len(), 34);
+        assert_eq!(CORE_BUILTIN_SYMBOLS.len(), 35);
     }
 
     #[test]

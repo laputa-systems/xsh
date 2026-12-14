@@ -469,6 +469,21 @@ pub fn tcp_connection_fields() -> BTreeMap<String, Type> {
     ])
 }
 
+pub fn udp_socket_fields() -> BTreeMap<String, Type> {
+    name_type_map(vec![
+        ("host".to_string(), Type::Str),
+        ("port".to_string(), Type::Int),
+    ])
+}
+
+pub fn udp_datagram_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("data".to_string(), Type::Bytes),
+        ("host".to_string(), Type::Str),
+        ("port".to_string(), Type::Int),
+    ]))
+}
+
 pub fn patch_result_type() -> Type {
     Type::Record(name_type_map(vec![
         ("files".to_string(), Type::Int),
