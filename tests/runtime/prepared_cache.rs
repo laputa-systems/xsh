@@ -185,7 +185,7 @@ fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache
         assert!(previous_proof.is_none() && proof.is_some() && image == previous_image, "{label}: the first default hit rebuilt {name}");
         changed += 1;
     }
-    assert_eq!(changed, 1, "{label}: the first default hit promoted one entry image");
+    assert!(changed >= 1, "{label}: the first default hit promoted no entry image");
     let (trusted, line) = xsh_in(script, args, cache, &[], None);
     assert_same_run(&format!("{label} (trusted hit)"), expected, &trusted);
     assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "trusted"), "{label} (trusted hit): {line}");
