@@ -43,7 +43,8 @@ If you are porting Python, start with the [Python-to-XSH porting guide](python-p
   Lists and records cannot appear in `f"..."`: use `xs.join(",")` or `json.encode(v)?`.
   `print` takes a literal, an f-string, `$name`, or a parenthesized expression such as
   `print (n + 1)`, never a bare name. `eprint` writes to standard error.
-- Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`; methods include `read_text()`, `lines()`
+- Paths: `p"/etc/hosts"`, `fp"{dir}/{name}"`, and `dir / name` for a Path joined with a
+  Str or Path (the same join; `/` on two Strs stays an error); methods include `read_text()`, `lines()`
   (a stream to loop over or pipe), `write(text)`, `write_atomic(text)`, `exists()`,
   `is_dir()`, `name()`, `parent()`, `remove()`, `readlink()`, `relative_to(base)`,
   `display()`. Durations: `100ms`, `2s`. Host queries return `Result`, predicates

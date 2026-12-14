@@ -728,7 +728,7 @@ print $rule
 print $target
 """,
       code: "check.operator-type",
-      cause: "operators never join paths",
+      cause: "only `/` joins paths",
       fix: "",
     },
     {
@@ -738,7 +738,7 @@ target += "/x"
 print $target
 """,
       code: "check.operator-type",
-      cause: "operators never join paths",
+      cause: "compound assignment never joins paths",
       fix: "",
     },
     {

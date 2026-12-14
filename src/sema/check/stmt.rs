@@ -2933,7 +2933,7 @@ impl Checker {
                 ));
             if *left.unvalidated() == Type::Path {
                 diagnostic = diagnostic.with_note(
-                    "operators never join paths; build the path with an `fp\"...\"` literal",
+                    "compound assignment never joins paths; write `target = target / name`",
                 );
             }
             if left.int_range().is_some() {
