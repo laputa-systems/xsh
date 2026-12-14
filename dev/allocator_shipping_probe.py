@@ -35,6 +35,50 @@ def sample(argv):
         return stdout, stderr, round(elapsed / 1_000_000, 3), usage.ru_maxrss
 
 
+def live_memory(child):
+    status = Path(f"/proc/{child.pid}/status").read_text()
+    fields = {"VmRSS", "VmHWM", "VmSize"}
+    result = {}
+    for line in status.splitlines():
+        key, _, value = line.partition(":")
+        if key in fields:
+            amount, unit = value.split()
+            if unit != "kB":
+                raise RuntimeError(line)
+            result[key] = int(amount)
+    if result.keys() != fields:
+        raise RuntimeError("missing live memory counters")
+    return result
+
+
+def idle_sample(binary, script, fixture, marker):
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        child = subprocess.Popen([str(binary), str(script), str(fixture), str(marker)],
+                                 stdout=out, stderr=err)
+        try:
+            deadline = time.monotonic() + 10
+            while not marker.exists() or marker.stat().st_size == 0:
+                if child.poll() is not None or time.monotonic() > deadline:
+                    err.seek(0)
+                    raise RuntimeError(("idle marker unavailable", err.read(1000)))
+                time.sleep(0.005)
+            first = live_memory(child)
+            time.sleep(2)
+            later = live_memory(child)
+            if child.wait(timeout=6) != 0:
+                err.seek(0)
+                raise RuntimeError(("idle child failed", err.read(1000)))
+            out.seek(0)
+            err.seek(0)
+            if marker.read_bytes() != b"ready" or out.read() != b"42\n" or err.read():
+                raise RuntimeError("idle fixture oracle disagrees")
+            return {"first": first, "after_2s": later}
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
 def main():
     roots = tuple(Path(p).resolve() for p in sys.argv[1:])
     assert len(roots) == 2
@@ -51,10 +95,27 @@ def main():
         json_bytes = json.dumps([{"active": i % 2 == 0, "value": i} for i in range(4096)],
                                 separators=(",", ":")).encode()
         json_input.write_bytes(json_bytes)
+        tree = root / "tree"
+        tree.mkdir()
+        tree_rows = []
+        for i in range(128):
+            name = f"{i:03}.txt"
+            payload = b"ordinary row\n"
+            (tree / name).write_bytes(payload)
+            tree_rows.append(f"{name}\tfile\t{len(payload)}\n")
+        traversal = Path("dev/performance/fixtures/core-cases/traversal.xsh").resolve()
+        parallel = root / "parallel.xsh"
+        parallel.write_text(
+            "let rows = range(512) |> par-map(jobs: 3) { |value| value * 10 }\n"
+            "print json.encode(rows)?\n"
+        )
+        parallel_bytes = json.dumps(list(range(0, 5120, 10)), separators=(",", ":")).encode()
         for name, product, args, expected in [
             ("version", "xsh", ["--version"], None),
             ("small-typed", "xsh", [str(source)], b"42\n"),
             ("json", "xsh", [str(json_script), str(json_input)], json_bytes + b"\n"),
+            ("frozen-traversal-command", "xsh", [str(traversal), str(tree)], "".join(tree_rows).encode()),
+            ("parallel-stream", "xsh", [str(parallel)], parallel_bytes + b"\n"),
             ("check", "xsht", ["check", str(source)], None),
         ]:
             rows = []
@@ -79,6 +140,31 @@ def main():
             print(json.dumps({"case": name, "arms": ["mimalloc", "xsh-allocator"],
                               "sample_fields": ["wall_ms", "peak_kib"], "pairs": rows,
                               "output_sha256": hashlib.sha256(pair[0][0]).hexdigest()}))
+
+        idle_script = root / "idle.xsh"
+        idle_script.write_text("""
+proc use_rows(source: Path) [fs, error] -> Result[Str] {
+  json.encode(json.read(source)?)
+}
+let source = Path(args[0])
+let marker = Path(args[1])
+let expected = source.read_text()?
+for _ in range(6) {
+  assert use_rows(source)? == expected
+}
+marker.write("ready")
+time.sleep(4s)?
+print 42
+""")
+        idle_pairs = []
+        for iteration in range(3):
+            pair = {}
+            for arm in ([0, 1] if iteration % 2 == 0 else [1, 0]):
+                pair[arm] = idle_sample(roots[arm] / "xsh", idle_script, json_input,
+                                       root / f"ready-{iteration}-{arm}")
+            idle_pairs.append([pair[0], pair[1]])
+        print(json.dumps({"case": "idle-after-ordinary-json", "units": "KiB",
+                          "arms": ["mimalloc", "xsh-allocator"], "pairs": idle_pairs}))
 
 
 if __name__ == "__main__":
