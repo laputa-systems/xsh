@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 483
+Next: 484
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -252,6 +252,15 @@ match total() {
 - **Recommendation:** Make the IR builder encode the match the checker accepted, or make the checker keep `var records = []` as an error (`check.local-inference`) when the only constraint is a `List[Any]` field. Make `needless-annotation` decline a fix whose rewrite fails the indexed-build stage. The repro is a 9-line file.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-483 · P2 · Prepared-cache hits re-derive semantic proofs that are deterministic in the image bytes
+
+- **Area:** Prepared cache, IR verifier, performance
+- **Where:** `src/runtime/eval/indexed/full/program_image.rs` (`decode_verified_image`, `decode_verified_module_image`), `src/runtime/eval/lowered_run.rs` (`module.load`), `src/runtime/eval/lowered_run/units.rs` (unit images), `FullVerifier` in `src/runtime/eval/indexed/full.rs`
+- **Problem:** A warm hit spends 60-80% of its load CPU above an empty script re-running the semantic proofs of the full verifier on bytes that an earlier hit already proved ([RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md)). Stages 0-2 give entry images a structural verifier on every hit and a persisted, bounds-checked semantic proof; module and unit images still run the full verifier on every hit.
+- **Recommendation:** Stage 3: the same promote-on-first-hit proof for `module.load` and unit images, with module and unit oracle sweeps cold and warm, after settling the RFC's open question 6 (`derived_ground_contract` binding). Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
+- **Fix with:** make-it-fast
+- **Effort:** L
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
