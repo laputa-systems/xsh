@@ -33,6 +33,8 @@ pub(crate) enum Proof {
     Trusted,
     /// A persisted proof was refused and the hit ran the full verifier.
     Refused,
+    /// The hit ran the full verifier and could not write the proof it derived.
+    PromoteFailed,
 }
 
 /// A phase of loading a stored image.
@@ -53,7 +55,13 @@ const LOOKUPS: [(Lookup, &str); 5] = [
 ];
 const STORES: [(Store, &str); 4] =
     [(Store::Unattempted, "none"), (Store::Stored, "stored"), (Store::Failed, "store_failed"), (Store::Declined, "store_declined")];
-const PROOFS: [(Proof, &str); 4] = [(Proof::Absent, "none"), (Proof::Promoted, "promoted"), (Proof::Trusted, "trusted"), (Proof::Refused, "refused")];
+const PROOFS: [(Proof, &str); 5] = [
+    (Proof::Absent, "none"),
+    (Proof::Promoted, "promoted"),
+    (Proof::Trusted, "trusted"),
+    (Proof::Refused, "refused"),
+    (Proof::PromoteFailed, "promote_failed"),
+];
 const PHASES: [(ImagePhase, &str); 4] =
     [(ImagePhase::Decode, "decode"), (ImagePhase::Structure, "structure"), (ImagePhase::Proof, "proof"), (ImagePhase::Full, "full")];
 const UNREACHED: u8 = u8::MAX;

@@ -286,9 +286,12 @@ or failed validation and the program was prepared again) or
 be written) or `store_declined` (the program is not cacheable, for example
 because it has errors). The entry `proof` is `none`, `promoted` (the hit ran the
 full verifier and stored the proof it derived beside the image), `trusted` (the
-hit ran the structural verifier and installed the stored proof) or `refused` (a
+hit ran the structural verifier and installed the stored proof), `refused` (a
 stored proof did not match the executable, the image or the program, and the hit
-ran the full verifier). `phases` counts each phase of loading a stored image,
+ran the full verifier; it replaced the proof with the one it derived unless the
+proof names another executable or proof format) or `promote_failed` (the hit ran
+the full verifier and could not write the proof it derived). `phases` counts
+each phase of loading a stored image,
 `decode`, `structure`, `proof` and `full`, with its monotonic nanoseconds.
 `modules` counts the `module.load` preparations of the
 run under the same names, where `hit` reused the image with its checked

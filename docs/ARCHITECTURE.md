@@ -1477,10 +1477,14 @@ no structural invariant. The first hit of an entry image runs the full verifier
 and stores the semantic proof it derives beside the image, bound to the proof
 format, the executable's BLAKE3 and the image's BLAKE3. Later hits check every
 index of that proof against the program and install it instead of running the
-full verifier. `XSH_PREPARED_CACHE_VERIFY=full` keeps the full verifier on every
-hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each trusted or derived proof
-with the full verifier's. Module and unit images keep the full verifier on every
-hit. Off Linux no executable digest binds a proof, so entry images keep it too.
+full verifier. A refused proof is replaced by the one the hit
+derives, except a proof of another executable or proof format, which stays: two
+executables with one ELF build-id and different bytes share entries and would
+otherwise rewrite them on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
+full verifier on every hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each
+trusted or derived proof with the full verifier's. Module and unit images keep
+the full verifier on every hit. Off Linux no executable digest binds a proof, so
+entry images keep it too.
 
 The full verifier guarantees that running a program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at

@@ -864,17 +864,13 @@ fn prepared_from_cache(
         }
     };
     let plan = evaluator.install_prepared_image(image, source_id).ok_or(Lookup::Rejected)?;
+    let promote = |proof: &[u8], promoted| if entry.promote_image(selection, stored.image(), proof) { promoted } else { Proof::PromoteFailed };
     let proof = match proof {
         ImageProof::Absent => Proof::Absent,
         ImageProof::Trusted => Proof::Trusted,
-        ImageProof::Derived(proof) if entry.promote_image(selection, stored.image(), &proof) => Proof::Promoted,
-        ImageProof::Derived(_) => Proof::Absent,
-        ImageProof::Refused(proof) => {
-            if let Some(proof) = proof {
-                entry.promote_image(selection, stored.image(), &proof);
-            }
-            Proof::Refused
-        }
+        ImageProof::Derived(proof) => promote(&proof, Proof::Promoted),
+        ImageProof::Refused(Some(proof)) => promote(&proof, Proof::Refused),
+        ImageProof::Refused(None) | ImageProof::Foreign => Proof::Refused,
     };
     Ok((PreparedRun {
         evaluator,

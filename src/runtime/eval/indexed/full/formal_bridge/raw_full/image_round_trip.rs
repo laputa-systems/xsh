@@ -263,7 +263,7 @@ fn a_first_hit_derives_the_proof_a_later_hit_trusts() {
 }
 
 #[test]
-fn a_proof_of_another_executable_format_or_image_is_refused_and_derived_again() {
+fn a_proof_of_another_executable_or_format_is_left_and_one_of_another_image_is_derived_again() {
     super::super::super::tests::run_with_large_stack(|| {
         let fixture = proof_fixture();
         let patched = |at: usize, bytes: &[u8]| {
@@ -273,23 +273,21 @@ fn a_proof_of_another_executable_format_or_image_is_refused_and_derived_again() 
         };
         let image_hash = 8 + 4 + 4 + PROOF_EXECUTABLE.len();
         let other = [4; 32];
-        let cases: [(&str, &[u8], Vec<u8>); 6] = [
+        let foreign: [(&str, &[u8], Vec<u8>); 2] = [
             ("another executable", &other, fixture.proof.clone()),
             ("another format", &PROOF_EXECUTABLE, patched(8, &(PROOF_FORMAT_VERSION + 1).to_le_bytes())),
-            ("another magic", &PROOF_EXECUTABLE, patched(0, b"XSHPRF00")),
-            ("another image", &PROOF_EXECUTABLE, patched(image_hash, &[!fixture.proof[image_hash]])),
-            ("a truncated proof", &PROOF_EXECUTABLE, fixture.proof[..fixture.proof.len() - 1].to_vec()),
-            ("an extended proof", &PROOF_EXECUTABLE, [fixture.proof.as_slice(), &[0]].concat()),
         ];
-        for (label, executable, proof) in cases {
-            match fixture.load(&proof, executable, true).2 {
-                ImageProof::Refused(Some(derived)) => {
-                    if executable == PROOF_EXECUTABLE {
-                        assert!(derived == fixture.proof, "{label}: the hit derives the honest proof again");
-                    }
-                }
-                outcome => panic!("{label}: a hit gave {outcome:?}"),
-            }
+        for (label, executable, proof) in foreign {
+            assert_eq!(fixture.load(&proof, executable, true).2, ImageProof::Foreign, "{label}");
+        }
+        let damaged: [(&str, Vec<u8>); 4] = [
+            ("another magic", patched(0, b"XSHPRF00")),
+            ("another image", patched(image_hash, &[!fixture.proof[image_hash]])),
+            ("a truncated proof", fixture.proof[..fixture.proof.len() - 1].to_vec()),
+            ("an extended proof", [fixture.proof.as_slice(), &[0]].concat()),
+        ];
+        for (label, proof) in damaged {
+            assert_eq!(fixture.load(&proof, &PROOF_EXECUTABLE, true).2, ImageProof::Refused(Some(fixture.proof.clone())), "{label}");
         }
     });
 }

@@ -140,6 +140,12 @@ pub(in crate::runtime::eval::indexed::full) fn decode_proof(bytes: &[u8], progra
     Ok((in_place, immediate))
 }
 
+fn derived_by_another_executable(bytes: &[u8], executable: &[u8]) -> bool {
+    let mut input = ImageReader::new(bytes);
+    input.array::<8>().is_ok_and(|magic| &magic == PROOF_MAGIC)
+        && (input.u32().is_ok_and(|version| version != PROOF_FORMAT_VERSION) || input.raw().is_ok_and(|bound| bound != executable))
+}
+
 /// Whether `bytes` decodes to the proof the full verifier installed in
 /// `program`.
 fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) -> bool {
@@ -170,6 +176,9 @@ pub(in crate::runtime::eval) fn load_entry_image(
                         assert_derived(image, persisted, sources, digests, &binding);
                     }
                     return Some((program, state, ImageProof::Trusted));
+                }
+                Err((program, _)) if derived_by_another_executable(persisted, executable) => {
+                    return Some((FullVerifier::verify_entry_image(program).ok()?, state, ImageProof::Foreign));
                 }
                 Err((program, _)) => (program, true),
             }

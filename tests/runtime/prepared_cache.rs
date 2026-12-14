@@ -2655,15 +2655,40 @@ fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() 
     let line = restore_and_run("appended", [bytes.as_slice(), &b"\0"[..]].concat());
     assert_eq!(entry_outcome(&line), ("rejected", "stored"), "appended: {line}");
 
-    let binding = [(proof_start + 8, "proof format"), (proof_start + 16, "executable fingerprint"), (proof_start + 16 + 32, "image digest")];
-    for (at, region) in binding {
+    let binding = [(proof_start + 8, "proof format", false), (proof_start + 16, "executable fingerprint", false), (proof_start + 16 + 32, "image digest", true)];
+    for (at, region, replaced) in binding {
         let mut forged = bytes.clone();
         forged[at] ^= 0x01;
-        let line = restore_and_run(region, reseal(forged));
+        let forged = reseal(forged);
+        let line = restore_and_run(region, forged.clone());
         assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "refused"), "{region}: {line}");
-        let repaired = stored_entries(&cache).remove(name).expect("the refused entry");
-        assert_eq!(repaired.bytes, original.bytes, "{region}: the refused proof was replaced by the derived one");
+        let left = stored_entries(&cache).remove(name).expect("the refused entry");
+        let expected = if replaced { &original.bytes } else { &forged };
+        assert!(left.bytes == *expected, "{region}: a proof of this executable is replaced by the derived one and another executable's is left in place");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_reports_a_promotion_it_could_not_store() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let args: &[&str] = &["status", "a"];
+    let expected = xsh(&tool, args, None);
+    let cache = fixture.cache("read-only-promotion");
+    let (_, line) = xsh_in(&tool, args, &cache, &[], None);
+    assert_eq!(entry_outcome(&line), ("miss", "stored"), "{line}");
+    let provisional = stored_entries(&cache);
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).expect("make cache read-only");
+    if refuses_writes(&cache) {
+        for hit in ["first hit", "second hit"] {
+            let (output, line) = xsh_in(&tool, args, &cache, &[], None);
+            assert_same_run(hit, &expected, &output);
+            assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promote_failed"), "{hit}: {line}");
+            assert_eq!(stored_entries(&cache), provisional, "{hit}: a read-only directory changed");
+        }
+    }
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).expect("restore cache directory");
 }
 
 #[cfg(target_os = "linux")]
@@ -2682,22 +2707,31 @@ fn prepared_cache_never_trusts_the_proof_of_another_executable() {
     for _ in 0..2 {
         xsh_in(&tool, args, &cache, &[], None);
     }
+    let promoted = stored_entries(&cache);
     let receipt = receipt_path(&cache);
-    let mut shared = false;
-    for run in 0..2 {
+    let mut shared = None;
+    for round in 0..3 {
         let _ = std::fs::remove_file(&receipt);
         let output = Command::new(&copy).arg(&tool).args(args).env(CACHE_ENV, &cache).env(RECEIPT_ENV, &receipt).stdin(Stdio::null())
             .output().expect("run the copied xsh");
         assert_same_run("copied executable", &expected, &output);
         let line = std::fs::read_to_string(&receipt).expect("read receipt");
-        let proof = entry_proof(&line);
-        shared |= run == 0 && entry_outcome(&line).0 == "hit";
-        assert!(matches!((entry_outcome(&line).0, proof), ("miss", "none") | ("hit", "refused" | "promoted")) || run == 1 && proof == "trusted",
-            "run {run}: the copied executable trusted the proof of the original: {line}");
+        let outcome = (entry_outcome(&line), entry_proof(&line));
+        let expected_outcome = match (*shared.get_or_insert(outcome.0.0 == "hit"), round) {
+            (true, _) => (("hit", "none"), "refused"),
+            (false, 0) => (("miss", "stored"), "none"),
+            (false, 1) => (("hit", "none"), "promoted"),
+            (false, _) => (("hit", "none"), "trusted"),
+        };
+        assert_eq!(outcome, expected_outcome, "round {round}: the copied executable: {line}");
+        let (output, line) = xsh_in(&tool, args, &cache, &[], None);
+        assert_same_run("original executable", &expected, &output);
+        assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "trusted"), "round {round}: the original executable: {line}");
+        let entries = stored_entries(&cache);
+        for (name, entry) in &promoted {
+            assert!(entries.get(name) == Some(entry), "round {round}: alternating executables rewrote {name}");
+        }
     }
-    let (output, line) = xsh_in(&tool, args, &cache, &[], None);
-    assert_same_run("original executable", &expected, &output);
-    assert!(!shared || entry_proof(&line) != "trusted", "the original trusted the proof of the copy: {line}");
 }
 
 #[cfg(target_os = "linux")]

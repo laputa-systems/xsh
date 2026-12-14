@@ -49,6 +49,9 @@ pub(crate) enum ImageProof {
     /// The persisted proof was refused, the full verifier ran and derived
     /// this proof section when it could.
     Refused(Option<Vec<u8>>),
+    /// The persisted proof is of another format or bound to another
+    /// executable; the full verifier ran and the proof is to stay as it is.
+    Foreign,
 }
 
 impl PreparedImage {
