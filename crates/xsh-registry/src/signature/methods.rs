@@ -777,7 +777,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     "close_matches",
                     vec![
                         param("candidates", Type::List(Box::new(Type::Str))),
-                        labeled_param("cutoff", Type::Float),
+                        param("cutoff", Type::Float),
                     ],
                     Type::List(Box::new(Type::Str)),
                     Value,

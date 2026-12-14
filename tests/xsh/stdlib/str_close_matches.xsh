@@ -19,6 +19,7 @@ test test_close_matches_applies_the_cutoff_with_and_without_a_limit {
   assert "quick-start".close_matches(anchors, limit: 1, cutoff: 0.5) == ["quickstart"]
   assert "quick-start".close_matches(anchors, cutoff: 0.5, limit: 1) == ["quickstart"]
   assert "quick-start".close_matches(anchors, 3, 0.8) == ["quickstart"]
+  assert "quick-start".close_matches(anchors, 0.8) == ["quickstart"]
   assert "abc".close_matches(["xyz"], cutoff: 0.0) == ["xyz"]
 }
 
