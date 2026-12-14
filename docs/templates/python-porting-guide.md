@@ -463,6 +463,46 @@ output independently. They were ported with XSH 0.0.1 on Linux x86_64.
   `Result`, so `try { f() } is Err(_)` is false even when `f` fails
   (XSH-462). Write `try { f()? }`.
 
+## Port repository tools that CI and scripts call
+
+Lessons from porting the device-number, mutation, jq scoreboard,
+copied-product smoke and locale metadata tools (macOS host, Python 3.12).
+
+- **Run the Python first.** The copied-product smoke tool already failed on
+  the current release archive: its sidecar format, the extra
+  `core/applets.json` member and the timing line that `xsht check` prints on
+  stderr had all moved on. Port the tool to what the packager makes today,
+  and say in the commit that the original no longer passed.
+- **A test root holds only tests.** Every `.xsh` under a root in
+  `xsht-config.ini` is run as a test, so a tool that lived beside its test
+  (`showcase/tests/jq-score.py`) moves to `dev/` or `tools/` and the test
+  imports it. Export the procs the tests need and keep `proc main` thin.
+- **Stand in for the product with a PATH script.** A `docker` stub that logs
+  its arguments and answers from canned files proves parity with the Python
+  (identical call logs, identical reports) and lets the native test run with
+  no daemon. Write the stub as an `r"""` constant: a `$name` in a plain
+  string is read as interpolation. Pass the exit status through a file when
+  the stub must fail on demand.
+- **Render ordered JSON by hand.** `json.encode(pretty: true)` sorts keys and
+  Python's `json.dumps(indent=2)` keeps insertion order, so a report or
+  committed data file that must stay byte-identical is written field by
+  field. Check it by regenerating the committed file and running `git diff`.
+- **Resolve script-relative paths before `cd`.** `ctx.file.parent()` is
+  relative to the launch directory; inside `cd (root) { ... }` it points
+  nowhere. Call `.resolve()?` first.
+- **Compare numbers as doubles when the reference does.** jq-style equality
+  treats `1000000000000000002` and `1000000000000000000` as the same value,
+  so the port converts both sides with `Int.float()` before comparing.
+- **Keep a Python file when it needs FFI or runs where xsh does not.** The
+  kmod OID-table generator and signature test call libcrypto and libkmod
+  through `ctypes`, and the Docker stage that runs them has no xsh. A shell
+  replacement is fine when it is a few lines (`tar -xJOf` in place of a
+  tarfile helper in `scripts/setup-dev`).
+- **`.require(T)` needs the `?` first.** `json.decode(text).require(T)` on
+  the `Result` itself always fails (XSH-397); write
+  `json.decode(text)?.require(T)` and wrap it in `try { ... }` when the
+  caller handles the failure.
+
 ## How to update this guide
 
 When you finish a port, add a reusable lesson here: the Python behavior, the
