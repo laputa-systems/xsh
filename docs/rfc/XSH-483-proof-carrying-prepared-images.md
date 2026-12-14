@@ -200,7 +200,7 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
   - trusted-hit instructions on `buildlib.xsh` at most 45% of the current warm hit;
   - structural pass at most 10% of full verify;
   - cold and off within ±0.3%;
-  - first hit within +3% (one extra write).
+  - first hit within +3% (one extra write). Measured +5.6% on `buildlib.xsh` (47.26M to 49.93M `instructions:u`), +5.3% on the `tool_cache` import and +6.3% on `core/awk.xsh`: about 3.6 points of structural pass and 2.2 points of proof encoding and rewrite. Accepted 2026-12-14 as a one-time cost per entry, because trusted hits then run at 31.9% (`buildlib.xsh`), 38.8% and 30.8% of today's warm hit; promote on first hit stays.
 - **End to end:** buildlib `make campaign` gates 1, 2, 3 and 5 with paired ratios and 95% CIs, against master with #250 and #257. Report honestly whether parity or 0.5x is reached.
 
 ## Implementation notes (stages 0-2)
