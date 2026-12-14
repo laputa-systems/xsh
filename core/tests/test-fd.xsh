@@ -33,3 +33,12 @@ test test_fd_multiple_roots_exclude_depth_and_executable { |ctx|
   assert ! ("skip.log" in output)
   assert ! ("deep.sh" in output)
 }
+
+test test_fd_executable_type_omits_symlinks { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-link")?
+  fp"{root}/tool.sh".write("echo tool", mode: 0o755)
+  fp"{root}/alias.sh".symlink(to: p"tool.sh")
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --glob "*.sh" -t x $root
+  assert "tool.sh" in output
+  assert ! ("alias.sh" in output)
+}

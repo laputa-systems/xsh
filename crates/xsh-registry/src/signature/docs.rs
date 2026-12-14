@@ -968,8 +968,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "executable" | "world_writable" | "sticky" | "setuid" | "setgid" | "owner_executable"
             | "group_executable" | "other_executable",
         ) => Some((
-            "Inspects one permission bit on a filesystem path.",
-            "The result is metadata observed at the time of the call and does not change the path.",
+            "Tests permission bits of a mode.",
+            "The argument is a mode Int, such as the mode field of an FsEntry; nothing is looked up, so whoever read the mode decided whether a symbolic link was followed. metadata, ls and walk entries describe a link itself, whose own mode is not that of its target and on Linux has every execute bit set: check kind before trusting the bits, or use Path.executable.",
             &["filesystem", "permissions", "metadata"],
         )),
         ("fs", "du") => Some((
@@ -2338,7 +2338,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "executable") => Some((
             "Checks a filesystem property for a path.",
-            "The result describes the host at lookup time; permission and other lookup failures remain errors. It does not follow a symbolic link in the last component: a link is not executable whatever it names. A missing path fails with kind fs-executable.",
+            "True for a regular file with any execute bit set. It follows symbolic links, as test -x does, so a link answers for what it names; a dangling link and a link loop are false. Unlike test -x it reads the mode bits and does not ask whether this process may execute the file. The result describes the host at lookup time; permission and other lookup failures remain errors. A missing path fails with kind fs-executable. is_dir, is_file, is_symlink and metadata do not follow a link in the last component.",
             &["path", "filesystem", "metadata"],
         )),
         ("Path", "is_dir" | "is_file" | "is_symlink") => Some((
