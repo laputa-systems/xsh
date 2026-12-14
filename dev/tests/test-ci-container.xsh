@@ -22,7 +22,7 @@ proc fake_tool(file: Path, body: Str) [fs, error] {
 }
 
 test test_the_host_mounts_the_store_the_tools_and_this_runtime {
-  let argv = ci.host_argv(ci.Test, inputs())
+  let argv = ci.host_argv(ci.Test, inputs(), ci.Arm64)
   assert has_pair(argv, "-v", "/runner/forge:/opt/forge-install:ro")
   assert has_pair(argv, "-v", "/runner/forge-store:/forge-store")
   assert has_pair(argv, "-v", "/runner/python:/opt/cpython:ro")
@@ -47,7 +47,7 @@ test test_the_host_mounts_the_store_the_tools_and_this_runtime {
 }
 
 test test_the_lint_container_is_unprivileged_and_has_no_test_settings {
-  let argv = ci.host_argv(ci.Lint, inputs())
+  let argv = ci.host_argv(ci.Lint, inputs(), ci.Arm64)
   assert "--privileged" not in argv
   assert ! has_pair(argv, "-e", "HOST_UID=1000")
   assert ! has_pair(argv, "-e", "XSH_CI_TEST_PART=native")
@@ -58,18 +58,49 @@ test test_each_suite_copies_forge_then_builds_with_it {
   let copy = ["cp", "-RP", "/opt/forge-install", "/opt/forge"]
   let forge = "/opt/forge/bin/forge"
   let release = "target/aarch64-unknown-linux-musl/release"
-  assert ci.container_commands(ci.Lint) == [
+  assert ci.container_commands(ci.Lint, ci.Arm64) == [
     copy,
     [forge, "build", "--release", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
     [f"{release}/xsht", "check"],
     [f"{release}/xsht", "lint"],
     [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
   ]
-  assert ci.container_commands(ci.Test) == [
+  assert ci.container_commands(ci.Test, ci.Arm64) == [
     copy,
     [forge, "build", "--quiet", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh"],
     ["target/aarch64-unknown-linux-musl/debug/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"],
   ]
+}
+
+test test_native_runner_target_sets_platform_link_flags_and_binary_paths {
+  let target = ci.native_target("x86_64-unknown-linux-musl")?
+  let argv = ci.host_argv(ci.Test, inputs(), target)
+  assert has_pair(argv, "--platform", "linux/amd64")
+  assert has_pair(argv, "-e", "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl")
+  assert has_pair(argv, "-e", "TARGET=x86_64-unknown-linux-musl")
+  assert [word for word in argv |> where .starts_with("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=")].len() == 1
+  assert [word for word in argv |> where "AARCH64" in .].is_empty()
+
+  let commands = ci.container_commands(ci.Test, target)
+  assert commands[1][4] == "x86_64-unknown-linux-musl"
+  assert commands[2][0] == "target/x86_64-unknown-linux-musl/debug/xsh"
+}
+
+test test_non_native_target_is_refused_before_tools_are_needed { |ctx|
+  let root = test.temp_dir(ctx, name: "ci-container-target")?
+  let script = fp"{fs.cwd()?}/dev/ci_container.xsh"
+  let status = process.run(
+    process.command_argv(
+      ctx.xsh_bin,
+      [ctx.xsh_bin, script, "--", "test"],
+      cwd: root,
+      env: {XSH_CI_TARGET: "x86_64-unknown-linux-gnu"},
+      stdout: fp"{root}/out",
+      stderr: fp"{root}/err",
+    ),
+  )?
+  assert status.shell_code()? == 2
+  assert "unsupported native Linux target x86_64-unknown-linux-gnu" in fp"{root}/err".read_text()?
 }
 
 test test_unknown_suites_are_refused {
@@ -146,6 +177,39 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
   assert has_pair(argv, "-e", "XSH_CI_TEST_PART=rust")
   assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--test-container"]
   assert fp"{root}/store".is_dir()?
+
+  let host = system.uname()?
+  if host.sysname == "Linux" and host.machine == "x86_64" {
+    let selected = process.run(
+      process.command_argv(
+        ctx.xsh_bin,
+        [ctx.xsh_bin, script, "--", "test"],
+        cwd: root,
+        env: {PATH: f"{bin}:{python}/bin:/usr/bin:/bin", FORGE_STORE: f"{root}/store", XSH_CI_TARGET: "x86_64-unknown-linux-musl"},
+        stdout: fp"{root}/out",
+        stderr: fp"{root}/err",
+      ),
+    )?
+    assert selected.ok, fp"{root}/err".read_text()?
+    let native_argv = log.read_lines()?
+    assert has_pair(native_argv, "--platform", "linux/amd64")
+    assert has_pair(native_argv, "-e", "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl")
+    assert has_pair(native_argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
+
+    let mismatched = process.run(
+      process.command_argv(
+        ctx.xsh_bin,
+        [ctx.xsh_bin, script, "--", "test"],
+        cwd: root,
+        env: {XSH_CI_TARGET: "aarch64-unknown-linux-musl"},
+        stdout: fp"{root}/out",
+        stderr: fp"{root}/err",
+      ),
+    )?
+    assert mismatched.shell_code()? == 2
+    assert "cannot run natively on Linux/x86_64" in fp"{root}/err".read_text()?
+    assert log.read_lines()? == native_argv
+  }
 }
 
 # Runs the bootstrap with a preseeded asset and a private cache below `root`.
