@@ -2537,6 +2537,9 @@ impl FastPatternIf {
             ExprView::Param(slot) => FastRegexSource::Slot(slot),
             _ => return None,
         };
+        if matches!(&regex, FastRegexSource::Prepared(regex) if regex.is_backtracking()) {
+            return None;
+        }
         let captures = captures.collect::<Result<Vec<_>, _>>().ok()?;
         Some(Self {
             body_block: body.block_id(),

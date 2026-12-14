@@ -196,7 +196,7 @@ fn module_docs(module: &str) -> ApiDocs {
         "record" => ("Record inspection helpers.", ""),
         "regex" => (
             "Regex compilation, matching, captures, and replacement.",
-            "Regex syntax is the common Rust regex surface without Unicode property classes. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
+            "Regex syntax is the common Rust regex surface without Unicode property classes, plus look-around (?=...), (?!...), (?<=...) and (?<!...) and backreferences \\1 and (?P=name) with CPython re behavior: a look-behind has a fixed width, and a reference to a group that did not match fails. \\d, \\s, \\w and \\b are ASCII; under the (?u) flag they mean what CPython re means for str (letters and numbers as of Unicode 16), while (?i) folds only ASCII. A pattern without look-around or backreferences searches in time linear in pattern size times text length. One with either backtracks, which can take exponential time: each search may take 1000000 steps plus 200 per byte of text, after which the call fails with a runtime error instead of answering. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
         ),
         "shlex" => (
             "POSIX-like shell word rendering helpers.",

@@ -863,14 +863,15 @@ Statements:
 
 Expressions:
 
-- regex patterns outside the `Values.Regex` subset (the `x` flag, `\b{...}`
+- regex patterns outside the `Values.Regex` subset (the `x` and `u` flags,
+  look-around, backreferences, `\b{...}`
   boundaries, POSIX and negated Perl classes inside brackets) and invalid
   ones, whose `regex.compile` `Err` the model does not tell apart (P);
   `regex.compile` of a pattern in the subset is `Ok` of it, and a regex
   literal in the subset (literals and escapes, hex code points included,
   `.`, bracket and ASCII Perl classes, ranges with escaped ends, `^`, `$`,
   `\A`, `\z`, `\b`, `\<`, `\>`, groups, named groups, alternation, greedy
-  and lazy repetition, and the `i`, `m`, `s`, `U`, `R` and `u` flags, a flag
+  and lazy repetition, and the `i`, `m`, `s`, `U` and `R` flags and `-u`, a flag
   group's flags holding to the end of its group and `i` folding each class
   span's ASCII letters once, as regex-lite does) evaluates, and its `matches`, `find`,
   `captures` and `replace(with:)` follow a leftmost-first backtracking

@@ -14590,7 +14590,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let regex = match &plan.regex {
             FastRegexSource::Prepared(regex) => Arc::clone(regex),
             FastRegexSource::Slot(slot) => match self.calls[index].slots.get(*slot) {
-                Some(LoweredValue::Regex(value)) => Arc::clone(&value.regex),
+                Some(LoweredValue::Regex(value)) if !value.regex.is_backtracking() => Arc::clone(&value.regex),
                 _ => return Ok(false),
             },
         };
@@ -14650,7 +14650,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span)?;
                 }
                 match self.calls[index].slots.get(*slot) {
-                    Some(LoweredValue::Regex(value)) => Arc::clone(&value.regex),
+                    Some(LoweredValue::Regex(value)) if !value.regex.is_backtracking() => Arc::clone(&value.regex),
                     _ => return Ok(None),
                 }
             }
