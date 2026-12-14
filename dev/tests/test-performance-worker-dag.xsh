@@ -321,6 +321,15 @@ printf '{"policy": "%s", "worker": "%s"}' "${XSH_PREPARED_CACHE-unset}" "$4"
   }
 }
 
+test test_a_primed_row_hits_every_primed_entry_without_rewriting_it { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: a sample lists /proc"); return }
+  let fixtures = fp"{ctx.file.resolve()?.parent().parent()}/performance/worker_dag"
+  let sample = dag.sample(fp"{ctx.temp_root}/prepared-hit", dag.row_named("prepared-hit")?, 1, ctx.xsh_bin, false, fixtures)?
+  assert sample.cache.state == "primed" and sample.cache.images_before == 2 and sample.cache.images_added.is_empty()
+  let summary = sample.cache.runtime_receipt ?? dag.ReceiptSummary(0, {})
+  assert summary.processes == 1 + dag.TASKS.len() and (summary.entries.get("hit/none") ?? 0) == summary.processes, json.encode(summary)?
+}
+
 test test_closure_shape_and_inputs_are_fixed { |ctx|
   let modules = dag.closure_modules()
   assert modules.len() == 32
