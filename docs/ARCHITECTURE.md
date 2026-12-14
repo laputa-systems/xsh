@@ -12,8 +12,9 @@ they or the selected entry can reach. A help request or parse error selects no
 entry. Checking still covers every function body. The evaluator parses the same
 arguments again and executes the verified program. As a result, `xsh` does not
 report lowering or verifier failures in functions outside the selected scope.
-`xsht check`, `xsht test`, and native test preparation remain eager. Scripts
-without a signature CLI retain eager preparation.
+`xsht check`, `xsht test`, and native test preparation remain eager. Without a
+signature CLI, `xsh` prepares every root function and the imported functions the
+root can reach, the reachability a `module.load` preparation uses.
 
 [`SPEC.md`](SPEC.md) owns language behavior. This page maps the implementation
 and its invariants. [`DESIGN.md`](DESIGN.md) explains syntax choices;
