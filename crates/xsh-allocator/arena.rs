@@ -1245,14 +1245,16 @@ mod tests {
         crate::mi_collect(true);
         let after = resident();
         if after.iter().any(|&it| it >= places.len() / 4) {
-            // Record the original verdict before diagnostics walk the sample.
+            crate::mi_collect(true);
+            let collected_again = resident();
             let page_size = os::page_size();
             let distinct = [0, 1].map(|kind| {
                 places.iter().map(|addresses| addresses[kind] / page_size)
                     .collect::<std::collections::BTreeSet<_>>().len()
             });
             panic!(
-                "post-purge record/bitmap resident samples {after:?} of {}; \
+                "post-purge record/bitmap resident samples {after:?} of {}, \
+                 {collected_again:?} after another collect; \
                  distinct pages {distinct:?}, page size {page_size}, \
                  scavenger {}, purge delay {}, minimum purge size {}, THP {}",
                 places.len(), Opt::Scavenger.get(), Opt::PurgeDelay.get(),
