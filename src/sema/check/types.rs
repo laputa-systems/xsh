@@ -220,7 +220,7 @@ impl Checker {
     /// `check.try-result`: `?` on a value of type `ty`, which holds no
     /// failure to unwrap.
     fn reject_try_on_plain_value(&mut self, ty: &Type, span: Span) {
-        let message = "`?` can be applied only to Result values";
+        let message = "`?` does not apply to a value that may be null";
         if self.diagnostics.iter().any(|reported| {
             reported.code == Some(DiagnosticCode::CheckTryResult)
                 && reported.labels.first().is_some_and(|label| label.span == span)
@@ -232,7 +232,7 @@ impl Checker {
                 .with_code(DiagnosticCode::CheckTryResult)
                 .with_label(Label::primary(span, format!("this value has type {ty}, not Result")))
                 .with_note(format!(
-                    "the rule: `?` unwraps a Result, giving its value or handing its error to the caller; a value of type {ty} holds no failure to unwrap"
+                    "the rule: `?` unwraps a Result, giving its value or handing its error to the caller, and leaves a plain value as it is; a value of type {ty} may be null, so handle the null with `??` or `?.`"
                 )),
         );
     }

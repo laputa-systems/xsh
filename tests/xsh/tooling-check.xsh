@@ -525,7 +525,7 @@ type JsonDiagnostic = {
 }
 
 test test_check_format_json_writes_one_object_per_diagnostic { |ctx|
-  let root = project(ctx, {"bad.xsh": "let n = 3\nlet m = n ?? 0\nprint $m\n"})?
+  let root = project(ctx, {"bad.xsh": "let n: Int? = 3\nlet m = n?\nprint $m\n"})?
   cd (root) {
     let checked = run.capture --text "xsht" check --format json bad.xsh
     assert checked.status.exited_with(2), checked.stderr
@@ -533,25 +533,25 @@ test test_check_format_json_writes_one_object_per_diagnostic { |ctx|
     let lines = checked.stdout.lines()
     assert lines.len() == 1, checked.stdout
     let found = json.decode(lines[0])?.require(JsonDiagnostic)?
-    assert found.code == "check.result-fallback", lines[0]
+    assert found.code == "check.try-result", lines[0]
     assert found.severity == "error", lines[0]
-    assert found.message == "`??` requires a Result or Optional value", lines[0]
+    assert found.message == "`?` does not apply to a value that may be null", lines[0]
     assert found.file == "bad.xsh", lines[0]
-    assert [found.start_line, found.start_column, found.end_line, found.end_column] == [2, 9, 2, 10], lines[0]
+    assert [found.start_line, found.start_column, found.end_line, found.end_column] == [2, 9, 2, 11], lines[0]
     assert found.labels.len() == 1, lines[0]
     assert found.labels[0].style == "primary", lines[0]
-    assert found.labels[0].text == "`n` has type Int, never null or an error", lines[0]
-    assert found.notes.len() == 1 and found.notes[0].starts_with("the rule: `??`"), lines[0]
-    assert found.helps == ["drop the `?? 0`", "the line becomes: `let m = n`"], lines[0]
+    assert found.labels[0].text == "this value has type Int?, not Result", lines[0]
+    assert found.notes.len() == 1 and found.notes[0].starts_with("the rule: `?`"), lines[0]
+    assert found.helps == ["drop the `?`", "the line becomes: `let m = n`"], lines[0]
     assert found.fixes.len() == 1, lines[0]
     let fix = found.fixes[0]
-    assert fix.message == "drop the `?? 0`", lines[0]
+    assert fix.message == "drop the `?`", lines[0]
     assert fix.replacement == "", lines[0]
     assert fix.file == "bad.xsh", lines[0]
-    assert [fix.start_line, fix.start_column, fix.end_line, fix.end_column] == [2, 10, 2, 15], lines[0]
-    let source = "let n = 3\nlet m = n ?? 0\nprint $m\n"
+    assert [fix.start_line, fix.start_column, fix.end_line, fix.end_column] == [2, 10, 2, 11], lines[0]
+    let source = "let n: Int? = 3\nlet m = n?\nprint $m\n"
     let fixed = source[0..fix.start_offset] + fix.replacement + source[fix.end_offset..]
-    assert fixed == "let n = 3\nlet m = n\nprint $m\n", fixed
+    assert fixed == "let n: Int? = 3\nlet m = n\nprint $m\n", fixed
   }
 }
 
