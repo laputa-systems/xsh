@@ -787,6 +787,17 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 ),
                 method("lower", Vec::new(), Type::Str, Value, RuntimeOp::TextLower),
                 method("upper", Vec::new(), Type::Str, Value, RuntimeOp::TextUpper),
+                method("nfc", Vec::new(), Type::Str, Value, RuntimeOp::TextNfc),
+                method("nfd", Vec::new(), Type::Str, Value, RuntimeOp::TextNfd),
+                method("nfkc", Vec::new(), Type::Str, Value, RuntimeOp::TextNfkc),
+                method("nfkd", Vec::new(), Type::Str, Value, RuntimeOp::TextNfkd),
+                method(
+                    "remove_combining",
+                    Vec::new(),
+                    Type::Str,
+                    Value,
+                    RuntimeOp::TextRemoveCombining,
+                ),
                 method(
                     "delete",
                     vec![param("chars", Type::Str)],

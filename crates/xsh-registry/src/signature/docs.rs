@@ -2657,6 +2657,16 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Case conversion follows Unicode text rules and returns a new Str value.",
             &["text", "unicode", "transform"],
         )),
+        ("Str", "nfc" | "nfd" | "nfkc" | "nfkd") => Some((
+            "Normalizes text to the Unicode form the method names.",
+            "Returns a new Str in Normalization Form C, D, KC or KD, from Unicode 18 tables. nfc() and nfd() preserve canonical equivalence; nfkc() and nfkd() also replace compatibility characters such as ligatures, circled digits and full-width letters, which loses the distinction. ASCII text is returned unchanged.",
+            &["text", "unicode", "normalize", "transform"],
+        )),
+        ("Str", "remove_combining") => Some((
+            "Drops combining marks.",
+            "Removes every character whose canonical combining class is not zero, as filtering on Python's unicodedata.combining() does. Apply nfd() or nfkd() first to strip accents from precomposed letters. Spacing and enclosing marks with combining class zero are kept, including many vowel signs of Indic scripts.",
+            &["text", "unicode", "normalize", "accent", "slug"],
+        )),
         ("Str", "delete" | "squeeze" | "reverse") => Some((
             "Transforms text characters.",
             "The method returns a new value and applies its character policy without changing byte data in place.",

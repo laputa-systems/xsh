@@ -2009,6 +2009,18 @@ fn lowered_float_method_value(
     }
 }
 
+fn lowered_non_ascii_str(
+    text: &LoweredValue,
+    text_value: &str,
+    transform: fn(&str) -> String,
+) -> LoweredValue {
+    if text_value.is_ascii() {
+        text.clone()
+    } else {
+        LoweredValue::Str(transform(text_value).into())
+    }
+}
+
 pub(super) fn lowered_str_method_value(
     text: &LoweredValue,
     name: &str,
@@ -2033,6 +2045,15 @@ pub(super) fn lowered_str_method_value(
         } else {
             crate::modules::text::upper_text(text_value).into()
         })),
+        "nfc" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfc_text)),
+        "nfd" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfd_text)),
+        "nfkc" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfkc_text)),
+        "nfkd" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfkd_text)),
+        "remove_combining" if args.is_empty() => Ok(lowered_non_ascii_str(
+            text,
+            text_value,
+            crate::modules::text::remove_combining_text,
+        )),
         "reverse" if args.is_empty() => Ok(LoweredValue::Str(
             text_value.chars().rev().collect::<String>().into(),
         )),
