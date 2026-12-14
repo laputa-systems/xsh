@@ -6,6 +6,7 @@ use crate::runtime::eval::PreparedConstantOrigin;
 use crate::symbol::SymbolOwner;
 use std::num::NonZeroU32;
 use crate::runtime::eval::indexed::semantic::{RawSemanticPools, SemanticPools};
+use crate::prepared_cache::receipt::{ImagePhase, image_phase};
 
 mod shapes;
 
@@ -2508,12 +2509,6 @@ fn decode_program<T>(
     Ok((program, tail, identities))
 }
 
-pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
-    let (program, state) = decode_image(bytes, sources, digests)?;
-    FullVerifier::verify_entry(&program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
-    Ok((program, state))
-}
-
 pub(in crate::runtime::eval) fn decode_verified_module_image(
     bytes: &[u8],
     sources: Arc<SourceMap>,
@@ -2521,15 +2516,26 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
     symbols: SymbolOwner,
     module_layout: &ModuleImageLayout,
 ) -> ImageResult<(FullProgram, Option<ModuleImageTail>)> {
-    let (program, tail, identities) = decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |input| {
-        <Option<ModuleImageTail> as ImageCodec>::take(input)
+    let (program, tail, identities) = image_phase(ImagePhase::Decode, || {
+        decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |input| {
+            <Option<ModuleImageTail> as ImageCodec>::take(input)
+        })
     })?;
     if !identities.program_owned() {
         return malformed("the module image shares identities with a checker");
     }
-    FullVerifier::verify(&program).or_else(|error| malformed(format!("decoded module program failed verification: {}", error.message)))?;
+    image_phase(ImagePhase::Structure, || FullVerifier::verify_structure(&program))
+        .or_else(|error| malformed(format!("decoded module program failed structural verification: {}", error.message)))?;
+    image_phase(ImagePhase::Full, || FullVerifier::verify(&program))
+        .or_else(|error| malformed(format!("decoded module program failed verification: {}", error.message)))?;
     Ok((program, tail))
 }
+
+mod proof;
+
+pub(in crate::runtime::eval) use proof::load_entry_image;
+#[cfg(test)]
+pub(in crate::runtime::eval::indexed::full) use proof::{PROOF_FORMAT_VERSION, ProofBinding, decode_proof, encode_tables};
 
 const RUN_STATE_MAGIC: &[u8; 8] = b"XSHRUN02";
 

@@ -12,6 +12,8 @@ mod scheme_values;
 mod value_materialization;
 pub(in crate::runtime::eval) mod statement_matches;
 pub(in crate::runtime::eval) mod scalar_calls;
+mod structure;
+pub(in crate::runtime::eval) use structure::VerifiedProgram;
 use schemes::{
     FullCallableContract, FullSchemeId, FullSchemeTypeNode, SchemeTypeId,
 };
@@ -1398,10 +1400,15 @@ impl FullStore {
         Ok(&self.extra[bounds])
     }
 
+    /// # Safety
+    ///
+    /// `range` must be a row or block range of this structurally verified
+    /// store (`structure(PayloadRanges)`).
     #[inline(always)]
     unsafe fn payload_unchecked(&self, range: IrRange) -> &[u32] {
         let start = range.start as usize;
         let end = start + range.len as usize;
+        // SAFETY: structure(PayloadRanges): callers pass a row or block range of this store, which the structural pass bounded by the word table.
         unsafe { self.extra.get_unchecked(start..end) }
     }
 
@@ -1472,31 +1479,31 @@ impl FullStore {
 
     /// # Safety
     ///
-    /// `raw` must be a string id read from a payload of this verified store.
+    /// `raw` must be a string id read from a payload of this verified store (`structure(Strings)`).
     #[inline(always)]
     unsafe fn verified_string(&self, raw: u32) -> &str {
         debug_assert!(self.string(raw).is_ok());
         let index = raw as usize - 1;
-        // SAFETY: verification proved every payload string id in bounds of the string column.
+        // SAFETY: structure(Strings): every payload string id is in bounds of the string column.
         let range = unsafe { *self.strings.get_unchecked(index) };
         let start = range.start as usize;
         let end = start + range.len as usize;
-        // SAFETY: verification proved every pooled string range in bounds of the string bytes.
+        // SAFETY: structure(Strings): every pooled string range is in bounds of the string bytes.
         let bytes = unsafe { self.string_bytes.get_unchecked(start..end) };
-        // SAFETY: verification proved every pooled string UTF-8.
+        // SAFETY: structure(Strings): every pooled string is UTF-8.
         unsafe { std::str::from_utf8_unchecked(bytes) }
     }
 
     /// # Safety
     ///
-    /// `raw` must be a location id read from a payload of this verified store.
+    /// `raw` must be a location id read from a payload of this verified store (`structure(Locations)`).
     #[inline(always)]
     unsafe fn verified_span(&self, raw: u32) -> Span {
         debug_assert!(self.span(raw).is_ok());
         let index = raw as usize - 1;
-        // SAFETY: verification proved every payload location id in bounds of the location column.
+        // SAFETY: structure(Locations): every payload location id is in bounds of the location column.
         let location = unsafe { *self.locations.get_unchecked(index) };
-        // SAFETY: verification proved every payload location id in bounds of the location source column.
+        // SAFETY: structure(Locations): the location source column has the location column's length.
         let source_id = unsafe { *self.location_sources.get_unchecked(index) };
         Span::from_start_len(source_id, location.start, location.len)
     }
@@ -8616,8 +8623,11 @@ impl<'p> FullExecution<'p> {
         let store = self.store();
         if self.verified {
             let index = raw as usize;
+            // SAFETY: structure(RowIds, Columns): a verified execution reads instruction ids only from payload words of an instruction role or statement lists, all in bounds of the tag column.
             let tag = unsafe { *store.tags.get_unchecked(index) };
+            // SAFETY: structure(RowIds, Columns): the data column has the tag column's length.
             let data = unsafe { *store.data.get_unchecked(index) };
+            // SAFETY: structure(PayloadRanges): every instruction payload range lies inside the word table.
             let words = unsafe { store.payload_unchecked(data.range()) };
             return Ok((
                 tag,
@@ -8655,12 +8665,15 @@ impl<'p> FullExecution<'p> {
         let store = self.store();
         let index = raw as usize;
         if self.verified {
+            // SAFETY: structure(RowIds, Columns): pattern ids come from payload words of the pattern role, in bounds of the pattern column.
             let tag = unsafe { *store.patterns.get_unchecked(index) };
+            // SAFETY: structure(RowIds, Columns): the pattern data column has the pattern column's length.
             let data = unsafe { *store.pattern_data.get_unchecked(index) };
             return Ok((
                 tag,
                 FullPayload {
                     store,
+                    // SAFETY: structure(PayloadRanges): every pattern payload range lies inside the word table.
                     cursor: FullCursor::verified(unsafe {
                         store.payload_unchecked(data.range())
                     }),
@@ -8715,6 +8728,7 @@ impl<'p> FullExecution<'p> {
         let id = IrBlockId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("full IR block id is invalid"))?;
         if self.verified {
+            // SAFETY: structure(BlockIds): block ids come from payload words of a block role or function bodies, all nonzero and in bounds of the block column.
             let block = unsafe { *store.blocks.get_unchecked(id.index()) };
             debug_assert!(
                 block.owner == IR_NONE || block.owner == self.owner,
@@ -8730,6 +8744,7 @@ impl<'p> FullExecution<'p> {
                 id,
                 FullPayload {
                     store,
+                    // SAFETY: structure(PayloadRanges): every block payload range lies inside the word table.
                     cursor: FullCursor::verified(unsafe {
                         store.payload_unchecked(block.instructions)
                     }),
@@ -8800,6 +8815,7 @@ impl<'a> FullCursor<'a> {
     #[inline(always)]
     fn raw(&mut self) -> Result<u32, IrVerifyError> {
         if self.verified {
+            // SAFETY: structure(PayloadShapes): a verified cursor walks one payload, which holds exactly the words its tag's shape declares, and decoders read by that shape.
             let value = unsafe { *self.words.get_unchecked(self.index) };
             self.index += 1;
             return Ok(value);
@@ -9375,7 +9391,9 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<(IrBlockId, FullCursor<'a>), IrVerifyError> {
         let raw = input.raw()?;
         if self.verified {
+            // SAFETY: structure(BlockIds): block ids a verified decoder reads are nonzero.
             let id = unsafe { IrBlockId::from_raw(raw).unwrap_unchecked() };
+            // SAFETY: structure(BlockIds): block ids a verified decoder reads are in bounds of the block column.
             let block = unsafe { *self.store.blocks.get_unchecked(id.index()) };
             debug_assert!(
                 block.owner == IR_NONE || block.owner == self.owner,
@@ -9389,6 +9407,7 @@ impl<'a> FullDecoder<'a> {
             debug_assert_eq!(block.result, IR_NONE, "verified block result changed");
             return Ok((
                 id,
+                // SAFETY: structure(PayloadRanges): every block payload range lies inside the word table.
                 self.cursor(unsafe { self.store.payload_unchecked(block.instructions) }),
             ));
         }
@@ -9453,11 +9472,14 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<(usize, FullTag, FullCursor<'a>), IrVerifyError> {
         let index = input.raw()? as usize;
         if self.verified {
+            // SAFETY: structure(RowIds, Columns): instruction ids a verified decoder reads are in bounds of the tag column.
             let tag = unsafe { *self.store.tags.get_unchecked(index) };
+            // SAFETY: structure(RowIds, Columns): the data column has the tag column's length.
             let data = unsafe { *self.store.data.get_unchecked(index) };
             return Ok((
                 index,
                 tag,
+                // SAFETY: structure(PayloadRanges): every instruction payload range lies inside the word table.
                 self.cursor(unsafe { self.store.payload_unchecked(data.range()) }),
             ));
         }

@@ -188,8 +188,7 @@ fn arc_str_concat<'a>(parts: impl Iterator<Item = &'a str> + Clone) -> Arc<str> 
     let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
     let mut offset = 0;
     for part in parts {
-        // SAFETY: the parts sum to `len`, so each copy stays inside `target`
-        // and the ranges do not overlap the borrowed sources.
+        // SAFETY: structure(none): reads no prepared IR; the parts sum to len, so each copy stays inside target and the ranges do not overlap the borrowed sources.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 part.as_ptr(),
@@ -200,8 +199,7 @@ fn arc_str_concat<'a>(parts: impl Iterator<Item = &'a str> + Clone) -> Arc<str> 
         offset += part.len();
     }
     debug_assert_eq!(offset, len);
-    // SAFETY: every byte was initialized from `str` parts, so the result is
-    // valid UTF-8; `[u8]` and `str` share one `ArcInner` layout.
+    // SAFETY: structure(none): reads no prepared IR; every byte was initialized from str parts, so the result is valid UTF-8, and [u8] and str share one ArcInner layout.
     unsafe { Arc::from_raw(Arc::into_raw(bytes.assume_init()) as *const str) }
 }
 
@@ -212,8 +210,7 @@ fn arc_str_ascii_case(text: &str, upper: bool) -> Arc<str> {
     for (slot, byte) in target.iter_mut().zip(text.bytes()) {
         slot.write(if upper { byte.to_ascii_uppercase() } else { byte.to_ascii_lowercase() });
     }
-    // SAFETY: every byte was initialized from ASCII input, and ASCII case
-    // mapping keeps the bytes ASCII; `[u8]` and `str` share one layout.
+    // SAFETY: structure(none): reads no prepared IR; every byte was initialized from ASCII input and ASCII case mapping keeps it ASCII, and [u8] and str share one layout.
     unsafe { Arc::from_raw(Arc::into_raw(bytes.assume_init()) as *const str) }
 }
 
