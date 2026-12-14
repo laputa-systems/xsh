@@ -202,7 +202,7 @@ fn module_docs(module: &str) -> ApiDocs {
         "record" => ("Record inspection helpers.", ""),
         "regex" => (
             "Regex compilation, matching, captures, and replacement.",
-            "Regex syntax is the common Rust regex surface without Unicode property classes. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
+            "Regex syntax is the common Rust regex surface without Unicode property classes, plus look-around (?=...), (?!...), (?<=...) and (?<!...) and backreferences \\1 and (?P=name) with CPython re behavior: a look-behind has a fixed width, and a reference to a group that did not match fails. \\d, \\s, \\w and \\b are ASCII; under the (?u) flag they mean what CPython re means for str (letters and numbers as of Unicode 16), while (?i) folds only ASCII. A pattern without look-around or backreferences searches in time linear in pattern size times text length. One with either backtracks, which can take exponential time: each search may take 1000000 steps plus 200 per byte of text, after which the call fails with a runtime error instead of answering. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
         ),
         "shlex" => (
             "POSIX-like shell word rendering helpers.",
@@ -350,12 +350,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "read") => Some((
             "Reads one JSON document from a path.",
-            "Successful parsing returns Any; require a schema before trusting fields.",
+            "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "file", "dynamic"],
         )),
         ("json", "decode") => Some((
             "Parses one JSON document from UTF-8 text.",
-            "Successful parsing returns Any; require a schema before trusting fields.",
+            "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "utf8", "dynamic"],
         )),
         ("json", "write") => Some((
@@ -2403,7 +2403,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "copy") => Some((
             "Copies a path to an explicit destination.",
-            "Overwrite behavior is explicit and filesystem failures remain errors. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
+            "Overwrite behavior is explicit and filesystem failures remain errors. A new destination gets the source's permission bits less the umask, as fs.copy_file does without a mode; an existing destination keeps its own mode. Setuid, setgid and sticky bits are not copied. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "copy"],
         )),
         ("Path", "rename") => Some((
@@ -2677,6 +2677,21 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Changes text case.",
             "Case conversion follows Unicode text rules and returns a new Str value.",
             &["text", "unicode", "transform"],
+        )),
+        ("Str", "nfc" | "nfd" | "nfkc" | "nfkd") => Some((
+            "Normalizes text to the Unicode form the method names.",
+            "Returns a new Str in Normalization Form C, D, KC or KD, from Unicode 18 tables. nfc() and nfd() preserve canonical equivalence; nfkc() and nfkd() also replace compatibility characters such as ligatures, circled digits and full-width letters, which loses the distinction. ASCII text is returned unchanged.",
+            &["text", "unicode", "normalize", "transform"],
+        )),
+        ("Str", "remove_combining") => Some((
+            "Drops combining marks.",
+            "Removes every character whose canonical combining class is not zero, as filtering on Python's unicodedata.combining() does. Apply nfd() or nfkd() first to strip accents from precomposed letters. Spacing and enclosing marks with combining class zero are kept, including many vowel signs of Indic scripts.",
+            &["text", "unicode", "normalize", "accent", "slug"],
+        )),
+        ("Str", "close_matches") => Some((
+            "Lists the candidates that are most similar to the text.",
+            "Returns what Python's difflib.get_close_matches returns for the text as word: candidates whose SequenceMatcher ratio is at least cutoff (default 0.6), best first and at most limit (default 3, Python's n). Either option may be given alone: a lone Int is the limit and a lone Float the cutoff. Equal scores are ordered by descending text, repeated candidates are kept, comparison is by code point and case-sensitive, and for a word of 200 characters or more its frequent characters cannot start a match. A limit below 1 or a cutoff outside 0.0 to 1.0 is an error. Comparing one candidate takes time at least proportional to the product of the two lengths, unless length and character counts already rule it out.",
+            &["text", "similarity", "suggestion", "search"],
         )),
         ("Str", "delete" | "squeeze" | "reverse") => Some((
             "Transforms text characters.",

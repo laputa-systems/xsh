@@ -2044,6 +2044,58 @@ fn lowered_float_method_value(
     }
 }
 
+fn lowered_non_ascii_str(
+    text: &LoweredValue,
+    text_value: &str,
+    transform: fn(&str) -> String,
+) -> LoweredValue {
+    if text_value.is_ascii() {
+        text.clone()
+    } else {
+        LoweredValue::Str(transform(text_value).into())
+    }
+}
+
+fn lowered_close_matches(
+    word: &str,
+    args: Vec<LoweredValue>,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let type_error = |expected: &str| RuntimeError::new("type-error", expected).with_span(span);
+    let mut args = args.into_iter();
+    let candidates = args
+        .next()
+        .and_then(LoweredValue::into_list_items)
+        .ok_or_else(|| type_error("close_matches expected List[Str]"))?;
+    // A lone option is a limit or a cutoff, and its type says which.
+    let (mut limit, mut cutoff) = (3, 0.6);
+    for option in args {
+        match option {
+            LoweredValue::Int(value) => limit = value,
+            LoweredValue::Float(value) => cutoff = value.0,
+            _ => return Err(type_error("close_matches expected an Int limit and a Float cutoff")),
+        }
+    }
+    let invalid = |message: &str| RuntimeError::new("text-close-matches", message).with_span(span);
+    let limit = usize::try_from(limit)
+        .ok()
+        .filter(|&limit| limit > 0)
+        .ok_or_else(|| invalid("limit must be positive"))?;
+    if !(0.0..=1.0).contains(&cutoff) {
+        return Err(invalid("cutoff must be between 0.0 and 1.0"));
+    }
+    let candidates = candidates
+        .iter()
+        .map(|candidate| lowered_str_arg(candidate, "close_matches", span))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(LoweredValue::List(
+        crate::modules::close_matches::close_matches(word, candidates, limit, cutoff)
+            .into_iter()
+            .map(|candidate| LoweredValue::Str(candidate.into()))
+            .collect(),
+    ))
+}
+
 pub(super) fn lowered_str_method_value(
     text: &LoweredValue,
     name: &str,
@@ -2068,6 +2120,18 @@ pub(super) fn lowered_str_method_value(
         } else {
             crate::modules::text::upper_text(text_value).into()
         })),
+        "nfc" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfc_text)),
+        "nfd" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfd_text)),
+        "nfkc" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfkc_text)),
+        "nfkd" if args.is_empty() => Ok(lowered_non_ascii_str(text, text_value, crate::modules::text::nfkd_text)),
+        "remove_combining" if args.is_empty() => Ok(lowered_non_ascii_str(
+            text,
+            text_value,
+            crate::modules::text::remove_combining_text,
+        )),
+        "close_matches" if (1..=3).contains(&args.len()) => {
+            lowered_close_matches(text_value, args, span)
+        }
         "reverse" if args.is_empty() => Ok(LoweredValue::Str(
             text_value.chars().rev().collect::<String>().into(),
         )),
@@ -2556,10 +2620,13 @@ thread_local! {
     static REGEX_CAPTURE_SCRATCH: RefCell<Option<RegexCaptureScratch>> = const { RefCell::new(None) };
 }
 
-fn lowered_regex_captures(regex: &Arc<regex_lite::Regex>, text: &str) -> Vec<LoweredValue> {
+fn lowered_regex_captures(
+    regex: &Arc<regex_lite::Regex>,
+    text: &str,
+) -> Result<Vec<LoweredValue>, regex_lite::BacktrackLimitExceeded> {
     if regex.captures_len() > MAX_CACHED_REGEX_CAPTURE_GROUPS {
-        return regex.captures(text).map_or_else(Vec::new, |captures| captures.iter().map(|capture|
-            LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())).collect());
+        return Ok(regex.try_captures(text)?.map_or_else(Vec::new, |captures| captures.iter().map(|capture|
+            LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())).collect()));
     }
     REGEX_CAPTURE_SCRATCH.with(|scratch| {
         let mut scratch = scratch.borrow_mut();
@@ -2570,12 +2637,16 @@ fn lowered_regex_captures(regex: &Arc<regex_lite::Regex>, text: &str) -> Vec<Low
             *entry = RegexCaptureScratch { regex: Arc::downgrade(regex), locations: regex.capture_locations() };
         }
         let locations = &mut entry.locations;
-        if regex.captures_read(locations, text).is_none() { return Vec::new(); }
-        (0..locations.len()).map(|index| {
+        if regex.try_captures_read(locations, text)?.is_none() { return Ok(Vec::new()); }
+        Ok((0..locations.len()).map(|index| {
             let matched = locations.get(index).map_or("", |(start, end)| &text[start..end]);
             LoweredValue::Str(matched.into())
-        }).collect()
+        }).collect())
     })
+}
+
+fn regex_limit_error(limit: regex_lite::BacktrackLimitExceeded, span: Span) -> RuntimeError {
+    RuntimeError::new("regex-match", limit.to_string()).with_span(span)
 }
 
 pub(super) fn lowered_regex_method_value(
@@ -2587,38 +2658,30 @@ pub(super) fn lowered_regex_method_value(
     match name {
         "matches" if args.len() == 1 => {
             let text = lowered_str_arg(&args[0], "matches", span)?;
-            Ok(LoweredValue::Bool(regex.regex.is_match(text)))
+            regex.regex.try_is_match(text).map(LoweredValue::Bool).map_err(|limit| regex_limit_error(limit, span))
         }
         "find" if args.len() == 1 => {
             let text = lowered_str_arg(&args[0], "find", span)?;
-            Ok(LoweredValue::List(
-                regex
-                    .regex
-                    .find_iter(text)
-                    .map(|found| {
-                        LoweredValue::Record(Arc::new(BTreeMap::from([
-                            (Arc::from("start"), LoweredValue::Int(found.start() as i64)),
-                            (Arc::from("end"), LoweredValue::Int(found.end() as i64)),
-                            (Arc::from("text"), LoweredValue::Str(found.as_str().into())),
-                        ])))
-                    })
-                    .collect(),
-            ))
+            let mut matches = regex.regex.find_iter(text);
+            let mut found_matches = Vec::new();
+            while let Some(found) = matches.try_next().map_err(|limit| regex_limit_error(limit, span))? {
+                found_matches.push(LoweredValue::Record(Arc::new(BTreeMap::from([
+                    (Arc::from("start"), LoweredValue::Int(found.start() as i64)),
+                    (Arc::from("end"), LoweredValue::Int(found.end() as i64)),
+                    (Arc::from("text"), LoweredValue::Str(found.as_str().into())),
+                ]))));
+            }
+            Ok(LoweredValue::List(found_matches))
         }
         "captures" if args.len() == 1 => {
             let text = lowered_str_arg(&args[0], "captures", span)?;
-            Ok(LoweredValue::List(lowered_regex_captures(&regex.regex, text)))
+            lowered_regex_captures(&regex.regex, text).map(LoweredValue::List).map_err(|limit| regex_limit_error(limit, span))
         }
         "replace" if args.len() == 2 => {
             let text = lowered_str_arg(&args[0], "replace", span)?;
             let replacement = lowered_str_arg(&args[1], "replace", span)?;
-            Ok(LoweredValue::Str(
-                regex
-                    .regex
-                    .replace_all(text, replacement)
-                    .into_owned()
-                    .into(),
-            ))
+            let replaced = regex.regex.try_replace_all(text, replacement).map_err(|limit| regex_limit_error(limit, span))?;
+            Ok(LoweredValue::Str(replaced.into_owned().into()))
         }
         _ => Err(
             RuntimeError::new("unsupported-call", "unsupported lowered Regex method")

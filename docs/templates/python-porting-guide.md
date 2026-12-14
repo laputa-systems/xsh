@@ -49,6 +49,8 @@ Python wheel independently of the spike.
 | `pathlib.Path`, `TemporaryDirectory`, and `try/finally` | Use `Path`, `p"…"` and `fp"…"`, `tempdir` and `defer`. Host predicates such as `file.exists()?` can fail. Use `write_atomic` for atomic file replacement, not as a substitute for a lock or a lossless config editor. |
 | `subprocess.run(argv, check=True)` or `capture_output=True` | `run` and `run.text` fail on nonzero status by default. Use `run.capture --text` to inspect status and both outputs, and `try run.capture --text` if you also need to handle launch failure in place. Splice a bound argument list with `@argv`; values aren't split or globbed. Use `cd` and `env` scopes for cwd and environment. |
 | Importable library with an `argparse` entry point | Use `pure` for host-independent work, `proc` for effects and `use name` to import a sibling module. Use `cli` when its generated arguments match the old interface; otherwise parse `args` explicitly and test the existing flags, defaults, and usage errors. |
+| `unicodedata.normalize("NFKD", s)`, then dropping `unicodedata.combining` characters | Call `s.nfkd()` (or `nfc`, `nfd`, `nfkc`), then `.remove_combining()`. The tables are Unicode 18, so a recently assigned character can differ from an older Python. |
+| `difflib.get_close_matches(word, names, n, cutoff)` | `word.close_matches(names, limit: n, cutoff: cutoff)`, with the same defaults and results. |
 
 For example, this script validates a decoded list, projects sorted names, and
 passes them to a command without splitting a name that contains a space:
@@ -153,22 +155,19 @@ The repository contract checks in `dev/checks` (campaign slice P2, XSH
 `94e4443` on Linux x86-64; tests in `dev/tests/test-repository-checks.xsh`)
 showed these differences from Python's `re` and `json`:
 
-- **Classes are ASCII.** XSH regexes use regex-lite: `\w`, `\d`, `\s` and
-  `\b` match ASCII only, `(?u)` changes nothing, and `\p{...}` is rejected.
-  Python's `str` patterns are Unicode by default, so `\bfoo` matches in
-  `éfoo` under XSH but not under Python. Source code and test names rarely
-  put a non-ASCII letter next to an identifier, and the checks agreed on the
-  whole tree, but state the difference where it can matter.
-- **There is no lookaround and no backreference.** For a search, replace a
-  lookahead such as `"x"(?=\s*[,)])` with the consumed suffix
-  `"x"\s*[,)]`: the text matches either way. For a count of guarded words,
-  such as `(?<![\w-])mount(?![\w-])`, loop over `text.find(word, start:)`
-  and test the neighboring bytes with `byte_at`. Advance past a rejected
-  match by one character, not by the word, or overlapping candidates such as
-  `aa` in `aaa aa` give a different count.
+- **Classes are ASCII unless the pattern says `(?u)`.** XSH regexes use
+  regex-lite: `\w`, `\d`, `\s` and `\b` match ASCII only, and `\p{...}` is
+  rejected. Python's `str` patterns are Unicode by default, so `\bfoo`
+  matches in `éfoo` under XSH but not under Python. Write `(?u)` at the start
+  of a pattern that needs Python's classes. `(?i)` still folds only ASCII.
+- **Look-around and backreferences work as in Python, and backtrack.** A
+  look-behind has a fixed width. A pattern with either of them can take
+  exponential time, and a search that passes its step limit is a runtime
+  error (`xsht api module:regex` states the limit).
 - **`finditer` with groups is `find`, then `captures`.** `Regex.find` returns
   match spans and text without groups. Run `captures` again on each match's
-  text; a pattern that matched there matches again from its start.
+  text. That sees nothing around the match, so it can miss for a pattern
+  with look-around, `^`, `$` or `\b`.
 - **Put a literal test in front of a pattern over large text.** regex-lite has
   no literal prefilter. Checking that `"name"` occurs with `in` before running
   five patterns over 544 test files cut the inventory check from 6.4 s to 3.2 s
@@ -314,9 +313,10 @@ outputs are committed, so the test is `git diff --exit-code` after a run.
 - **Copy runs of plain bytes as slices.** A loop that calls
   `bytes.from_ints([code])` for each byte took 85 s to escape the sed
   transcript; copying unescaped runs with `data[start..index]` took 37 s.
-- **Copy permission bits explicitly.** `shutil.copy` copies the mode, but
-  `Path.copy` does not. Call `chmod` after the copy when Git records the
-  executable bit of the result.
+- **Set the mode when you overwrite.** `Path.copy` gives a new destination the
+  source's permission bits less the umask. `shutil.copy` also copies the mode
+  onto an existing destination and ignores the umask, so call `chmod` after the
+  copy when the result needs exactly the source's bits.
 - **When the pinned oracle cannot run, compare the generators.** Run the old
   and the new generator under the same stand-in for the oracle, for example a
   private mount namespace that binds the case directory at `/fixture`. Equal
@@ -548,9 +548,9 @@ macOS arm64 build; Linux paths ran in a container) taught these lessons.
   registry, trace counts, parsed reports, fake `/proc` trees) over the same
   inputs, including mutated ones, and compare the bytes. One driver found 24 of
   935 resource trees that differed, all with counters above 2^63.
-- **`Int` is 64-bit and `json.decode` folds floats.** `json.decode` turns
-  `1.0` and `1e2` into `Int` and rejects integers beyond i64 (XSH-469), so a
-  port that must read or write what Python's `json` did keeps a Python-faithful
+- **`Int` is 64-bit.** As in Python, `json.decode` reads `1.0` and `1e2` as
+  `Float`, but it rejects integers beyond i64 (XSH-469), so a port that must
+  read or write what Python's `json` did keeps a Python-faithful
   decoder (`results.decode_json`) and encoder (`results.py_dumps`). A counter
   that no longer fits is an incomplete observation, never a silent zero.
 - **Port argparse once.** Usage text, prefix abbreviations, `--` folding and

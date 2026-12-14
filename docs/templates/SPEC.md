@@ -5217,10 +5217,10 @@ relies on, and keep the rest of the program in typed values.
 
 `json.read` and `json.decode` return `Any`, because parsing proves only that
 the text was JSON. `.require(Package)?` is the trust boundary (5.3). Integers
-that fit decode as `Int` and other finite numbers as `Float`. Integer tokens
-outside i64 fail with `CodecError.Overflow`; integral finite floating-point
-numbers normalize to `Int` when exactly representable. Duplicate object keys
-fail with `CodecError.DuplicateKey` rather than replacing an earlier field.
+that fit decode as `Int`, and a number written with a fraction or an exponent
+decodes as `Float` even when it is whole. Integer tokens outside i64 fail with
+`CodecError.Overflow`. Duplicate object keys fail with
+`CodecError.DuplicateKey` rather than replacing an earlier field.
 
 JSON parsing and emission use the vendored Deser codec through direct XSH value
 sinks and borrowed runtime/lowered views. Failures use `CodecError`: `Syntax`,

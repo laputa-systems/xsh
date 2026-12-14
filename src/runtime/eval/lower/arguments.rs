@@ -587,7 +587,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .ok()?;
         let mut bindings = Vec::new();
         let mut overrides = Vec::new();
-        if let ArenaExprKind::Field { base, .. } = self.program.arena.expr_kind(callee) {
+        if let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee) {
             let namespace = self
                 .resolved_compact_error_family_key(base)
                 .and_then(|key| compact_error_family_info(self.declarations, key))
@@ -604,14 +604,34 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .instantiations
                     .contains_key(&id);
             if !namespace {
-                let receiver = self.lower_expr(base, slots, current_function, item_slot)?;
+                // As the checker reads it, a method `Result` does not define is
+                // called on the `Ok` value, so the failure leaves before the arguments run.
+                let unwrapped = match self.checked_expr_type(base) {
+                    Some(Type::Result(ok, _))
+                        if api_spec()
+                            .method_overloads(crate::modules::MethodReceiver::Result, &name.as_str())
+                            .is_none() =>
+                    {
+                        Some(*ok)
+                    }
+                    _ => None,
+                };
+                let receiver = if unwrapped.is_some() {
+                    self.lower_postfix_receiver(base, slots, current_function, item_slot)?
+                } else {
+                    self.lower_expr(base, slots, current_function, item_slot)?
+                };
                 let slot = slots.reserve("call receiver");
                 let alias_receiver = self.declarations.static_callable_aliases
                     .get(&self.program.arena.expr_span(callee))
                     .filter(|alias| alias.method_call)
                     .cloned()
                     .map(|alias| self.canonical_alias_signature(alias.signature, alias.kind));
-                if let Some(ty) = alias_receiver.or_else(|| self.concrete_checked_type(base))
+                let receiver_type = match unwrapped {
+                    Some(ok) => Some(ok).filter(compact_checked_type_is_concrete),
+                    None => self.concrete_checked_type(base),
+                };
+                if let Some(ty) = alias_receiver.or(receiver_type)
                     && !slots.record_checked_slot_type(slot, ty)
                 {
                     return None;

@@ -710,3 +710,150 @@ test test_json_lines_may_drop_whitespace_only_input {
   }
   assert visited == 0
 }
+
+test test_a_narrowing_ends_at_a_later_null_assignment { |ctx|
+  expect_flow_cases(
+    ctx,
+    [
+      {
+        name: "reassigned-null-after-guard",
+        source: r"""type Box = {n: Int}
+
+pure choose() -> Box {
+  var x: Box? = null
+  x = {n: 1}
+  if x == null {
+    return {n: 0}
+  }
+
+  x = null
+  x
+}
+""",
+        diagnostics: ["check.type-mismatch"],
+      },
+    ],
+  )
+}
+
+test test_a_value_if_or_match_in_a_block_requires_one_branch_type { |ctx|
+  expect_flow_cases(
+    ctx,
+    [
+      {
+        name: "try-if-result-then-unit",
+        source: r"""proc counted() -> Unit {
+  print "counted"
+}
+
+proc reported() [error] {
+  print "reported"
+}
+
+proc choose(flag: Bool) [error] {
+  let outcome = try {
+    if flag { reported() } else { counted() }
+  }
+  print (outcome is Ok(_))
+}
+""",
+        diagnostics: ["check.type-mismatch"],
+      },
+      {
+        name: "try-match-result-then-unit",
+        source: r"""proc counted() -> Unit {
+  print "counted"
+}
+
+proc reported() [error] {
+  print "reported"
+}
+
+proc choose(flag: Bool) [error] {
+  let outcome = try {
+    match flag { true => reported(), false => counted() }
+  }
+  print (outcome is Ok(_))
+}
+""",
+        diagnostics: ["check.type-mismatch"],
+      },
+      {
+        name: "try-if-result-then-int",
+        source: r"""proc counted() -> Unit {
+  print "counted"
+}
+
+proc reported() [error] {
+  print "reported"
+}
+
+proc choose(flag: Bool) [error] {
+  let outcome = try {
+    if flag { Ok(1) } else { 2 }
+  }
+  print (outcome is Ok(_))
+}
+""",
+        diagnostics: ["check.type-mismatch"],
+      },
+      {
+        name: "block-if-result-then-unit",
+        source: r"""proc counted() -> Unit {
+  print "counted"
+}
+
+proc reported() [error] {
+  print "reported"
+}
+
+proc choose(flag: Bool) [error] {
+  let outcome = {
+    if flag { reported() } else { counted() }
+  }
+  print (outcome is Ok(_))
+}
+""",
+        diagnostics: ["check.type-mismatch"],
+      },
+      {
+        name: "declared-result-accepts-both",
+        source: r"""proc counted() -> Unit {
+  print "counted"
+}
+
+proc reported() [error] {
+  print "reported"
+}
+
+proc choose(flag: Bool) [error] -> Result[Unit] {
+  try {
+    let chosen = flag
+    if chosen { reported() } else { counted() }
+  }
+}
+""",
+        diagnostics: [],
+      },
+      {
+        name: "try-if-result-branches",
+        source: r"""proc counted() -> Unit {
+  print "counted"
+}
+
+proc reported() [error] {
+  print "reported"
+}
+
+proc choose(flag: Bool) [error] {
+  let outcome = try {
+    if flag { reported() } else { reported() }
+  }
+  print (outcome is Ok(_))
+}
+""",
+        diagnostics: [],
+      },
+    ],
+  )
+}
