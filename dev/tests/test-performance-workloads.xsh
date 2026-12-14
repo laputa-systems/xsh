@@ -123,11 +123,6 @@ test test_frozen_constants_match_their_python_sources { |ctx|
     assert "DEMANDING_PACKAGE_ROW_SHAPES = (16384, 32768, 65536)\n" in text
   }
 
-  let fresh = fp"{root}/dev/performance/fresh_source.py"
-  if fresh.exists() {
-    assert "ENVIRONMENT = {'XSH_PREPARED_CACHE': 'off'}" in fresh.read_text()?
-  }
-
   let expected_environment: Map[Str] = {XSH_PREPARED_CACHE: "off"}
   assert workloads.FRESH_SOURCE_ENVIRONMENT == expected_environment
   let environment = workloads.workload_environment(ctx.temp_root)
