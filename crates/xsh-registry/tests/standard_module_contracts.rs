@@ -269,12 +269,12 @@ const REQUIRED: &[(&str, &[&str])] = &[
     (
         "module.fs.copy_file",
         &[
-            "FICLONE, copy_file_range, or read and write",
+            "FICLONE (clonefile on macOS), copy_file_range, or read and write",
             "reflink defaults to never and sparse to auto",
             "turns zero blocks into holes",
             "Equal source and destination identities are refused before any truncation",
             "force never overrides overwrite: false",
-            "On macOS automatic cloning and copy_file_range offloading are not attempted",
+            "On macOS reflink clones with clonefile(2)",
         ],
     ),
     ("module.fs.rename_noreplace", &["never falls back to a racy check"]),
