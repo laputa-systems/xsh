@@ -414,7 +414,8 @@ proc allocator_pair_smoke(ctx: context.Context, profile: TestProfile) [fs, proce
       let built = product_path(ctx, profile, product)
       stages.execute(stages.command("allocator-pair-copy", target, "cp",
         ["cp", built.display(), binary.display()], ctx.root, {}))
-      let symbols = run.capture --text --timeout=30s nm -C --defined-only $binary
+      let symbol_pattern = r" (mi_malloc|mi_malloc_aligned)$|xsh_allocator::"
+      let symbols = run.capture --text --timeout=30s nm -C --defined-only $binary | run grep -E $symbol_pattern
       assert symbols.status.ok, symbols.stderr
       let have_mimalloc = " mi_malloc_aligned\n" in symbols.stdout or " mi_malloc\n" in symbols.stdout
       let have_xsh_allocator = "xsh_allocator::" in symbols.stdout
