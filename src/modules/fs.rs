@@ -68,7 +68,7 @@ static FS_ENTRY_SHAPE: LazyLock<RecordShape> = LazyLock::new(|| {
 use std::ffi::{CString, OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use xsh_root::{OpenOptions as RootOpenOptions, Root};
 
@@ -2183,6 +2183,7 @@ fn copy_file_unnamed(
         .create(true)
         .create_new(!overwrite)
         .truncate(overwrite)
+        .mode(source_metadata.mode() & 0o777)
         .open(&dest)
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))?;
     std::io::copy(&mut input, &mut output)

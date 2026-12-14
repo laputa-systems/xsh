@@ -2403,7 +2403,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "copy") => Some((
             "Copies a path to an explicit destination.",
-            "Overwrite behavior is explicit and filesystem failures remain errors. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
+            "Overwrite behavior is explicit and filesystem failures remain errors. A new destination gets the source's permission bits less the umask, as fs.copy_file does without a mode; an existing destination keeps its own mode. Setuid, setgid and sticky bits are not copied. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
             &["path", "filesystem", "copy"],
         )),
         ("Path", "rename") => Some((
