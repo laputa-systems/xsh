@@ -391,6 +391,80 @@ export proc native(
   }
 }
 
+# Disposable diagnostic: do not merge this branch.
+proc allocator_pair_smoke(ctx: context.Context, profile: TestProfile) [fs, process, env, error, io] {
+  let target = ctx.target.triple
+  let roots = fp"{ctx.target_dir}/allocator-pair"
+  let allocators = ["allocator-mimalloc", "allocator-bun"]
+  let commit = run.capture --text git rev-parse HEAD
+  print f"allocator-pair source={commit.stdout.trim()} target={target} profile={profile_name(profile)}"
+  for allocator in allocators {
+    let saved = fp"{roots}/{allocator}"
+    saved.mkdir()
+    for product in [Xsh, Xsht] {
+      let name = product_name(product)
+      let features = if product == Xsh { f"{allocator},native-tests,net,ssh,tools" } else { f"{allocator},native-tests" }
+      stages.execute(stages.command(
+        f"allocator-pair-build-{allocator}-{name}", target, "cargo",
+        ["cargo", "build", "--locked", "--profile", profile_name(profile), "--target", target,
+          "-p", name, "--bin", name, "--no-default-features", "--features", features],
+        ctx.root, cargo_environment(ctx)?,
+      ))
+      let binary = fp"{saved}/{name}"
+      let built = product_path(ctx, profile, product)
+      stages.execute(stages.command("allocator-pair-copy", target, "cp",
+        ["cp", built.display(), binary.display()], ctx.root, {}))
+      let symbols = run.capture --text --timeout=30s nm -C --defined-only $binary
+      assert symbols.status.ok, symbols.stderr
+      let have_mimalloc = " mi_malloc_aligned\n" in symbols.stdout or " mi_malloc\n" in symbols.stdout
+      let have_xsh_allocator = "xsh_allocator::" in symbols.stdout
+      assert have_mimalloc == (allocator == "allocator-mimalloc"), f"unexpected mimalloc symbols: {name} {allocator}"
+      assert have_xsh_allocator == (allocator == "allocator-bun"), f"unexpected xsh allocator symbols: {name} {allocator}"
+      stages.execute(stages.command("allocator-pair-binary-hash", target, "sha256sum",
+        ["sha256sum", binary.display()], ctx.root, {}))
+    }
+  }
+
+  # The independently selected runner and child are the only variables.
+  var failed = false
+  for runner in allocators {
+    for child in allocators {
+      let xsht = fp"{roots}/{runner}/xsht"
+      let child_binary = fp"{roots}/{child}/xsh"
+      let fixture = "tests/xsh/allocator-pair-smoke.xsh::ordinary_child_stdout_agrees"
+      let environment = {
+        ...codegen.test_environment(),
+        CARGO_BIN_EXE_xsh: child_binary.display(),
+        XSH_ALLOCATOR_PAIR_CHILD: child_binary.display(),
+        XSH_PREPARED_CACHE: "off",
+        HOME: fp"{ctx.root}/.work/tmp".display(),
+        TMPDIR: fp"{ctx.root}/.work/tmp".display(),
+      }
+      let shell = "setpriv"
+      let uid = env.get("HOST_UID")?
+      let gid = env.get("HOST_GID")?
+      guard uid as Int > 0 and gid as Int >= 0 else {
+        return Err(stages.StageError.Failed(stage: "allocator-pair", target:, detail: "non-root test identity required"))
+      }
+      let status = stages.execute(stages.command(
+        f"allocator-pair-runner={runner}-child={child}", target, shell,
+        [shell, f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
+          xsht.display(), "test", "--jobs", "1", "--timeout", "15s", "--exact", fixture],
+        ctx.root, environment,
+      ))
+      if let Err(error) = status {
+        failed = true
+        print f"allocator-pair runner={runner} child={child} FAIL: {error.message}"
+      } else {
+        print f"allocator-pair runner={runner} child={child} PASS"
+      }
+    }
+  }
+  if failed {
+    return Err(stages.StageError.Failed(stage: "allocator-pair", target:, detail: "one or more bounded fixture cells failed"))
+  }
+}
+
 ## Holds the timing records of the most recent full contract run.
 export pure test_records(ctx: context.Context) -> Path {
   fp"{ctx.root}/.work/test-records/latest"
@@ -404,6 +478,10 @@ export proc full(
   privileged = false,
   part = All,
 ) [fs, process, env, error, io] -> Result[Unit, Error] {
+  if part == Native and ctx.target.triple == "aarch64-unknown-linux-musl" {
+    return allocator_pair_smoke(ctx, profile)
+  }
+
   let records = test_records(ctx)
   records.remove()
   let cargo_records = fp"{records}/cargo"
