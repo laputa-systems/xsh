@@ -2908,19 +2908,19 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Connections already accepted stay open. A second close fails with NetError.Io.",
             &["net", "tcp", "ownership", "cleanup"],
         )),
-        ("TcpConnection", "read") => Some((
-            "Reads up to max_bytes bytes, waiting until some arrive.",
-            "Returns as soon as any bytes are available, so one read need not hold a whole message. An empty result means the peer finished writing. max_bytes must be positive; one call returns at most 1 MiB. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
+        ("TcpConnection", "recv") => Some((
+            "Receives up to max_bytes bytes, waiting until some arrive.",
+            "Returns as soon as any bytes are available, so one call need not return a whole message. An empty result means the peer finished sending. max_bytes must be positive; one call returns at most 1 MiB. Without timeout the call waits indefinitely; with one it fails with NetError.Timeout.",
             &["net", "tcp", "read"],
         )),
-        ("TcpConnection", "write") => Some((
-            "Writes all of data to the connection.",
-            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Writing to a connection the peer has closed fails with NetError.Io.",
+        ("TcpConnection", "send") => Some((
+            "Sends all of data on the connection.",
+            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Sending on a connection the peer has closed fails with NetError.Io.",
             &["net", "tcp", "write"],
         )),
         ("TcpConnection", "shutdown") => Some((
             "Ends one or both directions without releasing the connection.",
-            "how defaults to .Write, which lets the peer read end of stream while this side keeps reading.",
+            "how defaults to .Write, which lets the peer receive end of stream while this side keeps receiving.",
             &["net", "tcp", "shutdown"],
         )),
         ("TcpConnection", "close") => Some((

@@ -1420,24 +1420,24 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             receiver: MethodReceiver::TcpConnection,
             methods: method_map(vec![
                 method(
-                    "read",
+                    "recv",
                     vec![
                         param("max_bytes", Type::Int),
                         default_param("timeout", Type::Duration),
                     ],
                     net_result(Type::Bytes),
                     Effectful,
-                    RuntimeOp::NetTcpRead,
+                    RuntimeOp::NetTcpRecv,
                 ),
                 method(
-                    "write",
+                    "send",
                     vec![
                         param("data", Type::Bytes),
                         default_param("timeout", Type::Duration),
                     ],
                     net_result(Type::Unit),
                     Effectful,
-                    RuntimeOp::NetTcpWrite,
+                    RuntimeOp::NetTcpSend,
                 ),
                 method(
                     "shutdown",

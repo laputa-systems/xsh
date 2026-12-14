@@ -7,10 +7,10 @@ proc loopback_pair() [net, error] -> Result[TcpPair] {
   Ok({client: client, server: server})
 }
 
-proc read_to_end(connection: TcpConnection) [net, error] -> Result[Bytes] {
+proc recv_to_end(connection: TcpConnection) [net, error] -> Result[Bytes] {
   var received = b""
   while true {
-    let chunk = connection.read(4096, timeout: 5s)?
+    let chunk = connection.recv(4096, timeout: 5s)?
     break when chunk == b""
     received = bytes.concat([received, chunk])
   }
@@ -30,15 +30,15 @@ test test_tcp_echo_over_loopback {
   assert server.local_port == listener.port
   assert server.peer_port == client.local_port
 
-  client.write(b"ping")
+  client.send(b"ping")
   client.shutdown()
-  server.write(read_to_end(server)?)
+  server.send(recv_to_end(server)?)
   server.close()
 
-  assert read_to_end(client)? == b"ping"
+  assert recv_to_end(client)? == b"ping"
 }
 
-test test_tcp_accept_and_read_time_out {
+test test_tcp_accept_and_recv_time_out {
   let listener = net.listen("127.0.0.1", 0)?
   assert listener.accept(timeout: 0ms) is Err(.Timeout {..})
   let started = time.monotonic()?
@@ -46,36 +46,36 @@ test test_tcp_accept_and_read_time_out {
   assert time.monotonic()? - started >= 50 * 1000 * 1000
 
   let pair = loopback_pair()?
-  assert pair.server.read(1, timeout: 20ms) is Err(.Timeout {..})
-  pair.client.write(b"ab")
-  assert pair.server.read(1, timeout: 5s)? == b"a"
-  assert pair.server.read(1, timeout: 5s)? == b"b"
+  assert pair.server.recv(1, timeout: 20ms) is Err(.Timeout {..})
+  pair.client.send(b"ab")
+  assert pair.server.recv(1, timeout: 5s)? == b"a"
+  assert pair.server.recv(1, timeout: 5s)? == b"b"
 }
 
 test test_tcp_peer_close_ends_the_stream {
   let pair = loopback_pair()?
-  pair.client.write(b"last")
+  pair.client.send(b"last")
   pair.client.close()
-  assert read_to_end(pair.server)? == b"last"
-  assert pair.server.read(1)? == b""
+  assert recv_to_end(pair.server)? == b"last"
+  assert pair.server.recv(1)? == b""
 }
 
-test test_tcp_write_after_local_shutdown_is_an_error_not_a_signal {
+test test_tcp_send_after_local_shutdown_is_an_error_not_a_signal {
   let pair = loopback_pair()?
   pair.client.shutdown(how: .Write)
-  assert pair.client.write(b"late") is Err(.Io {..})
-  pair.server.write(b"still open")
-  assert pair.client.read(64, timeout: 5s)? == b"still open"
+  assert pair.client.send(b"late") is Err(.Io {..})
+  pair.server.send(b"still open")
+  assert pair.client.recv(64, timeout: 5s)? == b"still open"
 }
 
-test test_tcp_write_times_out_when_the_peer_does_not_read {
+test test_tcp_send_times_out_when_the_peer_does_not_receive {
   let pair = loopback_pair()?
   var block = b"x"
   while block.len() < 64MiB {
     block = bytes.concat([block, block])
   }
 
-  assert pair.client.write(block, timeout: 200ms) is Err(.Timeout {..})
+  assert pair.client.send(block, timeout: 200ms) is Err(.Timeout {..})
 }
 
 test test_tcp_closed_sockets_fail {
@@ -105,13 +105,13 @@ test test_tcp_listener_serves_a_network_job {
   with connection = listener.accept(timeout: 10s)? {
     var head = b""
     while b"\r\n\r\n" not in head {
-      let chunk = connection.read(4096, timeout: 10s)?
+      let chunk = connection.recv(4096, timeout: 10s)?
       assert chunk != b""
       head = bytes.concat([head, chunk])
     }
 
     assert head.utf8()?.starts_with("GET /greeting HTTP/1.1\r\n")
-    connection.write(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+    connection.send(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
   }
 
   assert job.wait()?.body == b"hello"
