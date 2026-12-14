@@ -2428,6 +2428,7 @@
         "StatusExitCode",
         "StatusSignalNumber",
         "StatusShellCode",
+        "StatusUsage",
         "ProcessHandleCancel",
         "NetJobWait",
         "NetJobCancel",

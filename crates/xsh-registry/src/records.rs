@@ -484,6 +484,14 @@ pub fn udp_datagram_type() -> Type {
     ]))
 }
 
+pub fn child_usage_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("user_ns".to_string(), Type::Int),
+        ("system_ns".to_string(), Type::Int),
+        ("max_rss_bytes".to_string(), Type::Int),
+    ]))
+}
+
 pub fn patch_result_type() -> Type {
     Type::Record(name_type_map(vec![
         ("files".to_string(), Type::Int),

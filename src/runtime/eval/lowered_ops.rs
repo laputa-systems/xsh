@@ -2671,6 +2671,14 @@ pub(super) fn lowered_status_method_value(
                 Ok(lowered_result_err("status-kind", "status was not a signal"))
             }
         }
+        "usage" if args.is_empty() => Ok(match status.usage() {
+            Some(usage) => LoweredValue::ResultOk(Box::new(LoweredValue::Record(Arc::new(BTreeMap::from([
+                (Arc::from("user_ns"), LoweredValue::Int(usage.user_ns)),
+                (Arc::from("system_ns"), LoweredValue::Int(usage.system_ns)),
+                (Arc::from("max_rss_bytes"), LoweredValue::Int(usage.max_rss_bytes)),
+            ]))))),
+            None => lowered_result_err("status-usage", "no process was reaped for this status"),
+        }),
         "shell_code" if args.is_empty() => match status.kind {
             ProcessStatusKind::Exit => Ok(LoweredValue::ResultOk(Box::new(LoweredValue::Int(
                 status.code.unwrap_or_default() as i64,

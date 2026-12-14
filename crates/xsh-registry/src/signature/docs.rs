@@ -2828,6 +2828,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The comparison applies only to normal exits; signaled statuses remain distinct.",
             &["process", "status-data", "comparison"],
         )),
+        ("Status", "usage") => Some((
+            "Reports the CPU time and peak memory of the finished command.",
+            "user_ns and system_ns are CPU time in nanoseconds, with microsecond resolution. max_rss_bytes is the largest resident set, in bytes on every platform. The figures include the descendants the command waited for; a pipeline adds the CPU times of its segments and takes the largest resident set. On Linux the kernel also counts the interpreter's memory against a command it starts, so max_rss_bytes is never below the interpreter's resident size at that moment, and may reflect its earlier peak; it measures the command only when the command is the larger of the two. A status without usage fails: the command never started, or the status came from a unix module child event.",
+            &["process", "status-data", "resource"],
+        )),
         ("Status", "shell_code") => Some((
             "Reports a status the way a shell does: the exit code, or 128 plus the signal.",
             "A status whose command never started fails; the value is pure data over the completed status.",

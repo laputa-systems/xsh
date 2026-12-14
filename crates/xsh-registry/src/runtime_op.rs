@@ -735,6 +735,7 @@ pub enum RuntimeOp {
     StatusExitCode,
     StatusSignalNumber,
     StatusShellCode,
+    StatusUsage,
     ProcessHandleCancel,
     NetJobWait,
     NetJobCancel,

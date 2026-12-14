@@ -3535,6 +3535,7 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "exit_code",
     "signal_number",
     "shell_code",
+    "usage",
     "display",
     "name",
     "basename",

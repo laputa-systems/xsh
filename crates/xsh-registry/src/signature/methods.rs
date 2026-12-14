@@ -1114,6 +1114,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Value,
                     RuntimeOp::StatusShellCode,
                 ),
+                method(
+                    "usage",
+                    Vec::new(),
+                    result(crate::records::child_usage_type()),
+                    Value,
+                    RuntimeOp::StatusUsage,
+                ),
             ]),
         },
         MethodReceiverSig {

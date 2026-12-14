@@ -15,7 +15,7 @@ use crate::modules::{
     process as process_module, regex as regex_module, shlex, system, tui, unix as unix_module,
     user as user_module,
 };
-use crate::runtime::process::{
+use crate::runtime::process::{timeval_ns, 
     CancellationPolicy, ChildWaitOutcome, FileRedirectionMode, ManagedStdio, ProcessEnd,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
     ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, WAIT_POLL, cancel_managed, path_bytes, poll_managed,
@@ -1244,16 +1244,6 @@ fn child_cpu_ns() -> (i64, i64) {
         return (0, 0);
     }
     (timeval_ns(usage.ru_utime), timeval_ns(usage.ru_stime))
-}
-
-fn timeval_ns(tv: libc::timeval) -> i64 {
-    #[cfg(target_os = "linux")]
-    let usec = tv.tv_usec;
-    #[cfg(not(target_os = "linux"))]
-    let usec = i64::from(tv.tv_usec);
-    tv.tv_sec
-        .saturating_mul(1_000_000_000)
-        .saturating_add(usec.saturating_mul(1_000))
 }
 
 fn cpu_ns_delta(before: (i64, i64)) -> (i64, i64) {

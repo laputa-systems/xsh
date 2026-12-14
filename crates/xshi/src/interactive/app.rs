@@ -2745,6 +2745,7 @@ fn process_error_status(target: &[u8], error: RunError) -> ProcessStatus {
         code: None,
         error_kind: Some(error.kind),
         error_message: Some(error.message),
+        usage: None,
     }])
 }
 
@@ -4664,6 +4665,7 @@ mod tests {
             code: None,
             error_kind: Some("not-found".to_string()),
             error_message: Some("executable not found".to_string()),
+            usage: None,
         }]);
         assert_eq!(shell_status(&status), 127);
         status.segments[0].error_kind = Some("permission-denied".to_string());
