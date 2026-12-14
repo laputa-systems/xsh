@@ -205,10 +205,9 @@ showed these differences from Python's `re` and `json`:
 - **Own a child's process group without a new session.** A spawned child
   leads its own process group, so `process.kill_group(child.pid, "TERM")`
   stops its descendants, as Python's `start_new_session=True` with
-  `os.killpg` did. Do not set `new_session: true` for this yet: such a child
-  outlives the script when a signal hook exits or the owning scope ends
-  (XSH-424). To relay a child's output while a deadline runs, give it the
-  write end of a FIFO and read the nonblocking read end with
+  `os.killpg` did. Add `new_session: true` when the child must not share the
+  script's controlling terminal. To relay a child's output while a deadline
+  runs, give it the write end of a FIFO and read the nonblocking read end with
   `unix.poll_fds`, as `formal/scripts/fresh.xsh` does.
 
 ## Prove parity before comparing speed
@@ -338,12 +337,12 @@ the pinned test image, the util-linux ones inside private namespaces.
   stdin. `print` buffers when stdout is not a terminal, so the reader waits
   until the script ends. Write the line, then call `io.flush_stdout()`, as
   Python's `print(..., flush=True)` did (`identity_lock.xsh`).
-- **`start_new_session=True` is not `new_session: true`.** Python started a
-  child in a new session so that `os.killpg` could stop it. An XSH `spawn`
-  already leads its own process group, and cancelling the handle or leaving
-  its scope signals that group. `new_session: true` and `detach: true` detach
-  the child instead: `cancel` succeeds without signalling it, and it outlives
-  the script. `identity_keeper.xsh` spawns its command without either.
+- **`start_new_session=True` is `new_session: true`.** The child calls
+  `setsid`, and its handle still owns it: `process.kill_group(child.pid, ...)`
+  reaches its descendants, and cancelling the handle or leaving its scope
+  signals the group. Use `detach: true` for a child that must outlive the
+  script. Python's `signal.SIG_DFL` in `preexec_fn` needs no counterpart,
+  because an XSH child starts with default signal actions.
 - **Return 128 + N after cleanup.** To exit as a Python signal handler did,
   call `unix.signal_setup(["TERM", "INT", "HUP"])`, poll the child with
   `process.wait_timeout`, and return `128 + N` when `unix.take_signals()`
