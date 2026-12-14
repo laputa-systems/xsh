@@ -105,12 +105,12 @@ proc emit(fd: Int, text: Str) [net, process, error] {
   Ok()
 }
 
-## Run `argv` as the leader of its own process group with an 8 GiB address-space limit, its output and
+## Run `argv` as the leader of its own process group with an 8 GiB address-space limit (not on Darwin, which cannot enforce it), its output and
 ## errors relayed to standard output as they arrive. Returns its exit status, or 124 when it or a descendant that holds its
 ## output runs past `wall_limit_ms`; the whole group then gets `SIGTERM` and, after 5 seconds, `SIGKILL`.
 ## `note` names a file that holds `label` while the command runs, for an interruption hook to read.
 ## Output goes to descriptor `output` and this runner's own errors to `errors`.
-export proc run_guarded(argv: List[Str], cwd: Path, environment: Map[Str], label: Str, wall_limit_ms: Int, note: Path? = null, output = 1, errors = 2) [fs, process, net, time, error, io] -> Result[Int, Error] {
+export proc run_guarded(argv: List[Str], cwd: Path, environment: Map[Str], label: Str, wall_limit_ms: Int, note: Path? = null, output = 1, errors = 2) [fs, process, net, time, env, error, io] -> Result[Int, Error] {
   let deadline = time.monotonic()? + wall_limit_ms * 1000000
   let search = environment.get("PATH") ?? ""
   let executable = if "/" in argv[0] { fp"{argv[0]}" } else {
@@ -129,7 +129,11 @@ export proc run_guarded(argv: List[Str], cwd: Path, environment: Map[Str], label
   # Hold a writer until the child has its own, so the reader cannot see end of file before the child starts.
   let holder = unix.open_fd(fifo, write: true, nonblock: true)?
   let limit = address_space_kb()?
-  let limited = ["sh", "-c", "ulimit -v \"$1\" || exit 2; shift; exec \"$@\"", "check-fresh", f"{limit}", executable.display(), @argv[1..]]
+  # Darwin refuses a finite RLIMIT_AS below the address space a process already maps (the shared cache
+  # alone exceeds 8 GiB), so only the other hosts get the limit.
+  let confine = system.uname()?.sysname != "Darwin"
+  let script = if confine { "ulimit -v \"$1\" || exit 2; shift; exec \"$@\"" } else { "shift; exec \"$@\"" }
+  let limited = ["sh", "-c", script, "check-fresh", f"{limit}", executable.display(), @argv[1..]]
   var child_environment: Map[Bytes] = {}
   for name in environment.keys() { child_environment = child_environment.set(name, bytes.from_text(environment.get(name)?)) }
   let command = process.command_argv("/bin/sh", limited, cwd:, env: child_environment, stdout: fifo, stderr: fifo)

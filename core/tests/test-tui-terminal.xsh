@@ -81,20 +81,28 @@ test test_tui_terminal_enter_and_leave_restore_the_saved_attributes { |ctx|
   let root = test.temp_dir(ctx, name: "tui-enter-leave")?
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
+  # Darwin sets PENDIN when canonical mode returns and clears it at the next read. It marks input
+  # to retype, not a terminal mode, so the saved attributes are compared without it.
   let source = """
 use core.lib.tui_terminal as terminal
+let pending = if system.uname()?.sysname == "Darwin" { 536870912 } else { 0 }
 let saved = unix.tty_attrs(0)?
 let session = terminal.enter()?
 assert session.attrs == saved
 assert unix.tty_attrs(0)? == unix.tty_mode(saved, "raw")?
 assert unix.tty_attrs(0)? != saved
 terminal.leave(session)?
-assert unix.tty_attrs(0)? == saved
+let restored = unix.tty_attrs(0)?
+assert restored.lflag.clear_bits(pending) == saved.lflag.clear_bits(pending)
+assert {...restored, lflag: saved.lflag} == saved
 """
   let status = run_on_pty(ctx, pty, source, root, out, err, "tui-enter-leave.xsh")?
   assert status.exited_with(0), err.read_text()?
   assert out.read_text()? == "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?2004h\u{1b}[2J\u{1b}[H" + terminal.cleanup_sequences()
-  assert unix.tty_attrs(pty.replica)? == before
+  let pending = if system.uname()?.sysname == "Darwin" { 536870912 } else { 0 }
+  let after = unix.tty_attrs(pty.replica)?
+  assert after.lflag.clear_bits(pending) == before.lflag.clear_bits(pending)
+  assert {...after, lflag: before.lflag} == before
 }
 
 test test_tui_terminal_restore_attempts_every_step_and_returns { |ctx|
