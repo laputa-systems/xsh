@@ -158,7 +158,7 @@ test test_mount_cleanup_removes_only_the_owned_mounts { |ctx|
   assert ! is_gone(other_id)
 }
 
-test test_process_group_termination_records_its_signals {
+test test_process_group_termination_records_its_signals { |ctx|
   let child = spawn run sleep 30 ?
   let result = owned.terminate_process_group(child)?
   assert result["resolved"] == true
@@ -166,8 +166,15 @@ test test_process_group_termination_records_its_signals {
   assert result["commands"] == terminated
 
   # A group that ignores TERM is killed after the cleanup timeout.
-  let stubborn = spawn run sh -c "trap '' TERM; sleep 30 & wait" ?
-  time.sleep(200ms)
+  # The group is signalled only after it has installed the trap.
+  let ready = fp"{ctx.temp_root}/ready"
+  let stubborn = spawn run sh -c "trap '' TERM; : > \"$0\"; sleep 30 & wait" $ready ?
+  for _ in range(200) {
+    break when ready.exists()
+    time.sleep(50ms)
+  }
+
+  assert ready.exists()?, "the stubborn group never started"
   let killed = owned.terminate_process_group(stubborn)?
   assert killed["resolved"] == true
   let leader = stubborn.pid
@@ -246,4 +253,256 @@ print f"{result["resolved"].require(Bool)?} {json.encode(result["containers"])?}
 assert owned.pending_signal()? == null
 """
   expect_signal(ctx, body, ["false {\"resolved\":false}"])
+}
+
+# A Docker client stand-in: `ps` lists the IDs in `$state/ps-ids`, `inspect ID`
+# prints `$state/inspect-ID` (or reports no such object), `rm` removes that
+# file unless `sticky` exists, and `stop` sleeps for `$state/stop-sleep`
+# seconds. `ps-fails` makes `ps` fail. Every call is logged to `$state/log`.
+const FAKE_DOCKER = r"""echo "$*" >> "$state/log"
+command="$1"
+shift
+case "$command" in
+ps)
+  if [ -e "$state/ps-fails" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+  if [ -e "$state/ps-ids" ]; then cat "$state/ps-ids"; fi
+  exit 0
+  ;;
+inspect)
+  if [ -e "$state/inspect-$1" ]; then cat "$state/inspect-$1"; exit 0; fi
+  echo "Error: No such object: $1" >&2
+  exit 1
+  ;;
+stop)
+  if [ -e "$state/stop-sleep" ]; then sleep "$(cat "$state/stop-sleep")"; fi
+  echo "$3"
+  exit 0
+  ;;
+rm)
+  if [ ! -e "$state/sticky" ]; then rm -f "$state/inspect-$2"; fi
+  echo "$2"
+  exit 0
+  ;;
+esac
+echo "unexpected docker command: $command" >&2
+exit 2
+"""
+
+const FIRST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+const SECOND = "fedcba9876543210fedcba9876543210"
+
+const OWNED_LABELS = r"""[{"Id": "x", "Image": "sha256:img", "Config": {"Labels": {"org.xsh.final-performance.owner": "o1", "org.xsh.final-performance.stage": "s1"}}}]"""
+
+type Fake = {bin: Path, state: Path}
+
+# `files` pairs a file name under the state directory with its content.
+proc fake_docker(ctx: TestContext, name: Str, files: List[List[Str]] = []) [fs, error] -> Result[Fake, Error] {
+  let root = fp"{ctx.temp_root}/{name}"
+  let bin = fp"{root}/bin"
+  let state = fp"{root}/state"
+  bin.mkdir()
+  state.mkdir()
+  for pair in files {
+    fp"{state}/{pair[0]}".write(pair[1])
+  }
+
+  fp"{bin}/docker".write(f"#!/bin/sh\nstate='{state}'\n" + FAKE_DOCKER, mode: 0o755)
+  Ok(Fake(bin:, state:))
+}
+
+proc with_fake(fake: Fake) [env, error] -> Result[Map[Str], Error] {
+  Ok({PATH: f"{fake.bin}:{env.get("PATH")?}"})
+}
+
+proc cleanup_with(fake: Fake, cidfile: Path, grace = 3) [fs, process, env, time, error] -> Result[Map[Any], Error] {
+  let overlay = with_fake(fake)?
+  let outcome = env (overlay) { owned.cleanup_cidfile_container(cidfile, "o1", "s1", stop_grace_seconds: grace) }
+  outcome?
+}
+
+proc verbs(fake: Fake) [fs, error] -> Result[List[Str], Error] {
+  let log = fp"{fake.state}/log"
+  return Ok([]) unless log.exists()
+  Ok([line.split(" ")[0] for line in log.read_lines()?])
+}
+
+pure command_verbs(commands: List[Map[Any]]) -> List[Str] {
+  [(entry["command"].require(List[Str]) ?? ["docker", "?"])[1] for entry in commands]
+}
+
+test test_cleanup_with_a_stand_in_client_has_the_python_command_records { |ctx|
+  let fake = fake_docker(
+    ctx,
+    "clean",
+    [
+      ["ps-ids", f"{SECOND}\n  {FIRST}  \n\n{SECOND}\n"],
+      [f"inspect-{FIRST}", OWNED_LABELS],
+      [f"inspect-{SECOND}", OWNED_LABELS],
+    ],
+  )?
+  let cidfile = fp"{ctx.temp_root}/clean.cid"
+  cidfile.write(f"{FIRST}\n")
+  let result = cleanup_with(fake, cidfile)?
+  assert result["resolved"] == true, json.encode(result)?
+  # IDs are sorted and distinct, and each owned container is stopped, removed
+  # and inspected again.
+  assert result["container_ids"] == [FIRST, SECOND]
+  assert result["cleaned_container_ids"] == [FIRST, SECOND]
+  assert result["cidfile"] == cidfile.display()
+  let commands = result["commands"].require(List[Map[Any]])?
+  assert command_verbs(commands) == ["ps", "inspect", "stop", "rm", "inspect", "inspect", "stop", "rm", "inspect"]
+  # `ps`, `stop` and `rm` records have no `absent`; `inspect` records do.
+  assert "absent" not in commands[0] and "absent" not in commands[2] and "absent" not in commands[3]
+  assert commands[1]["absent"] == false and commands[4]["absent"] == true
+  assert "invalid_inspect" not in commands[1]
+  assert commands[2]["command"] == ["docker", "stop", "--time", "3", FIRST]
+  assert commands[0]["exit_code"] == 0 and commands[0]["stderr"] == ""
+}
+
+type Leftover = {name: Str, files: List[List[Str]], verbs: List[Str], invalid: Bool}
+
+test test_cleanup_with_a_stand_in_client_leaves_what_it_cannot_prove_gone { |ctx|
+  let wrong_owner = OWNED_LABELS.replace("\"o1\"", with: "\"other\"")
+  let wrong_stage = OWNED_LABELS.replace("\"s1\"", with: "\"other\"")
+  let no_labels = r"""[{"Id": "x", "Config": {"Labels": null}}]"""
+  let inspect = f"inspect-{FIRST}"
+  let scenarios = [
+    Leftover(name: "garbage", files: [[inspect, "not json"]], verbs: ["ps", "inspect"], invalid: true),
+    Leftover(name: "empty-list", files: [[inspect, "[]"]], verbs: ["ps", "inspect"], invalid: true),
+    Leftover(name: "null", files: [[inspect, "null"]], verbs: ["ps", "inspect"], invalid: true),
+    Leftover(name: "owner", files: [[inspect, wrong_owner]], verbs: ["ps", "inspect"], invalid: false),
+    Leftover(name: "stage", files: [[inspect, wrong_stage]], verbs: ["ps", "inspect"], invalid: false),
+    Leftover(name: "no-labels", files: [[inspect, no_labels]], verbs: ["ps", "inspect"], invalid: false),
+    Leftover(
+      name: "sticky",
+      files: [
+        [
+          inspect,
+          OWNED_LABELS,
+        ],
+        [
+          "sticky",
+          "",
+        ],
+      ],
+      verbs: [
+        "ps",
+        "inspect",
+        "stop",
+        "rm",
+        "inspect",
+      ],
+      invalid: false,
+    ),
+    Leftover(
+      name: "ps-fails",
+      files: [
+        [
+          inspect,
+          OWNED_LABELS,
+        ],
+        [
+          "ps-fails",
+          "",
+        ],
+      ],
+      verbs: [
+        "ps",
+        "inspect",
+        "stop",
+        "rm",
+        "inspect",
+      ],
+      invalid: false,
+    ),
+  ]
+  for scenario in scenarios {
+    let fake = fake_docker(ctx, scenario.name, scenario.files)?
+    let cidfile = fp"{ctx.temp_root}/{scenario.name}.cid"
+    cidfile.write(FIRST)
+    let result = cleanup_with(fake, cidfile)?
+    assert result["resolved"] == false, scenario.name
+    assert verbs(fake)? == scenario.verbs, scenario.name
+    let commands = result["commands"].require(List[Map[Any]])?
+    if scenario.invalid {
+      assert commands[1]["invalid_inspect"] == true and commands[1]["absent"] == false, scenario.name
+    }
+
+    # A failed `ps` leaves the run unresolved, but the cidfile's own container is still removed.
+    let cleaned: List[Str] = if scenario.name == "ps-fails" { [FIRST] } else { [] }
+    assert result["cleaned_container_ids"] == cleaned, scenario.name
+  }
+}
+
+type Cid = {name: Str, text: Str, ids: List[Str], resolved: Bool}
+
+test test_cleanup_with_a_stand_in_client_reads_the_cidfile_as_python_did { |ctx|
+  let short = FIRST[..12]
+  let scenarios = [
+    Cid(name: "padded", text: f"  {short} \n", ids: [short], resolved: true),
+    Cid(name: "uppercase", text: FIRST.upper(), ids: [], resolved: false),
+    Cid(name: "short", text: "abcdef01234", ids: [], resolved: false),
+    Cid(name: "blank", text: "  \n", ids: [], resolved: true),
+    Cid(name: "text", text: "xyz", ids: [], resolved: false),
+  ]
+  for scenario in scenarios {
+    let fake = fake_docker(ctx, scenario.name, [[f"inspect-{short}", OWNED_LABELS]])?
+    let cidfile = fp"{ctx.temp_root}/{scenario.name}.cid"
+    cidfile.write(scenario.text)
+    let result = cleanup_with(fake, cidfile)?
+    assert result["resolved"] == scenario.resolved, scenario.name
+    assert result["container_ids"] == scenario.ids, scenario.name
+  }
+
+  # A directory is no cidfile; a failed `ps` is recorded and ends the cleanup.
+  let fake = fake_docker(ctx, "directory", [["ps-fails", ""]])?
+  let directory = fp"{ctx.temp_root}/directory.cid"
+  directory.mkdir()
+  let result = cleanup_with(fake, directory)?
+  assert result["resolved"] == false and result["container_ids"] == []
+  let commands = result["commands"].require(List[Map[Any]])?
+  assert commands.len() == 1 and commands[0]["exit_code"] == 1
+  assert commands[0]["stderr"] == "Cannot connect to the Docker daemon\n"
+}
+
+test test_a_stop_that_outlives_its_budget_reads_as_python_timeouts_do { |ctx|
+  let fake = fake_docker(ctx, "slow", [[f"inspect-{FIRST}", OWNED_LABELS], ["stop-sleep", "9"]])?
+  let cidfile = fp"{ctx.temp_root}/slow.cid"
+  cidfile.write(FIRST)
+  let result = cleanup_with(fake, cidfile, grace: 0)?
+  let commands = result["commands"].require(List[Map[Any]])?
+  assert commands[2]["exit_code"] == null and commands[2]["stdout"] == ""
+  assert commands[2]["stderr"] == f"Command '['docker', 'stop', '--time', '0', '{FIRST}']' timed out after 5 seconds"
+  # The container is still removed and proved gone.
+  assert result["resolved"] == true and result["cleaned_container_ids"] == [FIRST]
+}
+
+test test_mount_cleanup_with_a_stand_in_client_touches_only_matching_containers { |ctx|
+  let scratch = fp"{ctx.temp_root}/mount-scratch"
+  let output = fp"{ctx.temp_root}/mount-output"
+  scratch.mkdir()
+  output.mkdir()
+  let scratch_path = scratch.resolve()?.display()
+  let output_path = output.resolve()?.display()
+  let mounts = f"""[{{"Id": "x", "Image": "sha256:img", "Mounts": [{{"Source": "{scratch_path}", "Destination": "/scratch"}}, {{"Source": "{output_path}", "Destination": "/results"}}]}}]"""
+  let other = mounts.replace("sha256:img", with: "sha256:other")
+  let fake = fake_docker(
+    ctx,
+    "mounts",
+    [
+      ["ps-ids", f"{FIRST}\n{SECOND}\n"],
+      [f"inspect-{FIRST}", mounts],
+      [f"inspect-{SECOND}", other],
+    ],
+  )?
+  let overlay = with_fake(fake)?
+  let outcome = env (overlay) { owned.cleanup_mount_container(scratch, output, "sha256:img") }
+  let inner = outcome?
+  let result = inner?
+  assert result["resolved"] == true, json.encode(result)?
+  assert result["container_ids"] == [FIRST]
+  let ownership = result["ownership_mounts"].require(Map[Any])?
+  assert ownership["scratch"] == scratch_path and ownership["output"] == output_path
+  assert verbs(fake)? == ["ps", "inspect", "stop", "rm", "inspect", "inspect"]
 }

@@ -10,7 +10,8 @@
 ##! This is the XSH port of `workloads.py`. The package row shapes are frozen
 ##! from `bench/consolidation/fixtures.py` and the fresh-source environment from
 ##! `dev/performance/fresh_source.py`; the test checks both against their
-##! sources. The trace reader is a private port of `results.trace_records`.
+##! sources. The trace reader is `results.trace_records`.
+use performance.results
 
 ## Items each streaming workload counts at shapes n, 2n and 4n.
 export const STREAM_ITEMS = [65536, 131072, 262144]
@@ -26,24 +27,6 @@ export const DEMANDING_PACKAGE_ROW_SHAPES = [16384, 32768, 65536]
 export const FRESH_SOURCE_ENVIRONMENT: Map[Str] = {XSH_PREPARED_CACHE: "off"}
 
 const shape_names = ["n", "2n", "4n"]
-
-const trace_total_limit = 134217728
-
-const trace_line_limit = 1048576
-
-const process_kinds = [
-  "run.start",
-  "run.end",
-  "pipeline.enter",
-  "pipeline.exit",
-  "pipeline.segment.start",
-  "pipeline.segment.end",
-  "spawn.start",
-  "spawn.ready",
-  "wait.start",
-  "wait.end",
-  "spawn.cancel",
-]
 
 const handle_kinds = ["spawn.start", "spawn.ready", "wait.start", "wait.end", "spawn.cancel"]
 
@@ -99,11 +82,29 @@ export pure expected_records(case: Workload) -> Result[Int?, Error] {
   }
 
   if case.name.starts_with("json-") {
-    return Ok(json.decode(case.expected_stdout as Str)?.require(List[Any])?.len())
+    return Ok(decoded_length(json.decode(case.expected_stdout as Str)?)?)
   }
 
-  return Ok(case.expected_stdout.lines().len()) when case.family == "filesystem-process"
+  return Ok(line_count(case.expected_stdout)) when case.family == "filesystem-process"
   Ok(null)
+}
+
+# Python's `len` of a decoded JSON value: the items of a list, the keys of an
+# object or the characters of a string; any other value has no length.
+pure decoded_length(value: Any) -> Result[Int, Error] {
+  if let Ok(items) = value.require(List[Any]) { return Ok(items.len()) }
+  if let Ok(entries) = value.require(Map[Any]) { return Ok(entries.len()) }
+  if let Ok(text) = value.require(Str) { return Ok(text.count_chars()) }
+  fail "expected output is a JSON value without a length"
+}
+
+# Python's `len(data.splitlines())` of bytes: lines end at `\n`, `\r\n` or a
+# lone `\r`, and a last line needs no ending.
+pure line_count(data: Bytes) -> Int {
+  return 0 when data.is_empty()
+  let endings = data.split(b"\n").len() + data.split(b"\r").len() - data.split(b"\r\n").len() - 1
+  let last = data.byte_at(data.len() - 1) ?? 0
+  if last == 10 or last == 13 { endings } else { endings + 1 }
 }
 
 proc package_case(
@@ -181,7 +182,10 @@ export proc frozen_workloads(
             family: "streaming",
             shape:,
             script: fp"{source_root}/bench/stream-stage-cost.xsh",
-            arguments: [mode, f"{count}"],
+            arguments: [
+              mode,
+              f"{count}",
+            ],
             expected_stdout: bytes.from_text(f"value={count}\n"),
             expected_subprocesses: 0,
           ),
@@ -348,6 +352,13 @@ type PendingSpawn = {identity: Int, parent: Any, span: Any}
 # A wait that still expects completions, in handle order.
 type PendingWait = {parent: Any, span: Any, queue: List[Int]}
 
+# Whether `value` is the object `{"type": "none"}`. Objects that a decoder built
+# and a map literal compare unequal, so the fields are compared instead.
+pure payload_is_none(value: Any) -> Bool {
+  guard let entry = object(value) else { return false }
+  keys_equal(entry, ["type"]) and field(entry, "type") == "none"
+}
+
 pure unavailable(detail: Str) -> Error {
   error.failure(f"helper attribution unavailable: {detail}")
 }
@@ -404,8 +415,7 @@ export proc trace_counts(
       guard let declared = expected_pipeline_segments else {
         return Err(unavailable("pipeline lifecycle is not reconciled"))
       }
-      let none: Any = {type: "none"}
-      if payload_value != none or ! fresh or pipelines.len() >= declared.len() {
+      if ! payload_is_none(payload_value) or ! fresh or pipelines.len() >= declared.len() {
         return Err(unavailable("pipeline lifecycle is not reconciled"))
       }
 
@@ -553,82 +563,6 @@ proc need(condition: Bool, message: Str) [error] {
   fail message unless condition
 }
 
-## Reads an `xsht trace --trace-format jsonl` file as `results.trace_records`
-## does: a regular file of at most 128 MiB, complete lines of at most 1 MiB,
-## objects only, contiguous event IDs under one root, the syscall summary
-## after the root exits, and no change while it was read.
-export proc trace_records(file: Path) [fs, error] -> Result[List[Map[Any]], Error] {
-  let before = fs.stat(file, follow_symlinks: false)?
-  need(before.kind == "file", "trace file must be a regular file")
-  need(before.size <= trace_total_limit, "trace file exceeds 128 MiB")
-  let data = file.read_bytes()?
-  need(data.len() <= trace_total_limit, "trace file exceeds 128 MiB")
-  need(! data.is_empty(), "empty trace file")
-  var last_event_id = 0
-  var root_closed = false
-  var summary_seen = false
-  var start = 0
-  let rows: List[Map[Any]] = collect {
-    while start < data.len() {
-      let end = data.find(b"\n", start:)
-      let line_end = end ?? data.len()
-      need(line_end + 1 - start <= trace_line_limit, "trace record exceeds 1 MiB")
-      need(end != null, "truncated trace record")
-      let text = data.slice(start, length: line_end - start).utf8() ?? { |failure|
-        return Err(error.failure(f"malformed trace record: {failure.message}"))
-      }
-      let decoded = json.decode(text) ?? { |failure|
-        return Err(error.failure(f"malformed trace record: {failure.message}"))
-      }
-      guard let row = object(decoded) else { fail "trace records must be objects" }
-      if field(row, "type") == "syscall.summary" {
-        need(root_closed and ! summary_seen, "trace summary is out of order")
-        for name in event_keys {
-          need(name not in row, "trace summary cannot also be an event")
-        }
-
-        summary_seen = true
-      } else {
-        need(! root_closed and ! summary_seen, "trace event follows its root exit")
-        let identity = field(row, "event_id")
-        let kind = field(row, "kind")
-        let parent = field(row, "parent_event_id")
-        need(
-          is_int(identity) and int_of(identity) == last_event_id + 1 and kind is Str,
-          "trace event IDs must be contiguous",
-        )
-        let none: Any = {type: "none"}
-        if int_of(identity) == 1 {
-          need(
-            kind == "script.enter" and parent == null and field(row, "depth") == 0 and field(row, "payload") == none,
-            "trace root entry is unavailable",
-          )
-        } else {
-          let parent_ok = is_int(parent) and int_of(parent) > 0 and int_of(parent) < int_of(identity)
-          need(parent == null or parent_ok, "trace event parent is unavailable")
-          need(parent_ok, "process trace parent is unavailable") when kind in process_kinds
-          if kind == "script.exit" and parent == 1 {
-            need(field(row, "depth") == 0 and field(row, "payload") == none, "trace root exit is malformed")
-            root_closed = true
-          }
-        }
-
-        last_event_id = int_of(identity)
-      }
-
-      yield row
-      start = line_end + 1
-    }
-  }
-
-  need(summary_seen, "trace root exit or syscall summary is unavailable")
-  let after = fs.stat(file, follow_symlinks: false)?
-  let unchanged = after.dev == before.dev and after.ino == before.ino and after.mode == before.mode
-    and after.size == before.size and after.mtime_ns == before.mtime_ns and after.ctime_ns == before.ctime_ns
-  need(unchanged, "trace file changed during inspection")
-  Ok(rows)
-}
-
 ## Runs one workload invocation for the cohort: argv, working directory,
 ## environment, timeout in seconds, whether it is a measured sample, and the
 ## first useful stdout line. Returns the sampler's row.
@@ -710,7 +644,7 @@ proc record(
 }
 
 # Python's `json.dumps(report, indent=2, sort_keys=True)`: keys sorted at
-# every level. Non-ASCII text stays unescaped, unlike Python's default.
+# every level.
 pure sorted_value(value: Any) -> Any {
   if let Ok(entries) = value.require(Map[Any]) {
     return {key: sorted_value(entries[key]) for key in entries.keys() |> sort}
@@ -723,8 +657,24 @@ pure sorted_value(value: Any) -> Any {
   value
 }
 
+# Whether the native encoder's `text` may differ from Python's: it leaves
+# non-ASCII characters unescaped, and writes a float below 1e-4 or from 1e16
+# in positional notation (`0.00001`, where Python writes `1e-05`).
+pure may_differ(text: Str) -> Bool {
+  text.byte_len() != text.count_chars() or rx"0\.0000|[0-9]{17,}\.[0-9]".matches(text)
+}
+
+# Python's `json.dumps(report, indent=2, sort_keys=True)` of the report. The
+# report is rewritten after every round, so `results.py_dumps`, which follows
+# Python in every case, only runs when the native encoder's text may differ or
+# the encoder refuses a value (NaN or an infinity).
 proc publish(output: Path, report: Map[Any]) [fs, error] {
-  output.write(json.encode(sorted_value(report), pretty: true)? + "\n")
+  let native = json.encode(sorted_value(report), pretty: true)
+  if let Ok(text) = native {
+    return output.write(text + "\n") unless may_differ(text)
+  }
+
+  output.write(results.py_dumps(report, indent: 2)? + "\n")
 }
 
 pure ints(rows: List[Map[Any]], name: Str) -> List[Int] {
@@ -753,10 +703,14 @@ export proc run_cohort(
   source_root: Path,
   diagnostic = false,
   cases: List[Workload]? = null,
-) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+) [fs, net, process, env, time, error, io] -> Result[Unit, Error] {
   let selected = cases ?? frozen_workloads(fixtures, source_root)?
-  var report = if output.exists() { json.decode(output.read_text()?)?.require(Map[Any])? } else { default_report() }
-  guard ! scratch.exists() else { fail f"scratch already exists: {scratch}" }
+  var report = if output.exists() {
+    results.decode_json(output.read_text()?, false)?.require(Map[Any])?
+  } else {
+    default_report()
+  }
+  guard ! scratch.exists() else { fail f"[Errno 17] File exists: '{scratch}'" }
   scratch.mkdir()
   var parity = list_of(field(report, "parity")) ?? []
   var samples = list_of(field(report, "samples")) ?? []
@@ -792,7 +746,7 @@ export proc run_cohort(
           need(field(row, "equal") == true, f"diagnostic output/status/effects failed: {case.name}")
         }
 
-        let counts = trace_counts(trace_records(trace)?)?
+        let counts = trace_counts(results.trace_records(trace)?)?
         let phase_report = json.decode(phase.read_text()?)?.require(Map[Any])?
         need(
           field(phase_report, "tracking_active") == true and field(phase_report, "status") == 0,

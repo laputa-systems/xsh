@@ -99,8 +99,32 @@ proc command(argv: List[Str], timeout_seconds = CLEANUP_TIMEOUT_SECONDS) [proces
       }
       {command: argv, exit_code: code, stdout: done.stdout, stderr: done.stderr}
     }
+    Err(ProcessError.Timeout {..}) => {
+      {command: argv, exit_code: null, stdout: "", stderr: f"Command '{list_repr(argv)}' timed out after {timeout_seconds} seconds"}
+    }
     Err(failure) => {command: argv, exit_code: null, stdout: "", stderr: failure.message}
   }
+}
+
+# A string as Python's `repr` writes it.
+pure text_repr(text: Str) -> Str {
+  let quote = if "'" in text and "\"" not in text { "\"" } else { "'" }
+  var result = quote
+  for character in text {
+    result += match character {
+      "\\" => "\\\\"
+      "\n" => "\\n"
+      "\r" => "\\r"
+      "\t" => "\\t"
+      else => if character == quote { "\\" + character } else { character }
+    }
+  }
+  result + quote
+}
+
+# A list of strings as Python's `repr` writes it.
+pure list_repr(items: List[Str]) -> Str {
+  "[" + [text_repr(item) for item in items].join(", ") + "]"
 }
 
 pure succeeded(result: Map[Any]) -> Bool {
