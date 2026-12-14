@@ -16,6 +16,17 @@ proc repository(ctx: TestContext) [fs, error] -> Result[Path, Error] {
   Ok(ctx.file.resolve()?.parent().parent().parent())
 }
 
+const CHECKPOINT_ABSENT = "the frozen checkpoint commit is not in this repository's history"
+
+# The frozen tables are read from the checkpoint commit, which no branch of the
+# public repository reaches; a clone without it cannot run these tests.
+proc checkpoint_present(root: Path) [process, error] -> Result[Bool, Error] {
+  let safe = f"safe.directory={root}"
+  let object = f"{corpus.CHECKPOINT}^{{commit}}"
+  let found = run.capture --text git -C $root -c $safe cat-file -e $object
+  Ok(found.status.ok)
+}
+
 pure span(start: Int, end: Int) -> cohort.Span {
   cohort.Span(start:, end:)
 }
@@ -84,6 +95,10 @@ proc validate_with_cli(ctx: TestContext, root: Path, accepted: Path, candidate: 
 
 test test_frozen_table_ignores_inherited_git_overrides { |ctx|
   let root = repository(ctx)?
+  guard checkpoint_present(root)? else {
+    test.skip(CHECKPOINT_ABSENT)
+    return
+  }
   let expected = corpus.frozen_table(root, corpus.ELIGIBILITY_PATH)?
   let overrides: Map[Str] = {GIT_DIR: f"{ctx.temp_root}/missing-repository", GIT_CONFIG_COUNT: "invalid"}
   let observed = env (overrides) { corpus.frozen_table(root, corpus.ELIGIBILITY_PATH)? }?
@@ -92,6 +107,10 @@ test test_frozen_table_ignores_inherited_git_overrides { |ctx|
 
 test test_candidate_revises_only_the_verified_host_link_context_reason { |ctx|
   let root = repository(ctx)?
+  guard checkpoint_present(root)? else {
+    test.skip(CHECKPOINT_ABSENT)
+    return
+  }
   let loaded = corpus.load_corpus(root)?
   let accepted = accepted_rows(loaded)
   let proc_sites = corpus.proc_contract_sites(loaded.sites, loaded.retained)
@@ -151,6 +170,10 @@ test test_host_link_context_selector_authenticates_the_source_annotation { |ctx|
 
 test test_candidate_restores_only_the_whole_verified_wc_meaning_group { |ctx|
   let root = repository(ctx)?
+  guard checkpoint_present(root)? else {
+    test.skip(CHECKPOINT_ABSENT)
+    return
+  }
   let loaded = corpus.load_corpus(root)?
   let accepted = accepted_rows(loaded)
   let proc_sites = corpus.proc_contract_sites(loaded.sites, loaded.retained)
@@ -169,6 +192,10 @@ test test_candidate_restores_only_the_whole_verified_wc_meaning_group { |ctx|
 
 test test_frozen_candidate_allows_zero_or_all_effects_and_rejects_other_cohorts { |ctx|
   let root = repository(ctx)?
+  guard checkpoint_present(root)? else {
+    test.skip(CHECKPOINT_ABSENT)
+    return
+  }
   let loaded = corpus.load_corpus(root)?
   let accepted = accepted_rows(loaded)
   let proc_sites = corpus.proc_contract_sites(loaded.sites, loaded.retained)
@@ -208,7 +235,12 @@ test test_frozen_candidate_allows_zero_or_all_effects_and_rejects_other_cohorts 
 }
 
 test test_frozen_tables_keep_the_accepted_denominators_and_effect_partition { |ctx|
-  let loaded = corpus.load_corpus(repository(ctx)?)?
+  let root = repository(ctx)?
+  guard checkpoint_present(root)? else {
+    test.skip(CHECKPOINT_ABSENT)
+    return
+  }
+  let loaded = corpus.load_corpus(root)?
   let retained_sites = [entry for entry in loaded.sites if f"{entry.site}" in loaded.retained]
   assert loaded.sites.len() == 9194
   assert loaded.eligibility.len() == 9194
@@ -326,7 +358,12 @@ test test_diagnostic_source_shape_priority_is_reproducible {
 }
 
 test test_effect_spelling_candidates_are_not_resolved_edges { |ctx|
-  let loaded = corpus.load_corpus(repository(ctx)?)?
+  let root = repository(ctx)?
+  guard checkpoint_present(root)? else {
+    test.skip(CHECKPOINT_ABSENT)
+    return
+  }
+  let loaded = corpus.load_corpus(root)?
   let found = corpus.effect_spelling_candidate_components(loaded.sites, loaded.retained, loaded.effect_facts)?
   assert found.labels.len() == 202
   assert found.pairs.len() == 42

@@ -1151,14 +1151,16 @@ test test_int_with_an_unverifiable_container_keeps_the_quarantine { |ctx|
 
 test test_source_snapshot_tracks_non_utf8_paths_where_the_filesystem_allows_them { |ctx|
   let f = fixture(ctx, "non-utf8", lease: false)?
-  let raw = bytes.concat([bytes.from_text(f"{f.source}/"), b"non-utf8-\xff.xsh"]) as Path
+  let name = b"non-utf8-\xff.xsh" as Path
+  let raw = bytes.concat([bytes.from_text(f"{f.source}/"), name.bytes()]) as Path
   let created = raw.write("one")
   guard created is Ok(_) else { return test.skip("the file system rejects names that are not UTF-8") }
   git(f.source, ["add", "."])
   let before = focused.source_snapshot(f.source)?
   raw.write("two")
   let after = focused.source_snapshot(f.source)?
-  let key = raw.display()
+  # The snapshot keys entries by their path relative to the source root.
+  let key = name.display()
   assert before[key] != after[key]
   raw.remove()
   assert at(focused.source_snapshot(f.source)?[key], "kind")? == "deleted"
