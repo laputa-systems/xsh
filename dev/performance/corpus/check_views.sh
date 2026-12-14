@@ -1,6 +1,38 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# The XSH that runs the corpus tools: XSH_TOOL, else the first xsh on PATH. It is
+# resolved before the pinned compiler products reach PATH, so the tools never run
+# on the product that is under test.
+tool_xsh=${XSH_TOOL:-$(command -v xsh || true)}
+
+# resolve_path TARGET prints the absolute path with symlinks resolved through
+# the part that exists; a missing rest is kept as written.
+resolve_path() {
+  local target=$1 rest=
+  [[ $target == /* ]] || target=$PWD/$target
+  while [[ $target != / && ! -e $target && ! -L $target ]]; do
+    target=${target%/}
+    rest=/${target##*/}$rest
+    target=${target%/*}
+    [[ -n $target ]] || target=/
+  done
+  target=$(realpath -- "$target")
+  [[ -n ${target%/}$rest ]] || rest=/
+  printf '%s%s\n' "${target%/}" "$rest"
+}
+
+# corpus_tool NAME ARGS... runs dev/performance/corpus/NAME.xsh of this checkout.
+corpus_tool() {
+  local script=$1
+  shift
+  if [[ -z $tool_xsh || ! -x $tool_xsh ]]; then
+    printf 'corpus tools need an xsh: put it on PATH or set XSH_TOOL\n' >&2
+    return 2
+  fi
+  XSH_MODULE_PATH=$repo/dev "$tool_xsh" "$repo/dev/performance/corpus/$script.xsh" -- "$@"
+}
+
 run_check_root() {
   local name=$1
   local root=$2
@@ -109,8 +141,8 @@ frozen_main() {
   xsht=$8
   expected_xsh_sha256=$9
   expected_xsht_sha256=${10}
-  retained=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${11}")
-  views=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${12}")
+  retained=$(resolve_path "${11}")
+  views=$(resolve_path "${12}")
   shift 12
 
   local -a selector_projects=()
@@ -188,12 +220,12 @@ frozen_main() {
   verify_views() {
     local failed=0
     for project in xsh laputa; do
-      if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+      if ! corpus_tool compare_tree \
         "$scratch/archive/original/$project" "$views/original/$project"; then
         printf 'original %s view changed during frozen paired checking\n' "$project" >&2
         failed=1
       fi
-      if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+      if ! corpus_tool compare_tree \
         "$scratch/expected/reduced/$project" "$views/reduced/$project"; then
         printf 'reduced %s view changed during frozen paired checking\n' "$project" >&2
         failed=1
@@ -234,38 +266,38 @@ frozen_main() {
   git -C "$laputa_source" archive "$laputa_revision" | tar --no-same-permissions -x -C "$scratch/archive/original/laputa"
   local frozen_retained=$scratch/retained-1040.tsv
   git -C "$repo" show 93617191c26012d89e6cfdc2a2fc0588ee69b865:dev/""consolidation/typing-corpus/retained.tsv >"$frozen_retained"
-  if ! python3 "$repo/dev/performance/corpus/typing/cohort.py" \
+  if ! corpus_tool typing/cohort \
     "$scratch/archive/original" --reduced "$scratch/archive/reduced-1040" \
     --retain "$frozen_retained" >"$scratch/accepted-cohort.log" 2>&1; then
     cat "$scratch/accepted-cohort.log" >&2
     return 1
   fi
-  if ! python3 "$repo/dev/performance/corpus/typing/apply_witness_fixture.py" \
+  if ! corpus_tool typing/apply_witness_fixture \
     "$scratch/archive/original/xsh" "$scratch/archive/reduced-1040/xsh" \
     >"$scratch/fixture.log" 2>&1; then
     cat "$scratch/fixture.log" >&2
     return 1
   fi
-  if ! python3 "$repo/dev/performance/corpus/typing/validate.py" \
+  if ! corpus_tool typing/validate \
     "$scratch/archive/original" "$scratch/archive/reduced-1040" \
     --retain "$frozen_retained" >"$scratch/accepted-validation.log" 2>&1; then
     cat "$scratch/accepted-validation.log" >&2
     return 1
   fi
-  if ! PYTHONDONTWRITEBYTECODE=1 python3 "$repo/dev/performance/corpus/frozen_witnesses.py" \
+  if ! corpus_tool frozen_witnesses \
     "$scratch/archive" --validate-retained-candidate "$frozen_retained" "$retained" \
     >/dev/null; then
     return 1
   fi
 
   mkdir -p "$scratch/expected"
-  if ! python3 "$repo/dev/performance/corpus/typing/cohort.py" \
+  if ! corpus_tool typing/cohort \
     "$scratch/archive/original" --reduced "$scratch/expected/reduced" \
     --retain "$retained" >"$scratch/candidate-cohort.log" 2>&1; then
     cat "$scratch/candidate-cohort.log" >&2
     return 1
   fi
-  if ! python3 "$repo/dev/performance/corpus/typing/validate.py" \
+  if ! corpus_tool typing/validate \
     "$scratch/archive/original" "$scratch/expected/reduced" \
     --retain "$retained" >"$scratch/candidate-validation.log" 2>&1; then
     cat "$scratch/candidate-validation.log" >&2
@@ -326,9 +358,9 @@ xsh=$7
 xsht=$8
 expected_xsh_sha256=$9
 expected_xsht_sha256=${10}
-inventory=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${11}")
+inventory=$(resolve_path "${11}")
 site_ids=${12}
-views=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "${13}")
+views=$(resolve_path "${13}")
 repo=$(git rev-parse --show-toplevel)
 exclude=$(git -C "$repo" rev-parse --git-path info/exclude)
 
@@ -396,12 +428,12 @@ git -C "$xsh_source" archive "$xsh_revision" | tar -x -C "$scratch/expected/orig
 git -C "$laputa_source" archive "$laputa_revision" | tar -x -C "$scratch/expected/original/laputa"
 cp -a "$scratch/expected/original/xsh/." "$scratch/expected/reduced/xsh/"
 cp -a "$scratch/expected/original/laputa/." "$scratch/expected/reduced/laputa/"
-python3 "$repo/dev/performance/corpus/apply_spans.py" \
+corpus_tool apply_spans \
   "$inventory" "$site_ids" "$xsh_revision" "$laputa_revision" \
   "$scratch/expected/reduced/xsh" "$scratch/expected/reduced/laputa"
 for view in original reduced; do
   for project in xsh laputa; do
-    if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+    if ! corpus_tool compare_tree \
       "$scratch/expected/$view/$project" "$views/$view/$project"; then
       printf '%s %s view differs from its pinned source and selected spans\n' "$view" "$project" >&2
       exit 1
@@ -471,7 +503,7 @@ for view in original reduced; do
 done
 
 probe_views=$scratch/signature-probes
-python3 "$repo/dev/performance/corpus/append_probes.py" \
+corpus_tool append_probes \
   "$inventory" "$xsh_revision" "$laputa_revision" "$views" "$probe_views"
 
 for view in original reduced; do
@@ -495,7 +527,7 @@ cmp "$scratch/signatures.original.xsh" "$scratch/signatures.reduced.xsh"
 cmp "$scratch/signatures.original.laputa" "$scratch/signatures.reduced.laputa"
 for view in original reduced; do
   for project in xsh laputa; do
-    if ! python3 "$repo/dev/performance/corpus/compare_tree.py" \
+    if ! corpus_tool compare_tree \
       "$scratch/expected/$view/$project" "$views/$view/$project"; then
       printf '%s %s view changed during paired checking\n' "$view" "$project" >&2
       exit 1

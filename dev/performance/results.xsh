@@ -440,6 +440,21 @@ export pure py_splitlines(text: Str) -> List[Str] {
   lines
 }
 
+## The lines of `text` as Python's `str.splitlines(keepends=True)` splits it:
+## the same boundaries as `py_splitlines`, each line with its ending.
+export pure py_splitlines_keepends(text: Str) -> List[Str] {
+  let breaks = rx"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}]".find(text)
+  var start = 0
+  let lines: List[Str] = collect {
+    for piece in breaks {
+      yield text.byte_slice(start, length: piece.end - start)
+      start = piece.end
+    }
+    yield text.byte_slice(start) when start < text.byte_len()
+  }
+  lines
+}
+
 ## `text` as Python's `str(Path(text))` normalizes it.
 export pure py_path(text: Str) -> Str {
   let anchor = if text.starts_with("//") and ! text.starts_with("///") {

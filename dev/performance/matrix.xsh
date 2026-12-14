@@ -61,7 +61,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "preparation and checking",
     name: "profile-portfolio",
-    location: "dev/performance/profile_bench.py:67",
+    location: "dev/performance/profile_bench.xsh:457",
     activity: "ordinary and profiled execution across the frozen workload registry",
     regime: "startup, streaming, core commands, package fixtures and optional Laputa entry points",
     oracle: "exact output, status, stderr and effects plus complete profile and attribution validation",
@@ -109,7 +109,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-wc-{small,medium,large}",
-    location: "dev/performance/core_cases.py:72",
+    location: "dev/performance/core_cases.xsh:179",
     activity: "core/wc.xsh line counting",
     regime: "64 KiB, 1 MiB, 16 MiB; repeated text, NUL and invalid UTF-8",
     oracle: "equivalent checks exact line count and path, zero status, no stderr, timeout or working-directory effects",
@@ -121,7 +121,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-sort-{small,medium,large}",
-    location: "dev/performance/core_cases.py:76",
+    location: "dev/performance/core_cases.xsh:186",
     activity: "core/sort.xsh numeric key ordering",
     regime: "256, 2048, 16384 reversed tab-separated records",
     oracle: "equivalent checks all exact sorted bytes, status, stderr, timeout and working-directory effects",
@@ -133,7 +133,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-awk-{small,medium,large}",
-    location: "dev/performance/core_cases.py:81",
+    location: "dev/performance/core_cases.xsh:191",
     activity: "grouped text aggregation through core/awk.xsh and direct XSH",
     regime: "256, 2048, 16384 reversed records across 13 groups; the same input bytes go to XSH-hosted AWK, direct XSH, Python and native AWK",
     oracle: "an independently computed shared oracle checks exact count, sum and two group counts, status, stderr, timeout and working-directory effects for all four implementations",
@@ -145,7 +145,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-traversal-{small,medium,large}",
-    location: "dev/performance/core_cases.py:86",
+    location: "dev/performance/core_cases.xsh:196",
     activity: "fs.walk used by XSH filesystem scripts",
     regime: "32, 256, 2048 files, hidden paths, ignore file and three links",
     oracle: "equivalent checks ordered path, kind and file size for every entry, status, stderr, timeout and working-directory effects",
@@ -157,7 +157,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "consolidation-directory",
-    location: "dev/performance/workloads.py:61",
+    location: "dev/performance/workloads.xsh:198",
     activity: "bench/consolidation/xsh/directory.xsh package-tree scan",
     regime: "package fixtures at common and 16384–65536 row sizes; warm filesystem",
     oracle: "equivalent checks exact fixture stdout, status, stderr, timeout and working-directory effects",
@@ -181,7 +181,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "structured data",
     name: "core-json-{small,medium,large}",
-    location: "dev/performance/core_cases.py:68",
+    location: "dev/performance/core_cases.xsh:174",
     activity: "json.decode and typed records used in Laputa package metadata",
     regime: "256, 2048, 16384 ordered records with index, label and modular values",
     oracle: "fixture asserts each index, label and value; equivalent checks exact count and sum, status, stderr, timeout and effects",
@@ -193,7 +193,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "structured data",
     name: "consolidation-json",
-    location: "dev/performance/workloads.py:61",
+    location: "dev/performance/workloads.xsh:198",
     activity: "bench/consolidation/xsh/json.xsh package metadata processing",
     regime: "common and 16384–65536 synthetic package records with a duplicate and an insertion",
     oracle: "equivalent checks exact fixture stdout, status, stderr, timeout and working-directory effects",
@@ -345,7 +345,7 @@ export const SOURCE_FILES = [
   "core/lib/search.xsh",
   "core/lib/dhcp_frame.xsh",
   "core/lib/text_input.xsh",
-  "dev/performance/inference_measurement.py",
+  "dev/performance/inference_measurement.xsh",
   "bench/consolidation/xsh/directory.xsh",
   "bench/consolidation/xsh/json.xsh",
   "laputa:pm/execute.xsh",

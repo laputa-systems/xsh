@@ -79,6 +79,7 @@ proc fake_client(ctx: TestContext, flags: Map[Str] = {}) [fs, error] -> Result[F
   for {key, value} in flags {
     fp"{state}/{key}".write(value)
   }
+
   let docker = fp"{ctx.temp_root}/bin/docker"
   docker.parent().mkdir()
   docker.write(f"#!/bin/sh\nstate='{state}'\n" + FAKE_DOCKER, mode: 0o755)
@@ -103,7 +104,7 @@ proc scratch_names(fake: Fake) [fs, error] -> Result[List[Str], Error] {
       }
     }
   }
-  names |> sort()
+  names |> sort
 }
 
 # Records the verification in the client's log, and fails when the state
@@ -118,17 +119,34 @@ proc verified() [fs, process, env, time, error] {
 
 # Fails as a container inspection that raised would, for the adapter stage
 # that `checked_docker` cleans up.
-proc failing_cleaner(docker: Str, cidfile: Path, owner: Str, stage: Str) [fs, process, env, time, error] -> Result[check.ContainerCleanup, Error] {
+proc failing_cleaner(
+  docker: Str,
+  cidfile: Path,
+  owner: Str,
+  stage: Str,
+) [fs, process, env, time, error] -> Result[check.ContainerCleanup, Error] {
   fail "container inspection failed" when stage == "adapter"
   check.cleanup_cidfile_container(docker, cidfile, owner, stage)
 }
 
 # Runs `docker run img` through `fake`, with the verification callback unless
 # `callback` is false.
-proc run_fake(fake: Fake, timeout_seconds = 30, callback: Bool = true) [fs, process, env, time, error, io] -> Result[Result[check.DockerRun, Error], Error] {
+proc run_fake(
+  fake: Fake,
+  timeout_seconds = 30,
+  callback: Bool = true,
+) [fs, process, env, time, error, io] -> Result[Result[check.DockerRun, Error], Error] {
   let overlay: Map[Str] = {FAKE_STATE: fake.state.display()}
   if callback {
-    env (overlay) { check.checked_docker(["docker", "run", "img"], fake.scratch, timeout_seconds, on_cleanup_verified: verified, docker: fake.docker) }
+    env (overlay) {
+      check.checked_docker(
+        ["docker", "run", "img"],
+        fake.scratch,
+        timeout_seconds,
+        on_cleanup_verified: verified,
+        docker: fake.docker,
+      )
+    }
   } else {
     env (overlay) { check.checked_docker(["docker", "run", "img"], fake.scratch, timeout_seconds, docker: fake.docker) }
   }
@@ -174,6 +192,7 @@ test test_ensure_and_fields_name_the_label_and_the_sorted_fields [error] {
       test.fail(f"fields accepted case {index}")
     }
   }
+
   assert check.names_repr(["b", "a"]) == "['a', 'b']"
   assert check.names_repr(["it's", "q\"", "c"]) == "['c', \"it's\", 'q\"']"
 }
@@ -182,7 +201,11 @@ test test_read_json_reports_a_repeated_field [fs, error] { |ctx|
   let plain = fp"{ctx.temp_root}/plain.json"
   plain.write("{\"b\": 1, \"a\": [1, 2]}")
   assert json.encode(check.read_json(plain)?)? == "{\"a\":[1,2],\"b\":1}"
-  let repeated: Map[Str] = {a: "{\"a\": 1, \"a\": 2}", k: "{\"x\": {\"k\": 1, \"k\": 2}}", "we ird": "{\"we ird\": 1, \"we ird\": 2}"}
+  let repeated: Map[Str] = {
+    a: "{\"a\": 1, \"a\": 2}",
+    k: "{\"x\": {\"k\": 1, \"k\": 2}}",
+    "we ird": "{\"we ird\": 1, \"we ird\": 2}",
+  }
   for {key, value} in repeated {
     let document = value
     let file = fp"{ctx.temp_root}/repeated.json"
@@ -191,6 +214,32 @@ test test_read_json_reports_a_repeated_field [fs, error] { |ctx|
       assert message == f"duplicate JSON field: {key}"
     } else {
       test.fail(f"read_json accepted {document}")
+    }
+  }
+}
+
+test test_read_json_keeps_python_numbers_and_error_text [fs, error] { |ctx|
+  let file = fp"{ctx.temp_root}/numbers.json"
+  # Integral floats stay floats; NaN and integers beyond 64 bits are accepted.
+  file.write("[1.0, 1e2, 1.5]")
+  let floats = check.read_json(file)?.require(List[Any])?
+  assert floats[0] is Float and floats[1] is Float and floats[2] is Float
+  file.write("[NaN]")
+  assert check.read_json(file)?.require(List[Any])?[0] is Float
+  file.write("12345678901234567890")
+  # Python reads it as an arbitrary-precision int; it is not an error here either.
+  let wide = check.read_json(file)?
+
+  let texts = [
+    ["{\"a\": 1,}", "Illegal trailing comma before end of object: line 1 column 8 (char 7)"],
+    ["[1, 2", "Expecting ',' delimiter: line 1 column 6 (char 5)"],
+    ["", "Expecting value: line 1 column 1 (char 0)"],
+  ]
+  for pair in texts {
+    file.write(pair[0])
+    match check.read_json(file) {
+      Ok(_) => test.fail(f"read_json accepted {pair[0]}")
+      Err(failure) => assert failure.message.ends_with(pair[1]), failure.message
     }
   }
 }
@@ -213,13 +262,21 @@ test test_canonical_accepts_absolute_paths_without_parent_steps [error] {
   for {key, value} in accepted {
     assert check.canonical(key)?.display() == value, key
   }
+
   if let Err(failure) = check.canonical("") {
     assert failure.message == "path must be explicit"
   } else {
     test.fail("an empty path was accepted")
   }
 
-  let rejections: Map[Str] = {"/a/../b": "/a/../b", "/a/b/..": "/a/b/..", "/..": "/..", "a/b": "a/b", "./a": "a", "relative/../x": "relative/../x"}
+  let rejections: Map[Str] = {
+    "/a/../b": "/a/../b",
+    "/a/b/..": "/a/b/..",
+    "/..": "/..",
+    "a/b": "a/b",
+    "./a": "a",
+    "relative/../x": "relative/../x",
+  }
   for {key, value} in rejections {
     if let Err(failure) = check.canonical(key) {
       assert failure.message == f"path must be absolute and contain no symlinks: {value}", key
@@ -311,8 +368,15 @@ test test_operation_deadline_reaches_child_and_timeout_preserves_cleanup [fs, pr
   # A timeout stops the client's process group, cleans up and still runs the
   # callback, keeping the timeout as the failure.
   let late = fake_client(ctx, {"run-sleep": "30"})?
-  if let Err(check.DockerRunError.Timeout {message, seconds, notes, cleanup_failure}) = run_fake(late, timeout_seconds: 1)? {
-    assert message == "Command ['docker', 'run', 'img'] timed out after 1 seconds"
+  if let Err(check.DockerRunError.Timeout {message, seconds, notes, cleanup_failure}) = run_fake(
+    late,
+    timeout_seconds: 1,
+  )? {
+    # Python's TimeoutExpired text: the client's whole argument list.
+    assert message.starts_with("Command '['docker', 'run', '--cidfile', '"), message
+    assert message.ends_with(
+      "', '--label', 'org.xsh.final-performance.stage=adapter', 'img']' timed out after 1 seconds",
+    ), message
     assert seconds == 1
     assert notes == []
     assert cleanup_failure == null
@@ -389,7 +453,14 @@ test test_unresolved_cleanup_errors_carry_observed_child_output [fs, process, en
   let fake = fake_client(ctx, {"run-stdout": "child stdout", "run-stderr": "child stderr", "run-status": "7"})?
   let overlay: Map[Str] = {FAKE_STATE: fake.state.display()}
   let result = env (overlay) {
-    check.checked_docker(["docker", "run", "img"], fake.scratch, 30, on_cleanup_verified: verified, docker: fake.docker, cleaner: failing_cleaner)
+    check.checked_docker(
+      ["docker", "run", "img"],
+      fake.scratch,
+      30,
+      on_cleanup_verified: verified,
+      docker: fake.docker,
+      cleaner: failing_cleaner,
+    )
   }?
   if let Err(check.DockerCleanupError.Failed {message, failure}) = result {
     assert message.starts_with(
@@ -407,12 +478,17 @@ test test_unresolved_cleanup_errors_carry_observed_child_output [fs, process, en
 
   assert logged_calls(fake)? == ["run"]
   assert scratch_names(fake)? == ["ADAPTER", "ADAPTER/container.cid"]
-
 }
 
 test test_cleanup_error_after_a_timeout_keeps_the_timeout [fs, process, env, time, error, io] { |ctx|
   let fake = fake_client(ctx, {"run-sleep": "30"})?
-  let result = check.checked_docker(["docker", "run", "img"], fake.scratch, 1, docker: fake.docker, cleaner: failing_cleaner)
+  let result = check.checked_docker(
+    ["docker", "run", "img"],
+    fake.scratch,
+    1,
+    docker: fake.docker,
+    cleaner: failing_cleaner,
+  )
   if let Err(check.DockerRunError.Timeout {notes, cleanup_failure}) = result {
     assert notes.len() == 1
     assert notes[0].starts_with(
@@ -428,7 +504,10 @@ test test_cleanup_error_after_a_timeout_keeps_the_timeout [fs, process, env, tim
 }
 
 test test_unresolved_cleanup_result_carries_observed_child_output [fs, process, env, time, error, io] { |ctx|
-  let fake = fake_client(ctx, {"run-stdout": "partial output", "run-stderr": "partial diagnostic", "run-status": "3", sticky: ""})?
+  let fake = fake_client(
+    ctx,
+    {"run-stdout": "partial output", "run-stderr": "partial diagnostic", "run-status": "3", sticky: ""},
+  )?
   if let Err(check.DockerCleanupError.Failed {message, failure}) = run_fake(fake)? {
     guard let cleanup = failure.cleanup else { return test.fail("no cleanup") }
     let cidfile = cleanup.containers.cidfile
@@ -476,7 +555,12 @@ test test_foreign_or_unlisted_containers_leave_the_cleanup_unresolved [fs, proce
 test test_a_client_that_cannot_start_leaves_the_scratch_directory [fs, process, env, time, error, io] { |ctx|
   let scratch = fp"{ctx.temp_root}/scratch"
   scratch.mkdir()
-  let result = check.checked_docker(["docker", "run", "img"], scratch, 30, docker: fp"{ctx.temp_root}/absent-docker".display())
+  let result = check.checked_docker(
+    ["docker", "run", "img"],
+    scratch,
+    30,
+    docker: fp"{ctx.temp_root}/absent-docker".display(),
+  )
   if let Err(check.DockerRunError.Failed {notes, cleanup_failure}) = result {
     assert notes.len() == 1
     assert notes[0].starts_with("cleanup unresolved"), notes[0]
@@ -493,9 +577,14 @@ test test_scratch_removal_failure_never_replaces_the_primary_failure [fs, proces
   if ! can_lock(ctx) {
     test.skip("no directory can be made undeletable here")
   }
+
   let fake = fake_client(ctx, {"run-sleep": "30", "lock-scratch": ""})?
   defer { unlock(fake.scratch) }
-  if let Err(check.DockerRunError.Timeout {notes, cleanup_failure}) = run_fake(fake, timeout_seconds: 1, callback: false)? {
+  if let Err(check.DockerRunError.Timeout {notes, cleanup_failure}) = run_fake(
+    fake,
+    timeout_seconds: 1,
+    callback: false,
+  )? {
     assert notes.len() == 1
     assert notes[0].starts_with("owned scratch removal failed at "), notes[0]
     assert cleanup_failure == null
@@ -510,6 +599,7 @@ test test_scratch_removal_failure_is_raised_when_nothing_else_failed [fs, proces
   if ! can_lock(ctx) {
     test.skip("no directory can be made undeletable here")
   }
+
   let fake = fake_client(ctx, {"lock-scratch": ""})?
   defer { unlock(fake.scratch) }
   match run_fake(fake, callback: false)? {
@@ -518,6 +608,7 @@ test test_scratch_removal_failure_is_raised_when_nothing_else_failed [fs, proces
     Err(failure) => assert failure.message.starts_with(f"{fake.scratch}/adapter-"), failure.message
     Ok(_) => test.fail("the scratch removal failure must be raised")
   }
+
   assert logged_calls(fake)? == ["run", @CLEANUP_CALLS]
 }
 
@@ -540,7 +631,8 @@ test test_cleanup_cidfile_container_rejects_a_malformed_cidfile [fs, process, en
 # on SIGTERM as Python's signal handlers made it.
 proc cancellable(ctx: TestContext, fake: Fake) [fs, error] -> Result[Path, Error] {
   let script = fp"{ctx.temp_root}/cancel.xsh"
-  script.write(f"""use performance.check
+  script.write(
+    f"""use performance.check
 
 on TERM [io] {{
   exit 143
@@ -553,7 +645,8 @@ proc verified() [fs, error] -> Result[Unit, Error] {{
 
 let result = check.checked_docker(["docker", "run", "img"], p"{fake.scratch}", 60, on_cleanup_verified: verified, docker: "{fake.docker}")
 print "finished"
-""")
+""",
+  )
   script
 }
 
@@ -565,13 +658,19 @@ test test_interrupted_operation_cleans_up_and_keeps_an_unverified_quarantine [fs
     let output = fp"{ctx.temp_root}/output"
     # The script imports `performance.check` from this checkout's `dev`.
     let environment: Map[Bytes] = {XSH_MODULE_PATH: ctx.file.parent().parent().bytes()}
-    let plan = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script], env: environment, stdout: output,
-      stderr: fp"{ctx.temp_root}/errors")
+    let plan = process.command_argv(
+      ctx.xsh_bin,
+      [ctx.xsh_bin, script],
+      env: environment,
+      stdout: output,
+      stderr: fp"{ctx.temp_root}/errors",
+    )
     let child = spawn plan?
     for _ in range(100) {
       break when fp"{fake.state}/run-ready".exists()
       time.sleep(100 * 1ms)
     }
+
     assert fp"{fake.state}/run-ready".exists()?, "client did not start"
     process.kill(child.pid, signal: "TERM")
     guard let done = process.wait_timeout([child], 30 * 1s)? else { return test.fail("the run did not stop") }
@@ -587,6 +686,7 @@ test test_interrupted_operation_cleans_up_and_keeps_an_unverified_quarantine [fs
       assert logged_calls(fake)? == ["run", "terminated", @CLEANUP_CALLS, "verified"]
       assert scratch_names(fake)? == []
     }
+
     for entry in ctx.temp_root.glob("*")? {
       entry.remove()
     }

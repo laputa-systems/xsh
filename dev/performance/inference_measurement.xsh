@@ -7,6 +7,7 @@
 ##! annotated and reduced source maps of `inference_workloads`.
 
 use performance.inference_workloads as workloads
+use performance.results
 
 ## The inference work counters `inference_work` must report.
 export const METRIC_FIELDS = ["fresh_variables", "generated_constraints", "representative_hops", "compression_writes",
@@ -248,7 +249,8 @@ export proc validate_output(row: ProcessRow, expected_stdout: Bytes, expected_st
       fail "512-level deep-record control did not reach the semantic type-depth rejection"
     }
   } else if status != expected_status or row.stdout != expected_stdout or !diagnostics.is_empty() or !row.effects.is_empty() {
-    fail f"inference output/status/effects mismatch: status={status} stdout={bytes_repr(row.stdout)} stderr={bytes_repr(row.stderr)} effects={json.encode(row.effects)?}"
+    let effects: Any = row.effects
+    fail f"inference output/status/effects mismatch: status={status} stdout={bytes_repr(row.stdout)} stderr={bytes_repr(row.stderr)} effects={results.py_str(effects)?}"
   }
 
   Ok(OutputSummary(status:, stdout_bytes: row.stdout.len(), stdout_sha256: row.stdout.sha256().hex(),
@@ -313,7 +315,7 @@ export proc source_map_snapshot(directory: Path) [fs, error] -> Result[Map[Str],
 
 ## The decoded frontend-stats result whose one record is `entry`.
 export proc frontend_json(stdout: Bytes, entry: Path) [error] -> Result[Any, Error] {
-  let decoded = try { json.decode(stdout as Str)? }
+  let decoded = try { results.decode_json(results.utf8_text(stdout)?, false)? }
   let value = decoded ?? { |error|
     fail f"canonical inference counters unavailable: frontend-stats did not return JSON: {error.message}"
   }
@@ -351,7 +353,11 @@ export proc collect_runtime_phase_diagnostic(xsht: Path, entry: Path, report_pat
     fail "inference runtime phase diagnostic changed program output or effects"
   }
 
-  let loaded = try { json.decode(report_path.read_text()?)? }
+  let read: Result[Bytes, Error] = match report_path.read_bytes() {
+    Ok(found) => Ok(found)
+    Err(failure) => Err(results.os_failure(failure, report_path.display()))
+  }
+  let loaded = try { results.decode_json(results.utf8_text(read?)?, false)? }
   let decoded = loaded ?? { |error| fail f"inference runtime phase diagnostic report is unavailable: {error.message}" }
   guard let report = object(decoded) else { fail "inference runtime phase diagnostic report does not describe the checked program run" }
   if json_int(field(report, "status")) != 0 or json_int(field(report, "stdout_bytes")) != expected_stdout.len()

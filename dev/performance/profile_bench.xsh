@@ -100,7 +100,7 @@ const core_families = ["wc", "sort", "awk", "traversal", "json"]
 
 const core_shape_names = ["small", "medium", "large"]
 
-const usage = "usage: profile_bench.xsh [-h] [--xsh XSH] [--xsht XSHT] [--case CASE] [--list] [--laputa LAPUTA] [--source-root SOURCE_ROOT] [--repeats REPEATS] [--json JSON] [--instructions] [--base-xsht BASE_XSHT] [--window-lock WINDOW_LOCK]"
+const usage = "usage: profile_bench.xsh [-h] [--xsh XSH] [--xsht XSHT] [--case CASE] [--list]\n                         [--laputa LAPUTA] [--source-root SOURCE_ROOT]\n                         [--repeats REPEATS] [--json JSON] [--instructions]\n                         [--base-xsht BASE_XSHT] [--window-lock WINDOW_LOCK]"
 
 const awk_program = "{ total += $2; groups[$3]++ } END { print NR, total, groups[0], groups[12] }"
 

@@ -3,8 +3,8 @@
 ##!
 ##! This is the port of `dev/performance/check.py`. `ensure` (Python's
 ##! `require`, a name that a qualified call cannot use), `fields` and
-##! `read_json` fail with `CheckError`; `json.decode` already rejects a
-##! repeated object key, which `read_json` reports as Python's
+##! `read_json` fail with `CheckError`; `read_json` decodes as
+##! `results.decode_json` does and reports a repeated object key as Python's
 ##! `unique_object` did. Git runs without the caller's `GIT_*` variables,
 ##! optional locks, replace refs or user excludes, as `dev/gate_source.xsh`
 ##! runs it. `checked_docker` runs one `docker run` with a cidfile and owner
@@ -16,6 +16,7 @@
 ##! Python's `baseline_owner` loaded a Python module from a checkout and has
 ##! no XSH counterpart. The runner takes the Docker client as a parameter and
 ##! an optional container cleaner, so tests can run it without a daemon.
+use performance.results
 
 ## A failed check. The message names what was wrong.
 export error CheckError = Failed
@@ -148,16 +149,21 @@ export pure fields(value: Any, expected: List[Str], label: Str) -> Result[Unit, 
   ensure(object.keys() == wanted, message)
 }
 
-## The JSON document at `file`. A repeated object key fails with
+## The JSON document at `file`, read as Python's `json.loads` reads it: a
+## fraction or exponent makes a Float, `NaN` and `Infinity` are accepted, and
+## a failure has Python's `OSError`, `UnicodeDecodeError` or
+## `JSONDecodeError` text. A repeated object key fails with
 ## `duplicate JSON field: KEY`.
 export proc read_json(file: Path) [fs, error] -> Result[Any, Error] {
-  match json.decode(file.read_text()?) {
+  let data = file.read_bytes() ?? { |failure| return Err(results.os_failure(failure, file.display())) }
+  match results.decode_json(results.utf8_text(data)?, true) {
     Ok(value) => Ok(value)
-    Err(failure) => {
-      let parts = rx"^duplicate key `(.*)`$".captures(failure.message)
+    Err(results.ResultError.Invalid {message}) => {
+      let parts = rx"^duplicate field: (?s:(.*))$".captures(message)
       return Err(CheckError.Failed(f"duplicate JSON field: {parts[1]}")) when parts.len() == 2
-      Err(failure)
+      Err(results.ResultError.Invalid(message))
     }
+    Err(failure) => Err(failure)
   }
 }
 
@@ -277,6 +283,10 @@ proc cleanup_command(docker: Str, command: List[Str], timeout_seconds = CLEANUP_
     Ok(done) => {
       let code: Int? = if let Ok(value) = done.status.shell_code() { value } else { null }
       CleanupCommand(command:, exit_code: code, stdout: output_text(done.stdout), stderr: output_text(done.stderr), absent: null,
+        invalid_inspect: null)
+    }
+    Err(ProcessError.Timeout {..}) => {
+      CleanupCommand(command:, exit_code: null, stdout: "", stderr: f"Command '{names_repr_unsorted(command)}' timed out after {timeout_seconds} seconds", absent: null,
         invalid_inspect: null)
     }
     Err(failure) => CleanupCommand(command:, exit_code: null, stdout: "", stderr: failure.message, absent: null, invalid_inspect: null)
@@ -603,7 +613,7 @@ export proc checked_docker(
           if let finished = done {
             status = finished
           } else {
-            primary = DockerRunError.Timeout(message: f"Command {names_repr_unsorted(command)} timed out after {timeout_seconds} seconds",
+            primary = DockerRunError.Timeout(message: f"Command '{names_repr_unsorted(argv)}' timed out after {timeout_seconds} seconds",
               seconds: timeout_seconds, notes: NO_NOTES, cleanup_failure: null)
           }
         }
