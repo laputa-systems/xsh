@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 475
+Next: 479
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -1348,5 +1348,41 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** The port of dev/performance to XSH leaves two Python files on purpose. `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against, so Python is the subject of the measurement. `oracle_mutants/service_oracle.py` is a verbatim excerpt of Laputa's Python service oracle (`bench/scenario.py`) that `matrix.xsh` compares byte for byte with its source and that the native matrix test mutates; its format is Python. Neither is glue called from XSH logic: `core_bench.xsh` also runs `python3 -I` once for the comparator's version string.
 - **Recommendation:** Keep both. Revisit when Laputa's service oracle moves to XSH (the excerpt then follows it) and when the comparator set no longer includes Python.
 - **Fix with:** dead-code-archaeology
+- **Effort:** S
+
+### XSH-475 · P4 · A module with `Any == false` on an optional Map value fails `check` with compact.indexed-build
+
+- **Area:** compiler · indexed IR
+- **Where:** `let verdict: Any = record.get("passed") ?? null` followed by `if verdict == false {...} else if verdict == null {...}`
+- **Problem:** `xsht check` and `xsh` reject a program that is valid by the language: `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: scalar condition source is not truth-convertible`. Minimal repro: `let record: Map[Any] = {passed: false, other: 1}`, `var failed: List[Str] = []`, `let verdict: Any = record.get("passed") ?? null`, `if verdict == false { failed += ["a"] } else if verdict == null { failed += ["b"] }`. Found while porting bench/stdlib-port/run.py (dev/performance/stdlib_run.xsh), which computes a typed `Bool?` instead.
+- **Recommendation:** Encode a comparison of an `Any` with a Bool literal as a Bool condition, or reject it with a located check error. Add the repro to the compiler tests.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-476 · P4 · A spawned child has no CPU time or peak RSS: process.spawn exposes no wait4 rusage
+
+- **Area:** stdlib · process
+- **Where:** `process.spawn`, `time.measure`
+- **Problem:** Python's `resource.getrusage(RUSAGE_CHILDREN)` and `os.wait4` gave bench/consolidation/run.py and bench/stdlib-port/run.py each child's user and system CPU time and peak RSS. The XSH ports (dev/performance/consolidation_harness.xsh, stdlib_run.xsh) report `cpu_ns`, `max_rss_bytes` and `resource_scope` as null. `time.measure` returns wall, user and system time only for the measured command's own accounting, and nothing for a spawned process handle. Related to XSH-440 and XSH-441.
+- **Recommendation:** Return the child's rusage (user and system time, max RSS) from the wait on a spawned handle. Acceptance: the consolidation harness fills `cpu_ns` and `max_rss_bytes` again and a native test pins both for a child that allocates.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-477 · P4 · Path.resolve fails for a path that does not exist, so a missing destination needs a helper
+
+- **Area:** stdlib · path
+- **Where:** `Path.resolve`
+- **Problem:** `Path("/tmp/no-such/a/b").resolve()` returns `Err(No such file or directory (os error 2))`; Python's `Path.resolve()` (non-strict) resolves the existing prefix and appends the rest. bench/consolidation/prepare.py relied on that for a destination it creates later. dev/performance/consolidation_prepare.xsh carries a private helper that resolves the longest existing ancestor.
+- **Recommendation:** Add `resolve_lenient` (or a `strict` flag defaulting to the current behavior) that resolves the existing prefix and appends the remaining components. Acceptance: an api entry, a test with symlinked and missing components, and the helper goes.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** S
+
+### XSH-478 · P4 · A command's `env:` only overlays the inherited environment, so a clean-environment child needs `env -i`
+
+- **Area:** stdlib · process
+- **Where:** `command_argv` `env:` option
+- **Problem:** bench/consolidation/run.py launched the container runner with an exact environment. `env:` on `command_argv` adds to the parent's environment, so dev/performance/consolidation_harness.xsh runs `/usr/bin/env -i VAR=... xsh ...` to get a clean one. The clean environment is part of what the benchmark measures.
+- **Recommendation:** Add an option that replaces the environment (for example `env_clear: true`). Acceptance: a native test shows that an unlisted parent variable is absent in the child, and the `env -i` wrapper goes.
+- **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
