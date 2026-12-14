@@ -1,4 +1,5 @@
 use performance.bench
+use performance.consolidation_fixtures as fixtures
 use performance.qualified_bench as qualified
 
 const report = b"xsht check: 1 file in 0.1s (thread time by stage: check 0.1s)\n"
@@ -51,9 +52,11 @@ test test_dry_run_prints_native_harness_and_qualified_commands { |ctx|
   let edit = cargo_dev_bench(ctx, ["--tier", "edit", "--dry-run"])?
   assert edit.status == 0, edit.stderr
   let lines = edit.stdout.lines()
-  assert lines[-2] == "python3 -B -m unittest discover -s bench/consolidation -p test_harness.py"
-  assert lines[-1] == f"cargo run --quiet -p xsht -- test {bench.native_tests}"
-  assert fp"{repository(ctx)?}/{bench.native_tests}".exists()?
+  assert lines[-1] == f"cargo run --quiet -p xsht -- test {bench.native_tests.join(" ")}"
+  for file in bench.native_tests {
+    assert fp"{repository(ctx)?}/{file}".exists()?
+  }
+  assert "python3" not in edit.stdout
   let tooling = cargo_dev_bench(ctx, ["--workload", "tooling-check", "--dry-run"])?
   assert tooling.status == 0, tooling.stderr
   assert "release/xsh dev/performance/qualified_bench.xsh -- tooling-check " in tooling.stdout
@@ -213,7 +216,7 @@ test test_fixture_snapshot_matches_manifest_shape { |ctx|
   fp"{root}/dir/file".write("data\n", mode: 0o640)
   fp"{root}/dir".chmod(0o750)
   fp"{root}/link".symlink(to: p"dir/file")
-  let snapshot = bench.fixture_snapshot(root)?
+  let snapshot = fixtures.snapshot(root)?
   let expected = json.decode(
     r"""{"dir": ["dir", 488], "link": ["link", 511, "dir/file"]}""",
   )?.require(Map[Any])?
@@ -223,7 +226,7 @@ test test_fixture_snapshot_matches_manifest_shape { |ctx|
   assert file_entry[0].require(Str)? == "file" and file_entry[1].require(Int)? == 416
   assert file_entry[2].require(Str)? == hash.sha256(fp"{root}/dir/file")?.hex()
   fp"{root}/manifest.json".write("{}")
-  assert bench.validate_fixtures(root, repository(ctx)?) is Err(_)
+  assert fixtures.validate_fixtures(root, fp"{repository(ctx)?}/bench/consolidation/versions.lock.json") is Err(_)
 }
 
 test test_tree_output {

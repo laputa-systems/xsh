@@ -148,7 +148,7 @@ test test_describe_matches_statistics_median {
   assert profile_bench.describe([]) is Err(_)
 }
 
-# Digests of what bench/consolidation/fixtures.py and
+# Digests of what the Python bench/consolidation/fixtures.py (since replaced by consolidation_fixtures.xsh) and
 # dev/performance/core_cases.py wrote for the same shapes (Python 3, Dec 12
 # 2026); the harness generates its fixtures itself and must write the same
 # bytes.

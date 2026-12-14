@@ -2,8 +2,8 @@
 ##! expected outputs of the consolidation workloads.
 ##!
 ##! `generate` writes the fixture tree of one package row count and
-##! `snapshot` records every entry below a root. This is the XSH port of
-##! `bench/consolidation/fixtures.py`: both write the same bytes, modes and
+##! `snapshot` records every entry below a root. It replaced the Python
+##! `bench/consolidation/fixtures.py` and writes the same bytes, modes and
 ##! links. `dev/performance/consolidation-fixtures.xsh` is the command-line
 ##! entry. `validate_fixtures` checks a tree against the manifest that
 ##! `generate` wrote and the digest that `bench/consolidation/versions.lock.json`
