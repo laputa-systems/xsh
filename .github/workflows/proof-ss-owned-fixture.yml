@@ -48,7 +48,7 @@ jobs:
             defer unix.close_fd(noise)\
             linux.bind(noise, {family: "inet", address: "127.0.0.2", port: 0})\
             linux.listen(noise, 1)\
-            let scene = build_scene(linux.getsockname(noise)?.port)?\
+            let scene = build_scene(linux.getsockname(noise)?.port)?
           }' "$file"
           }
           add_noise
