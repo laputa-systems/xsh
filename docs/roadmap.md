@@ -343,8 +343,10 @@ the native test drives the real runner, including missing IDs and skips.
 [#283](https://github.com/laputa-systems/xsh/pull/283) move 15 black-box CLI
 cases into native XSH with exact output/status and copied-product checks.
 Keep the independent FIFO rendezvous test in Rust until the descriptor API
-can preserve its nonblocking write-only open and cleanup. Syntax and further
-policy deletion remain separate.
+can preserve its nonblocking write-only open and cleanup.
+[#274](https://github.com/laputa-systems/xsh/pull/274) lands typed source
+queries behind `xsht ast` and moves redundant alias and import ordering
+policy into one checked XSH program, with CLI diagnostics and autofix parity.
 
 **1. Test policy and reporting PR.** Migrate a complete workflow:
 discovery/selection, run result consumption, slow and incomplete test
@@ -361,11 +363,12 @@ explicit skips and incomplete runs remain visible. Keep the one execution
 engine and remove legacy policy, report, CLI glue or scripts each migrated
 workflow replaces. Don't duplicate a report already in XSH.
 
-**2. Syntax, lint and edit-policy PR.** Replace the Rust debug dump behind
-`xsht ast` with typed, immutable query results containing node kinds,
-relevant fields, child traversal, spans, and excerpts. Start with queries
-an agent can act on: find declarations or nodes of a kind, find the
-smallest enclosing node at a position, and inspect a selected subtree.
+**2. Syntax, lint and edit policy.** Next, port the unused private
+declaration family (callables, constants, and types). Reuse the checker’s
+resolved references and reachability; expose only the typed facts the
+policy needs. Gate on matched findings and edit advice for used and unused
+private declarations, exports, and references across modules, then remove
+the replaced Rust policy.
 Return typed parse diagnostics, preserve the source's span convention, and
 bind node references to that source snapshot. Don't force a whole-tree
 dump, make Rust arena IDs public, or mirror the internal tree. Use the
