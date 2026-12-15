@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 495
+Next: 497
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -857,6 +857,15 @@ proc main() {
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-496 · P3 · SQLite errors discard the engine's detailed message
+
+- **Area:** stdlib · sqlite
+- **Where:** `src/modules/sqlite.rs` (error conversion from `rusqlite::Error`)
+- **Problem:** On release `a9b1734f`, executing `UPDATE meta SET value = ? WHERE key = ?` against a database that has no `meta` table fails with `sqlite.execute: Error code 1: SQL logic error`. Node's `node:sqlite` reports SQLite's own detail, `no such table: meta`. The XSH module drops the detail string that `rusqlite::Error::SqliteFailure` carries, so ported operations scripts cannot report which table, column or constraint failed. Found by the agentctl `scripts/ops` port (TypeScript-to-XSH campaign, 2026-12-15). That port accepted the different text as a recorded exception.
+- **Recommendation:** Keep the engine's detailed message in the structured SQLite error, alongside its category and numeric primary and extended codes, and include it in the rendered message. Add regressions for a missing table and for a constraint violation, whose detail names the constraint. Then update the `node:sqlite` row of the TypeScript porting guide.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -1449,3 +1458,11 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-495 · P4 · XSH has no locale-aware string collation
+
+- **Area:** stdlib · strings
+- **Where:** string comparison and sort; TypeScript porting guide's `localeCompare` row
+- **Problem:** XSH compares strings by code point only. `["ä", "z"]` sorts as `["z", "ä"]`, while Node's `localeCompare` and `Intl.Collator` sort it as `["ä", "z"]` and follow the locale: under `LC_ALL=da_DK.UTF-8`, Node orders `"aa"` after `"z"`. Scripts that sort human-facing text with `localeCompare` cannot be ported with identical output. The usr skills port (usr #196, 2026-12-15) worked around this by restricting IDs to `^[a-z0-9][a-z0-9-]*$`, where code-point and locale order agree.
+- **Recommendation:** Decide whether XSH needs collation at all. Most fleet ports sort machine identifiers, where code-point order is the better contract. If it does, add an explicit collator (a locale argument and no dependence on ambient `LC_*`) backed by a vetted Unicode collation implementation, with tests for accents, the Danish `aa` rule and stability. Until then, the guide tells porters to pin code-point order and restrict the input alphabet.
+- **Fix with:** architect
+- **Effort:** M

@@ -58,6 +58,7 @@ keep the wrapper.
 | `node:test`, `node:assert/strict` | Move the script's fixtures into `test` blocks, use `assert` and run `xsht test`. |
 | `node:zlib` | Use `compression.transform(src, dst, "gzip")` and add `decode: true` for gunzip. Zlib-wrapped and raw DEFLATE are unavailable ([XSH-489](../TODO.md#xsh-489--p4--compression-cannot-read-zlib-wrapped-or-raw-deflate-streams)). |
 | `fs.watch`, `chokidar` | Unavailable: XSH has no filesystem change notifications ([XSH-494](../TODO.md#xsh-494--p2--xsh-has-no-filesystem-change-notifications-so-node-dev-server-scripts-cannot-be-ported)). Keep dev servers that rebuild on change in TypeScript until it lands. |
+| `localeCompare`, `Intl.Collator` | Sorting compares code points; collation by locale is unavailable ([XSH-495](../TODO.md#xsh-495--p4--xsh-has-no-locale-aware-string-collation)). For machine identifiers, document code-point order as the contract and restrict the alphabet, for example to `^[a-z0-9][a-z0-9-]*$`, so the two orders agree. Compare the sorted output with Node's before cutover. |
 
 ## Run the next rebuild after a failure
 
