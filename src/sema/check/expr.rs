@@ -2500,6 +2500,9 @@ impl Checker {
             let actual = if purpose == super::stmt::TailCheckingPurpose::ProcCompletion {
                 self.check_proc_completion_expression_arena(arena, source, branch.value, branch_expectation)
             } else { self.check_expr_with_expectation_arena(arena, source, branch.value, branch_expectation) };
+            if let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(branch.value) {
+                self.note_misplaced_head_stage_block(arena, source, branch.condition, block);
+            }
             if output_condition.is_some() { output_branch = Some((self.constraint_scope(), actual.clone())); }
             let contextual_error = self.diagnostics.len() != diagnostics_before;
             let value_span = arena.arena.expr_span(branch.value);
