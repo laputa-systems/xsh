@@ -1136,15 +1136,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-384 · P4 · Give a stage block after an empty call in a loop or condition head a targeted hint
-
-- **Area:** Checker diagnostics
-- **Where:** src/syntax/parser/expr.rs head stage parsing (~2585); check.for-iterator and check.block-params diagnostics
-- **Problem:** Since XSH-260, `for x in xs |> count() { |c| c > 1 } { n += 1 }` reads the first block as the loop body and reports check.for-iterator plus check.block-params at the block, which does not say that the `()` moved the block out of the stage.
-- **Recommendation:** When a head's body block takes block parameters right after an empty stage call, suggest dropping the `()` (`count { |c| ... }`).
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
 
 - **Area:** Modules, prepared cache
