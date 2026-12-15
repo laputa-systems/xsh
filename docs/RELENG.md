@@ -180,6 +180,37 @@ source in the previous image this added 28,888 bytes to `xsh`, 29,016 to
 musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 7.2% was accepted on 2026-11-07 as fixed libc cost in a 45 KB binary.
 
+## Post-cutover Linux x86-64 size baseline
+
+[Hosted build and evidence](https://github.com/laputa-systems/xsh/actions/runs/49474669573/job/152303223813)
+at source `7a6d9268412c77d3ceb25e9bec2159b893b20d30`: stock musl,
+Bun allocator, stripped `dist` (O2, fat LTO, one CGU, x86-64-v3), Nov 9
+rustc `5b7b37ae`, mold 3.0.0 `967cac2e`, using the locked test image.
+No PT_INTERP/DT_NEEDED, DWARF, or static symbol table in either product.
+
+| Unpacked bytes | File | .text | Executable sections | Read-only data | Unwind |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| xsh | 31,722,880 | 27,848,946 | 27,848,952 | 1,770,731 | 1,690,064 |
+| xsht | 46,276,864 | 41,424,562 | 41,424,568 | 2,269,098 | 1,980,184 |
+
+ELF SHA-256:
+
+- `xsh`: `2decebfb65cc4fcdf110bf8050a82c7b6a29a87a5911efc4b88505a0522b8d4c`
+- `xsht`: `f924eea23c0f9b8e8a7b4586b6665334eb968bd1fa55e775f2443fd860fab7dd`
+
+Eight existing native witnesses passed for binary stdin/views, process
+cleanup, and prepared-cache reuse/error behavior. This is a size baseline,
+not a release, a speed measurement, or full redesign qualification. Compared
+with the December 13 prerelease, these files are 329,648 and 622,000 bytes
+larger respectively; the source and mold revision changed, so that is not
+an allocator delta.
+
+The separate symbol-bearing build changed `.text` bytes and size (+2,624
+for `xsh`, +2,944 for `xsht`) and read-only data size; do not use it to
+attribute the stripped binaries. Capture a diagnostic map at the unchanged
+production final link, and require equal `.text` SHA-256 and size against
+this baseline before attributing any of its bytes.
+
 ## Size record
 
 SQLite adds `rusqlite` 0.43.0 with the `bundled` and `hooks` features and
