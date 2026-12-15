@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 489
+Next: 490
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -260,6 +260,15 @@ match total() {
 - **Problem:** Stages 0-2 landed in `cd3102f` (PR #263): entry images now run a structural verifier on every hit and trust a persisted, bounds-checked semantic proof. Module and unit images still run the full verifier on every hit, where a warm hit spends 60-80% of its load CPU above an empty script re-running the semantic proofs ([RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md)).
 - **Recommendation:** Stage 3: the same promote-on-first-hit proof for `module.load` and unit images, with module and unit oracle sweeps cold and warm, after settling the RFC's open question 6 (`derived_ground_contract` binding). Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
 - **Fix with:** make-it-fast
+- **Effort:** L
+
+### XSH-489 · P2 · XSH has no filesystem change notifications, so Node dev-server scripts cannot be ported
+
+- **Area:** stdlib · fs
+- **Where:** fs module (no watch API); consumers: stuff crates/stuff-worker/scripts/dev.mjs, stats cloudflare/scripts/dev.ts, niceforge scripts/dev.mjs, tansu scripts/dev-hmr.mjs
+- **Problem:** The TypeScript-to-XSH campaign (stuff docs/roadmap.md, approved 2026-12-15) cannot port development servers that rebuild on change. Stuff's stuff-worker dev.mjs watches crate source and asset trees recursively and selected files in parent directories, debounces events, queues changes received during a build, closes its watchers on shutdown and reports watcher errors. XSH a9b1734f rejects `fs.watch(p".")` with `check.unknown-module-api: unknown module API fs.watch`, and no other watcher exists. Found by the stuff-worker pilot port (2026-12-15).
+- **Recommendation:** Add a watcher API backed by inotify on Linux and FSEvents or kqueue on macOS. It should report events, cover subtrees recursively, surface errors instead of dropping them, and release watchers when the scope ends. Test event delivery, recursive coverage, error reporting and cleanup, including changes made while a child process runs. Then document it in the TypeScript porting guide's fs.watch row.
+- **Fix with:** architect
 - **Effort:** L
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
