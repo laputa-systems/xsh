@@ -559,15 +559,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-379 · P3 · cargo dev gate reports xsht integration cases incomplete because their build relinks the prepared xsht
-
-- **Area:** Build tooling
-- **Where:** `product_builds` in dev/test_workflows.xsh (one `cargo build -p xsh --bins -p xsht --bin xsht -p xshi --bin xshi`); `xsht_target` cases in dev/gates.xsh (`-p xsht --test integration`); product observation `ProductChanged` in dev/gates.xsh
-- **Problem:** Every case built from `xsht_target` (test-syntax, test-tooling, test-api, test-lint-format-corpus) ends `incomplete: <case> product changed: xsht` in a local `cargo dev gate`, although its tests pass. Reproduced on origin/master 5b5c463dd with `cargo dev gate --case test-syntax` (rc=2) on 2026-12-12. Cause: the product step builds xsh in the same Cargo invocation as xsht, so feature unification adds xsh's `default` feature to the xsh library xsht links (`cargo tree -e normal -f '{p}|{f}'` shows `allocator-mimalloc,default,native-tests,net,ssh,tools` combined versus the same list without `default` for `-p xsht` alone). The case's `-p xsht --test integration` build drops `default`, recompiles xsh and relinks target/<triple>/<profile>/xsht, and the product guard sees a new digest.
-- **Recommendation:** Build the xsht product in its own Cargo invocation (or with the exact package selection its cases use) so the prepared binary is the one the cases rebuild; keep one `test-products` stage and update the plan-shape tests in dev/tests/test-gates.xsh. Then confirm `cargo dev gate --case test-syntax --case test-api --case test-tooling` passes.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-382 · P3 · Check a generic function passed to utils.cache through a piped `_` argument or an inferred parameter
 
 - **Area:** sema
