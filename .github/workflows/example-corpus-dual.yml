@@ -1,4 +1,4 @@
-name: Example corpus dual verification
+name: Verify old and native example corpora
 on:
   push:
     branches: [review/xsht-example-corpus-dual]
