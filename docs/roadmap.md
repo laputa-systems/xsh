@@ -371,9 +371,8 @@ private declarations, exports, and references across modules, then remove
 the replaced Rust policy.
 Return typed parse diagnostics, preserve the source's span convention, and
 bind node references to that source snapshot. Don't force a whole-tree
-dump, make Rust arena IDs public, or mirror the internal tree. Use the
-typed view to port a cohesive family of existing syntax-only lint rules
-to XSH, not one proof-of-concept rule. Reuse the existing invocation,
+dump, make Rust arena IDs public, or mirror the internal tree.
+Reuse the existing invocation,
 configuration and diagnostic semantics. Prove rule IDs, severity, spans,
 ordering, suppression, and applicable fixes on positive/negative fixtures
 and the existing corpus; remove the corresponding Rust rules. Phase
