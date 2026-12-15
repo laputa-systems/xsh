@@ -257,7 +257,7 @@ match total() {
 
 - **Area:** Prepared cache, IR verifier, performance
 - **Where:** `src/runtime/eval/indexed/full/program_image.rs` (`decode_verified_image`, `decode_verified_module_image`), `src/runtime/eval/lowered_run.rs` (`module.load`), `src/runtime/eval/lowered_run/units.rs` (unit images), `FullVerifier` in `src/runtime/eval/indexed/full.rs`
-- **Problem:** A warm hit spends 60-80% of its load CPU above an empty script re-running the semantic proofs of the full verifier on bytes that an earlier hit already proved ([RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md)). Stages 0-2 give entry images a structural verifier on every hit and a persisted, bounds-checked semantic proof; module and unit images still run the full verifier on every hit.
+- **Problem:** Stages 0-2 landed in `cd3102f` (PR #263): entry images now run a structural verifier on every hit and trust a persisted, bounds-checked semantic proof. Module and unit images still run the full verifier on every hit, where a warm hit spends 60-80% of its load CPU above an empty script re-running the semantic proofs ([RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md)).
 - **Recommendation:** Stage 3: the same promote-on-first-hit proof for `module.load` and unit images, with module and unit oracle sweeps cold and warm, after settling the RFC's open question 6 (`derived_ground_contract` binding). Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
 - **Fix with:** make-it-fast
 - **Effort:** L
@@ -297,15 +297,6 @@ match total() {
 - **Recommendation:** Give each of the four its decision events (arm outcomes, loop decisions, the failing statement) so it can stay on its route, in the order of what a covered Laputa run spends on frames; measure that first with `xsht profile` under coverage. Parity is checked with `.work/evidence/lane79/parity.py` (default route against forced frames).
 - **Fix with:** make-it-fast
 - **Effort:** M
-
-### XSH-258 · P3 · `process.list()` fails with ENOMEM on macOS while processes start
-
-- **Area:** Runtime, process listing, macOS
-- **Where:** `macos_process_records` in `src/modules/process.rs`, which sizes the `KERN_PROC_ALL` buffer from a first `sysctl` call and adds room for one process
-- **Problem:** A script that called `process.list()` failed with `process-list: Cannot allocate memory (os error 12)` in 1 of 3 runs on macOS arm64 at load about 60 (debug build of `18768e616`). `sysctl` returns ENOMEM when the buffer is too small, and the fetch has room for only one process more than the sizing call counted, so the inferred cause is more than one process starting between the two calls; no run has captured the sizes. Nothing retries, so a test or script that lists processes on a busy macOS host fails without a defect in the caller. The argv[0] tests avoid it by reading their own record with `process.threads(pid)`, which queries one pid.
-- **Recommendation:** Size the fetch with proportional slack (for example a quarter of the reported size) and repeat the size-and-fetch pair while the fetch returns ENOMEM, up to a small bound, then fail with the last error. Acceptance: a loop of `process.list()` calls beside a fork storm completes without ENOMEM on macOS.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-262 · P3 · `durability: .Barrier` fails where macOS refuses F_BARRIERFSYNC instead of issuing F_FULLFSYNC
 
@@ -658,31 +649,13 @@ match total() {
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-427 · P3 · An optional proved present by a guard stops the build when an `if` expression reads it in arithmetic
-
-- **Area:** Runtime, lowering
-- **Where:** `compact.indexed-build` (`full_ir_verification`); narrowing after `return ... when x == null`
-- **Problem:** After `return null when digit == null`, the checker treats `digit` as present, and `lint.redundant-optional-fallback` tells the author to drop `digit ?? 0`. With the fallback dropped, `value * 16 + (if digit >= 10 { digit } else { digit })` passes the checker but stops the build: `indexed IR could not encode full_ir_verification: ground producer form has no executable type proof: ExprBinary`. A plain `value * 16 + digit`, or the `if` bound to a local first, builds. So the lint's own fix makes `formal/scripts/inventory.xsh` fail to build; `hex_value` there binds the `if` to a local. Repro: `pure hex(text: Str) -> Int? { var value = 0; for scalar in text { let digit = "0123456789abcdef".find(scalar); return null when digit == null; value = value * 16 + (if digit >= 10 { digit } else { digit }) }; value }` then `print ${hex("ff") ?? 0}`.
-- **Recommendation:** Give the narrowed operand its proof in the `if` expression's branches the same way it has one in a plain operand. Add the repro as a native test.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-431 · P3 · A list of Float cannot be sorted
 
 - **Area:** Stdlib, checker
 - **Where:** the `sort()` stage's `SortKey` bound (`err[check.stream-sort]`)
-- **Problem:** `[3.5, 1.25] |> sort()` is rejected with "SortKey does not support Float", and there is no other Float sort. The code mode report port (`bench/codemode/harness_xsh/luna.xsh`) needed a hand-written merge sort to reproduce Python's `sorted()` over bootstrap means.
-- **Recommendation:** Give Float a total order for sorting (IEEE 754 `totalOrder`, as Rust's `f64::total_cmp`, which places NaN deterministically) and admit it as a `SortKey`. Add native tests for negative zero, NaN and infinities next to the existing sort tests. Then replace the merge sort in the port.
+- **Problem:** `[3.5, 1.25] |> sort()` is rejected with "SortKey does not support Float", and there is no other Float sort. The code mode report port (`bench/codemode/harness_xsh/luna.xsh`) needed a hand-written merge sort to reproduce Python's `sorted()` over bootstrap means, and `dev/performance/core_bench.xsh` sorts timing samples with a hand-rolled insertion sort.
+- **Recommendation:** Give Float a total order for sorting (IEEE 754 `totalOrder`, as Rust's `f64::total_cmp`, which places NaN deterministically) and admit it as a `SortKey`. Add native tests for negative zero, NaN and infinities next to the existing sort tests. Then replace the merge sort in the port and the insertion sort in `core_bench.xsh`.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-432 · P3 · A JSON number written with a fraction decodes as Int, so `require(Float)` rejects `3.0`
-
-- **Area:** Stdlib, JSON
-- **Where:** `json.decode` number decoding and `require(Float)`
-- **Problem:** `json.decode("3.0")?.require(Float)?` fails with "expected Float, found Int". Python's `json` reads `3.0` as a float, so a ported reader of Python-written records needs an Int-or-Float helper for every Float field.
-- **Recommendation:** Keep a number with a fraction or exponent as Float when decoding, or let `require(Float)` accept an integral JSON number. Pick whichever the JSON section of the language definition states, and add a native test for `3.0`, `3` and `3e0`.
-- **Fix with:** reference-parity
 - **Effort:** S
 
 ### XSH-433 · P3 · `require_exact` treats an optional field as required
@@ -715,8 +688,8 @@ match total() {
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
-- **Where:** `consumer_defect_tests::named_populated_map_source_must_stay_a_map_literal`
-- **Problem:** The test fails on master: its forged IR is still rejected, but with "full IR instruction belongs to another function" instead of the message the test asserts. A rejection now fires earlier, so the test no longer shows that the map-literal rule itself rejects the forgery. Seen by several lanes on 2026-12-13.
+- **Where:** `consumer_defect_tests::named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract` (the former `named_populated_map_source_must_stay_a_map_literal` was replaced in `13f41008b`, PR #196)
+- **Problem:** The failing test was replaced rather than repaired: the replacement forges the parameter contract to `List[Any]` and asserts "ground producer value disagrees with its checked contract", so no forged store now passes function ownership to reach the map-literal rule. The rejection itself is covered; the map-literal rule's own message is still untested.
 - **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
 - **Fix with:** test-audit
 - **Effort:** S
@@ -746,12 +719,12 @@ match total() {
 - **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
 - **Fix with:** root-cause
 - **Effort:** M
-### XSH-445 · P3 · Four core tests assume Linux file, terminal and atime behavior
+### XSH-445 · P3 · Core tests assume Linux file and atime behavior
 
 - **Area:** Tests, macOS
-- **Where:** `core/tests/test-ls.xsh::test_ls_sorts_names_bytewise_whatever_the_collating_locale`, `core/tests/test-touch.xsh::test_touch_relative_reference_preserves_each_time`, `core/tests/test-gnu-test.xsh::test_gnu_test_test_N_log`, `core/tests/test-tui-terminal.xsh::test_tui_terminal_enter_and_leave_restore_the_saved_attributes`
-- **Problem:** On macOS arm64 (2026-12-13, debug build, after the resolved test temp root) these four still fail: `ls` lists `_x a b` without `B`, because the default APFS volume is case-insensitive and `B` and `b` are one file; `touch` leaves `atime_ns` at the current time instead of the reference time; `test -N` returns 1 where GNU expects 0, an atime comparison as well; the restored terminal attributes differ from the saved ones only in `lflag` bit `0x20000000` (`PENDIN`), which the macOS tty driver sets on its own.
-- **Recommendation:** Decide per test whether the applet is wrong on macOS (touch and `test -N` atime handling) or the test assumes Linux (case-sensitive names, `PENDIN`), then fix the applet or skip the case on hosts without the property, naming it in the skip reason.
+- **Where:** `core/tests/test-ls.xsh::test_ls_sorts_names_bytewise_whatever_the_collating_locale`, `core/tests/test-touch.xsh::test_touch_relative_reference_preserves_each_time`, `core/tests/test-gnu-test.xsh::test_gnu_test_test_N_log`
+- **Problem:** On macOS arm64 (2026-12-13, debug build, after the resolved test temp root) three of these still fail at HEAD: `ls` lists `_x a b` without `B`, because the default APFS volume is case-insensitive and `B` and `b` are one file (open PR #271 renames the fixture); `touch` leaves `atime_ns` at the current time instead of the reference time; `test -N` returns 1 where GNU expects 0, an atime comparison as well. The fourth, the TUI terminal restore test's `PENDIN` assumption, was fixed in `1e2002f12` (PR #253).
+- **Recommendation:** Decide whether the applets are wrong on macOS (touch and `test -N` atime handling) or the tests assume Linux, then fix the applets or skip the cases on hosts without the property, naming it in the skip reason. Land PR #271 or an equivalent change for the `ls` case.
 - **Fix with:** none
 - **Effort:** S
 
@@ -794,12 +767,12 @@ proc main() {
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-469 · P3 · json.decode turns integral JSON floats into Int, so ports of Python JSON readers need their own decoder
+### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
 
 - **Area:** stdlib · json codec
 - **Where:** stdlib json.decode; dev/performance/results.xsh `decode_json`
-- **Problem:** `json.decode("[1.0, 1.5, 1e2]")?` encodes back as `[1,1.5,100]`: `1.0` and `1e2` lose their float-ness, and integers beyond the i64 range fail instead of decoding. The dev/performance ports must reproduce Python's `json.loads` (floats stay floats, `1e-05`, big ints), so `results.decode_json` carries a private decoder, and `check.xsh`, `workloads.xsh` and `inference_measurement.xsh` call it. Minimal repro: `let v = json.decode("[1.0, 1.5, 1e2]")?` then `print json.encode(v)?`.
-- **Recommendation:** Decide whether the codec keeps a float tag for numbers written with a fraction or exponent (`Any` already distinguishes Int and Float values) and a bounded big-integer error, then delete `decode_json`. Acceptance: decode then encode keeps `1.0` and `1e2` as floats, with a native test, and the private decoder goes.
+- **Problem:** `json.decode("[1.0, 1.5, 1e2]")?` now keeps `1.0` and `1e2` as Float (`3779e190f`, PR #264; native test `5b98b6680`), so that half is fixed. Integers beyond the i64 range still fail instead of decoding (`src/modules/codec.rs`), and the dev/performance ports also need Python's repeated-object-key detection, so `results.decode_json` keeps a private decoder that `check.xsh`, `workloads.xsh` and `inference_measurement.xsh` call.
+- **Recommendation:** Decide how the codec reports a big integer beyond i64 (a bounded big-integer error, or decode as Float) and whether repeated-key detection belongs in it or stays in the private decoder; then delete `decode_json` where the native codec suffices. Acceptance: a native test pins the big-integer behavior and any remaining private decoder use is documented.
 - **Fix with:** architect
 - **Effort:** M
 
@@ -1197,15 +1170,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-399 · P4 · Regexes have no Unicode word, digit or space class
-
-- **Area:** Standard library, regex
-- **Where:** the `regex-lite` dependency in `Cargo.toml` (`third_party/regex-lite`), used by `rx` literals and `regex.compile`
-- **Problem:** `\w`, `\d`, `\s` and `\b` match ASCII only, `(?u)` changes nothing, `\p{...}` is rejected, and `(?i)` folds ASCII case only. Python's `str` patterns are Unicode by default, so a ported pattern changes meaning next to non-ASCII text, and no XSH pattern can say "a Unicode letter". The Python-to-XSH slice P2 (`dev/checks/inventory.xsh`) met this in `(?<![\w-])NAME(?![\w-])` and kept ASCII semantics; the tree has no case where the two differ. The SPEC now states the ASCII classes. Reproduction (XSH `94e4443`): the program below prints `[true,false,false]`; Python's `re` gives `False`, `True` and `True`.
-- **Recommendation:** Decide whether Unicode classes are worth their tables in the product. If they are, offer them by an explicit flag or a separate class syntax, so that existing ASCII patterns keep their meaning; if not, keep the SPEC statement and point ports at `Str` methods for character tests.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-400 · P4 · json.encode sorts record keys and has no option to keep field order or escape non-ASCII text
 
 - **Area:** stdlib, JSON
@@ -1350,15 +1314,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-470 · P4 · Float has no sort key, so a pipeline sort of floats is a check error
-
-- **Area:** stdlib · sort
-- **Where:** check.stream-sort
-- **Problem:** `let xs = [1.5, 0.5, 2.5]` then `xs |> sort()` fails with `err[check.stream-sort]: SortKey does not support Float`. dev/performance/core_bench.xsh sorts timing samples and hand-rolls an insertion sort.
-- **Recommendation:** Give Float a total order for sorting (NaN placement documented, as in `sorted()` of Python's `float` with NaN excluded or last) or reject NaN at sort time. Acceptance: `[1.5, 0.5] |> sort()` checks and runs; replace the insertion sort in core_bench.xsh.
-- **Fix with:** architect
-- **Effort:** S
-
 ### XSH-471 · P4 · Missing Str and Bytes helpers made the Python ports carry workarounds: lossy decode, trim_end, ord, float precision
 
 - **Area:** stdlib · text
@@ -1395,12 +1350,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-476 · P4 · A spawned child has no CPU time or peak RSS: process.spawn exposes no wait4 rusage
+### XSH-476 · P4 · The dev/performance harnesses still report no child CPU time
 
 - **Area:** stdlib · process
-- **Where:** `process.spawn`, `time.measure`
-- **Problem:** Python's `resource.getrusage(RUSAGE_CHILDREN)` and `os.wait4` gave bench/consolidation/run.py and bench/stdlib-port/run.py each child's user and system CPU time and peak RSS. The XSH ports (dev/performance/consolidation_harness.xsh, stdlib_run.xsh) report `cpu_ns`, `max_rss_bytes` and `resource_scope` as null. `time.measure` returns wall, user and system time only for the measured command's own accounting, and nothing for a spawned process handle. Related to XSH-440 and XSH-441.
-- **Recommendation:** Return the child's rusage (user and system time, max RSS) from the wait on a spawned handle. Acceptance: the consolidation harness fills `cpu_ns` and `max_rss_bytes` again and a native test pins both for a child that allocates.
+- **Where:** dev/performance/consolidation_harness.xsh (`cpu_ns`, `max_rss_bytes`, `resource_scope`); `Status.usage` from `5d9d9b32c`
+- **Problem:** `Status.usage()` now returns `user_ns`, `system_ns` and `max_rss_bytes` for `run.status` and `wait handle` (`5d9d9b32c`, #229; `tests/xsh/stdlib/process_usage.xsh`), so a spawned handle's wait exposes rusage. The XSH ports (`dev/performance/consolidation_harness.xsh`, `stdlib_run.xsh`) still report `cpu_ns` as null, and the consolidation harness takes `max_rss_bytes` from `/usr/bin/time` instead of `Status.usage()`.
+- **Recommendation:** Adopt `Status.usage()` in the consolidation and stdlib-port harnesses so `cpu_ns` and `max_rss_bytes` come from the child's wait; keep the native process-usage test as the guard.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 
