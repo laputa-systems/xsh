@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install and verify sandbox prerequisites
         run: |
           if ! command -v bwrap >/dev/null || ! command -v zstd >/dev/null || ! test -x /usr/bin/time; then
@@ -33,6 +34,7 @@ jobs:
       - name: Measure the unchanged bounded paranoid check
         run: |
           git rev-parse HEAD
-          git rev-parse HEAD^
+          test "$(git diff --name-only efe41f84e29262021c3fb817639d7910fc0c580d HEAD)" = ".github/workflows/lean-kernel-recheck-baseline.yml"
+          git show -s --format=%H efe41f84e29262021c3fb817639d7910fc0c580d
           /usr/bin/time -f 'XSH_290 elapsed_s=%e max_rss_kib=%M exit=%x' \
             sh dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-fresh.xsh
