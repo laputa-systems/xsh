@@ -55,10 +55,9 @@ Comparative scores remain unverified.
    Linux first. Take disjoint fixes in parallel, repro before changing code,
    and verify the actual affected route. Leave macOS-dependent fixes parked;
    do not turn this pass into a backlog burn-down or a language redesign.
-2. [Qualify and supersede mimalloc](#bun-derived-allocator-experiment) on the
-   supported Linux shipping products. Keep the incumbent as default until
-   the paired real-workload checks justify the replacement. Allocator
-   measurements and fixes needed for this decision belong in this step.
+2. The Linux allocator cutover landed in [#169](https://github.com/laputa-systems/xsh/pull/169)
+   and the interactive guest cleanup in [#170](https://github.com/laputa-systems/xsh/pull/170).
+   Record the exact post-cutover shipping baseline before broad performance work.
 3. Land the small [redesign preflight](#performance-redesign-preflight) before
    integrating invasive work. Only after the allocator cutover, refresh the
    shipping baseline and start the broader [performance checkpoint](#next-performance-checkpoint)
@@ -263,14 +262,14 @@ Parked lanes (branches only; each worktree retired):
 
 ## Crabc-linked XSH on Asterinas
 
-**Promotion hold:** keep musl as the release default until XSH's mimalloc
-removal lands. In parallel, qualify the existing System-allocator opt-in build
-on Crabc + Forge. On native Linux x86-64 and AArch64, run the full Rust and
-native XSH suites with the sealed Crabc runtime and no target LLVM codegen
-fallback. Audit the linked test executables as well as the release-shaped
-binary; a musl-linked test harness or partial corpus is not that result.
-Record fixture-required skips explicitly. Rerun on the post-mimalloc revision
-before an opt-in release or default change. Keep a same-revision musl control.
+**Promotion gate:** XSH’s mimalloc removal has landed, but stock musl stays
+release default until Crabc qualifies with the new Linux shipping allocator.
+Keep the System build as a diagnostic control, not shipping evidence. Run
+sealed Crabc + Forge and same-revision stock musl with the same shipping
+allocator and no target LLVM codegen fallback on native x86-64 and AArch64.
+Require the full Rust and native suites and verify linked test executables
+and release-shaped binaries. A partial corpus or musl-linked harness is not
+that result. Keep fixture skips explicit and the separate guest gate intact.
 
 Follow the [joint guest sequence](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#joint-guest-qualification)
 without changing the normal XSH build or allocator. XSH owns the
@@ -619,17 +618,14 @@ as a later startup/page-locality experiment, not a binary-size result.
 
 #### Bun-derived allocator experiment
 
-Superseding mimalloc on Linux is the prerequisite for the broader performance
-and binary-size campaigns. Keep mimalloc as the Linux default until the
-replacement passes correctness and representative shipping-profile comparisons.
-Cut over on exact qualified evidence, then pin the replacement for the new
-performance and size baselines. This does not authorize a macOS switch.
-Reconcile the existing [Linux `xsh`/`xsht` draft](https://github.com/laputa-systems/xsh/pull/169)
-with current master; its #147 prerequisite is merged. Revalidate the pinned
-test image and obtain native arm64 evidence; cross-checking the build is not
-native execution. Keep [interactive Asterinas `xshi`](https://github.com/laputa-systems/xsh/pull/170)
-on its separate guest proof. Confirm the selected Linux shipping products
-no longer pull mimalloc before using them as the broader performance baseline.
+[Linux `xsh` and `xsht` cut over in #169](https://github.com/laputa-systems/xsh/pull/169)
+(`c2cce427`), and [interactive Asterinas `xshi` moved to System in #170](https://github.com/laputa-systems/xsh/pull/170)
+(`cd439671`), removing the remaining mimalloc package from the workspace
+lock. The no-default guest seed and non-Linux builds keep System. The source
+cutover clears the prerequisite for broader performance and binary-size work;
+pin and verify exact post-cutover binaries, then run the redesign preflight
+before invasive work. The earlier guest receipt is for its pinned builds,
+not a current-master guest release. This does not authorize a macOS switch.
 The [Bun-derived candidate](RELENG.md#allocator)
 changes only the Rust allocation backend. Compare it on matching Linux products
 using the frozen startup, JSON, traversal and parallel stream workloads, the

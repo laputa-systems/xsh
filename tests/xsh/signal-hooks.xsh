@@ -159,10 +159,11 @@ print "after"
   assert output.stdout == "hook\n"
 }
 
-test test_signal_hook_runs_from_a_parallel_stream_parent_checkpoint { |ctx|
+test test_signal_hook_can_write_environment_from_a_parallel_stream_parent_checkpoint { |ctx|
   let output = test.expect(
     ctx,
-    r"""on USR1 [process] {
+    r"""on USR1 [env, process] {
+  e"XSH_HOOK_TEST" = "handled"
   print "hook"
   exit 0
 }
