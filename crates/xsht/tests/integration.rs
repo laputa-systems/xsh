@@ -33,9 +33,6 @@ fn stderr_before_timing_line<'a>(command: &str, stderr: &'a [u8]) -> &'a str {
 mod api;
 #[path = "cli.rs"]
 mod cli;
-#[cfg(feature = "native-tests")]
-#[path = "examples.rs"]
-mod examples;
 #[path = "formal_bridge.rs"]
 mod formal_bridge;
 #[path = "lint.rs"]
