@@ -664,7 +664,140 @@ test test_copy_file_reflink_clones_on_apfs_and_keeps_destination_semantics { |ct
   assert fs.stat(target)?.mode.bit_and(0o777) == 0o600
 
   # Cloning leaves no staging name behind.
-  assert ! (fs.walk(root)? |> any ".xsh-clone-" in .name)
+  assert ! (fs.walk(root, gitignore: false, hidden: true)? |> any ".xsh-clone-" in .name)
+}
+
+proc clone_supported(root: Path) -> Result[Bool, Error] {
+  let source = fp"{root}/clone-support-source"
+  let dest = fp"{root}/clone-support-dest"
+  source.write("probe")
+  if let Ok(report) = fs.copy_file(source, dest, reflink: "always") {
+    return Ok(report.method == "clone")
+  }
+  Ok(false)
+}
+
+test test_copy_file_clone_copies_only_the_creation_mode { |ctx|
+  guard system.uname()?.sysname == "Darwin" else {
+    test.skip("clonefile is macOS only")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-clone-metadata")?
+  let source = fp"{root}/source"
+  let dest = fp"{root}/dest"
+  source.write("clone metadata", mode: 0o640)
+  fs.xattr_set(source, "user.xsh_clone_meta", b"value")
+  let old = 1251486000000000000
+  fs.set_times(source, atime_ns: old, mtime_ns: old)
+  if ! clone_supported(root) {
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+  let report = fs.copy_file(source, dest, reflink: "always")?
+  assert report.method == "clone"
+  assert fs.xattr_get(dest, "user.xsh_clone_meta") is Err(_)
+  assert "user.xsh_clone_meta" not in fs.xattr_list(dest)?
+  let dest_meta = fs.stat(dest)?
+  let source_meta = fs.stat(source)?
+  assert dest_meta.mtime_ns != source_meta.mtime_ns
+  assert dest_meta.mtime_ns > source_meta.mtime_ns
+  assert dest_meta.mode.bit_and(0o7777) == 0o640.clear_bits(fs.umask()?)
+}
+
+test test_copy_file_auto_clone_respects_sparse_and_existing_destination { |ctx|
+  guard system.uname()?.sysname == "Darwin" else {
+    test.skip("clonefile is macOS only")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-auto-constraints")?
+  let source = fp"{root}/zeros"
+  source.write(bytes.zero(1048576)?)
+  fs.xattr_set(source, "user.xsh_auto_clone", b"value")
+  if ! clone_supported(root) {
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+  let probe = fp"{root}/probe"
+  assert fs.copy_file(source, probe, reflink: "auto")?.method == "clone"
+  let sparse = fp"{root}/sparse"
+  let sparse_copy = fs.copy_file(source, sparse, reflink: "auto", sparse: "always")?
+  assert sparse_copy.method != "clone"
+  assert fs.stat(sparse)?.blocks_512 * 512 < 1048576
+  assert "user.xsh_auto_clone" not in fs.xattr_list(sparse)?
+  let existing = fp"{root}/existing"
+  existing.write("old")
+  fs.xattr_set(existing, "user.xsh_existing", b"kept")
+  let before = fs.stat(existing)?.ino
+  let overwrite = fs.copy_file(source, existing, reflink: "auto")?
+  assert overwrite.method != "clone"
+  assert fs.stat(existing)?.ino == before
+  assert existing.read_bytes()? == source.read_bytes()?
+  assert "user.xsh_existing" in fs.xattr_list(existing)?
+}
+
+test test_copy_file_clone_declines_flagged_source { |ctx|
+  guard system.uname()?.sysname == "Darwin" else {
+    test.skip("clonefile is macOS only")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-clone-flags")?
+  if ! clone_supported(root) {
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+  let source = fp"{root}/hidden"
+  let dest = fp"{root}/dest"
+  source.write("hidden payload")
+  defer {
+    let _ = run.capture --text /usr/bin/chflags 0 $source
+  }
+  let marked = run.capture --text /usr/bin/chflags hidden,nodump $source
+  assert marked.status.ok, marked.stderr
+  let copied = fs.copy_file(source, dest, reflink: "auto")?
+  assert copied.method != "clone"
+  assert dest.read_text()? == "hidden payload"
+  let flags = run.capture --text /usr/bin/stat -f "%Sf" $dest
+  assert flags.status.ok, flags.stderr
+  assert flags.stdout.trim() == "-", flags.stdout
+  let never = fp"{root}/never"
+  assert fs.copy_file(source, never, reflink: "never")?.method == "read_write"
+  let never_flags = run.capture --text /usr/bin/stat -f "%Sf" $never
+  assert never_flags.status.ok, never_flags.stderr
+  assert never_flags.stdout.trim() == "-", never_flags.stdout
+  let strict = fp"{root}/strict"
+  assert fs.copy_file(source, strict, reflink: "always") is Err(_)
+  assert ! strict.exists()?
+  assert ! (fs.walk(root, gitignore: false, hidden: true)? |> any ".xsh-clone-" in .name)
+}
+
+test test_copy_file_clone_declines_immutable_source { |ctx|
+  guard system.uname()?.sysname == "Darwin" else {
+    test.skip("clonefile is macOS only")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-file-clone-immutable")?
+  if ! clone_supported(root) {
+    test.skip("the temporary directory is not on APFS")
+    return
+  }
+  let source = fp"{root}/locked"
+  source.write("locked payload")
+  defer {
+    let _ = run.capture --text /usr/bin/chflags 0 $source
+  }
+  let locked = run.capture --text /usr/bin/chflags uchg $source
+  assert locked.status.ok, locked.stderr
+  let copied = fp"{root}/copied"
+  let auto = fs.copy_file(source, copied, reflink: "auto")?
+  assert auto.method != "clone"
+  assert copied.read_text()? == "locked payload"
+  let flags = run.capture --text /usr/bin/stat -f "%Sf" $copied
+  assert flags.status.ok, flags.stderr
+  assert flags.stdout.trim() == "-", flags.stdout
+  let strict = fp"{root}/strict"
+  assert fs.copy_file(source, strict, reflink: "always") is Err(_)
+  assert ! strict.exists()?
+  assert ! (fs.walk(root, gitignore: false, hidden: true)? |> any ".xsh-clone-" in .name)
 }
 
 test test_copy_file_clone_reports_the_kernel_errno_across_volumes_and_off_apfs { |ctx|

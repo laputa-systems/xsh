@@ -256,6 +256,15 @@ Parked lanes (branches only; each worktree retired):
 
 ## Crabc-linked XSH on Asterinas
 
+**Promotion hold:** keep musl as the release default until XSH's mimalloc
+removal lands. In parallel, qualify the existing System-allocator opt-in build
+on Crabc + Forge. On native Linux x86-64 and AArch64, run the full Rust and
+native XSH suites with the sealed Crabc runtime and no target LLVM codegen
+fallback. Audit the linked test executables as well as the release-shaped
+binary; a musl-linked test harness or partial corpus is not that result.
+Record fixture-required skips explicitly. Rerun on the post-mimalloc revision
+before an opt-in release or default change. Keep a same-revision musl control.
+
 Follow the [joint guest sequence](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#joint-guest-qualification)
 without changing the normal XSH build or allocator. XSH owns the
 release-shaped consumer recipe, pinned Forge backend, and startup and

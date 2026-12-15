@@ -370,12 +370,29 @@ test test_stat_reports_missing_operand_and_escaped_quote_style { |ctx|
 
 
 test test_stat_terse_formats_use_complete_metadata_layouts { |ctx|
-  let target = p"/dev/null"
-  let meta = fs.stat(target)?
-  let expected = f"{target} {meta.size} {meta.blocks_512} {stat_hex(meta.mode)} {meta.uid} {meta.gid} {stat_hex(meta.dev)} {meta.ino} {meta.nlink} {stat_hex(fs.dev_major(meta.rdev))} {stat_hex(fs.dev_minor(meta.rdev))} {meta.atime_ns / 1000000000} {meta.mtime_ns / 1000000000} {meta.ctime_ns / 1000000000} {(meta.birth_ns ?? 0) / 1000000000} {meta.blksize}\n"
-  let normal = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -t $target
+  let private = test.temp_file(ctx, name: "stat-terse-layout", contents: b"data")?
+  time.sleep(100ms)
+  fs.set_times(private, atime_ns: 1700000000123456789, mtime_ns: 1700000100987654321)
+  let private_meta = fs.stat(private)?
+  let expected = f"{private} {private_meta.size} {private_meta.blocks_512} {stat_hex(private_meta.mode)} {private_meta.uid} {private_meta.gid} {stat_hex(private_meta.dev)} {private_meta.ino} {private_meta.nlink} {stat_hex(fs.dev_major(private_meta.rdev))} {stat_hex(fs.dev_minor(private_meta.rdev))} {private_meta.atime_ns / 1000000000} {private_meta.mtime_ns / 1000000000} {private_meta.ctime_ns / 1000000000} {(private_meta.birth_ns ?? 0) / 1000000000} {private_meta.blksize}\n"
+  let normal = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -t $private
   assert normal.status.exited_with(0), normal.stderr
   assert normal.stdout == expected, normal.stdout
+
+  let target = p"/dev/null"
+  let meta = fs.stat(target)?
+  let device = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -t $target
+  assert device.status.exited_with(0), device.stderr
+  let device_fields = device.stdout.trim().words()
+  assert device_fields.len() == 16, device.stdout
+  assert device_fields[0] == target.display(), device.stdout
+  assert device_fields[1] == f"{meta.size}" and device_fields[2] == f"{meta.blocks_512}", device.stdout
+  assert device_fields[3] == stat_hex(meta.mode) and device_fields[4] == f"{meta.uid}" and device_fields[5] == f"{meta.gid}", device.stdout
+  assert device_fields[6] == stat_hex(meta.dev) and device_fields[7] == f"{meta.ino}" and device_fields[8] == f"{meta.nlink}", device.stdout
+  assert device_fields[9] == stat_hex(fs.dev_major(meta.rdev)) and device_fields[10] == stat_hex(fs.dev_minor(meta.rdev)), device.stdout
+  for field in device_fields[11..14] { assert field as Int > 0, device.stdout }
+  assert device_fields[14] == f"{(meta.birth_ns ?? 0) / 1000000000}", device.stdout
+  assert device_fields[15] == f"{meta.blksize}", device.stdout
   let filesystem_target = if system.uname()?.sysname == "Linux" { p"/proc" } else { p"/" }
   let stats = fs.statvfs(filesystem_target)?
   let filesystem = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -f -t $filesystem_target
