@@ -1,6 +1,10 @@
+##! Pure policy for import aliases and ordering.
+## Source-only import observations used by the import lint.
 export type Import = {kind: Str, name: Str?, import_binding: Str?, start: Int, end: Int}
 
+## Half-open source byte range to remove.
 export type Deletion = {start: Int, end: Int}
+## A redundant-import diagnostic and an optional proposed edit.
 export type Finding = {code: Str, severity: Str, message: Str, label: Str, start: Int, end: Int, deletion: Deletion?}
 
 pure blank(byte: Int) -> Bool {
@@ -67,7 +71,9 @@ export pure redundant_use_aliases(source: Str) -> List[Finding] {
   alias_findings(source, syntax.inspect(source, false).findings)
 }
 
+## Canonical sort key from a parsed import.
 export type ImportKey = {path: Str, alias: Str?}
+## An import-order recommendation and optional replacement.
 export type SortAdvice = {manual: Bool, replacement: Str}
 
 pure byte_order_before(a: Str, b: Str) -> Bool {
