@@ -1,0 +1,26 @@
+name: Allocator x86 purge qualification
+on:
+  push:
+    branches: [dot/xsh-255-native-test]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 1e8ab042b7aafe59c946b04e3bc8eb00ef63e72f
+          persist-credentials: false
+      - name: Verify exact source and run pinned x86 musl allocator suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1e8ab042b7aafe59c946b04e3bc8eb00ef63e72f
+          test "$(git rev-parse 'HEAD^{tree}')" = 5f47bb9b3e5de6a6b9b776c5fafb7c2b4e9b49cd
+          test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+          docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work "$(sed -n '1p' dev/images.lock)" sh -ec '
+            export CARGO_INCREMENTAL=0
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
+            cargo test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --lib
+          '
