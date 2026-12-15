@@ -1323,15 +1323,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-463 · P4 · `Bytes` has no `hex` or `repeat`, and `Str` has no `repeat`
-
-- **Area:** stdlib bytes and strings
-- **Where:** `Bytes` and `Str` methods
-- **Problem:** `data.sha256().hex()` exists, but a plain `Bytes` value has no `hex()`, so `dev/performance/compression/reference.xsh` keeps a private `hex` helper for gzip CRC fields. Test fixtures that need `b"data" * 100` build the text in a loop (`repeated` in `dev/tests/test-compression-bun.xsh`), because neither `Bytes` nor `Str` has `repeat`.
-- **Recommendation:** Add `Bytes.hex()`, `Bytes.repeat(count)` and `Str.repeat(count)`, with native tests.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-464 · P4 · A module cannot find files beside itself
 
 - **Area:** stdlib process, modules

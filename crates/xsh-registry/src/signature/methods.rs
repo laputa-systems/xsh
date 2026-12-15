@@ -712,6 +712,21 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             receiver: MethodReceiver::Str,
             methods: method_map(vec![
                 method("trim", Vec::new(), Type::Str, Value, RuntimeOp::TextTrim),
+                method("trim_end", Vec::new(), Type::Str, Value, RuntimeOp::TextTrimEnd),
+                method(
+                    "ord",
+                    Vec::new(),
+                    Type::Optional(Box::new(Type::Int)),
+                    Value,
+                    RuntimeOp::TextOrd,
+                ),
+                method(
+                    "repeat",
+                    vec![param("count", Type::Int)],
+                    result(Type::Str),
+                    Value,
+                    RuntimeOp::TextRepeat,
+                ),
                 method(
                     "starts_with",
                     vec![param("prefix", Type::Str)],
@@ -1020,6 +1035,15 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     result(Type::Str),
                     Value,
                     RuntimeOp::BytesUtf8,
+                ),
+                method("decode_lossy", Vec::new(), Type::Str, Value, RuntimeOp::BytesDecodeLossy),
+                method("hex", Vec::new(), Type::Str, Value, RuntimeOp::BytesHex),
+                method(
+                    "repeat",
+                    vec![param("count", Type::Int)],
+                    result(Type::Bytes),
+                    Value,
+                    RuntimeOp::BytesRepeat,
                 ),
                 method(
                     "chunks",

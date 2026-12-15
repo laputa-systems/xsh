@@ -2265,6 +2265,21 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Only a queue from List.to_queue accepts items, and only from the code that owns it: any other stream, a queue that a consumer has already drained to its end, and a call from inside a par-map callback fail. Items leave in the order they were pushed; aliases of the queue share its items.",
             &["stream", "queue", "work-list"],
         )),
+        ("Bytes", "decode_lossy") => Some((
+            "Decodes UTF-8 text, replacing malformed subsequences with U+FFFD.",
+            "Valid UTF-8, including NUL and an existing U+FFFD, is preserved. A truncated but otherwise valid prefix at the end yields one replacement. Use utf8() to reject malformed input instead.",
+            &["bytes", "utf8", "conversion", "replace"],
+        )),
+        ("Bytes", "hex") => Some((
+            "Encodes bytes as lowercase hexadecimal.",
+            "Each byte yields exactly two digits without a prefix or separators.",
+            &["bytes", "hex", "encoding"],
+        )),
+        ("Bytes" | "Str", "repeat") => Some((
+            "Repeats the receiver count times.",
+            "Nonpositive counts and empty receivers yield an empty value. The method returns an error if the requested output exceeds available capacity.",
+            &["bytes", "text", "repeat"],
+        )),
         ("Bytes", "utf8") => Some((
             "Decodes bytes as UTF-8 text.",
             "Invalid byte sequences are an error; keep Bytes when text validity is not guaranteed.",
@@ -2504,7 +2519,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         ("Float", "format_number") => Some(("Formats one numeric value using a portable conversion.", "Conversions are g/G, e/E, f/F, d/i, o/u and x/X. Precision defaults to six and is bounded to 0..1000000. Floating conversions use libc rounding. Integer conversions truncate toward zero and require finite signed 64-bit range; unsigned conversions render the resulting two-complement bit pattern. Width, padding and format-string parsing belong to the caller.", &["text", "numeric"])),
         ("Float", "format") => Some((
             "Formats a floating-point value with an optional precision.",
-            "The result is display text and is not a lossless numeric serialization contract.",
+            "For fixed decimal precision inside an interpolated string, use value.format(precision: n) within the interpolation. The result is display text, not a lossless numeric serialization contract.",
             &["numeric", "display"],
         )),
         ("Float", "sqrt" | "pow" | "exp" | "ln" | "log" | "sin" | "cos" | "tan" | "abs") => Some((
@@ -2646,6 +2661,16 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Normalizes lexical path components, still a RelPath.",
             "Every `..` of a RelPath has a component before it to cancel, so the normalized path holds no `..` and is `.` when nothing is left.",
             &["path", "rel-path", "normalization"],
+        )),
+        ("Str", "trim_end") => Some((
+            "Removes trailing Unicode whitespace.",
+            "Uses the same whitespace as trim(), but preserves leading and internal characters.",
+            &["text", "unicode", "whitespace"],
+        )),
+        ("Str", "ord") => Some((
+            "Returns the Unicode scalar value of a single character.",
+            "Returns null unless the receiver contains exactly one Unicode scalar, not one grapheme cluster. This is not the first UTF-8 byte.",
+            &["text", "unicode", "code-point"],
         )),
         ("Str", "trim") => Some((
             "Removes surrounding Unicode whitespace.",
