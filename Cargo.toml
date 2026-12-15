@@ -220,6 +220,9 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
+[patch.mycrates]
+laputa-rustix = { git = "https://github.com/laputa-systems/rustix.git", rev = "35530e28b561b62ed6f7f8881cf1c096f6931b0f" }
+
 [patch.crates-io]
 graviola = { path = "crates/oxish-client/vendor/graviola" }
 regex-lite = { path = "third_party/regex-lite" }
