@@ -1,0 +1,37 @@
+name: "Check exact #461 gate entry points"
+on:
+  push:
+    branches: [dot/quick-gates-exact-candidate]
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "3"
+      XSH_DEV_BUILD_PRELOAD: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1327c6066a9f2adea6046cdf5fabd73a5f1de090
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Plan README checks and run the actual formal gate
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 1327c6066a9f2adea6046cdf5fabd73a5f1de090
+          cargo dev gate README.md --plan | tee "$RUNNER_TEMP/readme.plan"
+          grep -q 'check-docs' "$RUNNER_TEMP/readme.plan"
+          cargo dev gate README.md docs/TESTING.md --plan | tee "$RUNNER_TEMP/docs.plan"
+          test "$(grep -c 'check-docs' "$RUNNER_TEMP/docs.plan")" = 1
+          set +e
+          cargo dev gate README.md unknown/README.md --plan > "$RUNNER_TEMP/unknown.plan"
+          status=$?
+          set -e
+          test "$status" -eq 2
+          grep -F 'unknown verification owner: unknown/README.md' "$RUNNER_TEMP/unknown.plan"
+          cargo dev gate --case test-formal-corpora
