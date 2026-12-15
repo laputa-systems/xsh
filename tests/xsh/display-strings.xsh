@@ -202,26 +202,26 @@ print f"{ {a: 2}.a }"
   assert "missing-f-prefix" not in report, report
 }
 
-test test_missing_f_prefix_lint_adds_the_prefix { |ctx|
-  let source = """let name = "n"
+test test_missing_f_prefix_lint_only_suggests_interpolation { |ctx|
+  let source = r"""let tree = "tree-object"
 let dir = p"/tmp"
-let called = "hello {name.len()}"
-let plain = "hello {name}"
+let rev = "HEAD^{tree}"
 let joined = p"{dir}/x"
-let braces = "{{ name }} {unbound}"
-print $called $plain $joined $braces
+let called = "hello {tree.len()}"
+let braces = "{{ tree }} {unbound}"
+print $rev $joined $called $braces
 """
   let candidate = test.temp_file(ctx, name: "missing-f.xsh", contents: bytes.from_text(source))?
-  let linted = run.capture --text "xsht" lint $candidate
+  let linted = run.capture --text "xsht" lint --only lint.missing-f-prefix $candidate
   let report = linted.stdout + linted.stderr
   assert report.split("[lint.missing-f-prefix]").len() == 3, report
-  let fixed = run.capture --text "xsht" lint --fix $candidate
-  assert fixed.status.exited_with(0), fixed.stdout + fixed.stderr
-  let text = candidate.read_text()?
-  assert "let plain = f\"hello {name}\"" in text, text
-  assert "let joined = fp\"{dir}/x\"" in text, text
-  assert "called = \"hello {name.len()}\"" in text, text
-  assert "braces = \"{{ name }} {unbound}\"" in text, text
+  assert "f\"HEAD^{tree}\"" in report, report
+  assert "fp\"{dir}/x\"" in report, report
+  assert "apply manually" in report, report
+
+  let fixed = run.capture --text "xsht" lint --fix --only lint.missing-f-prefix $candidate
+  assert fixed.status.exited_with(0) or fixed.status.exited_with(1), fixed.stdout + fixed.stderr
+  assert candidate.read_text()? == source
 }
 
 enum DisplayLevel: Str { Low = "low", High = "" }

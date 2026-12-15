@@ -115,6 +115,22 @@ test test_record_constructor_requires_static_schema_and_keeps_constant_bits { |c
   assert findings(file, "lint.prefer-record-constructor")? == 2
 }
 
+test test_record_constructor_does_not_suggest_spread_overrides { |ctx|
+  let source = r"""type Row = {name: Str, size: Int}
+let base = {name: "x", size: 1}
+let changed: Row = {...base, size: 2}
+let size = 3
+let shorthand: Row = {...base, size}
+let name_only = {name: "y"}
+let disjoint: Row = {...name_only, size: 4}
+assert changed.size == 2 and shorthand.size == 3 and disjoint.size == 4
+"""
+  let file = script(ctx, source)?
+  assert_checked(file)
+  assert findings(file, "lint.prefer-record-constructor")? == 1
+  assert fixed(file, "lint.prefer-record-constructor")? == source
+}
+
 test test_quoted_identifier_labels_are_rejected_with_the_bare_label { |ctx|
   for case in [
     {source: "let row = {\"type\": \"file\"}\n", rewrite: "type: \"file\""},
