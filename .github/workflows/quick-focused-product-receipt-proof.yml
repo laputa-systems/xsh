@@ -17,14 +17,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: be58ac71131f40b8b6e37735d038064f5d2445a6
+          ref: f4b964c2055a2f88776e9aa5fcffc96e4d0734d2
           persist-credentials: false
           fetch-depth: 2
       - name: Run syntax, API, and tooling and verify the written product receipts
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = be58ac71131f40b8b6e37735d038064f5d2445a6
+          test "$(git rev-parse HEAD)" = f4b964c2055a2f88776e9aa5fcffc96e4d0734d2
           cargo dev gate --case test-syntax --case test-api --case test-tooling
           python3 - <<'PY'
           from pathlib import Path

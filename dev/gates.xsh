@@ -866,10 +866,14 @@ pure has_xsht_harness(profile: tests.TestProfile, commands: List[contract.Comman
   for spec in commands {
     continue when spec.executable != "cargo" or spec.argv[1] != "test"
     let argv = harness_build_argv(spec.argv)
-    let package = index_of(argv, "-p") ?? -1
-    let selected_profile = index_of(argv, "--profile") ?? -1
-    return true when package >= 0 and selected_profile >= 0
-      and argv[package + 1] == "xsht" and argv[selected_profile + 1] == tests.profile_name(profile)
+    var xsht = false
+    var same_profile = false
+    for index in range(2, argv.len() - 1) {
+      xsht = true when argv[index] == "-p" and argv[index + 1] == "xsht"
+      same_profile = true when argv[index] == "--profile" and argv[index + 1] == tests.profile_name(profile)
+    }
+
+    return true when xsht and same_profile
   }
 
   false
