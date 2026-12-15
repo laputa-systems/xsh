@@ -105,6 +105,34 @@ private def polymorphicBaseResult (label : String) (flag fails textInput : Bool)
   let arguments := if textInput then "apply, \"word\"" else "apply, 7"
   ⟨label, declarations, s!"choose({arguments}, {flag})", observed (mixedBaseResultType type type) value⟩
 
+private def nominalCallback (name : String) (domain : String) (failure : Option NominalError) : String :=
+  let result := match failure with
+    | none => "Ok(payload + 1)"
+    | some failure => "let _ = payload; Err(" ++ showError failure ++ ")"
+  s!"pure {name}(payload: Int) -> Result[Int, {domain}] " ++ "{ " ++ result ++ " }"
+
+private def mixedChoose :=
+  "proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }"
+
+private def polymorphicNominalResult (label : String) (flag fails : Bool) : Case :=
+  let domain : Domain := .family "Local"
+  let source : Source := .applicationResult int domain
+  let declarations := localDeclarations ++
+    nominalCallback "apply" "Local" (if fails then some second else none) ++ "\n" ++ mixedChoose
+  let applied := if fails then Value.failure second else Value.success (.int 8)
+  let value := if flag then completeProc source applied else completeProc (.data int) (.int 7)
+  ⟨label, declarations, s!"choose(apply, 7, {flag})", observed (procType (.data int) source) value⟩
+
+private def independentNominalResult (label : String) (observeLocal : Bool) : Case :=
+  let (prior, selected) := if observeLocal then (other, second) else (second, other)
+  let (priorName, selectedName) := if observeLocal then ("applyOther", "applyLocal") else ("applyLocal", "applyOther")
+  let declarations := bothDeclarations ++ nominalCallback "applyLocal" "Local" (some second) ++ "\n" ++
+    nominalCallback "applyOther" "Other" (some other) ++ "\n" ++ mixedChoose ++
+    s!"\nlet previous = choose({priorName}, 7, true)\nassert previous == Err({showError prior})"
+  let source : Source := .applicationResult int (.family selected.family)
+  ⟨label, declarations, s!"choose({selectedName}, 7, true)", observed (procType (.data int) source)
+    (completeProc source (.failure selected))⟩
+
 private def scalarMismatch : Case :=
   let expected := match mixedScalarType int str with
     | none => .error "check.callable-mismatch"
@@ -155,6 +183,11 @@ private def cases : List Case :=
     polymorphicBaseResult "quantified-base-result-success" true false false,
     polymorphicBaseResult "quantified-base-result-error" true true false,
     polymorphicBaseResult "quantified-base-result-text" true false true,
+    polymorphicNominalResult "quantified-nominal-result-plain" false true,
+    polymorphicNominalResult "quantified-nominal-result-success" true false,
+    polymorphicNominalResult "quantified-nominal-result-error" true true,
+    independentNominalResult "quantified-nominal-independent-local" true,
+    independentNominalResult "quantified-nominal-independent-other" false,
     scalarMismatch,
     checked "typed-callback-same-family" (.family "Local") false,
     checked "typed-callback-capture" (.family "Local") true,
