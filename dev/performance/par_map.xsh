@@ -306,6 +306,10 @@ export proc artifact_case(argv: List[Str], directory: Path, expected: Bytes, scr
   Ok(Timing(wall: launched.wall_ns.float() / 1e9, cpu: (launched.user_ns + launched.system_ns).float() / 1e9))
 }
 
+proc sha256_argv() -> List[Str] {
+  if process.which("sha256sum") is Ok(_) { ["sha256sum"] } else { ["shasum", "-a", "256"] }
+}
+
 ## Writes 16 package files of the given shape and times `artifact-hashes.xsh`
 ## with 1 and 8 workers, after one discarded warm-up round. The expected
 ## digests come from `sha256sum`, not from XSH.
@@ -319,6 +323,7 @@ export proc artifact_hashes(xsh: Path, repeats: Int, shape: Str, checkout: Path)
   tempdir temp at fp"{scratch}/artifact-hashes" {
     let execution = fp"{temp}/execution"
     execution.mkdir()
+    let sha256 = sha256_argv()
     var files = []
     var digests = []
     for index in range(blocks.len()) {
@@ -334,7 +339,8 @@ export proc artifact_hashes(xsh: Path, repeats: Int, shape: Str, checkout: Path)
       }
 
       files += [file.display()]
-      let line = run.text sha256sum -- $file
+      let argv = [@sha256, "--", file.display()]
+      let line = run.text @argv
       digests += [line.split(" ")[0]]
     }
 
