@@ -44,6 +44,7 @@ export const policy = Policy(
     "docs/TESTING.md",
     "docs/agent-context.md",
     "docs/bun-product-dec04.md",
+    "docs/charter.md",
     "docs/getting-started.md",
     "docs/python-porting-guide.md",
     "docs/roadmap.md",

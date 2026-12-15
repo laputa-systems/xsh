@@ -2,6 +2,8 @@
 
 XSH is a standalone scripting language, toolchain, and core command collection.
 
+Read the [XSH Charter](docs/charter.md) before design or priority decisions.
+
 For fleet-owned work, read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md):
 **Own the stack. Kill needless machinery. Prove it where it runs.**
 
