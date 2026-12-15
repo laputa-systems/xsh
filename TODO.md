@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 489
+Next: 494
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -1402,5 +1402,50 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** bench/consolidation/run.py launched the container runner with an exact environment. `env:` on `command_argv` adds to the parent's environment, so dev/performance/consolidation_harness.xsh runs `/usr/bin/env -i VAR=... xsh ...` to get a clean one. The clean environment is part of what the benchmark measures.
 - **Recommendation:** Add an option that replaces the environment (for example `env_clear: true`). Acceptance: a native test shows that an unlisted parent variable is absent in the child, and the `env -i` wrapper goes.
 - **Fix with:** api-surface-and-module-boundaries
+- **Effort:** S
+
+### XSH-489 · P4 · Compression cannot read zlib-wrapped or raw DEFLATE streams
+
+- **Area:** stdlib compression
+- **Where:** `xsht api --details full api:compression.transform enum:archive.Compression`, `tests/xsh/stdlib/compression.xsh`
+- **Problem:** Neither format list includes the data produced by Node's deflateSync or deflateRawSync. A gzip stream uses different framing, so substituting gzip breaks consumers.
+- **Recommendation:** Support explicit zlib and raw DEFLATE formats in compression.transform. Check both directions with fixed vectors and reject mismatched framing.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-490 · P4 · A script cannot set the creation mask for a child
+
+- **Area:** Process, filesystem
+- **Where:** `xsht api --details full api:fs.umask api:process.command_argv`, `tests/xsh/stdlib/fs_prims.xsh`
+- **Problem:** fs.umask() reads the mask. A Node launcher that calls process.umask(0o077) before creating a child cannot express that policy on the launch. Setting modes on the launcher's own files misses files the child creates.
+- **Recommendation:** Evaluate a per-child mask on command launch. Test a child creating a file under a restrictive mask and verify that the parent mask stays unchanged.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-491 · P4 · A TCP listener leaves HTTP fixture scripts to parse requests by hand
+
+- **Area:** stdlib net
+- **Where:** `xsht api module:net`, `tests/xsh/stdlib/net_sockets.xsh`
+- **Problem:** net.listen accepts TCP connections and net.request is a client. Porting a node:http createServer fixture needs request framing and response writing even for a loopback test.
+- **Recommendation:** Identify the minimal HTTP fixture operations shared by existing loopback tests and expose a bounded helper. Test fragmented requests and oversized headers with a local client.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-492 · P4 · The change gate has no verification owner for README.md
+
+- **Area:** Development tooling
+- **Where:** `dev/gates.xsh` areas_for, `dev/tests/test-gates.xsh`
+- **Problem:** At b8667321d, running `cargo dev gate README.md --plan` selects zero cases and exits 2 with `unknown verification owner: README.md`. A guide change that links from the README leaves the selection incomplete.
+- **Recommendation:** Map the root README to Docs so the prose guard checks it. Test both README.md alone and alongside a docs path, keeping genuinely unknown paths unresolved.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-493 · P4 · The formal corpus gate rejects its own two test filters
+
+- **Area:** Development tooling
+- **Where:** `dev/gates.xsh` test-formal-corpora, harness_selects and cargo discovery
+- **Problem:** At b8667321d, `cargo dev gate --case test-formal-corpora` exits 2 with `incomplete: test-formal-corpora raw_status=0`. The gate supplies production_matches_lean_ and lean_corpus:: together. harness_selects rejects a second positional filter, so the gate stops after discovery.
+- **Recommendation:** Split the selection into two single-filter cases or validate both filters with the same semantics as libtest. Test both groups and rejection of an unrelated case. Verify the gate executes its selected tests.
+- **Fix with:** none
 - **Effort:** S
 

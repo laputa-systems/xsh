@@ -12,7 +12,8 @@ and its definition is code and Lean: the grammar and lexer in
 `Lexer.lean`), signatures in `xsht api`, commands in `xsht help COMMAND` and lints in
 `xsht lint --list`. Where this page disagrees with them, the page is wrong.
 
-If you are porting Python, start with the [Python-to-XSH porting guide](python-porting-guide.md).
+For ports, start with the [Python](python-porting-guide.md) or
+[TypeScript and JavaScript](typescript-porting-guide.md) porting guide.
 
 ## Values
 

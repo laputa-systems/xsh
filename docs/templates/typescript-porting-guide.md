@@ -1,0 +1,111 @@
+# Porting TypeScript and JavaScript to XSH
+
+Start with a Node script in `scripts/` or `tools/` that coordinates builds,
+runs checks, manages files or writes a report. Use the [tour](user-tour.md)
+and `xsht api` on the version you plan to ship.
+
+## Pick a slice and keep TypeScript as the reference
+
+1. Pick one invocation. Record its arguments, working directory, environment,
+   stdin and starting files. Save stdout and stderr separately, the exit code
+   or signal, and the files created, changed or removed. Include ordering if
+   another tool consumes the output.
+2. Start with a read-only operation or a pure transformation. Put that logic
+   in a module. Keep the CLI thin so you can test argument parsing, I/O and
+   exit codes separately.
+3. Keep the TypeScript entry point runnable until both versions pass the same
+   fixtures. Reject unsupported requests before writing anything.
+
+## What not to port
+
+Keep application and browser code, scripts that import application modules,
+and tests of TypeScript code in TypeScript. Leave pi integrations with the
+native TypeScript SDK.
+
+If an npm library does the work, keep its caller in TypeScript. This includes
+bundler configs, dev servers and wrappers around Vite or esbuild,
+Playwright automation and Vitest harnesses. The same applies when the work
+depends on Effect, `ws`, MCP or agent-host-protocol clients, or the
+`typescript` compiler API.
+
+For a script that runs `node_modules/.bin` tools, ask what remains if each
+command becomes a fixture. If the script still selects targets, orders jobs
+or checks artifacts, port that orchestration. If it only forwards flags,
+keep the wrapper.
+
+## Translate the idioms
+
+| In TypeScript or Node | In XSH |
+| --- | --- |
+| `node:fs`, `node:fs/promises` | For sequential sync calls or consecutive awaits, use `Path` operations such as `file.read_text()?` and `file.write(data)`. Use `write_atomic` for atomic replacement, `tempdir dir { ... }` for scratch space and `defer` for cleanup. Check separately whether reads need to overlap. |
+| `node:path`, `node:url`, `new URL("./data", import.meta.url)` | Build paths with `fp"{dir}/data"`. For entry-relative data, take `process.script_path()?.parent()` before changing directories. The invocation path can be relative or a symlink. Pass the base directory into imported modules until they can locate their own files ([XSH-464](https://github.com/laputa-systems/xsh/issues/428)). |
+| `node:child_process`, `execFileSync`, `spawnSync` | Use `run` for inherited streams or `run.text` for stdout. Both fail on nonzero exit by default. Splice a bound list with `@argv` to preserve empty arguments and spaces. |
+| `spawn`, piped stdio and exit codes | Use `spawn run` and `wait` for overlap. For a completed command's stdout, stderr and status, use `run.capture --text`. Check `status.exited()` before `status.exit_code()?`. Use `try run.capture` to handle launch failure locally. |
+| `process.argv.slice(2)`, `process.env`, `process.exit` | Read `args` or declare `cli main` if its flags match. Read `env.get("NAME")?`, scope overrides with `env (overlay) { ... }` and return a status with `exit 2`. |
+| `process.umask()`, `node:os` | Read `fs.umask()?` and `system.hostname()?`. A child-specific mask is unavailable ([XSH-490](../TODO.md#xsh-490--p4--a-script-cannot-set-the-creation-mask-for-a-child)). |
+| `JSON.parse`, interfaces and type assertions | Define a record such as `type Row = {name: Str}`. Validate with `json.decode(text)?.require(Row)?`. Use `.require_exact(Row)?` to reject extra fields. Check domain constraints separately. |
+| Discriminated unions | Translate the wire tag into an enum and `match` its variants. Test unknown tags. |
+| `undefined`, `null`, optional chaining | Use `T?` for one kind of absence and `label?.trim() ?? "default"` for a fallback. If omitted and explicitly null fields mean different things, check key presence before converting. |
+| `throw`, `try/catch`, rejected promises | Return `Result[T]`. Propagate with `?` or handle `Ok` and `Err` with `match`. |
+| `Promise.all` | For independent work, `par-map(jobs: 4)` bounds concurrency and returns results in input order. Test what happens to unfinished work on the first failure. |
+| `node:events` | For a known set of events, pass a callback or consume a stream of tagged values. Keep Node if callers depend on its listener lifecycle. |
+| `node:timers/promises`, `setTimeout`, `AbortSignal.timeout` | Delay the next step with `time.sleep(200ms)`. Bound a child with `run --timeout=5s` or set `timeout: 5s` on a request. Test cancellation separately if several operations share one signal. |
+| `node:crypto`, `createHash` | Use `hash.sha256(data).hex()` for bytes or `hash.sha256(file)?.hex()` for a path. The same forms cover MD5, SHA-1 and SHA-512. See `xsht api --details full api:hash.digest_file` for SHA-224, SHA-384, SHA-3, SHAKE128/256, BLAKE2b, BLAKE3 and SM3. |
+| `fetch`, `node:http`, `node:net` | Use `net.request({method: "GET", url, timeout: 5s, fail_status: false})?` to inspect HTTP status and body bytes. Use `net.connect` and `net.listen` for TCP. An HTTP server still needs request parsing ([XSH-491](../TODO.md#xsh-491--p4--a-tcp-listener-leaves-http-fixture-scripts-to-parse-requests-by-hand)). |
+| `node:sqlite` | Scope the connection with `with db = sqlite.open(file)? { ... }`. Test open mode, foreign keys and rollback on the same database fixture. |
+| `node:test`, `node:assert/strict` | Move the script's fixtures into `test` blocks, use `assert` and run `xsht test`. |
+| `node:zlib` | Use `compression.transform(src, dst, "gzip")` and add `decode: true` for gunzip. Zlib-wrapped and raw DEFLATE are unavailable ([XSH-489](../TODO.md#xsh-489--p4--compression-cannot-read-zlib-wrapped-or-raw-deflate-streams)). |
+
+## Run the next rebuild after a failure
+
+The [extensions rebuild queue](https://github.com/joshuarli/extensions/blob/1dff3aca65a8815970216c6e344fd24475905a30/scripts/rebuild-queue.ts)
+chains each build onto the previous promise. Catching a rejection inside
+the chain lets the next build run.
+
+```ts
+export function createRebuildQueue(reportFailure: (error: unknown) => void) {
+  let queue = Promise.resolve();
+
+  return (rebuild: () => Promise<void>) => {
+    queue = queue.then(rebuild).catch(reportFailure);
+    return queue;
+  };
+}
+```
+
+Its [test](https://github.com/joshuarli/extensions/blob/1dff3aca65a8815970216c6e344fd24475905a30/scripts/rebuild-queue.test.ts)
+awaits a failing build, then a successful one. For this batch, store callbacks
+so each build starts only when its turn comes. Pass the error to the reporter
+inside the loop. Writing `rebuild()?` there would stop at the first failure.
+
+```xsh
+{{.guide.typescript_port.source}}
+```
+
+The fixture prints its observations in order.
+
+```text
+{{.guide.typescript_port.output}}
+```
+
+- **Covered** — one failure report followed by one completed build.
+- **Partial** — the trace compares the error message. The original test also
+  checks the reported error object.
+- **Unsupported by this batch** — adding work while a build runs and returning
+  a promise to each caller. Keep the live watcher in TypeScript.
+
+## Verify the port
+
+1. Pin Node, XSH and XSHT. Run the actual launcher cold with an empty tool
+   cache, then warm with the populated cache. Check which binary each run
+   selected and whether the second launch still needs the network.
+2. Give each implementation a fresh copy of the same fixture. Compare both
+   output streams byte for byte, including final newlines, then compare status,
+   file contents, modes and deletions. Include a path with spaces, malformed
+   input, a failed child and a timeout where applicable.
+3. List covered, partial and unsupported cases as above. Keep the reference
+   for any case callers still need. Record the runtime revision, platform
+   and test that support each parity claim.
+
+Add reusable lessons to [the template](templates/typescript-porting-guide.md)
+and [checked examples](snippets/guide/). Run `make docs` and `make docs-check`.

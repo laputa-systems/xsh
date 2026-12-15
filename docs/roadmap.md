@@ -501,6 +501,8 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 
 XSH gaps found while porting (a missing stdlib operation, a checker or lint defect) get fixed in XSH or filed in `TODO.md` with a minimal reproduction. A Python workaround is never an acceptable substitute. Add reusable lessons to the [Python porting guide](python-porting-guide.md).
 
+For Node scripts, record reusable lessons in the [TypeScript porting guide](typescript-porting-guide.md).
+
 ## Campaign: performance and profiling
 
 ### Performance scoreboard
