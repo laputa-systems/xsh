@@ -75,7 +75,7 @@ fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagn
         Some(Value::Str(text)) => Ok(text.to_string()),
         _ => Err(format!("invalid policy text field {key}")),
     };
-    let checked_span = |record: &RecordMap| {
+    let checked_span = |record: &RecordMap| -> Result<Span, String> {
         let offset = |key: &str| match field(record, key) {
             Some(Value::Int(value)) => usize::try_from(*value).map_err(|_| format!("invalid policy offset {key}")),
             _ => Err(format!("invalid policy field {key}")),
