@@ -812,15 +812,6 @@ proc main() {
 - **Fix with:** Reproduce under load in the pinned test image; confirm with the SEGV case repeated in a loop.
 - **Effort:** S
 
-### XSH-485 · P3 · Move the XSHT check-compare CLI contract tests to native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/cli.rs, compare_fixture and xsht_check_compare_* tests
-- **Problem:** The coherent check-compare black-box suite still authors synthetic fixtures and inspects CLI outcomes in Rust.
-- **Recommendation:** Port the whole expressible family, including accept/reject cases, diagnostics, import and symlink boundaries where the native harness can express them. Prove old/new parity on the same binary and delete only redundant Rust tests.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-486 · P3 · Move native XSHT selection policy behind the existing typed plan
 
 - **Area:** Agent-first XSHT
