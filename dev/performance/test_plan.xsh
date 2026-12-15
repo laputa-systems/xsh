@@ -32,7 +32,10 @@ export pure cases(inventory: List[Str], timings: results.Reconciled) -> Result[L
 }
 
 ## Longest known jobs first; for equal loads, prefer fewer cases and then
-## the lower shard index. Unknown cases are assigned only after known cases.
+## the lower shard index. Assign unknown cases after known cases and seed
+## every shard before placing any additional IDs into an occupied shard.
+## Supply only cases expected to run on the target host: this planning step
+## does not determine runtime eligibility or waive the runner's exact gate.
 export pure plan(eligible: List[TestCase], shard_count: Int) -> Result[TestPlan, Error] {
   let _ = results.ids([entry.id for entry in eligible])?
   guard shard_count >= 1 and shard_count <= eligible.len() else {
@@ -51,7 +54,11 @@ export pure plan(eligible: List[TestCase], shard_count: Int) -> Result[TestPlan,
     for index in range(shard_count) {
       let current = shards[index]
       let best = shards[target]
-      let better = if entry.estimate_ns == null {
+      let empty = current.cases.is_empty()
+      let best_empty = best.cases.is_empty()
+      let better = if empty != best_empty {
+        empty
+      } else if entry.estimate_ns == null {
         current.unknown < best.unknown or (current.unknown == best.unknown and current.estimated_ns < best.estimated_ns)
       } else {
         current.estimated_ns < best.estimated_ns or (current.estimated_ns == best.estimated_ns and current.cases.len() < best.cases.len())
