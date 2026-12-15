@@ -685,15 +685,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-435 · P3 · The `lint.redundant-optional-fallback` fix leaves parentheses the checker rejects
-
-- **Area:** Lint
-- **Where:** the `lint.redundant-optional-fallback` fix
-- **Problem:** `exit != null and (exit ?? 0) in codes` is fixed to `exit != null and (exit) in codes`, which fails `xsht check` with `check.redundant-parens`. Seen with `xsht lint --fix --only lint.redundant-optional-fallback` on master (2026-12-13) in the code mode judge port.
-- **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
@@ -1178,15 +1169,6 @@ proc main() {
 - **Where:** src/sema (bounded-literal check for a parameter whose type is a Union of validated Int types)
 - **Problem:** With `type Small = Int range 1..=9`, `type Big = Int range 100..=200` and `describe(item: Union[Small, Big])`, `describe(150)` is rejected with 'outside the range of `Int range 1..=9`'; `describe(5)` prints `small 5`. The checker apparently compares the literal with only the first bounded member. Reproduction: the reviewer's `l99review/p6/two.xsh`.
 - **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-394 · P4 · lint.prefer-inferred-variant suggests a bare variant that does not resolve after `?` in a comparison
-
-- **Area:** xsht lint
-- **Where:** crates/xsht/src/lint.rs (prefer-inferred-variant)
-- **Problem:** `assert test_workflows.test_part("all")? == test_workflows.All` draws prefer-inferred-variant, but the suggested `== All` fails to check with check.unresolved-name: the right side of `==` gets no expected type from the left side's `?` result. Found writing dev/tests/test-native-workflows.xsh::test_ci_test_part_names_select_one_half_and_reject_unknown_names, which now compares against `Ok(test_workflows.All)` instead.
-- **Recommendation:** Fire the lint only where the checker actually supplies the expected type (or make `==` propagate the left operand type to a bare variant); add a lint test with the `?` comparison shape.
 - **Fix with:** none
 - **Effort:** S
 
