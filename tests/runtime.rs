@@ -36,8 +36,6 @@ mod prepared_cache;
 mod process;
 #[path = "runtime/root_install.rs"]
 mod root_install;
-#[path = "runtime/run.rs"]
-mod run;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "runtime/signal_storm.rs"]
 mod signal_storm;
