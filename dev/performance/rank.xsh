@@ -151,9 +151,7 @@ export pure native_schedule(text: Str) -> Result[NativeSchedule, Error] {
 
 ## Produce the timing report directly from the typed schedule.
 export pure summarize_native(schedule: NativeSchedule, limit: Int) -> Result[NativeSummary, Error] {
-  let cases = schedule.cases
-  let wall = schedule.wall_ns
-  let workers = schedule.workers
+  let {cases, wall_ns: wall, workers, ..} = schedule
   var grouped: Map[List[NativeCase]] = {}
   var busy: Map[Int] = {}
   let order: List[Str] = collect {
