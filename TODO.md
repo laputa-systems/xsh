@@ -20,15 +20,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-484 · P1 · Unused SignalHandlerGuard::install_many blocks the Linux verification build
-
-- **Area:** runtime · signals
-- **Where:** src/runtime/process.rs:568, dev/docker.xsh
-- **Problem:** At XSH efe41f84e the signal installers use install_many_preserving_ignored or install_many_with. The unused install_many wrapper triggers dead_code. On threadripper at f727ddb07, cargo dev gate core/nice.xsh core/tests/test-fdu-scan.xsh core/tests/test-getty.xsh tests/xsh/stdlib/tty_prims.xsh with the pinned Docker Forge failed before tests with container status 101 because build.warnings denies the warning.
-- **Recommendation:** Check all callers, remove the unused private wrapper if still unreferenced and rerun the same gate with warnings denied. Preserve the existing treatment of ignored signals.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
