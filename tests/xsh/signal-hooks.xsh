@@ -14,7 +14,7 @@ process.kill(process.current_pid()?, signal: "HUP")?
 print "after"
 """)?
   let child = process.run(process.command_argv(
-    "sh", ["sh", "-c", r"trap '' HUP; exec \"$@\"", "sh", ctx.xsh_bin, script],
+    "sh", ["sh", "-c", r"""trap '' HUP; exec "$@" """, "sh", ctx.xsh_bin, script],
     root, {}, b"", stdout,
   ))?
   assert child.shell_code()? == 0
