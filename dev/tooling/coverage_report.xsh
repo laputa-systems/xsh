@@ -23,9 +23,9 @@ export type NativeReport = {
 ## Render the API section; native truncation historically adds an ellipsis
 ## at exactly 80 rows, while the blended report does so only above 80.
 export pure render_api(report: ApiReport, native: Bool) -> List[Str] {
-  let {totals, uncovered, covered, ..} = report
+  let {totals: api_totals, uncovered, covered, ..} = report
   let heading = if native { "APIs covered by tests" } else { "APIs covered by examples/tests" }
-  let totals_lines = [f"{row.group}: {row.covered}/{row.total}" for row in totals]
+  let totals_lines = [f"{row.group}: {row.covered}/{row.total}" for row in api_totals]
   let uncovered_lines = if uncovered.is_empty() { ["  none"] } else { [f"  {id}" for id in uncovered[..80]] }
   let ellipsis = if uncovered.len() > 80 or (native and uncovered.len() == 80) { ["  ..."] } else { [] }
   let covered_lines = if covered.is_empty() { ["  none"] } else { [f"  {row.api_id}: {row.total}" for row in covered] }
