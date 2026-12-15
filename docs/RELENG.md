@@ -220,7 +220,7 @@ ranges plus gaps account for all 27,848,946 and 41,424,562 bytes.
 | `graviola` | 1,386,436 | 1,386,775 |
 | `xsh_registry` | 361,753 | 1,181,099 |
 | zstd C archive | 476,839 | 476,839 |
-| Remaining named ranges | 4,874,965 | 6,158,949 |
+| Remaining named ranges | 4,874,965 | 6,172,007 |
 | Unlabelled ranges and gaps | 398,508 | 556,767 |
 
 Group by the surviving demangled crate prefix (native archive where known).
