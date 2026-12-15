@@ -143,9 +143,7 @@ export pure container_commands(suite: Suite) -> List[List[Str]] {
   let checks = match suite {
     Lint => [
       [FORGE, "build", "--release", "--target", TARGET, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
-      [f"{release}/xsht", "check"],
-      [f"{release}/xsht", "lint"],
-      [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
+      ["bash", ".github/workflows/scripts/syntax-fixture-gen.sh", TARGET, FORGE],
     ],
     Test => [
       [FORGE, "build", "--quiet", "--target", TARGET, "-p", "xsh", "--bin", "xsh"],

@@ -50,7 +50,7 @@ impl From<Diagnostic> for SyntaxDiagnostic {
     }
 }
 
-fn declarations(program: &ArenaProgram) -> Vec<SyntaxFinding> {
+fn declarations(program: &ArenaProgram, source: &str) -> Vec<SyntaxFinding> {
     let arena = &program.arena;
     program.symbol_owner().with_current(|| {
         program.statement_ids().filter_map(|outer| {
@@ -58,10 +58,16 @@ fn declarations(program: &ArenaProgram) -> Vec<SyntaxFinding> {
                 ArenaStmtKind::Export(inner) => inner,
                 _ => outer,
             };
+            // Statement spans can include the consumed newline or separator
+            // trivia. Query spans select only their source text.
+            let span = arena.stmt_span(outer);
+            let span = source.get(span.range()).map_or(span, |text| {
+                Span::new(span.source_id, span.start(), span.start() + text.trim_end().len())
+            });
             let (kind, name) = match arena.stmt_kind(inner) {
                 ArenaStmtKind::Use(id) => {
                     let import = arena.use_stmt(id);
-                    let mut row = SyntaxFinding::new("use", import.alias.map(|name| name.to_string()), arena.stmt_span(outer));
+                    let mut row = SyntaxFinding::new("use", import.alias.map(|name| name.to_string()), span);
                     row.import_binding = arena.names(import.path).last().map(|name| name.to_string());
                     return Some(row);
                 }
@@ -73,7 +79,7 @@ fn declarations(program: &ArenaProgram) -> Vec<SyntaxFinding> {
                 ArenaStmtKind::CliMain(id) => ("cli", arena.function_def(id).name),
                 _ => return None,
             };
-            Some(SyntaxFinding::new(kind, Some(name.to_string()), arena.stmt_span(outer)))
+            Some(SyntaxFinding::new(kind, Some(name.to_string()), span))
         }).collect()
     })
 }
@@ -84,7 +90,7 @@ pub fn inspect(source: &str, id: SourceId, include_groups: bool) -> Result<Vec<S
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics);
     }
-    let mut findings = declarations(&parsed.arena);
+    let mut findings = declarations(&parsed.arena, source);
     if include_groups {
         for node in parsed.cst.get().nodes() {
             let kind = match node.kind {
@@ -114,7 +120,7 @@ mod tests {
         let id = sources.add_file("outline.xsh", source);
         let parsed = Parser::parse_source_arena_only(id, source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let rows = declarations(&parsed.arena);
+        let rows = declarations(&parsed.arena, source);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].kind, "use");
         assert_eq!(rows[1].name.as_deref(), Some("first"));

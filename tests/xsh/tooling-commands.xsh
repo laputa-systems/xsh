@@ -136,11 +136,11 @@ test test_lint_short_help_is_accepted {
   assert "xsht lint [--fix] [--runless] [--only RULE[,RULE...]] [--deny-notes] [FILE...]" in help.stdout, help.stdout
 }
 
-test test_ast_prints_parser_debug_output {
+test test_ast_shows_an_actionable_source_declaration {
   let ast = run.capture --text "xsht" ast tests/fixtures/runtime/cli-trace.xsh
   assert ast.status.exited_with(0), ast.stderr
-  assert "Program" in ast.stdout
-  assert "ProcDef" in ast.stdout
+  assert "cli-trace.xsh:1" in ast.stdout
+  assert "\tproc\tsay\tproc say(message: Str)" in ast.stdout
   assert ast.stderr == ""
 }
 
