@@ -65,6 +65,12 @@ Comparative scores remain unverified.
    and [binary-size campaign](#reduce-shipping-code-size). No new release gate;
    the Lean language-definition and unrelated work can continue.
 
+**Agent-first XSHT tooling (owner, 2026-12-14; start now).** Run the
+[test and syntax slices](#campaign-agent-first-xsht-tooling) in parallel
+with the allocator work. Typed XSH values are the contract; terminal output
+and machine-readable transport are derived from them. This does not change
+the shipping runtime, release gates, or allocator and performance sequence.
+
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
 The first slice is in `crates/xsh-fuzz/{src/harness.rs,tests/soundness.rs}`. The sandbox
@@ -316,6 +322,64 @@ The performance execution order below takes priority over the older slice depend
 | IFC-2 | Functional cores: extend cleanup boundary only where it removes runner complexity | `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`, `formal/` | accepted pilot boundaries and deadline shielding | `cargo dev gate src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` and `xsh formal/scripts/check-inventory.xsh`; preserve cleanup ordering and failure precedence. |
 | L2 | Performance / semantic soundness: bring forward `MODE-EQUIV`, `STREAM-CURSOR` or `CLEAN-ORDER` | `formal/` | dependent optimization slice | `xsh formal/scripts/check-inventory.xsh` and `leanchecker --fresh`; close the relevant obligation in `formal/coverage.json`. |
 | MG1 | Performance: migrate excluded lint rules | corpus `.xsh`, `xsht-config.ini` | after M2; complete 2026-11-28 (`583023955`) | `xsht lint --only RULE` and `cargo dev test linux`; rule reports nothing and native suite passes. |
+
+## Campaign: agent-first XSHT tooling
+
+**Goal.** Make the XSH tooling itself scriptable in XSH. Put policy
+and presentation in XSH; keep the one parser/checker, test execution and
+isolation, deadlines, cancellation, child reaping, and fixture cleanup in
+Rust. The public contract is typed XSH data and operations in tooling
+modules. Human CLI output and deliberate machine-readable output render the
+same values; neither Rust debug text nor JSON field names define the
+in-process API. No second runner, parser, schema by hand, plugin framework,
+or new dependency in the ordinary runtime. Keep existing commands as front
+doors where useful.
+
+**1. Scriptable tests.** Reuse the current inventory, exact-ID execution,
+and event ledger. Expose typed case IDs, case metadata, and result events
+with duration and explicit pass/fail/skip/incomplete outcomes. Keep
+committed results tied to the same inventory; treat missing timings as
+unknown, not zero. Don't hide skips or incomplete runs. First consumers:
+replace an existing slow-test report and plan duration-balanced shards in
+XSH. Planning is separate from execution and cannot loosen the runner's
+eligibility, process isolation, or deadlines. Keep the existing CLI/event
+formats as compatibility projections during migration, not dependencies of
+the new XSH policy. Use the existing fixture and corpus gates: for the same
+selected inventory, every eligible ID appears exactly once across the
+shards, stale and unknown selections are explicit errors, and tying or
+missing timing data still gives deterministic plans. Compare equivalent
+results and skip reasons with the existing runner; delete the replaced
+reporting or selection code only after parity.
+
+**2. Actionable syntax and custom linting.** Replace the Rust debug dump
+behind `xsht ast` with an immutable syntax view that agents can query:
+node kind, child traversal, source span and source excerpt. Start with
+queries agents can act on: find a kind or declaration, inspect the
+smallest enclosing node at a position, or walk a selected subtree.
+Return parser diagnostics as typed values with distinguishable failure
+states. Keep node references local to a source snapshot; offsets refer to
+that exact source and use the same span convention as diagnostics. Use
+targeted traversal, not a forced tree dump or a public mirror of Rust's
+arena. CLI summaries, focused excerpts and structured output all render
+the typed query result. Don't commit to a public parse-tree layout, checker
+schema or bulk serialization when a real consumer has not needed it.
+
+Use that view to port one existing syntax-only lint to XSH. Return the
+normal diagnostic values (rule ID, severity, message and spans), check
+positive and negative fixtures, and compare ordering, spans and severity
+on the existing lint corpus. Remove that rule's Rust implementation once
+both the XSH invocation and CLI agree on the same result. Only then add
+checker facts or edit proposals for a concrete second rule. Keep edit
+application in the existing path: reject stale, overlapping or invalid
+edits and recheck the candidate. No mutable tree or semantic-equivalence
+claim from rechecking alone.
+
+**Execution.** The test and syntax slices can start independently. Each
+ships through an existing XSH/XSHT entry point, exercises actual typed
+values in a script, and records what redundant code was removed. Reuse
+existing Linux verification; no additional release gate. Check startup,
+memory, and corpus time before making any tooling adapter the default.
+Expand the API only when a real consumer replaces another implementation.
 
 ## Campaign: Python to XSH
 
