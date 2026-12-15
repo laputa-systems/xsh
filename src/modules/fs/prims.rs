@@ -779,9 +779,10 @@ fn copy_file_unnamed(
         return Err(fail("destination is not a regular file, FIFO, or device"));
     }
     let mut attempts = CopyAttemptErrors::default();
+    let new_destination = !existed;
     let outcome = if destination_kind.is_file() {
         output.set_len(0).map_err(host)?;
-        transfer(&input, &output, &dest, &metadata, len, &options, &mut attempts, canceled, span)
+        transfer(&input, &output, &dest, &metadata, len, &options, &mut attempts, canceled, span, new_destination)
     } else if options.reflink == Policy::Always {
         // The kernel names why a non-regular destination cannot be a clone
         // (EINVAL on a device, EXDEV across mounts); the call reports that
@@ -838,16 +839,56 @@ fn clone_into(input: &File, output: &File, dest: &Path, regular: bool) -> std::i
     }
 }
 
+/// Clears xattrs cloned from the source and gives the copy the current time.
+#[cfg(target_os = "macos")]
+fn reset_cloned_metadata(path: &Path) -> std::io::Result<()> {
+    use rustix::io::Errno;
+    let size = rfs::listxattr_query(path)?;
+    if size > 0 {
+        let mut buffer = vec![0u8; size];
+        let count = rfs::listxattr(path, &mut buffer)?;
+        for name in buffer[..count].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+            let name = std::str::from_utf8(name).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+            match rfs::removexattr(path, name) {
+                Ok(()) | Err(Errno::NOTSUP | Errno::NOATTR | Errno::NODATA | Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    let now = Timespec { tv_sec: 0, tv_nsec: UTIME_NOW as _ };
+    rfs::utimensat(
+        CWD,
+        path,
+        &Timestamps { last_access: now, last_modification: now },
+        AtFlags::empty(),
+    )
+    .map_err(Into::into)
+}
+
+/// Clears file flags so a failed staged clone can always be removed.
+#[cfg(target_os = "macos")]
+fn clear_flags(path: &Path) {
+    if let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+        // SAFETY: `name` is a valid NUL-terminated path for the duration of the call.
+        unsafe { libc::chflags(name.as_ptr(), 0); }
+    }
+}
+
 /// `clonefile(2)` creates its destination and refuses an existing one, so
 /// the clone is made under a private name beside the destination and renamed
 /// over it: the destination is never observed partly written. The clone keeps
 /// the destination's mode, as FICLONE does, and takes the caller's ownership.
-/// Unlike FICLONE it replaces the destination's inode, and it carries the
-/// source's extended attributes. A destination symlink is followed first, as
-/// opening it did.
+/// Unlike FICLONE it replaces the destination's inode and copies the source's
+/// attributes, so flagged sources decline and the clone's xattrs are cleared
+/// and its times reset. A destination symlink is followed first, as opening
+/// it did.
 #[cfg(target_os = "macos")]
 fn clone_replacing(input: &File, output: &File, dest: &Path) -> std::io::Result<()> {
+    use std::os::macos::fs::MetadataExt;
     use std::os::unix::fs::PermissionsExt;
+    if input.metadata()?.st_flags() & !(libc::UF_COMPRESSED as u32) != 0 {
+        return Err(std::io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let target = std::fs::canonicalize(dest)?;
     let name = target
@@ -864,13 +905,23 @@ fn clone_replacing(input: &File, output: &File, dest: &Path) -> std::io::Result<
     rfs::fclonefileat(input, CWD, &temporary, rfs::CloneFlags::NOOWNERCOPY)?;
     let published = (|| {
         let mode = output.metadata()?.mode() & 0o7777;
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+        reset_cloned_metadata(&temporary)?;
         std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))?;
         std::fs::rename(&temporary, &target)
     })();
     if published.is_err() {
+        clear_flags(&temporary);
         let _ = std::fs::remove_file(&temporary);
     }
     published
+}
+
+fn auto_clone_allowed(options: &CopyFile, new_destination: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    { options.sparse == Policy::Auto && new_destination }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = (options, new_destination); true }
 }
 
 /// Clones `input` into `output` or fails with the kernel's errno: a clone
@@ -899,12 +950,13 @@ fn transfer(
     attempts: &mut CopyAttemptErrors,
     canceled: &mut dyn FnMut() -> Option<i32>,
     span: Span,
+    new_destination: bool,
 ) -> Result<(&'static str, u64, u64), RuntimeError> {
     let host = |error: std::io::Error| RuntimeError::host("fs-copy", &error).with_span(span);
     if options.reflink == Policy::Always {
         return clone_always(input, output, dest, true, len, span);
     }
-    if options.reflink == Policy::Auto {
+    if options.reflink == Policy::Auto && auto_clone_allowed(options, new_destination) {
         match clone_into(input, output, dest, true) {
             Ok(()) => return Ok((METHOD_CLONE, len, 0)),
             Err(error) => attempts.reflink = Some(error),
