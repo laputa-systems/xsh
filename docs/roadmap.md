@@ -336,6 +336,16 @@ machine output are derived views; neither debug text nor JSON field names
 define the in-process API. No parallel runner, mirrored parser, duplicate
 schema, generic plugin framework, or ordinary runtime dependency.
 
+**Landed.** [#275](https://github.com/laputa-systems/xsh/pull/275) adds typed
+test planning and deterministic exact-ID shards over the existing executor;
+the native test drives the real runner, including missing IDs and skips.
+[#276](https://github.com/laputa-systems/xsh/pull/276) and
+[#283](https://github.com/laputa-systems/xsh/pull/283) move 15 black-box CLI
+cases into native XSH with exact output/status and copied-product checks.
+Keep the independent FIFO rendezvous test in Rust until the descriptor API
+can preserve its nonblocking write-only open and cleanup. Syntax and further
+policy deletion remain separate.
+
 **1. Test policy and reporting PR.** Migrate a complete workflow:
 discovery/selection, run result consumption, slow and incomplete test
 reports, and duration-balanced deterministic sharding. Reuse the existing
