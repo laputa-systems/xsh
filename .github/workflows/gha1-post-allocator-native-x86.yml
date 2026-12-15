@@ -1,5 +1,5 @@
 # Disposable native proof for #269, never merge.
-name: XSH post-allocator package-free x86 pilot
+name: XSH focused exact native x86 pilot
 on:
   push:
     branches: [review/gha1-post-allocator-native-x86]
@@ -15,12 +15,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 5c805e72eb5afb3566f7520f5668f80751b5a9e2
+          ref: b4043b8cf9a81b75e24d978472784085bd35b507
           lfs: true
           persist-credentials: false
       - name: Assert exact current pilot and allocator choice
         run: |
-          test "$(git rev-parse HEAD)" = '5c805e72eb5afb3566f7520f5668f80751b5a9e2'
+          test "$(git rev-parse HEAD)" = 'b4043b8cf9a81b75e24d978472784085bd35b507'
           grep -F 'default = ["allocator-bun", "native-tests", "net", "ssh", "tools"]' Cargo.toml
           grep -Fx 'FORGE_NO_LLVM_FALLBACK=1' .github/forge.env
       - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1
@@ -49,8 +49,17 @@ jobs:
           docker run --rm --platform linux/amd64 --entrypoint /opt/cpython/bin/python3 \
             -v "$(dirname "$(dirname "$python")"):/opt/cpython:ro" "$image" --version
 
-      - name: Allow unprivileged user namespaces
-        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      - name: Select only the changed native contracts in this disposable checkout
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("dev/test_workflows.xsh")
+          old = "  native(ctx, profile, [\"--events-jsonl\", fp\"{records}/native-events.jsonl\".display()])"
+          new = "  native(ctx, profile, [\"--exact-id\", \"core/tests/test-ss.xsh::test_ss_filter_expressions_combine_ports_and_prefixes\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_preserves_inherited_ignored_hup\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_exit_sets_the_script_status\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_without_exit_ends_with_the_signal_status\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_startup_signal_skips_main_before_its_captured_global_is_initialized\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_trace_records_the_shutdown_path\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_repeated_during_its_hook_escalates_once\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_interrupts_time_sleep_promptly\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_can_write_environment_from_a_parallel_stream_parent_checkpoint\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_local_defers_run_at_hook_exit\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_runs_during_an_outer_defer_and_cleanup_resumes\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_nonforced_signal_exit_runs_outer_cleanup_without_abort_error\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_process_work_ignores_the_primary_signal\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_pre_cancel_forwards_to_the_active_child_before_the_hook_finishes\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_exit_status_survives_time_measure_child_cancellation\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_hook_failure_does_not_orphan_active_child_processes\", \"--exact-id\", \"tests/xsh/signal-hooks.xsh::test_signal_recorded_while_its_hook_is_armed_takes_the_unhooked_path\", \"--exact-id\", \"tests/xsh/runtime-products.xsh::test_copied_products_check_and_run_script_backed_calls_in_static_and_loaded_modules\", \"--exact-id\", \"tests/xsh/runtime-products.xsh::test_copied_xsht_formats_and_lints_script_backed_calls_in_static_and_loaded_modules\", \"--exact-id\", \"tests/xsh/runtime-products.xsh::test_runtime_stats_preserves_parallel_script_output_and_reports_worker_traffic\", \"--exact-id\", \"tests/xsh/runtime-products.xsh::test_par_map_callback_output_reaches_stdout_for_every_stage_shape\"])"
+          source = p.read_text()
+          assert source.count(old) == 1
+          p.write_text(source.replace(old, new))
+          PY
 
       - name: Give the test user the checkout
         run: |
