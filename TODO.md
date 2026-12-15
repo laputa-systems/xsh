@@ -821,15 +821,6 @@ proc main() {
 - **Fix with:** Reproduce under load in the pinned test image; confirm with the SEGV case repeated in a loop.
 - **Effort:** S
 
-### XSH-484 · P3 · Finish the native XSHT example corpus migration
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/examples.rs; native ARM run 49571730167; agent-first XSHT roadmap
-- **Problem:** Example runtime, trace and formatting/lint behavior still has a parallel Rust corpus driver during the migration.
-- **Recommendation:** Use the in-flight dual run to reconcile every original case, prove exact fixture/stdout/status/trace parity, then remove the redundant Rust corpus path and confirm native discovery.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-485 · P3 · Move the XSHT check-compare CLI contract tests to native XSH
 
 - **Area:** Agent-first XSHT
