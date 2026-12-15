@@ -755,8 +755,8 @@ test test_nc_unix_datagram_listener_answers_a_client { |ctx|
   let c = linux.net_constants()
   let peer = linux.socket(c.AF_UNIX, c.SOCK_DGRAM)?
   defer unix.close_fd(peer)
-  linux.bind(peer, {family: "unix", address: f"@{process.current_pid()?}-nc-dgram"})?
-  linux.connect(peer, {family: "unix", address: socket})?
+  linux.bind(peer, {family: "unix", address: f"@{process.current_pid()?}-nc-dgram"})
+  linux.connect(peer, {family: "unix", address: socket})
   assert linux.sendto(peer, b"dgram")? == 5
   wait_readable(peer)
   assert unix.read_fd(peer, 64)? == b"back\n"
