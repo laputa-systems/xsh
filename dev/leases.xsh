@@ -217,14 +217,14 @@ export proc resolve_quarantine(lease: Path, quarantine: Quarantine, mode: Quaran
     Err(failure) => {
       let message = bytes.from_text(quarantine.message)
       match mode {
-        .BoundLease => {
+        BoundLease => {
           let _ = try {
             let _ = bytes.write_at(lease, 0, message, regular: true)?
             lease.truncate(message.len())
           }
         },
-        .FrontendGroup => { let _ = try { bytes.write_at(lease, 0, message, regular: true)? } },
-        .LaputaContainer => {
+        FrontendGroup => { let _ = try { bytes.write_at(lease, 0, message, regular: true)? } },
+        LaputaContainer => {
           let _ = bytes.write_at(lease, 0, message, regular: true)
           let _ = fs.sync_path(lease)
         },

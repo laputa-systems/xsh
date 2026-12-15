@@ -86,6 +86,8 @@ export pure changes(before: Map[Str], after: Map[Str]) -> Map[Str] {
   result
 }
 
+type LaunchQuarantine = {file: Path, fence: leases.Quarantine}
+
 # Whether no process of group `pgid` is left, zombies included, within the
 # cleanup wait.
 proc group_gone(pgid: Int) [process, time, error] -> Result[Bool] {
@@ -139,8 +141,8 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
   let assignments = [f"{key}={value}" for {key, value} in environment]
   # `env -i` gives the child exactly `environment`; an XSH `env` only adds.
   let command = process.command_argv("env", ["env", "-i", @assignments, @argv], cwd:, stdin: b"", stdout: stdout_path, stderr: stderr_path)
-  var quarantine: {file: Path, fence: leases.Quarantine}? = null
-  if let file = lease_file { quarantine = {file, fence: leases.prepare_quarantine(file, LAUNCH_DETAIL, .FrontendGroup)?} }
+  var quarantine: LaunchQuarantine? = null
+  if let file = lease_file { quarantine = LaunchQuarantine(file:, fence: leases.prepare_quarantine(file, LAUNCH_DETAIL, .FrontendGroup)?) }
   let started = spawn command
   let child = started ?? { |failure|
     if let held = quarantine { leases.resolve_quarantine(held.file, held.fence, .FrontendGroup) }
