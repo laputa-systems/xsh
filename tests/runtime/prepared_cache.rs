@@ -179,7 +179,8 @@ fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache
         for hit in ["first default hit", "second default hit"] {
             let (output, line) = xsh_in(script, args, cache, &[], None);
             assert_same_run(&format!("{label} ({hit})"), expected, &output);
-            assert_eq!((entry_outcome(&line), entry_proof(&line), phase_count(&line, "full")), (("hit", "none"), "none", 1), "{label} ({hit}): {line}");
+            assert_eq!((entry_outcome(&line), entry_proof(&line), phase_count(&line, "proof")), (("hit", "none"), "none", 0), "{label} ({hit}): {line}");
+            assert_eq!(phase_count(&line, "full"), phase_count(&line, "decode"), "{label} ({hit}): every loaded image runs the full verifier: {line}");
             assert_eq!(stored_entries(cache), before, "{label} ({hit}): a full-verifying hit changed the cache");
         }
         return;
