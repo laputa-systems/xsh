@@ -78,18 +78,23 @@ pure has(text: Str, part: Str) -> Bool {
   text.find(part) != null
 }
 
+proc filter_lines(ctx: TestContext, words: List[Str]) [fs, process, error] -> Result[List[Str], Error] {
+  let ran = ss(ctx, ["-tanH"].extend(words))?
+  assert ran.status == 0, ran.stderr
+  Ok(ran.stdout.lines())
+}
+
 # Count only this scene's TCP endpoints. IPv4 and IPv6 listeners can share
 # a numeric port, and the test runner shares its network namespace.
 proc rows(ctx: TestContext, scene: Scene, words: List[Str]) [fs, process, error] -> Result[Int, Error] {
-  let ran = ss(ctx, ["-tanH"].extend(words))?
-  assert ran.status == 0, ran.stderr
+  let lines = filter_lines(ctx, words)?
   let a = f"127.0.0.1:{scene.a}"
   let ca = f"127.0.0.1:{scene.ca}"
   let b = f"[::1]:{scene.b}"
   let cb = f"[::1]:{scene.cb}"
   let owned = [f"{a} 0.0.0.0:*", f"{a} {ca}", f"{ca} {a}", f"{b} [::]:*", f"{b} {cb}", f"{cb} {b}"]
   var count = 0
-  for row in ran.stdout.lines() {
+  for row in lines {
     let fields = row.fields()
     assert fields.len() == 5, row
     if f"{fields[3]} {fields[4]}" in owned { count += 1 }
@@ -421,7 +426,7 @@ test test_ss_filter_expressions_combine_ports_and_prefixes { |ctx|
   assert rows(ctx, scene, ["sport", "=", f":{a}", "or", "dport", "=", f":{a}"])? == 3
   assert rows(ctx, scene, ["(", "sport", "=", f":{a}", "or", "dport", "=", f":{a}", ")", "and", "src", "127.0.0.1"])? == 3
   assert rows(ctx, scene, ["sport", "=", f":{a}", "and", "dport", "=", ":0"])? == 1
-  assert rows(ctx, scene, ["sport", "=", f":{a}", "and", "not", "dport", "=", ":*"])? == 0
+  assert filter_lines(ctx, ["sport", "=", f":{a}", "and", "not", "dport", "=", ":*"])?.len() == 0
   assert rows(ctx, scene, ["sport", "=", f":{a}", "dport", ">", ":1"])? == 1
   assert rows(ctx, scene, ["sport", ">=", f":{a}", "and", "sport", "<=", f":{a}"])? == 2
   assert rows(ctx, scene, ["sport", "ne", f":{a}", "and", "dport", "ne", f":{a}", "and", "sport", "=", f":{scene.b}"])? == 2
@@ -432,7 +437,7 @@ test test_ss_filter_expressions_combine_ports_and_prefixes { |ctx|
   assert rows(ctx, scene, ["src", "10.0.0.0/8", "sport", "=", f":{a}"])? == 0
   assert rows(ctx, scene, ["!", "sport", "=", f":{a}", "and", "sport", "=", f":{scene.b}"])? == 2
   assert rows(ctx, scene, ["autobound", "sport", "=", f":{a}"])? == 2
-  assert rows(ctx, scene, ["src", f"unix:/nonexistent"])? == 0
+  assert filter_lines(ctx, ["src", "unix:/nonexistent"])?.len() == 0
   let not_a_prefix = ss(ctx, ["-tn", "src", "bogus"])?
   assert not_a_prefix.status == 1
   assert not_a_prefix.stderr.lines() == ["Error: an inet prefix is expected rather than \"bogus\".", "Cannot parse dst/src address."]
