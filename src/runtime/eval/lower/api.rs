@@ -78,6 +78,7 @@ pub(super) fn lower_process_command_argv_args(
         cpu_max: args.get("cpu_max"),
         accept: args.get("accept"),
         same_group: args.get("same_group"),
+        env_clear: args.get("env_clear"),
     })
 }
 

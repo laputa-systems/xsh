@@ -1314,7 +1314,7 @@ struct_schema!(LoweredProcessCommandArgv => ProcessCommandArgvView {
     stdout_append: Option<BuildExprId>, stderr_append: Option<BuildExprId>,
     timeout: Option<BuildExprId>, detach: Option<BuildExprId>, new_session: Option<BuildExprId>,
     ignore_hup: Option<BuildExprId>, cpu_max: Option<BuildExprId>, accept: Option<BuildExprId>,
-    same_group: Option<BuildExprId>, span: Span,
+    same_group: Option<BuildExprId>, env_clear: Option<BuildExprId>, span: Span,
 }, field_cursor);
 struct_schema!(LoweredRunCapture => RunCaptureView {
     kind: RunKind, operands: LoweredRunOperands, propagate: bool,

@@ -24,3 +24,22 @@ let _ = process.run(command)?
 """, status: 3, stderr: ["env-value"])?
   assert result.stdout == ""
 }
+
+test test_command_argv_can_replace_or_empty_the_environment { |ctx|
+  let result = test.expect(ctx, r"""env ({INHERITED: "parent", REPLACED: "old", PATH: "/usr/bin:/bin"}) {
+  let existing = process.command_argv(p"/bin/sh", ["sh", "-c", "printf '%s|%s\\n' \"$INHERITED\" \"$REPLACED\""], env: {REPLACED: "new"}, env_clear: false)
+  assert process.run(existing)?.ok
+
+  let missing = process.command_argv("env", ["env"], env_clear: true)
+  assert ! process.run(missing)?.ok
+  let empty = process.command_argv(p"/usr/bin/env", ["env"], env_clear: true)
+  assert process.run(empty)?.ok
+
+  let notes: Map[Str, Bytes] = {PATH: b"/usr/bin:/bin", ONLY: b"value"}
+  let supplied = process.command_argv("env", ["env"], env: notes, env_clear: true)
+  assert process.run(supplied)?.ok
+}
+""", status: 0)?
+  let lines = result.stdout.trim().split("\n") |> sort
+  assert lines == ["ONLY=value", "PATH=/usr/bin:/bin", "parent|new"]
+}

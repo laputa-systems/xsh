@@ -5626,8 +5626,11 @@ which need not name `target`, as a multi-call program needs. Only
 `unix.exec_env` with `argv0` replaces it, and a plan from `FsRoot.command`
 presents its path instead. Named arguments set the plan's `cwd`, `env`, `stdin`
 (`Path` or `Bytes`), `stdout`, `stderr`, `stdout_append`, `stderr_append`,
-`timeout`, `cpu_max`, `accept`, `detach`, `new_session`, `ignore_hup`, and
-`same_group`; an unknown, duplicate, or invalid argument is a check-time error.
+`timeout`, `cpu_max`, `accept`, `detach`, `new_session`, `ignore_hup`,
+`same_group`, and `env_clear`; an unknown, duplicate, or invalid argument is a
+check-time error. When `env_clear` is true, the child receives only the `env`
+entries (no entries when `env` is omitted). A bare target uses the child's
+`PATH`; a path target needs no `PATH`.
 At process start, host limits on the combined argument and environment size
 apply; an oversized launch fails to spawn.
 A `process.command { ... }` block is not a call argument and is rejected with

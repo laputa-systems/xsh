@@ -578,6 +578,7 @@ pub(super) fn indexed_frame_apply_child(
                 command.cpu_max.map(|id| (id.raw(), None)),
                 command.accept.map(|id| (id.raw(), None)),
                 command.same_group.map(|id| (id.raw(), None)),
+                command.env_clear.map(|id| (id.raw(), None)),
             ],
             position,
             command.span,
@@ -1254,6 +1255,7 @@ pub(super) fn indexed_frame_apply_value(
             let cpu_max = command.cpu_max.map(|_| values.next().expect("process command cpu_max operand"));
             let accept = command.accept.map(|_| values.next().expect("process command accept operand"));
             let same_group = command.same_group.map(|_| values.next().expect("process command same_group operand"));
+            let env_clear = command.env_clear.map(|_| values.next().expect("process command env_clear operand"));
             assert!(values.next().is_none(), "process command operand count mismatch");
             lowered_command_plan_value(
                 target,
@@ -1272,6 +1274,7 @@ pub(super) fn indexed_frame_apply_value(
                 cpu_max,
                 accept,
                 same_group,
+                env_clear,
                 command.span,
             )
             .map(LoweredValue::Command)
