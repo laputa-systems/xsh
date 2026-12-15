@@ -345,6 +345,11 @@ cases into native XSH with exact output/status and copied-product checks.
 [#441](https://github.com/laputa-systems/xsh/pull/441) moved the example corpus into native XSH and removed its Rust driver after side-by-side verification.
 Keep the independent FIFO rendezvous test in Rust until the descriptor API
 can preserve its nonblocking write-only open and cleanup.
+[#452](https://github.com/laputa-systems/xsh/pull/452) moved all 16
+`xsht check --compare-with` black-box tests into XSH and removed their Rust
+driver; the independent internal effect-facts test remains in Rust. The
+[exact native gate](https://github.com/laputa-systems/xsh/actions/runs/49647125454)
+passed all 16 cases and 17,288 total; lint, Rust and Lean checks also passed.
 [#274](https://github.com/laputa-systems/xsh/pull/274) lands typed source
 queries behind `xsht ast` and moves redundant alias and import ordering
 policy into one checked XSH program, with CLI diagnostics and autofix parity.
