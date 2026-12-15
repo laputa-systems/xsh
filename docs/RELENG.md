@@ -207,9 +207,28 @@ an allocator delta.
 
 The separate symbol-bearing build changed `.text` bytes and size (+2,624
 for `xsh`, +2,944 for `xsht`) and read-only data size; do not use it to
-attribute the stripped binaries. Capture a diagnostic map at the unchanged
-production final link, and require equal `.text` SHA-256 and size against
-this baseline before attributing any of its bytes.
+attribute the stripped binaries. The [production final-link map](https://github.com/laputa-systems/xsh/actions/runs/49493479706)
+matched both baseline `.text` SHA-256 hashes and sizes. Nonoverlapping input
+ranges plus gaps account for all 27,848,946 and 41,424,562 bytes.
+
+| .text bytes by retained code label | xsh | xsht |
+| --- | ---: | ---: |
+| `xsh` | 13,565,975 | 19,635,482 |
+| Rust `core` + `alloc` | 5,336,705 | 7,895,942 |
+| `xsht` | 0 | 2,671,886 |
+| SQLite C archive | 1,447,765 | 1,447,765 |
+| `graviola` | 1,386,436 | 1,386,775 |
+| `xsh_registry` | 361,753 | 1,181,099 |
+| zstd C archive | 476,839 | 476,839 |
+| Remaining named ranges | 4,874,965 | 6,158,949 |
+| Unlabelled ranges and gaps | 398,508 | 556,767 |
+
+Group by the surviving demangled crate prefix (native archive where known).
+Fat LTO can move dependency code into callers and instantiate Rust generics
+for first-party use; folded/aliased code is counted once, not charged to each
+caller. Labels are not estimates of removable bytes. Start with duplicated
+cold runtime paths and generic specializations in one measured experiment;
+preserve behavior and the optimized profile, and validate speed separately.
 
 ## Size record
 
