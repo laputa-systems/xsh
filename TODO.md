@@ -803,15 +803,6 @@ proc main() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-482 · P3 · test-sleep SEGV default-action case can miss its 2 s exit window on a loaded runner
-
-- **Area:** core/tests
-- **Where:** core/tests/test-sleep.xsh:88-121 (sleep_signal_exit_status, test_sleep_stops_on_default_signal_actions)
-- **Problem:** On PR #246 Linux CI run 49272553772 (first attempt) the SEGV case returned -1: sleep was still alive 2000 ms after SIGSEGV, so the helper killed it. SEGV and BUS default actions dump core, which can take longer than 2 s on a loaded runner. The rerun passed. No earlier failure of this test was found in recent runs.
-- **Recommendation:** Wait for the child without a fixed 2 s window (or a much larger bound, e.g. 30 s) so a slow core dump still yields 128 + 11, or run the child with RLIMIT_CORE 0 so no dump is written.
-- **Fix with:** Reproduce under load in the pinned test image; confirm with the SEGV case repeated in a loop.
-- **Effort:** S
-
 ### XSH-484 · P3 · Finish the native XSHT example corpus migration
 
 - **Area:** Agent-first XSHT

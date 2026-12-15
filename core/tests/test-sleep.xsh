@@ -101,15 +101,17 @@ proc sleep_signal_exit_status(ctx: TestContext, signal: Str) [fs, process, time,
     stderr,
     new_session: true,
   )?
+  defer child.cancel(signal: "KILL", kill_after: 0ms)
 
+  process.set_rlimit("core", soft: 0, pid: child.pid)?
   assert sleep_signals.await_sleeping_with(child.pid, signal, "SigCgt", expect_set: false)?, signal
   process.kill(child.pid, signal:)
 
   if let completed = process.wait_timeout([child], 2000ms)? {
-    return completed.status.shell_code()?
+    assert completed.status.signaled(), signal
+    return 128 + completed.status.signal_number()?
   }
 
-  child.cancel(signal: "KILL", kill_after: 0ms)
   -1
 }
 
