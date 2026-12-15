@@ -100,10 +100,6 @@ pub(crate) fn json_field<'a>(value: &'a JsonValue, key: &str) -> &'a JsonValue {
     value.get(key).unwrap_or_else(|| panic!("missing JSON field {key}"))
 }
 
-pub(crate) fn json_array(value: &JsonValue) -> &[xsh::host::json::Value] {
-    value.as_seq().expect("expected JSON array")
-}
-
 pub(crate) fn json_str(value: &JsonValue) -> &str {
     value.as_str().expect("expected JSON string")
 }
@@ -266,22 +262,6 @@ pub(crate) fn write_temp_script(name: &str, source: &str) -> PathBuf {
     let path = temp_xsh_path(name);
     std::fs::write(&path, source).expect("write temp script");
     path
-}
-
-// Linux refuses to exec a file another process holds open for writing. A
-// sibling test thread that forks while fs::copy has the copy open passes that
-// descriptor to its child until the child's own exec, so exec of a freshly
-// copied binary fails with ETXTBSY for that window.
-pub(crate) fn run_copied_binary(command: &mut Command) -> std::process::Output {
-    for _ in 0..50 {
-        match command.output() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            result => return result.expect("run copied binary"),
-        }
-    }
-    command.output().expect("run copied binary")
 }
 
 pub(crate) fn temp_path(name: &str) -> PathBuf {

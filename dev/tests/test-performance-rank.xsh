@@ -1,5 +1,6 @@
 use performance.rank
 use performance.results
+use performance.test_plan
 
 const CARGO = """
   running 3 tests
@@ -65,7 +66,10 @@ test test_native_schedule_and_rankings [error] {
     counts[name] = if name == "passed" { 2 } else { 0 }
   }
   rows[5] = with_field(with_field(with_field(rows[5], "selected", 2), "completed", 2), "counts", counts)
-  let output = rank.render_native(rank.native_summary(encode(rows)?, 10)?)
+  let saved = encode(rows)?
+  let summary = rank.summarize_native(rank.native_schedule(saved)?, 10)?
+  assert summary == rank.native_summary(saved, 10)?
+  let output = rank.render_native(summary)
   assert "case sum 0.000000s" in output, output
   assert position(output, "tests/b.xsh::slow") < position(output, "tests/a.xsh::case"), output
   assert "Last to finish: tests/b.xsh::slow" in output, output
@@ -168,4 +172,132 @@ test test_seconds_and_binary_names_follow_python [error] {
   let ties = "test a ... ok <0.0000000005s>\ntest b ... ok <0.0000000015s>\ntest result: ok. 2 passed; 0 failed; 0 ignored;\n"
   let summary = rank.cargo_summary(ties, 10)?
   assert summary.case_sum_ns == 2
+}
+
+test test_exact_shard_plan_reuses_measured_runs_and_conserves_membership [error] {
+  let ids = ["tests/a.xsh::case"]
+  let prior = results.reconcile_xsht(encode(native_rows())?, ids, 0)?
+  let inventory = ["tests/c.xsh::new", ids[0], "tests/b.xsh::new"]
+  let cases = test_plan.cases(inventory, prior)?
+  assert cases[0].estimate_ns == 7 and cases[1].estimate_ns == null and cases[2].estimate_ns == null
+  let plan = test_plan.plan(cases, 2)?
+  assert plan.shards[0].estimated_ns == 7 and plan.shards[1].estimated_ns == 0
+  assert plan.shards[0].unknown == 1 and plan.shards[1].unknown == 1
+  assert test_plan.exact_ids(plan.shards[0]) == ["tests/a.xsh::case", "tests/c.xsh::new"]
+  assert test_plan.exact_ids(plan.shards[1]) == ["tests/b.xsh::new"]
+  assert test_plan.plan([cases[2], cases[1], cases[0]], 2)? == plan
+  assert test_plan.plan([cases[0], cases[0]], 1) is Err(results.ResultError.Invalid {..})
+  assert test_plan.plan(cases, 0) is Err(results.ResultError.Invalid {..})
+}
+
+test test_duration_balancing_uses_longest_jobs_first [error] {
+  let cases = [
+    test_plan.TestCase("b", 5),
+    test_plan.TestCase("a", 5),
+    test_plan.TestCase("c", 3),
+    test_plan.TestCase("d", 3),
+  ]
+  let plan = test_plan.plan(cases, 2)?
+  assert plan.shards[0].estimated_ns == 8 and plan.shards[1].estimated_ns == 8
+  assert test_plan.exact_ids(plan.shards[0]) == ["a", "c"]
+  assert test_plan.exact_ids(plan.shards[1]) == ["b", "d"]
+}
+
+test test_timing_runs_preserve_skips_without_weakening_exact_acceptance [error] {
+  var rows = native_rows()
+  let reason = {kind: "skip", detail: "not eligible here"}
+  rows[2] = with_field(with_field(rows[2], "outcome", "skipped"), "reason", reason)
+  let counts: Map[Int] = {name: if name == "skipped" { 1 } else { 0 } for name in results.OUTCOMES}
+  rows[3] = with_field(rows[3], "counts", counts)
+  let ids = ["tests/a.xsh::case"]
+  let event_text = encode(rows)?
+  let history = results.xsht_timing_run(event_text, ids, 0)?
+  let cases = test_plan.cases(ids, history)?
+  assert cases[0].estimate_ns == null
+  assert results.reconcile_xsht(event_text, ids, 0) is Err(results.ResultError.Invalid {..})
+  assert results.xsht_timing_run(encode(rows[..3])?, ids, 0) is Err(results.ResultError.Invalid {..})
+}
+
+# Run the real native runner in its own fixture root, capturing stdout for
+# the canonical inventory and preserving status and diagnostics.
+proc fixture_command(root: Path, bin: Path, args: List[Str], output: Path) [fs, process, error] -> Result[Int] {
+  let diagnostics = fp"{output.parent()}/diagnostics"
+  let cmd = process.command_argv(bin, [bin, @args], root, {}, b"", output, diagnostics, timeout: 30s)
+  let status = process.run(cmd)?
+  status.shell_code()
+}
+
+test test_real_xsht_consumes_exact_shards_and_refuses_missing_ids [fs, process, net, error] { |ctx|
+  let repository = fs.cwd()?
+  let runner = fp"{ctx.xsh_bin.parent()}/xsht"
+  let root = test.temp_dir(ctx, name: "test-plan-runner")?
+  fp"{root}/tests".mkdir()
+  fp"{root}/tests/test-plan-fixture.xsh".write("""
+    test alpha { assert 1 == 1 }
+    test beta { assert 2 == 2 }
+    test gamma { assert 3 == 3 }
+    """)
+  let inventory_file = fp"{root}/inventory.json"
+  let history = fp"{root}/history.jsonl"
+  let output = fp"{root}/output"
+  assert fixture_command(root, runner, ["test", "--list-json"], inventory_file)? == 0, fp"{root}/diagnostics".read_text()?
+  assert fixture_command(root, runner, ["test", "--events-jsonl", history.display()], output)? == 0, fp"{root}/diagnostics".read_text()?
+  let inventory = results.ids_of(results.case_file(inventory_file)?)?
+  assert inventory.len() == 3
+
+  # Keep one previously executed test, then normalize its duration to zero
+  # so the other eligible cases exercise unknown estimates reproducibly.
+  let narrow_ids = fp"{root}/history-ids.json"
+  narrow_ids.write(json.encode([inventory[0]])? + "\n")
+  let narrow_events = fp"{root}/history-exact.jsonl"
+  assert fixture_command(root, runner, ["test", "--exact-ids-file", narrow_ids.display(), "--events-jsonl", narrow_events.display()], output)? == 0
+  let narrowed = results.records(results.event_file(narrow_events)?)?
+  let zero_history = fp"{root}/history-zero.jsonl"
+  let zero_rows = [if results.str_of(results.field(row, "event")) == "case_finished" { with_field(row, "duration_ns", 0) } else { row } for row in narrowed]
+  zero_history.write(encode(zero_rows)?)
+
+  let script = fp"{repository}/dev/performance/cli/test-plan.xsh"
+  let observed = collect {
+    for index in range(3) {
+      let shard = fp"{root}/shard-{index}.json"
+      let invocation = [script.display(), "--", inventory_file.display(), zero_history.display(), "0", "3", f"{index}"]
+      assert fixture_command(repository, ctx.xsh_bin, invocation, shard)? == 0, fp"{root}/diagnostics".read_text()?
+      let ids = results.ids_of(results.case_file(shard)?)?
+      assert ids.len() == 1
+      let events = fp"{root}/shard-{index}.jsonl"
+      assert fixture_command(root, runner, ["test", "--exact-ids-file", shard.display(), "--events-jsonl", events.display()], output)? == 0, fp"{root}/diagnostics".read_text()?
+      let executed = results.reconcile_xsht(results.event_file(events)?, ids, 0)?
+      for id in executed.selected { yield id }
+    }
+  }
+  assert results.ids(observed)? == inventory
+
+  let stale = fp"{root}/stale.json"
+  stale.write("[\"tests/test-plan-fixture.xsh::does_not_exist\"]\n")
+  assert fixture_command(root, runner, ["test", "--exact-ids-file", stale.display()], output)? != 0
+  assert "missing exact test ID" in fp"{root}/diagnostics".read_text()?
+
+  fp"{root}/tests/test-skip-fixture.xsh".write("""test omitted { test.skip("fixture skip") }""")
+  let listed_skip = fp"{root}/listed-skip.json"
+  assert fixture_command(root, runner, ["test", "--list-json", "test-skip-fixture"], listed_skip)? == 0
+  assert results.ids_of(results.case_file(listed_skip)?)?.len() == 1
+  let skip_events = fp"{root}/skip-events.jsonl"
+  let skip_status = fixture_command(root, runner,
+    ["test", "--exact-ids-file", listed_skip.display(), "--events-jsonl", skip_events.display()], output)?
+  assert skip_status == 2
+  let skip_summary = results.reconcile_xsht(results.event_file(skip_events)?, results.ids_of(results.case_file(listed_skip)?)?, skip_status)?
+  assert skip_summary.status == 2 and skip_summary.coverage_complete
+}
+
+test test_zero_and_unknown_durations_still_produce_executable_shards [error] {
+  let zero_a = test_plan.TestCase("a", 0)
+  let zero_b = test_plan.TestCase("b", 0)
+  let unknown_a = test_plan.TestCase("a", null)
+  let unknown_b = test_plan.TestCase("b", null)
+  for cases in [[zero_a, unknown_b], [zero_a, zero_b], [unknown_a, unknown_b]] {
+    let planned = test_plan.plan(cases, 2)?
+    assert test_plan.exact_ids(planned.shards[0]) == ["a"]
+    assert test_plan.exact_ids(planned.shards[1]) == ["b"]
+    assert test_plan.plan([cases[1], cases[0]], 2)? == planned
+  }
 }
