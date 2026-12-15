@@ -21,6 +21,7 @@
 ##! directory and nothing else of the checkout's tools.
 
 use cli_options as options
+use consolidation_environment as clean
 use consolidation_fixtures as fixtures
 
 ## The workloads, in the order they run.
@@ -40,18 +41,6 @@ const CLEANUP_WAIT_NS = 5000000000
 const READ_CHUNK = 65536
 
 const HEX_DIGITS = "0123456789abcdef"
-
-## The variables every comparator shares. The container starts the runner with
-## exactly these, so a comparator's environment is these and its own
-## `HOME`, `TMPDIR` and `XDG_*` directories, and nothing else.
-export const SHARED_ENVIRONMENT: Map[Str] = {
-  PATH: "/opt/comparators/bin:/usr/local/bin:/usr/bin:/bin",
-  LC_ALL: "C",
-  LANG: "C",
-  TZ: "UTC",
-  PYTHONDONTWRITEBYTECODE: "1",
-  NO_COLOR: "1",
-}
 
 # Where the container mounts the workload scripts.
 const CONTAINER_SUITE = "/suite"
@@ -1027,7 +1016,7 @@ proc environment_now() [env, error] -> Result[Map[Str], Error] {
 # share, because every child inherits it.
 proc check_environment() [env, error] {
   let actual = environment_now()?
-  guard actual == SHARED_ENVIRONMENT else {
+  guard actual == clean.SHARED_ENVIRONMENT else {
     let names = [key for {key, value} in actual] |> sort
     fail f"the runner must start with exactly the comparators' shared environment; it has {names.join(", ")}"
   }
@@ -1060,7 +1049,7 @@ proc prepare_scratch(scratch: Path, tools: List[Str], workloads: List[Str]) [fs,
         fp"{directory}/{name}".mkdir()
       }
 
-      var environment = SHARED_ENVIRONMENT
+      var environment = clean.SHARED_ENVIRONMENT
       environment["HOME"] = f"{directory}/home"
       environment["TMPDIR"] = f"{directory}/tmp"
       environment["XDG_CONFIG_HOME"] = f"{directory}/config"
@@ -1333,7 +1322,6 @@ export proc host(request: Request, here: Path) [fs, net, process, env, time, err
   scratch.mkdir()
   defer { let _ = scratch.remove() }
   let account = unix.id()?
-  let shared = [f"{key}={value}" for {key, value} in SHARED_ENVIRONMENT]
   var command = [
     "docker",
     "run",
@@ -1370,9 +1358,9 @@ export proc host(request: Request, here: Path) [fs, net, process, env, time, err
   if let bun = request.bun { command += ["-v", f"{bun.resolve()?}:/bench/bun:ro"] }
   command += [
     image_id,
-    "/usr/bin/env",
-    "-i",
-    @shared,
+    "/bench/xsh",
+    "/harness/consolidation-exec.xsh",
+    "--",
     "/bench/xsh",
     "/harness/consolidation-run.xsh",
     "--",
