@@ -1,0 +1,56 @@
+name: Generate #464 checked public API snapshot
+
+on:
+  push:
+    branches: [dot/text-bytes-surface-generation]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  lint:
+    name: Lint on Ubuntu
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - id: forge
+        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: aarch64-unknown-linux-musl
+
+      - name: Pull pinned Linux test image
+        run: |
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/arm64 "$image"
+
+      - name: Ensure XSH checks, lints and generated docs pass
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
+
+      - name: Generate the actual public API and verify focused native behavior
+        if: always()
+        run: |
+          export PATH="$PWD/target/aarch64-unknown-linux-musl/release:$PATH"
+          test -x "$PWD/target/aarch64-unknown-linux-musl/release/xsht"
+          xsht api summary --format jsonl > tests/fixtures/modules/standard-api-surface.jsonl
+          printf 'GENERATED_API '
+          base64 -w0 tests/fixtures/modules/standard-api-surface.jsonl
+          printf '\n'
+          xsht test --jobs 1 tests/xsh/stdlib/bytes.xsh
+          xsht test --jobs 1 --exact-id tests/xsh/api-tool.xsh::test_api_surface_matches_the_recorded_reference
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-inventory.xsh
