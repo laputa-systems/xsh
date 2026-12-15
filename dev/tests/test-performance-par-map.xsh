@@ -192,7 +192,7 @@ test test_cli_rejects_bad_repeats_and_shapes { |ctx|
   }
 }
 
-test test_artifact_hashes_runs_the_fixture_against_sha256sum { |ctx|
+test test_artifact_hashes_runs_the_fixture_against_serial_digests { |ctx|
   let root = ctx.file.parent().parent().parent()
   let result = par_map.artifact_hashes(ctx.xsh_bin, 1, "small", root)?
   assert result.shape == "small" and result.files == 16 and result.bytes == 1048576
