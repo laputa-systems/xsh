@@ -929,6 +929,17 @@ impl Checker {
                 applications.extend(sources.into_iter().flatten());
             }
         }
+        // A plain completion contributes a success but no error. If another
+        // path forwards an application, wait for that application's error
+        // domain instead of forcing its source-local envelope to base Error.
+        if !applications.is_empty() && !values.is_empty()
+            && let Some(level) = self.declaration_inference.pending(super::FunctionDeclarationId::new(owner))
+                .map(|pending| pending.solver_level())
+            && let Err(error) = self.type_constraints.ensure_proc_completion_group(owner, span, level)
+        {
+            self.error(span, &format!("proc completion wrapper failed: {error}"), DiagnosticCode::CheckLocalInference);
+            return false;
+        }
         match self.type_constraints.finish_proc_completion_group(owner, propagated, &values, &applications) {
             Ok(_) => true,
             Err(error) => {

@@ -29,6 +29,36 @@ fn production_matches_lean_ordinary_joins() {
 }
 
 #[test]
+fn inferred_mixed_callback_preserves_nominal_error_domain() {
+    production_matches_replay_corpus(
+        r#"# case, checker errors, observed expression, observed type
+
+nominal-unselected	-	choose(apply, 7, false)	Result[Int, Local]
+error Local = First | Second
+pure apply(payload: Int) -> Result[Int, Local] { let _ = payload; Err(Local.Second("second")) }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(apply, 7, false)
+assert observed == Ok(7)
+
+nominal-success	-	choose(apply, 7, true)	Result[Int, Local]
+error Local = First | Second
+pure apply(payload: Int) -> Result[Int, Local] { Ok(payload + 1) }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(apply, 7, true)
+assert observed == Ok(8)
+
+nominal-selected-error	-	choose(apply, 7, true)	Result[Int, Local]
+error Local = First | Second
+pure apply(payload: Int) -> Result[Int, Local] { let _ = payload; Err(Local.Second("second")) }
+proc choose(action, value, flag: Bool) { if flag { action(value) } else { value } }
+let observed = choose(apply, 7, true)
+assert observed == Err(Local.Second("second"))
+"#,
+        "# case, checker errors, observed expression, observed type",
+    );
+}
+
+#[test]
 fn production_matches_lean_contextual_results() {
     production_matches_replay_corpus(
         include_str!("../../../formal/corpora/ContextualResultCases.txt"),
