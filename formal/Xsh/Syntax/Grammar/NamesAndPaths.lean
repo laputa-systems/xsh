@@ -47,16 +47,22 @@ A binding may take a standard module's name; `readsStandardModule` rejects the r
 def shadowsStandardModule (site : NameSite) (name : String) (standard root : Bool) : Bool :=
   if name == "args" then root else site == .declaration && name != "error" && standard
 
-/-- Applied at `name.member` where resolution finds a binding named `name`. `function` says the
-standard module `name` defines `member`; every member of `env` is a variable. The rejection
-labels the read and the binding. -/
+/-- Applied at `name.member` and `name?.member` where resolution finds a binding named `name`.
+`function` says the standard module `name` defines `member`; every member of `env` is a variable.
+The rejection labels the read and the binding. -/
 def readsStandardModule (name : String) (function : Bool) : Bool :=
   name != "error" && (name == "env" || function)
+
+/-- A bare command with a standard module prefix gets expression-call advice only
+when a value binding does not shadow the prefix, except for reserved error calls.
+Explicit `run` does not enter this checker rule. -/
+def moduleCommandAdvice (standard bound reserved : Bool) : Bool :=
+  standard && (!bound || reserved)
 
 /-- The final segment of a resolved user module determines whether an alias is required. -/
 def missingModuleAlias (last : String) (hasAlias : Bool) : Bool :=
   !hasAlias && last.contains '-'
 
-def namesAndPathsRustDigest : String := "46b7fb02a415f371c0d3da287ef3b9e92fdc1356b5d8726729f30422940fb69d"
+def namesAndPathsRustDigest : String := "c2aa02f0ed9511ffbfaf0a3a8bc07d5467c63b9cf2eba5f53014bb18237a6964"
 
 end Xsh.Syntax.Grammar
