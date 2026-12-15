@@ -1029,7 +1029,7 @@ pure finish(runner: Str, selected: List[Str], cases: Map[Case], child_status: In
 
 # Python's `_reconcile_xsht`: the native runner's events checked against
 # the selected cases and the runner's status.
-pure parse_xsht(text: Str, selected: List[Str], child_status: Int) -> Result[Reconciled, Error] {
+pure parse_xsht(text: Str, selected: List[Str], child_status: Int, allow_skips = false) -> Result[Reconciled, Error] {
   let chosen = ids(selected)?
   let rows = records(text)?
   var states: Map[Str] = {name: "pending" for name in chosen}
@@ -1118,7 +1118,8 @@ pure parse_xsht(text: Str, selected: List[Str], child_status: Int) -> Result[Rec
     ensure(((kind == "cleanup_failure" or kind == "runner_failure") and (child_status == 2 or (child_status == 1 and case_failed)))
       or expected == child_status, "run reason contradicts status")
   }
-  ensure(child_status != 0 or (outcomes |> all { . == "passed" }), "successful summary has unresolved required results")
+  ensure(child_status != 0 or (outcomes |> all { . == "passed" or (allow_skips and . == "skipped") }),
+    "successful summary has unresolved required results")
   ensure(child_status != 0 or run_reason == null, "successful summary has unresolved run reason")
   ensure(child_status == 0 or run_reason != null or (outcomes |> any { . != "passed" }), "nonzero status has no unresolved result or run reason")
   ensure(child_status != 2 or run_reason != null or ! case_failed, "incomplete status contradicts a failed case")
@@ -1235,6 +1236,12 @@ pure reconcile_with(runner: Str, text: Str, selected: List[Str], child_status: I
 ## runner's exit status; Python's `reconcile_xsht`.
 export pure reconcile_xsht(text: Str, selected: List[Str], child_status: Int) -> Result[Reconciled, Error] {
   reconcile_with("xsht", text, selected, child_status)
+}
+
+## Validated timing evidence from an ordinary native test run, whose
+## selected tests may be skipped. This is not an exact-lane acceptance gate.
+export pure xsht_timing_run(text: Str, selected: List[Str], child_status: Int) -> Result[Reconciled, Error] {
+  parse_xsht(text, selected, child_status, allow_skips: true)
 }
 
 ## libtest's JSON events reconciled with the selected tests and the
