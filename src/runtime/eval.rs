@@ -4900,8 +4900,13 @@ impl Evaluator {
             })?,
             None => DurationValue { millis: 150 },
         };
-        let guard = install_hook_signal_handler(signal.number)
-            .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?;
+        let Some(guard) = install_hook_signal_handler(signal.number)
+            .map_err(|error| RuntimeError::host("signal-hook", &error).with_span(span))?
+        else {
+            // Keep an ignored disposition ignored, including the evaluator's
+            // shortcut for signals sent to its own process.
+            return Ok(());
+        };
         self.signal_handler_guards.push(guard);
         #[cfg(feature = "native-tests")]
         crate::runtime::process::native_test_pause_signal_hook_arming()

@@ -127,6 +127,15 @@ private def denied (clause : Xsh.Core.EffectSet) (site : Site) : List String :=
         some (name effect ++ "@" ++ site.expression)
       else none
 
+private def lazyStreamSource : String :=
+  "proc stamped(value: Int) [io] -> Int { print f\"callback:{value}\"; value + 2 }" ++ "\n" ++
+  "stream forwarded(action, value) { yield action(value) }" ++ "\n" ++
+  "let _ = forwarded(stamped, 99)" ++ "\n" ++
+  "let items = forwarded(stamped, 5)" ++ "\n" ++
+  "print \"created\"" ++ "\n" ++
+  "for value in items { print f\"yield:{value}\" }" ++ "\n" ++
+  "print \"done\""
+
 def main : IO Unit := do
   IO.println "# case, denied effect@expression"
   for sample in directCases ++ opaqueCases ++ callbackCases ++ streamCallbackCases do
@@ -134,3 +143,6 @@ def main : IO Unit := do
     IO.println ""
     IO.println s!"{sample.name}\t{if violations.isEmpty then "-" else String.intercalate "|" violations}"
     IO.println sample.source
+  IO.println ""
+  IO.println s!"stream_callback_is_deferred_and_exactly_once\t-\t{String.intercalate "|" (singleCallbackTrace true "callback:5" [7])}"
+  IO.println lazyStreamSource

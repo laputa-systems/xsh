@@ -402,8 +402,9 @@ pub(crate) fn signal_snapshot() -> SignalSnapshot {
     }
 }
 
-pub(crate) fn install_hook_signal_handler(signal: i32) -> io::Result<SignalHandlerGuard> {
-    SignalHandlerGuard::install_many(&[signal])
+pub(crate) fn install_hook_signal_handler(signal: i32) -> io::Result<Option<SignalHandlerGuard>> {
+    let guard = SignalHandlerGuard::install_many_preserving_ignored(&[signal])?;
+    Ok((!guard.previous.is_empty()).then_some(guard))
 }
 
 extern "C" fn handle_cancellation_signal(signal: i32) {
@@ -5232,16 +5233,60 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    const CHILD_IGNORED_SIGNALS_PROBE: &str = "runtime::process::tests::report_child_ignored_signals";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "subprocess-only disposition probe"]
+    fn report_child_ignored_signals() {
+        let status = std::fs::read_to_string("/proc/self/status").expect("read own proc status");
+        let ignored = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigIgn:"))
+            .expect("Linux reports ignored signals");
+        println!("xsh-child-sigign={}", ignored.trim());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_ignored_signals_probe(configure: impl FnOnce(&mut Command)) -> u64 {
+        use std::io::Read;
+        // A shell can install its own SIGQUIT disposition after exec. The
+        // test executable reads its own disposition without a shell.
+        let executable = std::env::current_exe().expect("test executable path");
+        let mut command = Command::new(executable);
+        command
+            .args(["--ignored", "--exact", CHILD_IGNORED_SIGNALS_PROBE, "--nocapture"])
+            .stdin(ChildStdio::Null)
+            .stdout(ChildStdio::Piped);
+        configure(&mut command);
+        let mut child = command.spawn().expect("the disposition probe starts");
+        let mut text = String::new();
+        child
+            .stdout
+            .take()
+            .expect("piped stdout")
+            .read_to_string(&mut text)
+            .expect("disposition probe output is text");
+        assert!(child.wait().expect("the disposition probe exits").success(), "{text}");
+        let ignored = text
+            .lines()
+            .find_map(|line| line.split_once("xsh-child-sigign=").map(|(_, mask)| mask))
+            .expect("child executed the disposition probe");
+        u64::from_str_radix(ignored, 16).expect("a hexadecimal signal mask")
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn ignored_signals_reset_in_the_child_without_forking() {
         let mut spawns_directly = false;
         let ignored = with_sigquit_ignored(|| {
-            spawn_shell(r"sed -n 's/^SigIgn:\t//p' /proc/$$/status", |command| {
+            let inherited = spawn_ignored_signals_probe(|_| {});
+            assert_ne!(inherited & (1 << (libc::SIGQUIT - 1)), 0, "control child inherits SIGQUIT ignore");
+            spawn_ignored_signals_probe(|command| {
                 configure_process_group(command, ProcessGroupConfig::NewRoot);
                 spawns_directly = command.spawns_directly();
             })
         });
-        let ignored = u64::from_str_radix(ignored.trim(), 16).expect("a hexadecimal signal mask");
         for signal in CHILD_RESET_SIGNALS {
             assert_eq!(ignored & (1 << (signal - 1)), 0, "signal {signal} starts at its default");
         }

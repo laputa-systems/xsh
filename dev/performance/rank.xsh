@@ -16,6 +16,9 @@ use performance.results
 ## start offset and worker.
 export type NativeCase = {name: Str, text: Bool, duration: Int, start: Int, worker: Int}
 
+## Timing inputs shared by XSH reports, from a completed event stream.
+export type NativeSchedule = {workers: Int, wall_ns: Int, cases: List[NativeCase]}
+
 ## A worker's busy and idle time over the run's wall time.
 export type WorkerTime = {worker: Int, busy_ns: Int, idle_ns: Int}
 
@@ -134,12 +137,21 @@ export pure native_cases(rows: List[Map[Any]]) -> Result[List[NativeCase], Error
   Ok(cases)
 }
 
-## The summary of the native event stream `text`, with at most `limit` files,
-## cases and tail entries; Python's `native_summary`.
-export pure native_summary(text: Str, limit: Int) -> Result[NativeSummary, Error] {
+## Decode the compatibility event stream into the typed schedule.
+export pure native_schedule(text: Str) -> Result[NativeSchedule, Error] {
   let rows = results.records(text)?
   let summary = rows[-1]
   let cases = native_cases(rows)?
+  return Err(MissingKey.Missing("'duration_ns'")) unless "duration_ns" in summary
+  guard let wall = results.int_of(results.field(summary, "duration_ns")) else {
+    return Err(results.ResultError.Invalid("the run_finished duration_ns is not an integer"))
+  }
+  Ok(NativeSchedule(workers: results.int_of(results.field(rows[0], "workers")) ?? 0, wall_ns: wall, cases:))
+}
+
+## Produce the timing report directly from the typed schedule.
+export pure summarize_native(schedule: NativeSchedule, limit: Int) -> Result[NativeSummary, Error] {
+  let {cases, wall_ns: wall, workers, ..} = schedule
   var grouped: Map[List[NativeCase]] = {}
   var busy: Map[Int] = {}
   let order: List[Str] = collect {
@@ -155,11 +167,6 @@ export pure native_summary(text: Str, limit: Int) -> Result[NativeSummary, Error
       busy[f"{entry.worker}"] = (busy.get(f"{entry.worker}") ?? 0) + entry.duration
     }
   }
-  return Err(MissingKey.Missing("'duration_ns'")) unless "duration_ns" in summary
-  guard let wall = results.int_of(results.field(summary, "duration_ns")) else {
-    return Err(results.ResultError.Invalid("the run_finished duration_ns is not an integer"))
-  }
-  let workers = results.int_of(results.field(rows[0], "workers")) ?? 0
   let files: List[FileTime] = collect {
     for file in order {
       let entries = grouped.get(file) ?? []
@@ -196,6 +203,11 @@ export pure native_summary(text: Str, limit: Int) -> Result[NativeSummary, Error
     tail: [TailCase(case: entry.name, start_ns: entry.start, end_ns: entry.start + entry.duration, worker: entry.worker) for entry in late][..limit],
     last_to_finish: if let best = last { LastCase(case: best.name, worker: best.worker, start_ns: best.start, duration_ns: best.duration) } else { null },
   ))
+}
+
+## The compatibility entry point for consumers with a JSONL capture.
+export pure native_summary(text: Str, limit: Int) -> Result[NativeSummary, Error] {
+  summarize_native(native_schedule(text)?, limit)
 }
 
 ## The text report of a native summary; Python's `render_native`.

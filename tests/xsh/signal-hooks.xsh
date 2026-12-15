@@ -2,6 +2,25 @@
 # a child the script started sends the signal to its parent, so each script
 # decides when the signal arrives.
 
+test test_signal_hook_preserves_inherited_ignored_hup { |ctx|
+  let root = test.temp_dir(ctx, name: "signal-ignored-hup")?
+  let script = fp"{root}/child.xsh"
+  let stdout = fp"{root}/stdout"
+  script.write(r"""on HUP [process] {
+  exit 129
+}
+
+process.kill(process.current_pid()?, signal: "HUP")?
+print "after"
+""")
+  let child = process.run(process.command_argv(
+    "sh", ["sh", "-c", r"""trap '' HUP; exec "$@" """, "sh", ctx.xsh_bin, script],
+    root, {}, b"", stdout,
+  ))?
+  assert child.shell_code()? == 0
+  assert stdout.read_text()? == "after\n"
+}
+
 test test_signal_hook_exit_sets_the_script_status { |ctx|
   let output = test.expect(
     ctx,

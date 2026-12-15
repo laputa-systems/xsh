@@ -452,6 +452,7 @@ enum LibcBoundary {
     InheritedTransport,
     ChildStdioClose,
     RawAncillaryReceive,
+    PublicRealtimeSignal,
 }
 
 struct LibcVisitor<'a> {
@@ -497,6 +498,7 @@ impl<'a, 'ast> Visit<'ast> for LibcVisitor<'a> {
                 ("src/runtime/eval/route_witness.rs", "inherited_transport_descriptor") => LibcBoundary::InheritedTransport,
                 ("src/runtime/process.rs", "child_close") => LibcBoundary::ChildStdioClose,
                 ("src/modules/linux/net_prims/sockets.rs", "recvfrom") => LibcBoundary::RawAncillaryReceive,
+                ("src/runtime/eval/modules/unix.rs", "kill_public_realtime_signal") => LibcBoundary::PublicRealtimeSignal,
                 _ => LibcBoundary::Ordinary,
             }
         } else {
@@ -566,6 +568,8 @@ impl<'a, 'ast> Visit<'ast> for LibcVisitor<'a> {
                 LibcBoundary::ChildStdioClose => symbol == "close",
                 // rustix exposes decoded rights and credentials, while linux.recvfrom returns arbitrary control bytes.
                 LibcBoundary::RawAncillaryReceive => symbol == "recvmsg",
+                // Rustix has no built-in checked conversion for public realtime values.
+                LibcBoundary::PublicRealtimeSignal => symbol == "kill",
             };
             if !raw_fd_operation && let Some(sug) = self.suggestion_for(&symbol) {
                 let sug = sug.to_string();
