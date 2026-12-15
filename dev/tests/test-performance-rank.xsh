@@ -245,13 +245,25 @@ test test_real_xsht_consumes_exact_shards_and_refuses_missing_ids [fs, process, 
   let inventory = results.ids_of(results.case_file(inventory_file)?)?
   assert inventory.len() == 3
 
+  # Keep one previously executed test, then normalize its duration to zero
+  # so the other eligible cases exercise unknown estimates reproducibly.
+  let narrow_ids = fp"{root}/history-ids.json"
+  narrow_ids.write(json.encode([inventory[0]])? + "\n")
+  let narrow_events = fp"{root}/history-exact.jsonl"
+  assert fixture_command(root, runner, ["test", "--exact-ids-file", narrow_ids.display(), "--events-jsonl", narrow_events.display()], output)? == 0
+  let narrowed = results.records(results.event_file(narrow_events)?)?
+  let zero_history = fp"{root}/history-zero.jsonl"
+  let zero_rows = [if results.str_of(results.field(row, "event")) == "case_finished" { with_field(row, "duration_ns", 0) } else { row } for row in narrowed]
+  zero_history.write(encode(zero_rows)?)
+
   let script = fp"{repository}/dev/performance/cli/test-plan.xsh"
   var observed: List[Str] = []
-  for index in range(2) {
+  for index in range(3) {
     let shard = fp"{root}/shard-{index}.json"
-    let invocation = [script.display(), "--", inventory_file.display(), history.display(), "0", "2", f"{index}"]
+    let invocation = [script.display(), "--", inventory_file.display(), zero_history.display(), "0", "3", f"{index}"]
     assert fixture_command(repository, ctx.xsh_bin, invocation, shard)? == 0, fp"{root}/diagnostics".read_text()?
     let ids = results.ids_of(results.case_file(shard)?)?
+    assert ids.len() == 1
     let events = fp"{root}/shard-{index}.jsonl"
     assert fixture_command(root, runner, ["test", "--exact-ids-file", shard.display(), "--events-jsonl", events.display()], output)? == 0, fp"{root}/diagnostics".read_text()?
     let executed = results.reconcile_xsht(results.event_file(events)?, ids, 0)?
@@ -274,4 +286,17 @@ test test_real_xsht_consumes_exact_shards_and_refuses_missing_ids [fs, process, 
   assert skip_status == 2
   let skip_summary = results.reconcile_xsht(results.event_file(skip_events)?, results.ids_of(results.case_file(listed_skip)?)?, skip_status)?
   assert skip_summary.status == 2 and skip_summary.coverage_complete
+}
+
+test test_zero_and_unknown_durations_still_produce_executable_shards [error] {
+  let zero_a = test_plan.TestCase(id: "a", estimate_ns: 0)
+  let zero_b = test_plan.TestCase(id: "b", estimate_ns: 0)
+  let unknown_a = test_plan.TestCase(id: "a", estimate_ns: null)
+  let unknown_b = test_plan.TestCase(id: "b", estimate_ns: null)
+  for cases in [[zero_a, unknown_b], [zero_a, zero_b], [unknown_a, unknown_b]] {
+    let planned = test_plan.plan(cases, 2)?
+    assert test_plan.exact_ids(planned.shards[0]) == ["a"]
+    assert test_plan.exact_ids(planned.shards[1]) == ["b"]
+    assert test_plan.plan([cases[1], cases[0]], 2)? == planned
+  }
 }
