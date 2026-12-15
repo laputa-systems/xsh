@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 495
+Next: 497
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -685,15 +685,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-435 · P3 · The `lint.redundant-optional-fallback` fix leaves parentheses the checker rejects
-
-- **Area:** Lint
-- **Where:** the `lint.redundant-optional-fallback` fix
-- **Problem:** `exit != null and (exit ?? 0) in codes` is fixed to `exit != null and (exit) in codes`, which fails `xsht check` with `check.redundant-parens`. Seen with `xsht lint --fix --only lint.redundant-optional-fallback` on master (2026-12-13) in the code mode judge port.
-- **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
@@ -820,15 +811,6 @@ proc main() {
 - **Recommendation:** Wait for the child without a fixed 2 s window (or a much larger bound, e.g. 30 s) so a slow core dump still yields 128 + 11, or run the child with RLIMIT_CORE 0 so no dump is written.
 - **Fix with:** Reproduce under load in the pinned test image; confirm with the SEGV case repeated in a loop.
 - **Effort:** S
-
-### XSH-484 · P3 · Finish the native XSHT example corpus migration
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/examples.rs; native ARM run 49571730167; agent-first XSHT roadmap
-- **Problem:** Example runtime, trace and formatting/lint behavior still has a parallel Rust corpus driver during the migration.
-- **Recommendation:** Use the in-flight dual run to reconcile every original case, prove exact fixture/stdout/status/trace parity, then remove the redundant Rust corpus path and confirm native discovery.
-- **Fix with:** none
-- **Effort:** M
 
 ### XSH-485 · P3 · Move the XSHT check-compare CLI contract tests to native XSH
 
@@ -1181,15 +1163,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-394 · P4 · lint.prefer-inferred-variant suggests a bare variant that does not resolve after `?` in a comparison
-
-- **Area:** xsht lint
-- **Where:** crates/xsht/src/lint.rs (prefer-inferred-variant)
-- **Problem:** `assert test_workflows.test_part("all")? == test_workflows.All` draws prefer-inferred-variant, but the suggested `== All` fails to check with check.unresolved-name: the right side of `==` gets no expected type from the left side's `?` result. Found writing dev/tests/test-native-workflows.xsh::test_ci_test_part_names_select_one_half_and_reject_unknown_names, which now compares against `Ok(test_workflows.All)` instead.
-- **Recommendation:** Fire the lint only where the checker actually supplies the expected type (or make `==` propagate the left operand type to a bare variant); add a lint test with the `?` comparison shape.
-- **Fix with:** none
-- **Effort:** S
-
 ```xsh
 const boundary = rx"\bfoo"
 const word = rx"^\w$"
@@ -1303,15 +1276,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** The util-linux lease writes its cleanup fence into the lease file it holds. Python wrote through the locked descriptor (`os.pwrite`, `os.ftruncate`, `os.fsync`), so the text always reached the locked inode. XSH can only write by path, which opens the name again; if the name were replaced after the lock was taken, the fence would go to the new file while the old inode stays locked. The port checks the device and inode after it locks, but cannot close the window before the write.
 - **Recommendation:** Give `FsLock` positional write, truncate and sync methods that act on its descriptor, or let `bytes.write_at` and `Path.truncate` take a held `FsLock`. Then make `mark_cleanup_unresolved` write through the lock.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list
-
-- **Area:** Stdlib, JSON
-- **Where:** `json.declared_keys(text, path:)`
-- **Problem:** The path holds only object keys, so the declared order of `capabilities[i].input` in a code mode `task.json` is unreachable. Python reads it from insertion order. The judge port (`bench/codemode/harness_xsh/bindings.xsh`) reads the order from `yaml.compose`, since JSON is YAML.
-- **Recommendation:** Accept Int list indexes in the path (`path: ["capabilities", 0, "input"]`) and add a native test.
-- **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
 ### XSH-439 · P4 · Two module-shadow edges after the binding relaxation
@@ -1458,3 +1422,11 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-495 · P4 · XSH has no locale-aware string collation
+
+- **Area:** stdlib · strings
+- **Where:** string comparison and sort; TypeScript porting guide's `localeCompare` row
+- **Problem:** XSH compares strings by code point only. `["ä", "z"]` sorts as `["z", "ä"]`, while Node's `localeCompare` and `Intl.Collator` sort it as `["ä", "z"]` and follow the locale: under `LC_ALL=da_DK.UTF-8`, Node orders `"aa"` after `"z"`. Scripts that sort human-facing text with `localeCompare` cannot be ported with identical output. The usr skills port (usr #196, 2026-12-15) worked around this by restricting IDs to `^[a-z0-9][a-z0-9-]*$`, where code-point and locale order agree.
+- **Recommendation:** Decide whether XSH needs collation at all. Most fleet ports sort machine identifiers, where code-point order is the better contract. If it does, add an explicit collator (a locale argument and no dependence on ambient `LC_*`) backed by a vetted Unicode collation implementation, with tests for accents, the Danish `aa` rule and stability. Until then, the guide tells porters to pin code-point order and restrict the input alphabet.
+- **Fix with:** architect
+- **Effort:** M

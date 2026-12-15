@@ -342,6 +342,7 @@ the native test drives the real runner, including missing IDs and skips.
 [#276](https://github.com/laputa-systems/xsh/pull/276) and
 [#283](https://github.com/laputa-systems/xsh/pull/283) move 15 black-box CLI
 cases into native XSH with exact output/status and copied-product checks.
+[#441](https://github.com/laputa-systems/xsh/pull/441) moved the example corpus into native XSH and removed its Rust driver after side-by-side verification.
 Keep the independent FIFO rendezvous test in Rust until the descriptor API
 can preserve its nonblocking write-only open and cleanup.
 [#274](https://github.com/laputa-systems/xsh/pull/274) lands typed source

@@ -1,4 +1,5 @@
 ##! Docker image, mount, platform, and direct internal-XSH invocation policy.
+use ci_image
 use codegen
 use context
 use gate_source
@@ -102,11 +103,7 @@ export proc image_name(ctx: context.Context) [env, fs, error] -> Result[Str, Err
   let override_value = env.get_or("XSH_TEST_IMAGE", "")?.trim()
   return override_value when override_value != ""
   return "xsh-test" when env.get_or("XSH_TEST_IMAGE_BUILD", "0")?.trim() == "1"
-  let lock = fp"{ctx.root}/dev/images.lock".read_lines()?
-  guard lock.len() == 2 and hash.sha256(fp"{ctx.root}/Dockerfile.test")?.hex() == lock[1] else {
-    return Err(error.failure("stale image lock: run cargo dev image build, publish the layout, and repin dev/images.lock"))
-  }
-  lock[0]
+  ci_image.pinned_image(ctx.root)
 }
 
 ## Computes the Docker platform while allowing the explicit environment override.

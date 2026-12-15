@@ -1,8 +1,8 @@
 use super::{Evaluator, ControlFlow, LoweredValue, NativeArgumentValues, RuntimeError, RuntimeOp,
     Span, lowered_bool_arg_or, lowered_bytes_value, lowered_path_arg, lowered_result_err_value,
-    lowered_result_ok, lowered_runtime_value, lowered_str_list_arg, lowered_str_value, lowered_unit_result};
+    lowered_result_ok, lowered_runtime_value, lowered_str_value, lowered_unit_result};
 use crate::modules::{codec, fs};
-use codec::Format;
+use codec::{DeclaredPathComponent, Format};
 
 #[derive(Clone, Copy)]
 enum Operation { Decode, DecodeBytes, Encode, EncodeBytes, Read, Write }
@@ -169,10 +169,22 @@ impl Evaluator {
             _ => unreachable!("expected a declared_keys operation"),
         };
         let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", format!("{name} expected Str")).with_span(span))?;
-        let path = match values.get(1) {
-            Some(path) => lowered_str_list_arg(Some(path.clone()), name, span)?,
-            None => Vec::new(),
+        let expected = if format == Format::Json { "List[Union[Str, Int]]" } else { "List[Str]" };
+        let path_items = match values.get(1) {
+            Some(LoweredValue::List(items)) => items.as_slice(),
+            Some(LoweredValue::SharedList(items)) => items.as_slice(),
+            None => &[],
+            Some(_) => return Err(RuntimeError::new("type-error", format!("{name} expected {expected}")).with_span(span)),
         };
+        let path = path_items.iter().map(|item| {
+            if let Some(key) = lowered_str_value(item) {
+                return Ok(DeclaredPathComponent::Key(key));
+            }
+            if format == Format::Json && let LoweredValue::Int(index) = item {
+                return Ok(DeclaredPathComponent::Index(*index));
+            }
+            Err(RuntimeError::new("type-error", format!("{name} expected {expected}, found List containing {}", item.type_name())).with_span(span))
+        }).collect::<Result<Vec<_>, _>>()?;
         Ok(ControlFlow::Continue(decoded_result(codec::declared_keys(format, text, &path, span)
             .map(|keys| LoweredValue::List(keys.into_iter().map(LoweredValue::Str).collect())))))
     }

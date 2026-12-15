@@ -1040,25 +1040,45 @@ impl<'a> Linter<'a> {
         if !value.matches_data_type(expected) {
             return;
         }
-        let Some(replacement) = self.source.get(self.arena.expr(left).span.range()) else {
+        let Some(present) = self.source.get(self.arena.expr(left).span.range()) else {
             return;
         };
-        self.diagnostics.push(
-            Diagnostic::new(
-                Severity::Warning,
-                "this Optional receiver is proved present",
-            )
-            .with_code(DiagnosticCode::LintRedundantOptionalFallback)
-            .with_label(Label::secondary(
-                expression.span,
-                "the fallback cannot be reached",
-            ))
-            .with_fix_hint(FixHint::replacement(
-                expression.span,
+        // Include the fallback's own groups in the edit so fix minimization
+        // can keep only the parentheses its replacement needs in context.
+        let span = self
+            .paren_groups
+            .iter()
+            .filter_map(|(grouped, span)| {
+                (*grouped == expr
+                    && span.source_id == expression.span.source_id
+                    && span.start() <= expression.span.start()
+                    && span.end() >= expression.span.end()
+                    && self.source.get(span.range()).is_some_and(|text| {
+                        text.starts_with('(') && text.ends_with(')')
+                    }))
+                .then_some(*span)
+            })
+            .max_by_key(|span| span.end() - span.start())
+            .unwrap_or(expression.span);
+        let mut diagnostic = Diagnostic::new(
+            Severity::Warning,
+            "this Optional receiver is proved present",
+        )
+        .with_code(DiagnosticCode::LintRedundantOptionalFallback)
+        .with_label(Label::secondary(
+            expression.span,
+            "the fallback cannot be reached",
+        ));
+        if self.source.get(span.range()).is_some_and(|text| !text.contains('#')) {
+            let before = &self.source[span.start()..expression.span.start()];
+            let after = &self.source[expression.span.end()..span.end()];
+            diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
+                span,
                 "use the proved present value",
-                replacement,
-            )),
-        );
+                format!("{before}{present}{after}"),
+            ));
+        }
+        self.diagnostics.push(diagnostic);
     }
 
     pub(super) fn proven_absence_lookup(&self, expr: ExprId) -> bool {

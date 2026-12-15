@@ -275,6 +275,28 @@ for entry in entries {
   assert second.status.exited_with(0), second.stderr
 }
 
+test test_prefer_inferred_variant_fix_rechecks_equality_after_propagation { |ctx|
+  let root = test.temp_dir(ctx, name: "inferred-variant-after-propagation")?
+  fp"{root}/kinds.xsh".write_atomic("""##! Kinds.
+## A file kind.
+export enum Kind { File, Binary }
+## Select a kind.
+export pure pick() -> Result[Kind, Error] { Ok(.Binary) }
+""")
+  let candidate = fp"{root}/main.xsh"
+  candidate.write_atomic(r"""use kinds
+assert kinds.pick()? == kinds.Binary
+assert kinds.File != kinds.pick()?
+""")
+  let fixing = run.capture --text "xsht" lint --fix --only lint.prefer-inferred-variant $candidate
+  assert fixing.status.exited_with(0), fixing.stderr
+  let fixed = candidate.read_text()?
+  assert "kinds.pick()? == .Binary" in fixed, fixed
+  assert ".File != kinds.pick()?" in fixed, fixed
+  let checked = run.capture --text "xsht" check $candidate
+  assert checked.status.exited_with(0), checked.stderr
+}
+
 test test_prefer_inferred_variant_skips_stage_items_and_unknown_targets { |ctx|
   let root = test.temp_dir(ctx, name: "inferred-variant-skip")?
   fp"{root}/kinds.xsh".write_atomic("""##! Kinds.
