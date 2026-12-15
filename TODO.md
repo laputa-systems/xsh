@@ -1260,15 +1260,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-439 · P4 · Two module-shadow edges after the binding relaxation
-
-- **Area:** Checker
-- **Where:** `reads_standard_module` in `src/sema/check/scopecheck.rs`; `check.module-command-syntax` in `src/sema/check/command.rs`
-- **Problem:** After bindings may take a standard module's name, two edges remain. `let csv = o; print f"{csv?.decode ?? 0}"` is accepted, because a null-safe field read is not counted as a module read. It runs correctly from the binding but goes unreported. `run json.encode foo` with `json` bound may still report `check.module-command-syntax`, which matches on spelling (read from the code, not run). Found by the soundness review of `feat/module-shadow` (2026-12-13).
-- **Recommendation:** Count `name?.member` as a read in `reads_standard_module`, and make the command-syntax check skip a name that resolves to a binding. Add both cases to `tests/xsh/checker-modules.xsh`, together with the `time`, `system`, `group` and `linux` bindings that left the old rejection list.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-463 · P4 · `Bytes` has no `hex` or `repeat`, and `Str` has no `repeat`
 
 - **Area:** stdlib bytes and strings

@@ -105,6 +105,50 @@ test test_checker_rejects_a_module_read_through_a_binding_of_its_name { |ctx|
   }
 }
 
+test test_checker_counts_null_safe_standard_module_member_reads { |ctx|
+  let rejected = check(
+    ctx,
+    r"""type Row = {decode: Int}
+let csv: Row? = Row(decode: 1)
+print f"{csv?.decode ?? 0}"
+""",
+  )?
+  expect_codes(rejected, ["check.standard-module-shadow"])
+  assert "csv.decode" in rejected.stderr, rejected.stderr
+
+  let accepted = check(
+    ctx,
+    r"""type Row = {value: Int}
+let csv: Row? = Row(value: 1)
+print f"{csv?.value ?? 0}"
+""",
+  )?
+  assert accepted.status.exited_with(0), accepted.stderr
+}
+
+test test_checker_module_command_advice_uses_the_lexical_binding { |ctx|
+  for source in [
+    "let json = 1\njson.encode foo\n",
+    "proc outer(json: Int) { json.encode foo }\n",
+  ] {
+    let checked = check(ctx, source)?
+    expect_codes(checked, ["check.unresolved-proc-command"])
+    expect_free_of(checked, ["check.module-command-syntax"])
+  }
+
+  for source in [
+    "json.encode foo\n",
+    "use json\njson.encode foo\n",
+    "let error = \"message\"\nerror.fail missing\n",
+  ] {
+    let checked = check(ctx, source)?
+    expect_codes(checked, ["check.module-command-syntax"])
+  }
+
+  let external = check(ctx, "let json = 1\nrun json.encode foo\n")?
+  assert external.status.exited_with(0), external.stderr
+}
+
 test test_imported_process_body_facts_reach_compact_lowering { |ctx|
   let root = test.temp_dir(ctx, name: "module-process-body")?
   fp"{root}/helper.xsh".write(r"""##! A process-backed imported helper.
@@ -138,6 +182,10 @@ test test_checker_accepts_bindings_named_like_modules_they_do_not_read { |ctx|
   for source in [
     "let json = 1\nprint $json\n",
     "let archive = 1\nprint $archive\n",
+    "let time = 1\nprint $time\n",
+    "let system = 1\nprint $system\n",
+    "let group = 1\nprint $group\n",
+    "let linux = 1\nprint $linux\n",
     "var process = 1\nprocess += 1\nprint $process\n",
     "let user = 1\nprint $user\n",
     "let map = 1\nprint $map\n",
