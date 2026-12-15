@@ -167,18 +167,18 @@ test test_lossy_utf8_replaces_malformed_subsequences_and_preserves_valid_bytes {
   assert b"x\xf0\x9fy".decode_lossy() == "x\u{fffd}y"
   assert b"\xe2\x82".decode_lossy() == "\u{fffd}"
   assert b"\xed\xa0\x80\xc0\xaf".decode_lossy() == "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}"
-  assert b"\0c\xc3\xa9\xf0\x9f\xa6\x80\xef\xbf\xbd\0".slice(1, 10).decode_lossy() == "cé🦀\u{fffd}"
+  assert b"\0c\xc3\xa9\xf0\x9f\xa6\x80\xef\xbf\xbd\0"[1..11].decode_lossy() == "cé🦀\u{fffd}"
   test.error_kind(b"a\xffb".utf8(), "invalid-utf8")
 }
 
 test test_hex_encodes_raw_owned_and_sliced_bytes {
   assert b"".hex() == ""
   assert b"\0\x01\xab\xff".hex() == "0001abff"
-  assert b"x\x02\xffy".slice(1, 2).hex() == "02ff"
+  assert b"x\x02\xffy"[1..3].hex() == "02ff"
 }
 
 test test_repeat_preserves_bytes_and_unicode_and_rejects_impossible_sizes {
-  assert b"x\0\xffy".slice(1, 2).repeat(3)? == b"\0\xff\0\xff\0\xff"
+  assert b"x\0\xffy"[1..3].repeat(3)? == b"\0\xff\0\xff\0\xff"
   assert b"xy".repeat(-2)? == b""
   assert b"xy".repeat(0)? == b""
   assert b"".repeat(9223372036854775807)? == b""
@@ -198,5 +198,5 @@ test test_text_trim_end_ord_and_fixed_decimals {
   assert "".ord() == null
   assert "e\u{301}".ord() == null
   let x = 1.25
-  assert f"{x.format(precision: 4)}" == "1.2500"
+  assert f"v={x.format(precision: 4)}" == "v=1.2500"
 }
