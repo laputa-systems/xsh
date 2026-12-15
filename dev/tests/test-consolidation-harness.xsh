@@ -411,6 +411,42 @@ test test_resource_fields_are_null_without_the_time_wrapper { |ctx|
   assert row["resource_scope"] == null
 }
 
+test test_consolidation_exec_replaces_image_environment_and_process { |ctx|
+  let room = arena(ctx, "clean-exec")?
+  let entry = fp"{repository(ctx)?}/dev/performance/consolidation-exec.xsh"
+  let output = fp"{room.base}/stdout"
+  let environment = process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin, entry, "--", p"/usr/bin/env"],
+    env: {IMAGE_ONLY: "discard", LANG: "discard"},
+    stdout: output,
+  )
+  let launched = spawn environment
+  let handle = launched?
+  let finished = wait handle
+  assert finished?.shell_code()? == 0
+  let lines = output.read_text()?.trim().split("\n") |> sort
+  assert lines == [
+    "LANG=C",
+    "LC_ALL=C",
+    "NO_COLOR=1",
+    "PATH=/opt/comparators/bin:/usr/local/bin:/usr/bin:/bin",
+    "PYTHONDONTWRITEBYTECODE=1",
+    "TZ=UTC",
+  ]
+
+  let probe = process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin, entry, "--", p"/bin/sh", "-c", "printf '%s' \"$$\"; exit 23"],
+    stdout: output,
+  )
+  let probing = spawn probe
+  let child = probing?
+  let status = wait child
+  assert status?.shell_code()? == 23
+  assert output.read_text()? == f"{child.pid}"
+}
+
 test test_a_termination_signal_cleans_the_group_of_the_running_child { |ctx|
   let room = arena(ctx, "signal")?
   let wrapper = fp"{room.base}/wrapper.xsh"
