@@ -1,6 +1,8 @@
 ##! Plan native tests and print one shard in xsht --exact-ids-file format.
 ##! Inventory is fresh xsht test --list-json; timings are a previous full
 ##! schema-1 event ledger and independently recorded process exit code.
+##! Supply a target-eligible inventory for strict exact runs. Ineligible tests
+##! are not automatically filtered; any exact-run skip remains incomplete.
 
 use performance.results
 use performance.test_plan
