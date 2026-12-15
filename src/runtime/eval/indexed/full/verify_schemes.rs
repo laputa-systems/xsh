@@ -3623,7 +3623,7 @@ fn verify_body_expression(
             let arguments = [Some(command.target), Some(command.argv), command.cwd, command.env,
                 command.stdin, command.stdout, command.stderr, command.stdout_append, command.stderr_append,
                 command.timeout, command.detach, command.new_session, command.ignore_hup, command.cpu_max,
-                command.accept, command.same_group];
+                command.accept, command.same_group, command.env_clear];
             let mut actual = Vec::with_capacity(arguments.len());
             for argument in arguments { actual.push(argument.map(|value| child(value, budget)).transpose()?); }
             SchemeType::Ground(commands::process_command_argv(&actual, scheme_scope, budget)?)

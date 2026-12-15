@@ -8476,7 +8476,7 @@ impl<'a> ProducerProof<'a> {
             if actual != super::SchemeType::Ground(Type::Command) { return Err(IrVerifyError::new("generic command result disagrees with its native contract")); }
             let arguments = [Some(command.target), Some(command.argv), command.cwd, command.env, command.stdin,
                 command.stdout, command.stderr, command.stdout_append, command.stderr_append, command.timeout,
-                command.detach, command.new_session, command.ignore_hup, command.cpu_max, command.accept, command.same_group];
+                command.detach, command.new_session, command.ignore_hup, command.cpu_max, command.accept, command.same_group, command.env_clear];
             let mut actual = Vec::with_capacity(arguments.len());
             for argument in arguments {
                 actual.push(argument.map(|argument| self.scoped_expression_type(decoder, argument.raw() as usize)?
@@ -8490,7 +8490,7 @@ impl<'a> ProducerProof<'a> {
         }
         let arguments = [Some(command.target), Some(command.argv), command.cwd, command.env, command.stdin,
             command.stdout, command.stderr, command.stdout_append, command.stderr_append, command.timeout,
-            command.detach, command.new_session, command.ignore_hup, command.cpu_max, command.accept, command.same_group];
+            command.detach, command.new_session, command.ignore_hup, command.cpu_max, command.accept, command.same_group, command.env_clear];
         let actual = arguments.iter().map(|argument| match argument {
             Some(argument) => self.need_context(decoder, argument.raw() as usize),
             None => Ok(None),

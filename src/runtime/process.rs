@@ -4340,18 +4340,17 @@ pub fn resolve_executable(invocation: &ProcessInvocation) -> Result<PathBuf, Run
         return Ok(executable);
     }
 
-    let path_bytes = invocation.env.get(b"PATH".as_slice());
-    let cache_key = (
-        path_bytes.map(Vec::as_slice).unwrap_or(&[]).to_vec(),
-        invocation.target.clone(),
-    );
+    let Some(path_bytes) = invocation.env.get(b"PATH".as_slice()) else {
+        return Err(missing_executable(&invocation.target));
+    };
+    let cache_key = (path_bytes.clone(), invocation.target.clone());
     if let Some(cached) = EXECUTABLE_CACHE.with(|c| c.borrow().get(&cache_key).cloned()) {
         return Ok(cached);
     }
 
     let mut found_non_executable = false;
-    if let Some(path_env) = path_bytes {
-        let path_env = os_string_from_bytes(path_env);
+    {
+        let path_env = os_string_from_bytes(path_bytes);
         for dir in std::env::split_paths(&path_env) {
             let base = if dir.as_os_str().is_empty() {
                 invocation.cwd.clone()

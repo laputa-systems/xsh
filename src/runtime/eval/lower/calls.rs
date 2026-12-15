@@ -1422,6 +1422,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 )?),
                                 None => None,
                             },
+                            env_clear: match options.env_clear {
+                                Some(expr) => Some(self.lower_producer_call_argument(
+                                    &expr,
+                                    slots,
+                                    current_function,
+                                    item_slot,
+                                )?),
+                                None => None,
+                            },
                             span,
                         };
                         return Some(push_build_row!(

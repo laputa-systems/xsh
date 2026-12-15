@@ -224,6 +224,7 @@ struct LoweredProcessCommandArgvArgs {
     cpu_max: Option<CallArgument>,
     accept: Option<CallArgument>,
     same_group: Option<CallArgument>,
+    env_clear: Option<CallArgument>,
 }
 
 
@@ -6278,6 +6279,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             cpu_max: ordered.get(13).copied().flatten(),
                             accept: ordered.get(14).copied().flatten(),
                             same_group: ordered.get(15).copied().flatten(),
+                            env_clear: ordered.get(16).copied().flatten(),
                             span,
                         };
                         push_build_row!(self, expr, BuildExprRow::ProcessCommandArgv(Box::new(command)))

@@ -2220,6 +2220,7 @@ struct LoweredProcessCommandArgv {
     cpu_max: Option<BuildExprId>,
     accept: Option<BuildExprId>,
     same_group: Option<BuildExprId>,
+    env_clear: Option<BuildExprId>,
     span: Span,
 }
 

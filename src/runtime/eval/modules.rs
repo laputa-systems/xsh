@@ -45,7 +45,7 @@ impl Evaluator {
         plan: &CommandPlan,
         span: Span,
     ) -> Result<ProcessInvocation, RuntimeError> {
-        let mut env = self.env.snapshot_clone();
+        let mut env = if plan.env_clear { BTreeMap::new() } else { self.env.snapshot_clone() };
         let mut env_overlay = BTreeMap::new();
         for (name, value) in &plan.env {
             if name.is_empty() || name.contains('\0') || name.contains('=') {
