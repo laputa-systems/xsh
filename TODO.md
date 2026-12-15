@@ -1305,15 +1305,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-473 · P4 · Container quarantine prepare and resolve is copied into four dev/performance modules
-
-- **Area:** dev tooling · leases
-- **Where:** dev/performance/tokei_case.xsh, laputa_plan.xsh, frontend_run.xsh, focused_case.xsh; dev/leases.xsh
-- **Problem:** Each module carries its own private copy of the lease quarantine prepare and resolve steps around an owned container (cleanup marker, unresolved state, resolution after verified cleanup). `focused_case.xsh` passes its callback state through the environment variable `XSH_FOCUSED_QUARANTINE` because XSH has no anonymous procs.
-- **Recommendation:** Hoist the two steps into `dev/leases.xsh` as exports with the lease file as argument, and make the four modules call them. Acceptance: one definition, the existing native tests of the four still pass.
-- **Fix with:** single-source-of-truth
-- **Effort:** S
-
 ### XSH-474 · P4 · dev/performance keeps two Python oracles by design: core_reference.py and oracle_mutants/service_oracle.py
 
 - **Area:** dev tooling · performance harnesses

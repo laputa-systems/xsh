@@ -195,8 +195,6 @@ type Finished = {status: Int, stdout: Bytes, stderr: Bytes}
 # A container cleanup and the Docker commands it ran.
 type Cleanup = {resolved: Bool, container_ids: List[Str], commands: List[Str]}
 
-type Quarantine = {marker: Path, dev: Int, ino: Int, message: Bytes}
-
 type CommandResult = {exit_code: Int?, stdout: Str, stderr: Str}
 
 type Inspection = {labels: Map[Any]?, absent: Bool}
@@ -819,35 +817,6 @@ proc temporary_directory(parent: Path, prefix: Str) [fs, env, error] -> Result[P
   directory
 }
 
-# Fences the next run until the container is proven gone: the marker beside
-# the native lease file and its text in the lease file.
-proc prepare_cleanup_unresolved(lease: leases.NativeLease, detail: Str) [fs, error] -> Result[Quarantine, Error] {
-  leases.mark_cleanup_unresolved(lease, detail)
-  let marker = leases.marker_path(lease.native)
-  let info = fs.stat(marker, follow_symlinks: false)?
-  Ok(Quarantine(marker:, dev: info.dev, ino: info.ino, message: bytes.from_text(f"cleanup-unresolved: util-linux {detail}\n")))
-}
-
-# Lifts the fence after a proven cleanup, if the marker is still the one this
-# run wrote. A failed removal restores the lease text.
-proc resolve_cleanup_unresolved(lease: leases.NativeLease, quarantine: Quarantine) [fs, error] {
-  let info = fs.stat(quarantine.marker, follow_symlinks: false)?
-  guard info.kind == "file" and info.dev == quarantine.dev and info.ino == quarantine.ino else {
-    fail "cleanup marker identity changed before resolution"
-  }
-
-  lease.native.truncate(0)
-  fs.sync_path(lease.native)
-  match quarantine.marker.unlink() {
-    Ok(_) => fs.sync_path(lease.native.parent())
-    Err(failure) => {
-      let _ = bytes.write_at(lease.native, 0, quarantine.message, regular: true)
-      let _ = fs.sync_path(lease.native)
-      Err(failure)
-    }
-  }
-}
-
 # One Docker command with the cleanup timeout. Null exit code: it could not
 # run or did not finish.
 proc docker_command(docker: Str, args: List[Str], timeout_seconds = cleanup_timeout_seconds) [process, time, error] -> CommandResult {
@@ -966,7 +935,7 @@ proc checked_docker(
   scratch: Path,
   timeout_seconds: Int,
   lease: leases.NativeLease,
-  quarantine: Quarantine,
+  quarantine: leases.Quarantine,
 ) [fs, process, env, time, error] -> Result[Finished, Error] {
   let directory = temporary_directory(scratch, "adapter-")?
   let cidfile = fp"{directory}/container.cid"
@@ -1017,7 +986,7 @@ proc checked_docker(
   var resolution_error = null
   var scratch_error = null
   if resolved {
-    match try { resolve_cleanup_unresolved(lease, quarantine)? } {
+    match try { leases.resolve_quarantine(lease.native, quarantine, .LaputaContainer)? } {
       Ok(_) => {}
       Err(failure) => {
         resolution_error = failure.message
@@ -1159,7 +1128,7 @@ proc launch(
   }
   verify_image(image, docker:)
   pending_signal()
-  let quarantine = prepare_cleanup_unresolved(lease, f"{case}: container launch in progress")?
+  let quarantine = leases.prepare_quarantine(lease.native, f"{case}: container launch in progress", .LaputaContainer)?
   let ran = try { checked_docker(docker, argv, work, TIMEOUT_SECONDS, lease, quarantine)? }
   let finished = match ran {
     Ok(value) => value

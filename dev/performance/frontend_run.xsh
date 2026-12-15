@@ -86,43 +86,6 @@ export pure changes(before: Map[Str], after: Map[Str]) -> Map[Str] {
   result
 }
 
-# The identity of the cleanup marker that a launch published.
-type Quarantine = {lease_file: Path, marker: Path, dev: Int, ino: Int}
-
-# Publishes the cleanup quarantine of the native lease before a launch.
-proc prepare_cleanup_unresolved(lease_file: Path, detail: Str) [fs, error] -> Result[Quarantine] {
-  leases.mark_cleanup_unresolved(leases.NativeLease(lease_file, []), detail)
-  let marker = leases.marker_path(lease_file)
-  let info = fs.stat(marker, follow_symlinks: false)?
-  Ok(Quarantine(lease_file:, marker:, dev: info.dev, ino: info.ino))
-}
-
-# Lifts the quarantine after the launched group's cleanup was proven: clears
-# the lease file, then removes the marker it published. A marker that changed
-# meanwhile stays, and so does the quarantine.
-proc resolve_cleanup_unresolved(held: Quarantine) [fs, error] {
-  let info = fs.stat(held.marker, follow_symlinks: false)?
-  if info.kind != "file" or info.dev != held.dev or info.ino != held.ino {
-    fail "cleanup marker identity changed before resolution"
-  }
-
-  let lease = fs.stat(held.lease_file, follow_symlinks: false)?
-  guard lease.kind == "file" else { fail f"unsafe lease path: {held.lease_file}" }
-  held.lease_file.truncate(0)
-  fs.sync_path(held.lease_file)
-  match held.marker.remove(missing_ok: false) {
-    Ok(_) => {}
-    Err(failure) => {
-      # Restore the lease sentinel so the quarantine stays whole.
-      let message = bytes.from_text(f"{leases.UNRESOLVED_PREFIX} util-linux {LAUNCH_DETAIL}\n")
-      let _ = try { bytes.write_at(held.lease_file, 0, message, regular: true)? }
-      return Err(failure)
-    }
-  }
-
-  fs.sync_path(held.marker.parent())
-}
-
 # Whether no process of group `pgid` is left, zombies included, within the
 # cleanup wait.
 proc group_gone(pgid: Int) [process, time, error] -> Result[Bool] {
@@ -176,11 +139,11 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
   let assignments = [f"{key}={value}" for {key, value} in environment]
   # `env -i` gives the child exactly `environment`; an XSH `env` only adds.
   let command = process.command_argv("env", ["env", "-i", @assignments, @argv], cwd:, stdin: b"", stdout: stdout_path, stderr: stderr_path)
-  var quarantine: Quarantine? = null
-  if let file = lease_file { quarantine = prepare_cleanup_unresolved(file, LAUNCH_DETAIL)? }
+  var quarantine: leases.Quarantine? = null
+  if let file = lease_file { quarantine = leases.prepare_quarantine(file, LAUNCH_DETAIL, .FrontendGroup)? }
   let started = spawn command
   let child = started ?? { |failure|
-    if let held = quarantine { resolve_cleanup_unresolved(held) }
+    if let held = quarantine { leases.resolve_quarantine(fp"{held.lease}", held, .FrontendGroup) }
     return Err(failure)
   }
   var finished = false
@@ -192,7 +155,7 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
       let _ = try { process.kill_group(child.pid, "KILL") }
       let _ = try { process.wait_timeout([child], 10ms)? }
       if group_gone(child.pid) ?? false {
-        if let held = quarantine { let _ = try { resolve_cleanup_unresolved(held) } }
+        if let held = quarantine { let _ = try { leases.resolve_quarantine(fp"{held.lease}", held, .FrontendGroup) } }
       }
     }
   }
@@ -221,7 +184,7 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
 
   if problem == null {
     if let held = quarantine {
-      match resolve_cleanup_unresolved(held) {
+      match leases.resolve_quarantine(fp"{held.lease}", held, .FrontendGroup) {
         Ok(_) => {}
         Err(failure) => problem = failure.message
       }

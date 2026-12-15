@@ -148,11 +148,90 @@ export proc native_lease(root: Path) [fs, error] -> Result[NativeLease, Error] {
 ## Fences the next run after an unproven cleanup: publishes the marker beside
 ## the native lease file, then writes the same text into the lease file.
 export proc mark_cleanup_unresolved(lease: NativeLease, detail: Str) [fs, error] {
-  let message = bytes.from_text(f"cleanup-unresolved: util-linux {detail}\n")
-  write_marker(lease.native, message)
-  let _ = bytes.write_at(lease.native, 0, message, regular: true)?
-  lease.native.truncate(message.len())
-  fs.sync_path(lease.native)
+  write_cleanup_fence(lease.native, bytes.from_text(cleanup_message(detail)))
+}
+
+pure cleanup_message(detail: Str) -> Str {
+  f"{UNRESOLVED_PREFIX} util-linux {detail}\n"
+}
+
+proc write_cleanup_fence(lease: Path, message: Bytes) [fs, error] {
+  write_marker(lease, message)
+  let _ = bytes.write_at(lease, 0, message, regular: true)?
+  lease.truncate(message.len())
+  fs.sync_path(lease)
+}
+
+## The existing identity and restoration contracts of the launch adapters.
+export enum QuarantineMode { BoundLease, FrontendGroup, LaputaContainer }
+
+## The fence written before a launch; BoundLease also records the original
+## lease inode. Strings and integers allow the focused callback to pass it
+## through its existing JSON environment handoff.
+export type Quarantine = {lease: Str, marker_dev: Int, marker_ino: Int, lease_dev: Int, lease_ino: Int, message: Str}
+
+## Bound-lease adapters translate identity failures to their public error family.
+export error QuarantineError = IdentityChanged(message: Str)
+
+## Write the durable fence before the launch and remember its marker identity.
+export proc prepare_quarantine(lease: Path, detail: Str, mode: QuarantineMode) [fs, error] -> Result[Quarantine, Error] {
+  let before = if mode == .BoundLease { fs.stat(lease, follow_symlinks: false)? } else { null }
+  let message = cleanup_message(detail)
+  write_cleanup_fence(lease, bytes.from_text(message))
+  let marker = fs.stat(marker_path(lease), follow_symlinks: false)?
+  Ok(Quarantine(
+    lease: lease.display(),
+    marker_dev: marker.dev,
+    marker_ino: marker.ino,
+    lease_dev: if let info = before { info.dev } else { 0 },
+    lease_ino: if let info = before { info.ino } else { 0 },
+    message:,
+  ))
+}
+
+## Clear the fence only after the caller proved cleanup. Preserve each launch
+## adapter's identity checks and recovery on marker removal failure.
+export proc resolve_quarantine(lease: Path, quarantine: Quarantine, mode: QuarantineMode) [fs, error] {
+  let marker = marker_path(lease)
+  let current = fs.stat(marker, follow_symlinks: false)?
+  if current.kind != "file" or current.dev != quarantine.marker_dev or current.ino != quarantine.marker_ino {
+    let detail = "cleanup marker identity changed before resolution"
+    return Err(QuarantineError.IdentityChanged(detail)) when mode == .BoundLease
+    fail detail
+  }
+  if mode != .LaputaContainer {
+    let native = fs.stat(lease, follow_symlinks: false)?
+    if mode == .BoundLease {
+      guard native.kind == "file" and native.dev == quarantine.lease_dev and native.ino == quarantine.lease_ino else {
+        return Err(QuarantineError.IdentityChanged("native lease identity changed before resolution"))
+      }
+    } else {
+      guard native.kind == "file" else { fail f"unsafe lease path: {lease}" }
+    }
+  }
+  lease.truncate(0)
+  fs.sync_path(lease)
+  let removal = if mode == .LaputaContainer { marker.unlink() } else { marker.remove(missing_ok: false) }
+  match removal {
+    Ok(_) => fs.sync_path(marker.parent())
+    Err(failure) => {
+      let message = bytes.from_text(quarantine.message)
+      match mode {
+        .BoundLease => {
+          let _ = try {
+            let _ = bytes.write_at(lease, 0, message, regular: true)?
+            lease.truncate(message.len())
+          }
+        },
+        .FrontendGroup => { let _ = try { bytes.write_at(lease, 0, message, regular: true)? } },
+        .LaputaContainer => {
+          let _ = bytes.write_at(lease, 0, message, regular: true)
+          let _ = fs.sync_path(lease)
+        },
+      }
+      return Err(failure)
+    }
+  }
 }
 
 # Writes the marker durably without replacing one that exists: the text goes
