@@ -30,8 +30,9 @@ jobs:
       - name: Prove the retry cases and generate the production assertions
         run: |
           mkdir -p .work
-          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build spec-cases Xsh.Proofs.Core.OrdinaryScopes
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build spec-cases
           lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" exe spec-cases
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Proofs.Core.OrdinaryScopes
           LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/OrdinaryScopeCases.lean > .work/OrdinaryScopeCases.txt
           test -s .work/OrdinaryScopeCases.txt
           cp .work/OrdinaryScopeCases.txt formal/corpora/OrdinaryScopeCases.txt

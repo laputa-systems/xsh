@@ -68,15 +68,21 @@ def observe (binding : String) (nested : Bool) : Option ErrorObservation := do
 /-- In the parser-exported finite cases, the exhausted retry retains the
 last attempt's error and both contexts. The captured Result passed through a
 context as data stays nested and unannotated. -/
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 4000000 in
 theorem parsed_scope_observations :
     observe "exhausted_scope" false = some ⟨"AssertionError", "Failed", "last attempt", ["inner", "outer"]⟩ ∧
     observe "nested_scope" true = some ⟨"AssertionError", "Failed", "stored failure", []⟩ := by
+  unfold observe evaluated file
   decide +kernel
 
 /-- Selected exhaustion and early rejection preserve the original error. -/
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 4000000 in
 theorem parsed_retry_selectors_preserve_failure :
     observe "selector_matched" false = some ⟨"AssertionError", "Failed", "selected failure", []⟩ ∧
     observe "selector_missed" false = some ⟨"AssertionError", "Failed", "unselected failure", []⟩ := by
+  unfold observe evaluated file
   decide +kernel
 
 end Xsh.Proofs.Core.OrdinaryScopes
