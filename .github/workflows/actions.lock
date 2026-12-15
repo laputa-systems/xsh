@@ -3,6 +3,9 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/gha1-post-allocator-native-x86.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'laputa-systems/buildlib@c09e0cdfc7e3cf34f098dc208782f40faf95bca1'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
