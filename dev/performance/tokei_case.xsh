@@ -146,8 +146,6 @@ export type DockerResult = {status: Int, stdout: Bytes, stderr: Bytes}
 
 type Observation = {tokei_version: Str, xsh_report: Str, tokei_report: Str}
 
-type Quarantine = {marker_dev: Int, marker_ino: Int, lease_dev: Int, lease_ino: Int, message: Bytes}
-
 type Cleanup = {resolved: Bool, detail: Str}
 
 type CommandResult = {code: Int, stdout: Str, stderr: Str}
@@ -471,47 +469,11 @@ export proc gate_source_digest(root: Path, xsh: Path) [fs, process, env, error] 
   Ok(digest)
 }
 
-# Fences the native lease before a container starts: the marker and the lease
-# text name the launch until `resolve_quarantine` clears them.
-proc prepare_quarantine(lease: leases.NativeLease, detail: Str) [fs, error] -> Result[Quarantine, Error] {
-  let before = fs.stat(lease.native, follow_symlinks: false)?
-  leases.mark_cleanup_unresolved(lease, detail)
-  let marker = fs.stat(leases.marker_path(lease.native), follow_symlinks: false)?
-  Ok(
-    Quarantine(
-      marker_dev: marker.dev,
-      marker_ino: marker.ino,
-      lease_dev: before.dev,
-      lease_ino: before.ino,
-      message: bytes.from_text(f"cleanup-unresolved: util-linux {detail}\n"),
-    ),
-  )
-}
-
-# Clears the fence once the container is proven gone: empties the lease file,
-# then removes the marker. When the marker cannot be removed, the lease text
-# is restored.
-proc resolve_quarantine(lease: leases.NativeLease, quarantine: Quarantine) [fs, error] {
-  let marker = leases.marker_path(lease.native)
-  let current = fs.stat(marker, follow_symlinks: false)?
-  guard current.kind == "file" and current.dev == quarantine.marker_dev and current.ino == quarantine.marker_ino else {
-    return Err(invalid("cleanup marker identity changed before resolution"))
-  }
-  let native = fs.stat(lease.native, follow_symlinks: false)?
-  guard native.kind == "file" and native.dev == quarantine.lease_dev and native.ino == quarantine.lease_ino else {
-    return Err(invalid("native lease identity changed before resolution"))
-  }
-  lease.native.truncate(0)
-  fs.sync_path(lease.native)
-  match marker.remove(missing_ok: false) {
-    Ok(_) => fs.sync_path(marker.parent())
-    Err(failure) => {
-      let _ = try {
-        let _ = bytes.write_at(lease.native, 0, quarantine.message, regular: true)?
-        lease.native.truncate(quarantine.message.len())
-      }
-      return Err(failure)
-    }
+# Keep the adapter's public identity error, while sharing the fence itself.
+proc resolve_tokei_quarantine(lease: leases.NativeLease, quarantine: leases.Quarantine) [fs, error] {
+  leases.resolve_quarantine(lease.native, quarantine, .BoundLease) ?? { |failure|
+    if let leases.QuarantineError.IdentityChanged {message} = failure { return Err(invalid(message)) }
+    return Err(failure)
   }
 }
 
@@ -632,7 +594,7 @@ export proc checked_docker(
   arguments: List[Str],
   scratch: Path,
   lease: leases.NativeLease,
-  quarantine: Quarantine,
+  quarantine: leases.Quarantine,
 ) [fs, net, process, env, time, error] -> Result[DockerResult, Error] {
   let directory = fp"{scratch}/adapter-{random.bytes(8)?.sha256().hex()[0..16]}"
   directory.mkdir()
@@ -656,7 +618,7 @@ export proc checked_docker(
       # Cancelled: the client's process group is gone; remove what it started.
       let cleanup = cleanup_owned(cidfile, owner) ?? Cleanup(false, "")
       if cleanup.resolved {
-        let _ = resolve_quarantine(lease, quarantine)
+        let _ = resolve_tokei_quarantine(lease, quarantine)
         let _ = directory.remove()
       }
     }
@@ -680,7 +642,7 @@ export proc checked_docker(
     return Err(invalid(f"{reason}cleanup unresolved; owned cidfile retained at {cidfile}: {cleanup.detail}"))
   }
 
-  resolve_quarantine(lease, quarantine)
+  resolve_tokei_quarantine(lease, quarantine)
   let removed = directory.remove()
   let done = attempt?
   removed?
@@ -740,7 +702,7 @@ export proc observe(
   ]
   let admitted = admission(config)?
   verify_image_id(config.image_id)
-  let quarantine = prepare_quarantine(lease, f"{CASE_NAME}: container launch in progress")?
+  let quarantine = leases.prepare_quarantine(lease.native, f"{CASE_NAME}: container launch in progress", .BoundLease)?
   let result = checked_docker(arguments, config.scratch, lease, quarantine)?
   guard result.status == 0 and result.stderr.is_empty() else {
     return Err(

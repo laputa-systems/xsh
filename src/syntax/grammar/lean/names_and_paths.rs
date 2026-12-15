@@ -15,7 +15,8 @@ const SPANS: &[(&str, &str, &str)] = &[
     ("src/syntax/parser.rs", "    pub(in crate::syntax::parser) fn expect_ident(", "    pub(in crate::syntax::parser) fn expect_proc_ident("),
     ("src/sema/check.rs", "    pub(crate) fn check_standard_module_shadow(", "    pub(crate) fn reveal_type("),
     ("src/sema/check/scopecheck.rs", "pub(crate) fn reads_standard_module(", "fn merge_binding_map"),
-    ("src/sema/check/scopecheck.rs", "        if let ArenaExprKind::Field { base, name: member } = node.kind", "    fn comprehension("),
+    ("src/sema/check/scopecheck.rs", "        if let ArenaExprKind::Field { base, name: member }\n", "    fn comprehension("),
+    ("src/sema/check/command.rs", "    pub(super) fn check_proc_command_arena(", "        if self\n"),
     ("src/sema/check/decl.rs", "        if let Some(key) = resolved {\n            let path_last", "            self.import_user_module("),
 ];
 
@@ -116,6 +117,23 @@ fn write_names_and_paths_corpus() {
         );
         let read = check(source, DiagnosticCode::CheckStandardModuleShadow);
         writeln!(out, "#guard readsStandardModule {name:?} {function} == {read}").unwrap();
+    }
+    for (name, member) in [("csv", "decode"), ("csv", "value"), ("env", "HOME"), ("value", "decode")] {
+        let function = crate::modules::api_spec().module_overloads(name, member).is_some();
+        let source = format!(
+            "type R = {{decode: Int, value: Int, HOME: Int}}\npure f({name}: R?) -> Int {{ {name}?.{member} ?? 0 }}\n"
+        );
+        let read = check(source, DiagnosticCode::CheckStandardModuleShadow);
+        writeln!(out, "#guard readsStandardModule {name:?} {function} == {read}").unwrap();
+    }
+    for (source, bound, reserved, expected_code) in [
+        ("json.encode foo\n", false, false, DiagnosticCode::CheckModuleCommandSyntax),
+        ("let json = 1\njson.encode foo\n", true, false, DiagnosticCode::CheckUnresolvedProcCommand),
+        ("let error = \"bound\"\nerror.fail missing\n", true, true, DiagnosticCode::CheckModuleCommandSyntax),
+    ] {
+        assert!(check(source.to_owned(), expected_code), "expected {expected_code:?} for {source}");
+        let advised = expected_code == DiagnosticCode::CheckModuleCommandSyntax;
+        writeln!(out, "#guard moduleCommandAdvice true {bound} {reserved} == {advised}").unwrap();
     }
     for last in ["my-lib", "helper"] {
         std::fs::write(dir.path().join(format!("{last}.xsh")), "##! Test library.\n## A value.\nexport let n: Int = 1\n").unwrap();
