@@ -36,6 +36,11 @@ if args[0] == "run" {{
   }
 }
 
+test test_distribution_selects_allocator_without_sharing_native_test_features {
+  assert target_policy.distribution_features == "xsh/net xsh/ssh xsh/tools xsh/allocator-bun"
+  assert target_policy.distribution_test_features == "xsht/native-tests,xsht/allocator-bun"
+}
+
 test test_supported_target_records_and_default {
   assert target_policy.default_triple == "x86_64-unknown-linux-musl"
   assert target_policy.host_default_triple(target_policy.Linux, target_policy.X86_64)? == "x86_64-unknown-linux-musl"

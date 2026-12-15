@@ -7,8 +7,6 @@ static ALLOC: xsh::product_allocator::Allocator = xsh::product_allocator::Alloca
 #[macro_use]
 #[path = "test_binary.rs"]
 mod test_binary;
-#[path = "cli.rs"]
-mod cli;
 #[path = "core.rs"]
 mod core;
 #[path = "diagnostics.rs"]
