@@ -41,3 +41,16 @@ fn causes_reference_documents_typed_translation_and_example() {
     assert!(example.contains("cause: failure"));
     assert!(example.contains("BuildCauseError"));
 }
+
+#[test]
+fn syntax_query_is_only_registered_in_tooling_builds() {
+    let spec = xsh_registry::signature::api_spec();
+    assert_eq!(
+        spec.modules.iter().any(|module| module.name == "syntax" && module.sig.functions.iter().any(|function| function.name == "inspect")),
+        cfg!(feature = "tools"),
+    );
+    let references = language_references();
+    let ast = references.iter().find(|item| item.id == "cli.xsht-ast").expect("syntax command reference");
+    assert!(ast.docs.contract.contains("--format json"));
+    assert!(ast.docs.contract.contains("UTF-8 byte ranges"));
+}
