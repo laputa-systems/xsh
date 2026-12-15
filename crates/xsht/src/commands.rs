@@ -370,16 +370,20 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "ast",
-        summary: "Print parser debug output",
+        summary: "Find source declarations and enclosing syntax",
         quick_label: "Inspect syntax",
         args: "SCRIPT",
         usage: &[&[UsagePart::Args]],
-        options: &[],
+        options: &[
+            OptionSpec { names: &["--at"], arg: OptionArg::value_or_equals("BYTE"), repeatable: false, description: "Show enclosing nodes at a zero-based UTF-8 byte offset, smallest first" },
+            OptionSpec { names: &["--kind"], arg: OptionArg::value_or_equals("KIND"), repeatable: false, description: "Show only findings of the selected kind" },
+            OptionSpec { names: &["--format"], arg: OptionArg::value_or_equals("FORMAT").in_usage("text|json"), repeatable: false, description: "Render text or JSON" },
+        ],
         removed: &[],
         options_end_at_first_argument: false,
         details: &[],
         notes: &[],
-        examples: &["xsht ast hello.xsh"],
+        examples: &["xsht ast hello.xsh", "xsht ast --at 42 --format json hello.xsh"],
     },
     CommandSpec {
         name: "highlight",
