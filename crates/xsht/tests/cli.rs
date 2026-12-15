@@ -2801,3 +2801,44 @@ fn xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer() {
     let unknown = run(&["help", "nope"]);
     assert_eq!(unknown.status.code(), Some(2));
 }
+
+#[test]
+fn migrated_import_lints_preserve_cli_diagnostics_and_joint_fix() {
+    let dir = cli_tempdir();
+    fs::write(
+        dir.path().join("a.xsh"),
+        "##! Fixture module.\n## Return a fixture value.\nexport pure number() -> Int { 1 }\n",
+    ).unwrap();
+    fs::write(
+        dir.path().join("z.xsh"),
+        "##! Fixture module.\n## Return a fixture value.\nexport pure number() -> Int { 2 }\n",
+    ).unwrap();
+    let proposed = dir.path().join("proposed.xsh");
+    fs::write(&proposed, "# café\nuse z as z\nuse a\nprint z.number()\nprint a.number()\n").unwrap();
+
+    let run = |fix| {
+        let mut command = Command::new(test_bin!("xsht"));
+        command.current_dir(dir.path()).arg("lint");
+        if fix {
+            command.arg("--fix");
+        }
+        command.args(["--only", "lint.redundant-use-alias,lint.unsorted-imports", "proposed.xsh"])
+            .output().expect("run XSH-owned import lint rules")
+    };
+    let before = run(false);
+    assert_eq!(before.status.code(), Some(1), "{before:?}");
+    let found = super::stderr_before_timing_line("lint", &before.stderr);
+    assert_eq!(found.matches("warn[lint.unsorted-imports]").count(), 1, "{found}");
+    assert_eq!(found.matches("warn[lint.redundant-use-alias]").count(), 1, "{found}");
+    assert!(found.contains("proposed.xsh:2:1"), "{found}");
+    assert!(found.contains("the last path segment is the binding"), "{found}");
+    assert!(found.contains("help: drop the redundant alias"), "{found}");
+    assert!(found.contains("help: sort import block -> use a\nuse z as z"), "{found}");
+
+    let fixed = run(true);
+    assert!(fixed.status.success(), "{fixed:?}");
+    assert_eq!(fs::read_to_string(&proposed).unwrap(), "# café\nuse a\nuse z\nprint z.number()\nprint a.number()\n");
+    let clean = run(false);
+    assert!(clean.status.success(), "{clean:?}");
+    assert_eq!(super::stderr_before_timing_line("lint", &clean.stderr), "");
+}

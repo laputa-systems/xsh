@@ -1,5 +1,5 @@
-use lint_imports
-use source_snapshot as snapshots
+use tooling.lint_imports
+use tooling.source_snapshot as snapshots
 
 test typed_alias_report {
   let source = "# café\nuse checks.disk as disk\nuse a.b as other\n"
