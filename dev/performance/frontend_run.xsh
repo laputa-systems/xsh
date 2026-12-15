@@ -139,11 +139,11 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
   let assignments = [f"{key}={value}" for {key, value} in environment]
   # `env -i` gives the child exactly `environment`; an XSH `env` only adds.
   let command = process.command_argv("env", ["env", "-i", @assignments, @argv], cwd:, stdin: b"", stdout: stdout_path, stderr: stderr_path)
-  var quarantine: leases.Quarantine? = null
-  if let file = lease_file { quarantine = leases.prepare_quarantine(file, LAUNCH_DETAIL, .FrontendGroup)? }
+  var quarantine: {file: Path, fence: leases.Quarantine}? = null
+  if let file = lease_file { quarantine = {file, fence: leases.prepare_quarantine(file, LAUNCH_DETAIL, .FrontendGroup)?} }
   let started = spawn command
   let child = started ?? { |failure|
-    if let held = quarantine { leases.resolve_quarantine(fp"{held.lease}", held, .FrontendGroup) }
+    if let held = quarantine { leases.resolve_quarantine(held.file, held.fence, .FrontendGroup) }
     return Err(failure)
   }
   var finished = false
@@ -155,7 +155,7 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
       let _ = try { process.kill_group(child.pid, "KILL") }
       let _ = try { process.wait_timeout([child], 10ms)? }
       if group_gone(child.pid) ?? false {
-        if let held = quarantine { let _ = try { leases.resolve_quarantine(fp"{held.lease}", held, .FrontendGroup) } }
+        if let held = quarantine { let _ = try { leases.resolve_quarantine(held.file, held.fence, .FrontendGroup) } }
       }
     }
   }
@@ -184,7 +184,7 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
 
   if problem == null {
     if let held = quarantine {
-      match leases.resolve_quarantine(fp"{held.lease}", held, .FrontendGroup) {
+      match leases.resolve_quarantine(held.file, held.fence, .FrontendGroup) {
         Ok(_) => {}
         Err(failure) => problem = failure.message
       }
