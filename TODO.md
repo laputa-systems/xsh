@@ -830,15 +830,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-487 · P3 · Render native XSHT text coverage reports in XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/src/cli/coverage.rs, CoverageCollector::render and render_* helpers; tools/xsh-cov.xsh::render_text and tests/xsh/tooling-test.xsh
-- **Problem:** Rust renders text coverage reports even though the collector already holds complete typed line and decision facts. This is distinct from #275 test planning and from runtime event delivery.
-- **Recommendation:** Share and extend the existing tools/xsh-cov.xsh text renderer; retain collector and public forwarding/accessors, event lifecycle, and coverage JSON consumed by route_differential. Prove byte parity for both headings, differing per-test >=80 versus blended >80 truncation at 79/80/81, ordering and write errors; delete the Rust renderer.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-488 · P3 · Move both prefer-text-pattern lint recognizers into XSH
 
 - **Area:** Agent-first XSHT
