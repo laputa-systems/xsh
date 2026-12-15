@@ -67,4 +67,16 @@ theorem unary_callback_specializes_to_union (direct callback : Xsh.Core.EffectSe
   rw [EffectSet.contains_union, Bool.or_eq_true]
   simpa [specialize, EffectExpression.finite, EffectExpression.parameter, EffectExpression.union] using origin
 
+/-- Trace of a finite producer with one deferred observable callback. Creating
+and dropping a producer never invokes the callback; consuming it invokes it
+between the caller's creation and completion observations. -/
+def singleCallbackTrace (pulled : Bool) (callback : String) : List String :=
+  ["created"] ++ (if pulled then [callback] else []) ++ ["done"]
+
+theorem single_callback_not_invoked_at_creation (callback : String) :
+    singleCallbackTrace false callback = ["created", "done"] := rfl
+
+theorem single_callback_invoked_once_between_creation_and_completion (callback : String) :
+    singleCallbackTrace true callback = ["created", callback, "done"] := rfl
+
 end Xsh.Semantics.Effects.ProducerCallback
