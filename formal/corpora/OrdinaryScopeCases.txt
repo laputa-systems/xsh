@@ -11,3 +11,13 @@ if let Ok(held) = nested_scope.outcome {
     assert if let AssertionError.Failed {message} = failure { "stored failure" in message } else { false }
   } else { assert false, "expected scope failure" }
 } else { assert false, "expected Result data inside success" }
+if let Err(failure) = selector_matched.outcome {
+  assert "selected failure" in failure.message
+  assert failure.message.split("(ctx:").len() == 1
+  assert if let AssertionError.Failed {message} = failure { "selected failure" in message } else { false }
+} else { assert false, "expected scope failure" }
+if let Err(failure) = selector_missed.outcome {
+  assert "unselected failure" in failure.message
+  assert failure.message.split("(ctx:").len() == 1
+  assert if let AssertionError.Failed {message} = failure { "unselected failure" in message } else { false }
+} else { assert false, "expected scope failure" }

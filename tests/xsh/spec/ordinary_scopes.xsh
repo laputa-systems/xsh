@@ -58,6 +58,32 @@ let nested_scope = {
   {outcome, trace: data_trace}
 }
 let case_nested_data_trace = nested_scope.trace
+let selector_matched = {
+  var attempts = 0
+  var trace = 0
+  let outcome: Result[Int] = retry [0ms] on (_) {
+    attempts += 1
+    defer { trace = trace * 10 + 2 }
+    trace = trace * 10 + 1
+    assert false, "selected failure"
+    7
+  }
+  {outcome, attempts, trace}
+}
+let case_matching_retry_selector_trace = {attempts: selector_matched.attempts, trace: selector_matched.trace}
+let selector_missed = {
+  var attempts = 0
+  var trace = 0
+  let outcome: Result[Int] = retry [0ms] on (is Timeout) {
+    attempts += 1
+    defer { trace = trace * 10 + 2 }
+    trace = trace * 10 + 1
+    assert false, "unselected failure"
+    7
+  }
+  {outcome, attempts, trace}
+}
+let case_nonmatching_retry_selector_trace = {attempts: selector_missed.attempts, trace: selector_missed.trace}
 
 test test_case_cleanup_drives_retry {
   assert case_cleanup_drives_retry == {attempts: 2, trace: 14514, value: 7}
@@ -69,4 +95,12 @@ test test_case_exhausted_scope_trace {
 
 test test_case_nested_data_trace {
   assert case_nested_data_trace == 14
+}
+
+test test_case_matching_retry_selector_trace {
+  assert case_matching_retry_selector_trace == {attempts: 2, trace: 1212}
+}
+
+test test_case_nonmatching_retry_selector_trace {
+  assert case_nonmatching_retry_selector_trace == {attempts: 1, trace: 12}
 }
