@@ -145,6 +145,14 @@ theorem plain_return_leaves_application_error (success : Ty) (error : Domain) :
   simp [procType, Source.success, joinSuccess]
   rfl
 
+/-- The formal branch supplies no error, so a nominal callback error remains
+the domain of the mixed return. This is the same judgment as the ground join. -/
+theorem mixed_scalar_nominal_result_preserves_family (family : String) :
+    procType (.data (.primitive .integer))
+      (.applicationResult (.primitive .integer) (.family family)) =
+      some (.result (.primitive .integer) (.errorFamily family)) :=
+  plain_return_leaves_application_error (.primitive .integer) (.family family)
+
 theorem mixed_scalar_base_result_keeps_outer_envelope (error : NominalError) :
     mixedBaseResultType (.primitive .integer) (.primitive .integer) =
       some (.result (.primitive .integer) (.primitive .error)) ∧
