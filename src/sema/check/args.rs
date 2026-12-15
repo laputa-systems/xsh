@@ -1345,7 +1345,7 @@ impl Checker {
                 let previous_schema = self.boundary.expected_schema.replace(schema.clone());
                 let actual = argument.ty;
                 self.boundary.expected_schema = previous_schema;
-                self.expect_api_argument(&expected, actual, argument.span);
+                self.expect_api_argument(sig.op, &expected, actual, argument.span);
                 expanded[0].ty = actual.clone();
                 contexts.push(CheckedArgumentContext { expected: Some(expected), schema });
             }
@@ -1363,7 +1363,7 @@ impl Checker {
             let actual = self.check_call_arg_arena(arena, source, &arg.kind, if checked_key { None } else { Some(&expected) });
             self.boundary.expected_schema = previous_schema;
             if !checked_key || !matches!(self.type_constraints.resolve(&actual), Ok(Type::Inference(_))) {
-                self.expect_api_argument(&expected, &actual, call_arg_span_arena(arena, &arg.kind));
+                self.expect_api_argument(sig.op, &expected, &actual, call_arg_span_arena(arena, &arg.kind));
             }
             expanded[index].ty = actual;
             contexts.push(CheckedArgumentContext { expected: Some(expected), schema });
@@ -1416,8 +1416,13 @@ impl Checker {
         }
     }
 
-    fn expect_api_argument(&mut self, expected: &Type, actual: &Type, span: Span) {
-        if expected == &Type::Path && is_path_like_type(actual) || expected.accepts_readonly_argv_argument(actual) { return; }
+    fn expect_api_argument(&mut self, op: xsh_registry::RuntimeOp, expected: &Type, actual: &Type, span: Span) {
+        if expected == &Type::Path && is_path_like_type(actual)
+            || expected.accepts_readonly_argv_argument(actual)
+            || op == xsh_registry::RuntimeOp::JsonDeclaredKeys && expected.accepts_json_declared_key_path(actual)
+        {
+            return;
+        }
         self.expect_type(expected, actual, span);
     }
 
@@ -1511,7 +1516,7 @@ impl Checker {
             let parameter = &signature.params[slot];
             let expected = self.type_constraints.resolve(&parameter.ty).unwrap_or_else(|_| parameter.ty.clone());
             let actual = self.type_constraints.resolve(&argument.ty).unwrap_or_else(|_| argument.ty.clone());
-            self.expect_api_argument(&expected, &actual, argument.span);
+            self.expect_api_argument(signature.op, &expected, &actual, argument.span);
         }
     }
 

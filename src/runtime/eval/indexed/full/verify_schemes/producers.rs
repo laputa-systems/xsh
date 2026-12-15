@@ -221,6 +221,7 @@ pub(in crate::runtime::eval::indexed::full) struct GroundProducerIndex {
 enum NativeParameterDomain {
     Invariant,
     ReadonlyArgv,
+    ReadonlyJsonKeyPath,
 }
 
 impl NativeParameterDomain {
@@ -228,10 +229,16 @@ impl NativeParameterDomain {
         if ty.is_readonly_argv_word_list() { Self::ReadonlyArgv } else { Self::Invariant }
     }
 
+    fn for_operation(op: super::super::RuntimeOp, ty: &Type) -> Self {
+        if op == super::super::RuntimeOp::JsonDeclaredKeys { Self::ReadonlyJsonKeyPath } else { Self::declared(ty) }
+    }
+
     fn accepts(self, parameter: &Type, actual: &Type) -> bool {
-        self == Self::ReadonlyArgv
-            && parameter.accepts_readonly_argv_argument(actual)
-            && ensure_closed_type(actual).is_ok()
+        (match self {
+            Self::Invariant => false,
+            Self::ReadonlyArgv => parameter.accepts_readonly_argv_argument(actual),
+            Self::ReadonlyJsonKeyPath => parameter.accepts_json_declared_key_path(actual),
+        }) && ensure_closed_type(actual).is_ok()
     }
 }
 
@@ -7929,7 +7936,7 @@ impl<'a> ProducerProof<'a> {
                             }
                             if let Some(actual) = actuals[position].get().unwrap().ty()
                                 && !actual.matches_expected(&parameter.ty)
-                                && !NativeParameterDomain::declared(&original.params[position].ty).accepts(&parameter.ty, actual)
+                                && !NativeParameterDomain::for_operation(op, &original.params[position].ty).accepts(&parameter.ty, actual)
                                 && !self.contextual_list_argument(decoder, argument, &parameter.ty)?
                                 && !self.relative_path_literal_argument(decoder, argument, &parameter.ty)?
                                 && !self.guarded_optional_argument(decoder, argument, actual, &parameter.ty)?
@@ -7948,7 +7955,7 @@ impl<'a> ProducerProof<'a> {
                     if previous.return_ty != signature.return_ty || previous.pure != signature.pure
                         || previous.effects != signature.effects || previous.params.len() != signature.params.len()
                         || previous.params.iter().zip(&signature.params).any(|(left, right)| left.ty != right.ty || left.defaulted != right.defaulted)
-                        || previous_original.params.iter().zip(&original.params).any(|(left, right)| NativeParameterDomain::declared(&left.ty) != NativeParameterDomain::declared(&right.ty))
+                        || previous_original.params.iter().zip(&original.params).any(|(left, right)| NativeParameterDomain::for_operation(op, &left.ty) != NativeParameterDomain::for_operation(op, &right.ty))
                     {
                         return Err(IrVerifyError::new("ground native operation has ambiguous parameter contracts"));
                     }
@@ -7959,7 +7966,7 @@ impl<'a> ProducerProof<'a> {
                 Some(crate::runtime::eval::ModuleCallPlan::SignatureCli(descriptor)) => descriptor.return_type(op == super::super::RuntimeOp::CliParseFull),
                 _ => signature.return_ty.clone(),
             };
-            (result, signature.params.iter().zip(&original.params).map(|(parameter, declared)| (parameter.ty.clone(), parameter.defaulted, NativeParameterDomain::declared(&declared.ty))).collect::<Vec<_>>(), signature.effects.to_vec(), signature.pure)
+            (result, signature.params.iter().zip(&original.params).map(|(parameter, declared)| (parameter.ty.clone(), parameter.defaulted, NativeParameterDomain::for_operation(op, &declared.ty))).collect::<Vec<_>>(), signature.effects.to_vec(), signature.pure)
         };
         self.require_callable_effects(decoder, instruction, Some(&effects), pure)?;
         if !result.matches_expected(expected) { return Err(IrVerifyError::new("ground native result disagrees with its operation contract")); }
