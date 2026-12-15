@@ -1122,6 +1122,8 @@ pub struct CommandPlan {
     /// Overrides by name. A value is the bytes the child receives: text as
     /// UTF-8 and a Path as its native bytes, never its display text.
     pub env: BTreeMap<String, Vec<u8>>,
+    /// Use only the plan's environment, rather than overlaying an inherited snapshot.
+    pub env_clear: bool,
     pub redirections: Vec<CommandRedirection>,
     pub timeout: Option<DurationValue>,
     pub cpu_max: Option<i64>,

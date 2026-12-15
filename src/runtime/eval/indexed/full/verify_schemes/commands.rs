@@ -59,7 +59,7 @@ pub(super) fn process_command_argv(
     arguments: &[Option<SchemeType>], scope: &super::SchemeScope,
     budget: &mut SchemeInstantiationBudget,
 ) -> Result<Type, IrVerifyError> {
-    if arguments.len() != 16 { return Err(IrVerifyError::new("generic command has an invalid argument layout")); }
+    if arguments.len() != 17 { return Err(IrVerifyError::new("generic command has an invalid argument layout")); }
     let target = arguments[0].as_ref().ok_or_else(|| IrVerifyError::new("generic command has no target"))?;
     if !super::scheme_conversion(target, super::ValueConversion::ProcessWord, scope, budget)? {
         return Err(IrVerifyError::new("generic command target disagrees with its strict word requirement"));

@@ -1,0 +1,28 @@
+name: Regenerate exact command raw IR receipts
+on:
+  push:
+    branches: [dot/quick-env-clear-generated]
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check script syntax
+        run: bash -n .github/scripts/env-clear-generate.sh
+      - name: Test the real exact-exec launcher with the pinned XSH
+        run: bash -n .github/scripts/env-clear-launcher.sh && bash .github/scripts/env-clear-launcher.sh
+      - name: Regenerate and check the Rust raw and connected exports
+        run: bash .github/scripts/env-clear-generate.sh
+      - name: Verify managed env_clear against the new Linux executable
+        run: |
+          cargo build --locked -p xsh --bin xsh
+          python3 .github/scripts/env-clear-runtime.py

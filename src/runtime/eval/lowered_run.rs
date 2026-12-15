@@ -3000,6 +3000,7 @@ fn empty_command_plan() -> CommandPlan {
         argv: Vec::new(),
         cwd: None,
         env: BTreeMap::new(),
+        env_clear: false,
         redirections: Vec::new(),
         timeout: None,
         cpu_max: None,
@@ -3029,6 +3030,7 @@ fn lowered_command_plan_value(
     cpu_max: Option<LoweredValue>,
     accept: Option<LoweredValue>,
     same_group: Option<LoweredValue>,
+    env_clear: Option<LoweredValue>,
     span: Span,
 ) -> Result<Box<CommandPlan>, RuntimeError> {
     let target = lowered_command_target_bytes(target, span)?;
@@ -3100,6 +3102,7 @@ fn lowered_command_plan_value(
     plan.new_session = new_session;
     plan.ignore_hup = ignore_hup;
     plan.same_group = same_group;
+    plan.env_clear = lowered_bool_arg_or(env_clear, false, "process.command_argv", span)?;
     Ok(Box::new(plan))
 }
 
@@ -3128,6 +3131,7 @@ impl Evaluator {
             option(14),
             option(15),
             option(16),
+            None,
             span,
         );
         let mut plan = match plan {
