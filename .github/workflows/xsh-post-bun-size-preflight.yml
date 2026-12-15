@@ -1,0 +1,119 @@
+name: XSH one-off size preflight
+on:
+  push:
+    branches: [review/xsh-post-bun-size-preflight]
+permissions:
+  contents: read
+concurrency:
+  group: xsh-post-bun-size-preflight
+  cancel-in-progress: true
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    env:
+      XSH_SOURCE_REVISION: 7a6d9268412c77d3ceb25e9bec2159b893b20d30
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - name: Checkout scratch scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: control
+          persist-credentials: false
+      - name: Checkout exact measured source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7a6d9268412c77d3ceb25e9bec2159b893b20d30
+          path: source
+          lfs: true
+          persist-credentials: false
+      - name: Restore pinned native image and bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd source
+          test "$(git rev-parse HEAD)" = "$XSH_SOURCE_REVISION"
+          test -z "$(git status --porcelain)"
+          test "$(sha256sum Dockerfile.test | cut -d ' ' -f1)" = "$(sed -n '2p' dev/images.lock)"
+          image=$(head -1 dev/images.lock)
+          docker pull --platform linux/amd64 "$image"
+          entry="$RUNNER_TEMP/size-preflight-inputs"
+          mkdir -p "$entry" "$RUNNER_TEMP/size-preflight-report" "$PWD/.work/tmp"
+          prior=439ecf3d859f6cd6bc04fb7d629fa773d35cf8a8
+          curl -fsSL --retry 2 "https://github.com/laputa-systems/xsh/releases/download/release-$prior/xsh-release-$prior-x86_64-linux-musl" -o "$entry/xsh"
+          printf '%s  %s\n' 3d19fbd5fed823e9cc2b2b8abf39b3c8774d1784c218ce02d374e4040fd4bc2b "$entry/xsh" | sha256sum -c
+          chmod 0755 "$entry/xsh"
+          printf '%s\n' "$image" > "$RUNNER_TEMP/size-preflight-report/pinned-image"
+      - name: Build stripped and symbol-bearing optimized dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd source
+          image=$(head -1 dev/images.lock)
+          entry="$RUNNER_TEMP/size-preflight-inputs"
+          report="$RUNNER_TEMP/size-preflight-report"
+          cp dev/musl-linker.sh "$entry/musl-linker.sh"
+          mount_flags=(-v "$PWD:/work" -v "$entry:/size-inputs:ro" -v xsh-size-cargo:/root/.cargo/registry)
+          build_flags=(
+            -e "TARGET=$TARGET" -e DIST_PROFILE=dist -e XSH_CODEGEN=llvm -e "XSH_SOURCE_REVISION=$XSH_SOURCE_REVISION"
+            -e CARGO_TARGET_DIR=/work/target -e CARGO_BUILD_WARNINGS=deny -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=2
+            -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)"
+            -e CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/xsh-mold-linker
+            -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol'
+          )
+          mkdir -p "$RUNNER_TEMP/size-preflight-stripped"
+          # Match the documented x86 clang/mold branch. This mounts no cache or
+          # alternative compiler backend; it uses the image's approved mold.
+          build() {
+            docker run --rm --init --platform linux/amd64 "${mount_flags[@]}" "${build_flags[@]}" "$@" \
+              -w /work "$image" /bin/bash -ec '
+                ln -sf /opt/mold/bin/mold /usr/local/bin/mold
+                ln -sf /size-inputs/musl-linker.sh /usr/local/bin/xsh-mold-linker
+                rustc -vV; cargo -V; clang-23 --version; mold --version
+                /size-inputs/xsh dev/main.xsh -- internal dist
+              '
+          }
+          build |& tee "$report/production-build.log"
+          for name in xsh xsht; do cp "target/$TARGET/dist/$name" "$RUNNER_TEMP/size-preflight-stripped/$name"; done
+          (
+            cd "$RUNNER_TEMP/size-preflight-stripped"
+            "$PWD/xsh" --version | tee "$report/xsh-version"
+            grep -Fx "xsh 0.0.1 ($XSH_SOURCE_REVISION)" "$report/xsh-version"
+            for p in xsh xsht; do
+              sha256sum "$p"
+              readelf -h -l -d -n -p .comment "$p"
+              ! readelf -W -l "$p" | grep -q INTERP
+              ! readelf -W -d "$p" | grep -q NEEDED
+            done
+          ) > "$report/production-elf.txt"
+          ! grep -Eiq '^name = "(mimalloc|libmimalloc-sys)"' Cargo.lock
+          git status --porcelain --untracked-files=no
+          git rev-parse HEAD > "$report/source"
+          cp "$GITHUB_WORKSPACE/control/.github/xsh-size-preflight/elf-map.py" "$RUNNER_TEMP/elf-map.py"
+          python3 "$RUNNER_TEMP/elf-map.py" "$RUNNER_TEMP/size-preflight-stripped/xsh" "$RUNNER_TEMP/size-preflight-stripped/xsht" > "$report/stripped.json"
+          jq -r 'to_entries[]|[.key,.value.file_bytes,.value.text,.value.executable_total,.value.rodata_total,.value.unwind_total,.value.dwarf_total,.value.symbols_total]|@tsv' "$report/stripped.json"
+          build -e CARGO_PROFILE_DIST_STRIP=false |& tee "$report/symbol-build.log"
+          python3 "$RUNNER_TEMP/elf-map.py" --symbols "target/$TARGET/dist/xsh" "target/$TARGET/dist/xsht" > "$report/symbols.json"
+          jq -r 'to_entries[]|[.key, (.value.code_owners.owner_bytes|.[0:18]|tojson)]|@tsv' "$report/symbols.json"
+          python3 - "$report" <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          a, b = [dict((pathlib.Path(k).name, v) for k, v in json.loads((path / n).read_text()).items()) for n in ('stripped.json','symbols.json')]
+          out = {k: {'text_byte_identical': a[k]['text_sha256'] == b[k]['text_sha256'], 'text_size_identical': a[k]['text'] == b[k]['text'], 'rodata_size_identical': a[k]['rodata_total'] == b[k]['rodata_total']} for k in a}
+          (path / 'twin-verification.json').write_text(json.dumps(out, indent=2)+'\n')
+          print(json.dumps(out))
+          PY
+          docker run --rm --init --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --tmpfs /tmp:rw,nodev,exec,mode=1777 -e HOME=/tmp -w /work \
+            -v "$PWD:/work:ro" -v "$RUNNER_TEMP/size-preflight-stripped:/size-products:ro" \
+            -v "$GITHUB_WORKSPACE/control/.github/xsh-size-preflight:/size-probes:ro" \
+            -v "$report:/size-report" "$image" \
+            /bin/bash -ec 'a=(); while IFS= read -r id; do a+=(--exact-id "$id"); done < /size-probes/correctness-ids; PATH="/size-products:$PATH" xsht test --jobs 1 --events-jsonl /size-report/correctness.jsonl "${a[@]}"'
+      - name: Retain only diagnostic receipts
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: xsh-post-bun-size-report
+          path: "${{ runner.temp }}/size-preflight-report"
+          retention-days: 7
+          if-no-files-found: warn

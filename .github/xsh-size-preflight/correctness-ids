@@ -1,0 +1,8 @@
+tests/xsh/stdlib/bytes_views.xsh::test_forwarded_bytes_view_preserves_binary_child_stdin
+tests/xsh/stdlib/bytes_views.xsh::test_bytes_view_command_builder_uses_input_redirection
+tests/xsh/resource-ownership.xsh::resource_factory_returned_stream_keeps_its_captured_root
+tests/xsh/resource-ownership.xsh::resource_worker_teardown_stops_its_owned_child
+tests/xsh/run-accept-stream-capture.xsh::test_process_stream_timeout_counts_while_consumer_is_paused
+tests/xsh/run-accept-stream-capture.xsh::test_accept_stream_consumer_that_stops_early_ends_the_child
+tests/xsh/module-load-prepared-cache.xsh::test_module_load_reuses_a_cached_module_program
+tests/xsh/module-load-prepared-cache.xsh::test_module_load_build_failures_stay_catchable_with_a_warm_cache
