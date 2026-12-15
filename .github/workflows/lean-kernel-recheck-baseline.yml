@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   measure:
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -26,9 +26,9 @@ jobs:
         run: |
           version=4.35.0
           test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$version"
-          name="lean-$version-linux_aarch64"
+          name="lean-$version-linux"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/$name.tar.zst"
-          printf '%s  %s\n' c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028 "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
           tar --zstd -xf "$RUNNER_TEMP/$name.tar.zst" -C "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
       - name: Measure the unchanged bounded paranoid check
@@ -53,4 +53,4 @@ jobs:
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
           /usr/bin/time -f 'XSH_290 elapsed_s=%e max_rss_kib=%M exit=%x' \
-            sh dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-fresh.xsh
+            sh dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-fresh.xsh
