@@ -10,14 +10,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 1e8ab042b7aafe59c946b04e3bc8eb00ef63e72f
+          ref: 2839d891ed7506139b2d2ace0eb469bff08464f1
           persist-credentials: false
       - name: Verify exact source and run pinned x86 musl allocator suite
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 1e8ab042b7aafe59c946b04e3bc8eb00ef63e72f
-          test "$(git rev-parse 'HEAD^{tree}')" = 5f47bb9b3e5de6a6b9b776c5fafb7c2b4e9b49cd
+          test "$(git rev-parse HEAD)" = 2839d891ed7506139b2d2ace0eb469bff08464f1
+          test "$(git rev-parse 'HEAD^{tree}')" = a88007bc6fddcaaf21866b2a01b9e64a80fa7b43
           test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
           docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work "$(sed -n '1p' dev/images.lock)" sh -ec '
             export CARGO_INCREMENTAL=0
