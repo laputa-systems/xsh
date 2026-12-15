@@ -184,19 +184,6 @@ fn build_native_boundaries(root: &Path) {
         root.join("src/startup_stdio.c").display().to_string(), "-o".into(), out.join("startup_stdio.o").display().to_string()]);
     run(compiler.clone(), startup_flags);
     println!("cargo:rerun-if-changed=src/startup_stdio.c");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
-        && env::var_os("CARGO_FEATURE_ALLOCATOR_MIMALLOC").is_some()
-        && env::var_os("CARGO_FEATURE_ALLOCATOR_BUN").is_none()
-    {
-        let include = env::var_os("DEP_MIMALLOC_INCLUDE_DIR").expect("mimalloc header directory set");
-        let mut allocator_flags = c_build_words(&setting("CFLAGS").unwrap_or_default());
-        allocator_flags.extend(["-std=c11".into(), "-O2".into(), "-fPIC".into(), "-I".into(),
-            PathBuf::from(include).display().to_string(), "-c".into(),
-            root.join("src/entrypoints/allocator_commit.c").display().to_string(), "-o".into(), out.join("allocator_commit.o").display().to_string()]);
-        run(compiler.clone(), allocator_flags);
-        println!("cargo:rerun-if-changed=src/entrypoints/allocator_commit.c");
-        println!("cargo:rustc-link-arg-bin=xsh={}", out.join("allocator_commit.o").display());
-    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin=xsh=-Wl,-stack_size,0x1000000");
     }
