@@ -12,7 +12,7 @@ use super::{Binding, TypeDefBody, tail_type_matches_expected};
 use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{
     ArenaAssignTargetKind, ArenaBindingTargetKind, ArenaChild, ArenaExprKind, ArenaExprOrRun,
-    ArenaFunctionDef, ArenaProgram, ArenaRange, ArenaSignalHook, ArenaStmtKind, ArenaSugar,
+    ArenaFunctionDef, ArenaPipeStageKind, ArenaProgram, ArenaRange, ArenaSignalHook, ArenaStmtKind, ArenaSugar,
     AssignTargetId, BindingTargetId, BlockId, DeferTrigger, ExprId, StmtId,
     TypeExprId,
 };
@@ -4178,6 +4178,7 @@ impl Checker {
             self.apply_narrowings(&facts.when_true);
             self.bind_pattern_condition_arena(arena, source, branch.condition);
             self.check_block_with_exit_bindings_arena(arena, source, branch.block);
+            self.note_misplaced_head_stage_block(arena, source, branch.condition, branch.block);
             if !self
                 .definitely_exiting_block_spans
                 .contains(&arena.arena.span(arena.arena.block(branch.block).span))
@@ -4387,6 +4388,7 @@ impl Checker {
         self.bind_pattern_condition_arena(arena, source, condition);
         self.boundary.loop_depth += 1;
         self.check_block_arena(arena, source, block);
+        self.note_misplaced_head_stage_block(arena, source, condition, block);
         self.boundary.loop_depth -= 1;
         self.leave_stream_loop(arena, block);
         self.pop_scope();
@@ -4519,6 +4521,7 @@ impl Checker {
         self.enter_stream_loop(arena, block, super::stream_origins::StreamLoopKind::For(iter));
         self.boundary.loop_depth += 1;
         self.check_block_arena(arena, source, block);
+        self.note_misplaced_head_stage_block(arena, source, iter, block);
         self.boundary.loop_depth -= 1;
         self.leave_stream_loop(arena, block);
         self.pop_scope();
@@ -6594,6 +6597,55 @@ impl Checker {
                     DiagnosticCode::CheckDeferType,
                 );
             }
+        }
+    }
+
+    /// Explain the existing block-parameter error when an empty stream-stage
+    /// call in a control head left the immediately following block to its body.
+    pub(super) fn note_misplaced_head_stage_block(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        head: ExprId,
+        block: BlockId,
+    ) {
+        let syntax = &arena.arena;
+        let block = syntax.block(block);
+        let Some(param) = syntax.block_params(block.params).first() else { return };
+        let head = match syntax.expr_kind(head) {
+            ArenaExprKind::PatternCondition { value, .. } => value,
+            _ => head,
+        };
+        let stage = match syntax.expr_kind(head) {
+            ArenaExprKind::StructuredPipeline { stages, .. } => syntax.stream_stages(stages).last(),
+            ArenaExprKind::Pipeline { stages, .. } => syntax.pipe_stages(stages).last().and_then(|stage| {
+                match &stage.kind {
+                    ArenaPipeStageKind::Stream(stage) => Some(stage),
+                    ArenaPipeStageKind::Expr(_) => None,
+                }
+            }),
+            _ => None,
+        };
+        let Some(stage) = stage else { return };
+        if stage.block.is_some() || !stage.args.is_empty() || !crate::syntax::grammar::stream_stage(stage.kind).block {
+            return;
+        }
+        let span = syntax.span(stage.span);
+        let body = syntax.span(block.span);
+        if !source.get(span.end()..body.start()).is_some_and(|gap| gap.trim().is_empty())
+            || !source.get(span.range()).and_then(|text| text.strip_suffix(')'))
+                .and_then(|text| text.rsplit_once('('))
+                .is_some_and(|(_, args)| args.trim().is_empty())
+        {
+            return;
+        }
+        let param_span = syntax.span(param.span);
+        const NOTE: &str = "drop the empty stage parentheses `()` if this block belongs to the stream stage";
+        if let Some(diagnostic) = self.diagnostics.iter_mut().rev().find(|diagnostic| {
+            diagnostic.code == Some(DiagnosticCode::CheckBlockParams)
+                && diagnostic.labels.first().is_some_and(|label| label.span == param_span)
+        }) && !diagnostic.notes.iter().any(|note| note == NOTE) {
+            diagnostic.notes.push(NOTE.to_owned());
         }
     }
 

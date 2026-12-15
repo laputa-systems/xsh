@@ -247,6 +247,33 @@ let passing = [name for {name, score} in entries if score >= 60]
   )
 }
 
+test test_checker_explains_empty_stage_call_before_head_block_params { |ctx|
+  let hint = "drop the empty stage parentheses"
+  for source in [
+    r"""for item in [1, 2] |> count() { |c| c > 1 } { print $item }""",
+    r"""while [1, 2] |> all() { |n| n > 0 } { print "yes" }""",
+    r"""if [1, 2] |> all( ) { |n| n > 0 } { print "yes" }""",
+    r"""let selected = if [1, 2] |> all() { |n| n > 0 } else { false }""",
+  ] {
+    let checked = check(ctx, source)?
+    assert checked.status.exited_with(2), checked.stderr
+    assert "[check.block-params]" in checked.stderr, checked.stderr
+    assert hint in checked.stderr, checked.stderr
+  }
+  for source in [
+    r"""if true { |n| print $n }""",
+    r"""if ([1, 2] |> count()) == 2 { |n| print $n }""",
+    r"""for item in [1, 2] |> enumerate() { |n| print $n }""",
+  ] {
+    let checked = check(ctx, source)?
+    assert checked.status.exited_with(2), checked.stderr
+    assert "[check.block-params]" in checked.stderr, checked.stderr
+    assert hint not in checked.stderr, checked.stderr
+  }
+  expect_clean(ctx, r"""for item in [1, 2] |> map { |n| n + 1 } { print $item }""")
+  expect_clean(ctx, r"""if [1, 2] |> all { |n| n > 0 } { print "yes" }""")
+}
+
 test test_checker_rejects_list_comprehension_domains_and_conditions { |ctx|
   expect_rejected(ctx, "let x = [v for v in 42]\n", ["check.listcomp-iterator"])
   expect_rejected(

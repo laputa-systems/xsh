@@ -438,7 +438,12 @@ impl Checker {
         args: ArenaRange,
         span: Span,
     ) -> Type {
-        if let Some((module, api)) = standard_module_command_name(name) {
+        // Like command-word references, a command prefix is resolved in the
+        // current lexical scope. The two intrinsic error calls stay reserved.
+        if let Some((module, api)) = standard_module_command_name(name)
+            && (matches!((module, api), ("error", "fail" | "failure"))
+                || self.lookup(Name::intern(module)).is_none())
+        {
             return self.reject_module_command_syntax(arena, source, module, api, args, span);
         }
         if self

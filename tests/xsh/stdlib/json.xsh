@@ -653,9 +653,9 @@ test test_json_declared_keys_select_objects_through_array_indexes {
   assert json.declared_keys(text, path: ["capabilities", 0, "input"])? == ["z", "a"]
   let mixed: List[Union[Str, Int]] = ["capabilities", 1, "input"]
   assert json.declared_keys(text, mixed)? == ["b"]
-  let keys: List[Str] = ["0"]
+  let keys = ["0"]
   assert json.declared_keys(text, keys)? == ["y", "x"]
-  let indexes: List[Int] = [0, 0]
+  let indexes = [0, 0]
   assert json.declared_keys(r"""[[{"k":0,"j":1}]]""", indexes)? == ["k", "j"]
 }
 

@@ -298,7 +298,7 @@ fn resolve_module_field_expressions(
     }
 }
 
-/// Whether `name.member` reads the standard module `name`: a function the
+/// Whether `name.member` or `name?.member` reads the standard module `name`: a function the
 /// module defines, or any variable of `env`. `error.fail` and
 /// `error.failure` name the module wherever `error` is bound.
 pub(crate) fn reads_standard_module(name: &str, member: &str) -> bool {
@@ -805,7 +805,8 @@ impl ScopeChecker<'_> {
         {
             self.facts.expressions.insert(expression, id);
         }
-        if let ArenaExprKind::Field { base, name: member } = node.kind
+        if let ArenaExprKind::Field { base, name: member }
+        | ArenaExprKind::NullSafeField { base, name: member } = node.kind
             && let ArenaExprKind::Ident(name) = self.program.arena.expr_kind(base)
             && let Some(&id) = self.facts.expressions.get(&base)
             && !matches!(self.facts.declarations[&id].kind, BindingKind::Module(_))
