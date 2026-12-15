@@ -199,6 +199,10 @@ fn module_docs(module: &str) -> ApiDocs {
             "Process discovery, command construction, execution, spawning, and signals.",
             "Process status data and runtime failures are distinct contracts. Process-control primitives report the kernel's view and never emulate it; every failure carries failure.errno.",
         ),
+        "syntax" => (
+            "Inspect immutable XSH source snapshots.",
+            "Queries read the supplied source only, without following imports. Spans are UTF-8 byte offsets local to that source snapshot.",
+        ),
         "record" => ("Record inspection helpers.", ""),
         "regex" => (
             "Regex compilation, matching, captures, and replacement.",
@@ -1738,6 +1742,10 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads the host operating-system release record.",
             "Missing or malformed release metadata remains an error rather than an invented version.",
             &["system", "os", "host-state"],
+        )),
+        ("syntax", "inspect") => Some((
+            "Read declarations and optionally surface groups as typed findings.",
+            "Malformed source returns diagnostics and no findings. Offsets are zero-based and half-open.",
         )),
         ("test", "ok" | "eq" | "ne" | "error_kind") => Some((
             "Asserts one native-test condition.",

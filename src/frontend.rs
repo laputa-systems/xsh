@@ -73,7 +73,7 @@ pub mod syntax {
     // façade makes their ownership explicit without promising arena-layout
     // stability to arbitrary host applications.
     pub use crate::syntax::{
-        arena, cst, grammar, grouping, highlight, lexer, literal, node, parser, token,
+        arena, cst, grammar, grouping, highlight, inspection, lexer, literal, node, parser, token,
     };
 }
 

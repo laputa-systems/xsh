@@ -80,7 +80,7 @@ net = [
 ssh = [
     "dep:oxish-client",
 ]
-tools = []
+tools = ["xsh-registry/tools"]
 
 [dependencies]
 blake3 = "1.5.1"
