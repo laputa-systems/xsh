@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod cst;
+pub mod inspection;
 pub mod effects;
 pub mod grammar;
 pub mod grouping;

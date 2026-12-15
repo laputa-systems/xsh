@@ -6854,6 +6854,39 @@ impl Evaluator {
             callable; RuntimeOp::CsvDecode | RuntimeOp::CsvEncode | RuntimeOp::CsvRead | RuntimeOp::CsvWrite => return self.eval_lowered_csv_values(op, values, span),
             callable; RuntimeOp::CodecDecodeAll | RuntimeOp::CodecDecodeAllBytes | RuntimeOp::CodecReadAll | RuntimeOp::CodecEncodeAll | RuntimeOp::CodecEncodeAllBytes => return self.eval_lowered_codec_sequence(op, values, span),
             callable; RuntimeOp::IniDecode | RuntimeOp::IniEncode | RuntimeOp::IniRead | RuntimeOp::IniWrite | RuntimeOp::CodecDecode | RuntimeOp::CodecDecodeBytes | RuntimeOp::CodecEncode | RuntimeOp::CodecEncodeBytes | RuntimeOp::CodecRead | RuntimeOp::CodecWrite | RuntimeOp::CodecFormats | RuntimeOp::YamlDecode | RuntimeOp::YamlEncode | RuntimeOp::YamlRead | RuntimeOp::YamlWrite | RuntimeOp::TomlDecode | RuntimeOp::TomlEncode | RuntimeOp::TomlRead | RuntimeOp::TomlWrite => return self.eval_lowered_codec_values(op, values, span),
+            #[cfg(feature = "tools")]
+            callable; RuntimeOp::SyntaxInspect if values.len() == 2 => {
+                let groups = lowered_bool_arg_or(values.pop(), false, "syntax.inspect", span)?;
+                let source = lowered_str_arg_owned(values.pop(), "", "syntax.inspect", span)?;
+                let text = |value: String| LoweredValue::Str(value.into());
+                let offset = |value: usize| LoweredValue::Int(i64::try_from(value).expect("parser offsets fit i64"));
+                let string = |value: Option<String>| value.map_or(LoweredValue::Null, text);
+                let (findings, diagnostics) = match crate::syntax::inspection::inspect(&source, crate::source::SourceId::new(0), groups) {
+                    Ok(findings) => (findings.into_iter().map(|finding| {
+                        LoweredValue::Record(Arc::new(BTreeMap::from([
+                            (Arc::from("kind"), text(finding.kind.to_owned())),
+                            (Arc::from("name"), string(finding.name)),
+                            (Arc::from("import_binding"), string(finding.import_binding)),
+                            (Arc::from("start"), offset(finding.start)),
+                            (Arc::from("end"), offset(finding.end)),
+                        ])))
+                    }).collect(), Vec::new()),
+                    Err(diagnostics) => (Vec::new(), diagnostics.into_iter().map(|diagnostic| {
+                        let diagnostic = crate::syntax::inspection::SyntaxDiagnostic::from(diagnostic);
+                        LoweredValue::Record(Arc::new(BTreeMap::from([
+                            (Arc::from("severity"), text(diagnostic.severity.to_owned())),
+                            (Arc::from("code"), string(diagnostic.code.map(str::to_owned))),
+                            (Arc::from("message"), text(diagnostic.message)),
+                            (Arc::from("start"), diagnostic.start.map_or(LoweredValue::Null, offset)),
+                            (Arc::from("end"), diagnostic.end.map_or(LoweredValue::Null, offset)),
+                        ])))
+                    }).collect()),
+                };
+                LoweredValue::Record(Arc::new(BTreeMap::from([
+                    (Arc::from("findings"), LoweredValue::List(findings)),
+                    (Arc::from("diagnostics"), LoweredValue::List(diagnostics)),
+                ])))
+            }
             callable; RuntimeOp::JsonDecode if values.len() == 1 => {
                 let Some(text) = lowered_str_value(&values[0]) else {
                     return Err(

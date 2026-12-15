@@ -1723,22 +1723,22 @@ impl<'a> Linter<'a> {
         if block.len() < 2 {
             return;
         }
-        let original = block
-            .iter()
-            .map(|&id| import_sort_key(self.arena, id))
-            .collect::<Vec<_>>();
-        let mut sorted = original.clone();
-        insertion_sort_by(&mut sorted, |left, right| left.cmp(right));
-        if sorted == original {
-            return;
-        }
-
         let first_span = self.arena.stmt(block[0]).span;
         let last_span = self.arena.stmt(block[block.len() - 1]).span;
         let start = first_span.start();
         let end = last_span.end();
         let span = Span::new(first_span.source_id, start, end);
-        let has_comment = self.source[start..end].contains('#');
+        let rows = block.iter().map(|&id| import_policy_key(self.arena, id)).collect();
+        let (has_comment, replacement) = match redundant_use_alias::import_order(&self.source[start..end], rows) {
+            Ok(None) => return,
+            Ok(Some(advice)) => advice,
+            Err(error) => {
+                self.diagnostics.push(Diagnostic::error(format!("XSHT import ordering policy failed: {error}"))
+                    .with_code(DiagnosticCode::LintUnsortedImports)
+                    .with_label(Label::primary(span, "while checking this import block")));
+                return;
+            }
+        };
         let mut diagnostic = Diagnostic::new(Severity::Warning, "import block is not sorted")
             .with_code(DiagnosticCode::LintUnsortedImports)
             .with_label(Label::secondary(
@@ -1749,12 +1749,6 @@ impl<'a> Linter<'a> {
             diagnostic =
                 diagnostic.with_note("comments in the import block make this a manual fix for now");
         } else {
-            let replacement = sorted
-                .iter()
-                .map(|key| import_text(&key.path, key.alias.as_deref()))
-                .collect::<Vec<_>>()
-                .join("\n")
-                + "\n";
             diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
                 span,
                 "sort import block",
@@ -6211,34 +6205,18 @@ fn command_value_replacement(arena: &AstArena, expr: ExprId) -> String {
     }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct ImportSortKey {
-    path: String,
-    alias: Option<String>,
-}
-
-fn import_sort_key(arena: &AstArena, stmt: StmtId) -> ImportSortKey {
+fn import_policy_key(arena: &AstArena, stmt: StmtId) -> xsh::execution::value::Value {
+    use xsh::execution::value::{RecordMap, Value};
     let ArenaStmtKind::Use(use_id) = arena.stmt(stmt).kind else {
         unreachable!("import block contains only use statements");
     };
     let use_stmt = arena.use_stmt(use_id);
-    ImportSortKey {
-        path: arena
-            .names(use_stmt.path)
-            .map(|part| part.to_string())
-            .collect::<Vec<_>>()
-            .join("."),
-        alias: use_stmt.alias.map(|name| name.to_string()),
-    }
-}
-
-fn import_text(path: &str, alias: Option<&str>) -> String {
-    let mut text = format!("use {path}");
-    if let Some(alias) = alias {
-        text.push_str(" as ");
-        text.push_str(alias);
-    }
-    text
+    let path = arena.names(use_stmt.path).map(|part| part.to_string()).collect::<Vec<_>>().join(".");
+    let alias = use_stmt.alias.map_or(Value::Null, |name| Value::Str(name.to_string().into()));
+    Value::Record(RecordMap::Dynamic(BTreeMap::from([
+        ("path".into(), Value::Str(path.into())),
+        ("alias".into(), alias),
+    ])))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

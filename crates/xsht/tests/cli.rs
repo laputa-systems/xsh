@@ -638,6 +638,23 @@ fn test_roots_share_imported_modules_during_parallel_discovery() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("2 passed; 0 failed; 0 skipped"));
 }
 
+// The trace accounts for the bundled declaration-only policy as well as
+// caller project modules. Two rules and any number of roots share its check.
+fn assert_lint_policy_checked_once(trace: &str) {
+    let private = trace.lines().filter_map(|line| {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        (fields.len() == 13 && fields[5] == "private").then(|| {
+            if fields[6] != "cache" {
+                assert_eq!((fields[7], fields[11], fields[12]), ("\"<entry>\"", "Entry", "Str"), "{line}");
+            }
+            (fields[4], fields[6])
+        })
+    }).collect::<Vec<_>>();
+    assert_eq!(private.iter().map(|&(_, event)| event).collect::<Vec<_>>(),
+        ["cache", "requested", "prepared", "checked"], "{trace}");
+    assert!(private.iter().all(|&(owner, _)| owner == private[0].0), "{trace}");
+}
+
 #[test]
 fn lint_trace_validator_accepts_two_roots_reusing_one_shared_module() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -690,11 +707,16 @@ fn lint_trace_validator_accepts_two_roots_reusing_one_shared_module() {
         "{}",
         String::from_utf8_lossy(&validation.stderr)
     );
-    assert_eq!(
-        String::from_utf8(validation.stdout).expect("UTF-8 trace summary"),
-        "shared caches=1 requests=4 records=3 cache_reuses=1 checks=3 check_hits=1\
-         \nshared module keys across multiple owners=0\nprivate repeated module keys across owners=0\n"
-    );
+    let summary = String::from_utf8(validation.stdout).expect("UTF-8 trace summary");
+    let (private, source): (Vec<_>, Vec<_>) = summary.lines()
+        .partition(|line| line.starts_with("private caches="));
+    assert_eq!(source, [
+        "shared caches=1 requests=4 records=3 cache_reuses=1 checks=3 check_hits=1",
+        "shared module keys across multiple owners=0",
+        "private repeated module keys across owners=0",
+    ]);
+    assert_eq!(private, ["private caches=1 requests=1 records=1 cache_reuses=0 checks=1 check_hits=0"]);
+    assert_lint_policy_checked_once(&trace_text);
 
     let shared_module_events = trace_text
         .lines()
@@ -2734,4 +2756,51 @@ fn xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer() {
     assert!(std::str::from_utf8(&config.stdout).unwrap().starts_with("xsht help config — "));
     let unknown = run(&["help", "nope"]);
     assert_eq!(unknown.status.code(), Some(2));
+}
+
+#[test]
+fn migrated_import_lints_preserve_cli_diagnostics_and_joint_fix() {
+    let dir = cli_tempdir();
+    fs::write(
+        dir.path().join("a.xsh"),
+        "##! Fixture module.\n## Return a fixture value.\nexport pure number() -> Int { 1 }\n",
+    ).unwrap();
+    fs::write(
+        dir.path().join("z.xsh"),
+        "##! Fixture module.\n## Return a fixture value.\nexport pure number() -> Int { 2 }\n",
+    ).unwrap();
+    let proposed = dir.path().join("proposed.xsh");
+    fs::write(&proposed, "# café\nuse z as z\nuse a\nprint z.number()\nprint a.number()\n").unwrap();
+
+    let trace = dir.path().join("policy-cache.tsv");
+    let run = |fix, trace_policy| {
+        let mut command = Command::new(test_bin!("xsht"));
+        command.current_dir(dir.path()).arg("lint").env_remove("XSH_W9_CACHE_TRACE");
+        if trace_policy {
+            command.env("XSH_W9_CACHE_TRACE", &trace);
+        }
+        if fix {
+            command.arg("--fix");
+        }
+        command.args(["--only", "lint.redundant-use-alias,lint.unsorted-imports", "proposed.xsh"])
+            .output().expect("run XSH-owned import lint rules")
+    };
+    let before = run(false, true);
+    assert_eq!(before.status.code(), Some(1), "{before:?}");
+    let found = super::stderr_before_timing_line("lint", &before.stderr);
+    assert_eq!(found.matches("warn[lint.unsorted-imports]").count(), 1, "{found}");
+    assert_eq!(found.matches("warn[lint.redundant-use-alias]").count(), 1, "{found}");
+    assert!(found.contains("proposed.xsh:2:1"), "{found}");
+    assert!(found.contains("the last path segment is the binding"), "{found}");
+    assert!(found.contains("help: drop the redundant alias"), "{found}");
+    assert!(found.contains("help: sort import block -> use a\nuse z as z"), "{found}");
+
+    assert_lint_policy_checked_once(&fs::read_to_string(&trace).unwrap());
+
+    let fixed = run(true, false);
+    assert!(fixed.status.success(), "{fixed:?}");
+    assert_eq!(fs::read_to_string(&proposed).unwrap(), "# café\nuse a\nuse z\nprint z.number()\nprint a.number()\n");
+    let clean = run(false, false);
+    assert!(clean.status.success(), "{clean:?}");
+    assert_eq!(super::stderr_before_timing_line("lint", &clean.stderr), "");
 }

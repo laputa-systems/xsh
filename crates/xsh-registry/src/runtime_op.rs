@@ -774,4 +774,5 @@ pub enum RuntimeOp {
     TextPercentDecode,
     FsLockIdentity,
     NetDownloadAt,
+    SyntaxInspect,
 }

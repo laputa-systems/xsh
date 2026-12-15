@@ -810,8 +810,8 @@ fn cli_doc(form: &str) -> ReferenceDoc {
             "Lint fixes are CST-guarded source edits and require validation after application; runless changes effect policy only.",
         ),
         "xsht ast SCRIPT" => (
-            "Prints the parsed XSH syntax tree for a script.",
-            "The command is inspection-only and does not execute the script.",
+            "Finds declarations and enclosing syntax without executing the script.",
+            "Use --name or --kind to filter the declaration outline, --at BYTE for enclosing ranges, and --format json for typed findings and diagnostics. Spans are zero-based UTF-8 byte ranges in the inspected source.",
         ),
         "xsht trace [--raw] [--trace-format text|jsonl|flamegraph] [--trace-file FILE] [--syscalls] [--trace-top-syscalls N] SCRIPT [ARGS...]" => {
             (

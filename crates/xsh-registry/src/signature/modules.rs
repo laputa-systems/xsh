@@ -159,6 +159,8 @@ pub(in crate::signature) fn build_api_spec() -> ApiSpec {
                 name: "ssh",
                 sig: ssh_module(),
             },
+            #[cfg(feature = "tools")]
+            ModuleEntry { name: "syntax", sig: syntax_module() },
             #[cfg(feature = "native-tests")]
             ModuleEntry {
                 name: "test",
@@ -5520,4 +5522,33 @@ fn csv_module() -> ModuleSig {
         ("read", sig(vec![param("path", Type::Path), headers(), delimiter()], result(Type::Any), false, RuntimeOp::CsvRead)),
         ("write", sig(vec![param("path", Type::Path), param("value", Type::Any), headers(), delimiter(), columns(), codec_option("escape_formulas"), codec_option("overwrite")], result(Type::Unit), false, RuntimeOp::CsvWrite)),
     ])
+}
+
+
+#[cfg(feature = "tools")]
+fn syntax_module() -> ModuleSig {
+    let optional = |inner| Type::Optional(Box::new(inner));
+    let finding = Type::Record(btree_map(vec![
+        ("kind", Type::Str),
+        ("name", optional(Type::Str)),
+        ("import_binding", optional(Type::Str)),
+        ("start", Type::Int),
+        ("end", Type::Int),
+    ]));
+    let diagnostic = Type::Record(btree_map(vec![
+        ("severity", Type::Str),
+        ("code", optional(Type::Str)),
+        ("message", Type::Str),
+        ("start", optional(Type::Int)),
+        ("end", optional(Type::Int)),
+    ]));
+    module_sig(vec![("inspect", sig(
+        vec![param("source", Type::Str), param("include_groups", Type::Bool)],
+        Type::Record(btree_map(vec![
+            ("findings", Type::List(Box::new(finding))),
+            ("diagnostics", Type::List(Box::new(diagnostic))),
+        ])),
+        true,
+        RuntimeOp::SyntaxInspect,
+    ))])
 }

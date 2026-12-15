@@ -1,7 +1,7 @@
 use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
     AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
-    api_command, ast_script, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
+    api_command, query_syntax, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
     highlight_script, lint_files_timed, refactor_scripts, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
@@ -81,7 +81,7 @@ pub fn main() -> ExitCode {
         }) => finish_timed("lint", |timings| {
             lint_files_timed(&files, fix, runless, only, deny_notes, timings)
         }),
-        Ok(Command::Ast { script }) => finish_command(|| ast_script(&script)),
+        Ok(Command::Ast { script, at, kind, name, json }) => finish_command(|| query_syntax(&script, at, kind.as_deref(), name.as_deref(), json)),
         Ok(Command::Highlight { script }) => finish_command(|| highlight_script(&script)),
         Ok(Command::Desugar { script }) => finish_command(|| desugar_script(&script)),
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
@@ -142,6 +142,10 @@ enum Command {
     },
     Ast {
         script: String,
+        at: Option<usize>,
+        kind: Option<String>,
+        name: Option<String>,
+        json: bool,
     },
     Highlight {
         script: String,
@@ -449,12 +453,18 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
 }
 
 fn parse_ast(args: &[String]) -> Result<Command, String> {
-    parse_command("ast", args, |parsed| match parsed.positionals.as_slice() {
-        [] => Err("`xsht ast` requires SCRIPT".to_string()),
-        [script] => Ok(Command::Ast {
-            script: script.clone(),
-        }),
-        _ => Err("`xsht ast` accepts exactly one SCRIPT".to_string()),
+    parse_command("ast", args, |parsed| {
+        let [script] = parsed.positionals.as_slice() else {
+            return Err("`xsht ast` requires exactly one SCRIPT".to_string());
+        };
+        let at = parsed.value("--at").map(str::parse::<usize>).transpose()
+            .map_err(|_| "`xsht ast --at` requires a decimal byte offset".to_string())?;
+        let json = match parsed.value("--format") {
+            None | Some("text") => false,
+            Some("json") => true,
+            Some(_) => return Err("`xsht ast --format` accepts text or json".to_string()),
+        };
+        Ok(Command::Ast { script: script.clone(), at, kind: parsed.value("--kind").map(str::to_string), name: parsed.value("--name").map(str::to_string), json })
     })
 }
 

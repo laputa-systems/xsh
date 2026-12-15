@@ -124,7 +124,6 @@ pub use lint::{lint_files, lint_files_timed};
 pub use refactor::refactor_scripts;
 pub use profile::{ProfileOptions, profile_script};
 pub use syntax_tree::ast_script;
+pub(crate) use syntax_tree::query_syntax;
 pub use timing::StageTimings;
 pub use trace::trace_script;
-
-use xsh::frontend::load::parse_script_with_module_roots;
