@@ -1,5 +1,6 @@
 use performance.rank
 use performance.results
+use performance.test_plan
 
 const CARGO = """
   running 3 tests
@@ -168,4 +169,48 @@ test test_seconds_and_binary_names_follow_python [error] {
   let ties = "test a ... ok <0.0000000005s>\ntest b ... ok <0.0000000015s>\ntest result: ok. 2 passed; 0 failed; 0 ignored;\n"
   let summary = rank.cargo_summary(ties, 10)?
   assert summary.case_sum_ns == 2
+}
+
+test test_exact_shard_plan_reuses_measured_runs_and_conserves_membership [error] {
+  let ids = ["tests/a.xsh::case"]
+  let prior = results.reconcile_xsht(encode(native_rows())?, ids, 0)?
+  let inventory = ["tests/c.xsh::new", ids[0], "tests/b.xsh::new"]
+  let cases = test_plan.cases(inventory, prior)?
+  assert cases[0].estimate_ns == 7 and cases[1].estimate_ns == null and cases[2].estimate_ns == null
+  let plan = test_plan.plan(cases, 2)?
+  assert plan.shards[0].estimated_ns == 7 and plan.shards[1].estimated_ns == 0
+  assert plan.shards[0].unknown == 1 and plan.shards[1].unknown == 1
+  assert test_plan.exact_ids(plan.shards[0]) == ["tests/a.xsh::case", "tests/c.xsh::new"]
+  assert test_plan.exact_ids(plan.shards[1]) == ["tests/b.xsh::new"]
+  assert test_plan.plan([cases[2], cases[1], cases[0]], 2)? == plan
+  assert test_plan.plan([cases[0], cases[0]], 1) is Err(results.ResultError.Invalid {..})
+  assert test_plan.plan(cases, 0) is Err(results.ResultError.Invalid {..})
+}
+
+test test_duration_balancing_uses_longest_jobs_first [error] {
+  let cases = [
+    test_plan.TestCase(id: "b", estimate_ns: 5),
+    test_plan.TestCase(id: "a", estimate_ns: 5),
+    test_plan.TestCase(id: "c", estimate_ns: 3),
+    test_plan.TestCase(id: "d", estimate_ns: 3),
+  ]
+  let plan = test_plan.plan(cases, 2)?
+  assert plan.shards[0].estimated_ns == 8 and plan.shards[1].estimated_ns == 8
+  assert test_plan.exact_ids(plan.shards[0]) == ["a", "c"]
+  assert test_plan.exact_ids(plan.shards[1]) == ["b", "d"]
+}
+
+test test_timing_runs_preserve_skips_without_weakening_exact_acceptance [error] {
+  var rows = native_rows()
+  let reason = {"kind": "skip", "detail": "not eligible here"}
+  rows[2] = with_field(with_field(rows[2], "outcome", "skipped"), "reason", reason)
+  let counts: Map[Int] = {name: (if name == "skipped" { 1 } else { 0 }) for name in results.OUTCOMES}
+  rows[3] = with_field(rows[3], "counts", counts)
+  let ids = ["tests/a.xsh::case"]
+  let stream = encode(rows)?
+  let history = results.xsht_timing_run(stream, ids, 0)?
+  let cases = test_plan.cases(ids, history)?
+  assert cases[0].estimate_ns == null
+  assert results.reconcile_xsht(stream, ids, 0) is Err(results.ResultError.Invalid {..})
+  assert results.xsht_timing_run(encode(rows[..3])?, ids, 0) is Err(results.ResultError.Invalid {..})
 }
