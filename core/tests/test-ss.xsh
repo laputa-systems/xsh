@@ -1,5 +1,5 @@
-# Loopback-only tests of `ss`. Every socket belongs to the test process in its
-# own network namespace; the applet runs as a child and reads the same table.
+# Loopback-only tests of `ss`. The applet runs as a child and reads
+# the same socket table as its parent.
 # Expected layouts were taken from the iproute2 `ss` on sockets created by an
 # identical setup, with the port numbers replaced by the live ones.
 use core.lib.net_sockets as sockets
@@ -78,11 +78,23 @@ pure has(text: Str, part: Str) -> Bool {
   text.find(part) != null
 }
 
-# The number of rows `ss -tanH WORDS` prints.
-proc rows(ctx: TestContext, words: List[Str]) [fs, process, error] -> Result[Int, Error] {
+# Count only this scene's TCP endpoints. IPv4 and IPv6 listeners can share
+# a numeric port, and the test runner shares its network namespace.
+proc rows(ctx: TestContext, scene: Scene, words: List[Str]) [fs, process, error] -> Result[Int, Error] {
   let ran = ss(ctx, ["-tanH"].extend(words))?
   assert ran.status == 0, ran.stderr
-  Ok(ran.stdout.lines().len())
+  let a = f"127.0.0.1:{scene.a}"
+  let ca = f"127.0.0.1:{scene.ca}"
+  let b = f"[::1]:{scene.b}"
+  let cb = f"[::1]:{scene.cb}"
+  let owned = [f"{a} 0.0.0.0:*", f"{a} {ca}", f"{ca} {a}", f"{b} [::]:*", f"{b} {cb}", f"{cb} {b}"]
+  var count = 0
+  for row in ran.stdout.lines() {
+    let fields = row.fields()
+    assert fields.len() == 5, row
+    if f"{fields[3]} {fields[4]}" in owned { count += 1 }
+  }
+  Ok(count)
 }
 
 # The data rows of a table in a stable order: the kernel's order among
@@ -406,21 +418,21 @@ test test_ss_filter_expressions_combine_ports_and_prefixes { |ctx|
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
   let a = scene.a
   # The listener, both ends of the connection: three IPv4 rows on port a.
-  assert rows(ctx, ["sport", "=", f":{a}", "or", "dport", "=", f":{a}"])? == 3
-  assert rows(ctx, ["(", "sport", "=", f":{a}", "or", "dport", "=", f":{a}", ")", "and", "src", "127.0.0.1"])? == 3
-  assert rows(ctx, ["sport", "=", f":{a}", "and", "dport", "=", ":0"])? == 1
-  assert rows(ctx, ["sport", "=", f":{a}", "and", "not", "dport", "=", ":*"])? == 0
-  assert rows(ctx, ["sport", "=", f":{a}", "dport", ">", ":1"])? == 1
-  assert rows(ctx, ["sport", ">=", f":{a}", "and", "sport", "<=", f":{a}"])? == 2
-  assert rows(ctx, ["sport", "ne", f":{a}", "and", "dport", "ne", f":{a}", "and", "sport", "=", f":{scene.b}"])? == 2
-  assert rows(ctx, ["src", "127.0.0.0/8", "sport", "=", f":{a}"])? == 2
-  assert rows(ctx, ["src", "[::1]:" + f"{scene.b}"])? == 2
-  assert rows(ctx, ["dst", f"*:{a}"])? == 1
-  assert rows(ctx, ["src", f"inet:127.0.0.1", "sport", "=", f":{a}"])? == 2
-  assert rows(ctx, ["src", "10.0.0.0/8", "sport", "=", f":{a}"])? == 0
-  assert rows(ctx, ["!", "sport", "=", f":{a}", "and", "sport", "=", f":{scene.b}"])? == 2
-  assert rows(ctx, ["autobound", "sport", "=", f":{a}"])? == 2
-  assert rows(ctx, ["src", f"unix:/nonexistent"])? == 0
+  assert rows(ctx, scene, ["sport", "=", f":{a}", "or", "dport", "=", f":{a}"])? == 3
+  assert rows(ctx, scene, ["(", "sport", "=", f":{a}", "or", "dport", "=", f":{a}", ")", "and", "src", "127.0.0.1"])? == 3
+  assert rows(ctx, scene, ["sport", "=", f":{a}", "and", "dport", "=", ":0"])? == 1
+  assert rows(ctx, scene, ["sport", "=", f":{a}", "and", "not", "dport", "=", ":*"])? == 0
+  assert rows(ctx, scene, ["sport", "=", f":{a}", "dport", ">", ":1"])? == 1
+  assert rows(ctx, scene, ["sport", ">=", f":{a}", "and", "sport", "<=", f":{a}"])? == 2
+  assert rows(ctx, scene, ["sport", "ne", f":{a}", "and", "dport", "ne", f":{a}", "and", "sport", "=", f":{scene.b}"])? == 2
+  assert rows(ctx, scene, ["src", "127.0.0.0/8", "sport", "=", f":{a}"])? == 2
+  assert rows(ctx, scene, ["src", "[::1]:" + f"{scene.b}"])? == 2
+  assert rows(ctx, scene, ["dst", f"*:{a}"])? == 1
+  assert rows(ctx, scene, ["src", f"inet:127.0.0.1", "sport", "=", f":{a}"])? == 2
+  assert rows(ctx, scene, ["src", "10.0.0.0/8", "sport", "=", f":{a}"])? == 0
+  assert rows(ctx, scene, ["!", "sport", "=", f":{a}", "and", "sport", "=", f":{scene.b}"])? == 2
+  assert rows(ctx, scene, ["autobound", "sport", "=", f":{a}"])? == 2
+  assert rows(ctx, scene, ["src", f"unix:/nonexistent"])? == 0
   let not_a_prefix = ss(ctx, ["-tn", "src", "bogus"])?
   assert not_a_prefix.status == 1
   assert not_a_prefix.stderr.lines() == ["Error: an inet prefix is expected rather than \"bogus\".", "Cannot parse dst/src address."]
