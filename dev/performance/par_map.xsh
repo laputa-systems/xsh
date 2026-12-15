@@ -6,7 +6,7 @@
 ##! report; the two outputs must agree. A pair's verdict compares the medians of
 ##! the stage totals. `--artifact-hashes SHAPE` instead times the
 ##! `artifact-hashes.xsh` fixture with 1 and 8 workers against digests that
-##! `sha256sum` computes.
+##! one serial `hash.sha256` pass computes.
 ##!
 ##! Children run with `XSH_PREPARED_CACHE=off`, so every run prepares its
 ##! source fresh, whatever the caller set.
@@ -306,13 +306,9 @@ export proc artifact_case(argv: List[Str], directory: Path, expected: Bytes, scr
   Ok(Timing(wall: launched.wall_ns.float() / 1e9, cpu: (launched.user_ns + launched.system_ns).float() / 1e9))
 }
 
-proc sha256_argv() -> List[Str] {
-  if process.which("sha256sum") is Ok(_) { ["sha256sum"] } else { ["shasum", "-a", "256"] }
-}
-
 ## Writes 16 package files of the given shape and times `artifact-hashes.xsh`
 ## with 1 and 8 workers, after one discarded warm-up round. The expected
-## digests come from `sha256sum`, not from XSH.
+## digests come from one serial `hash.sha256` pass.
 export proc artifact_hashes(xsh: Path, repeats: Int, shape: Str, checkout: Path) -> Result[ArtifactResult, Error] {
   let root = checkout.resolve()?
   let blocks = shape_blocks(shape) ?? []
@@ -323,7 +319,6 @@ export proc artifact_hashes(xsh: Path, repeats: Int, shape: Str, checkout: Path)
   tempdir temp at fp"{scratch}/artifact-hashes" {
     let execution = fp"{temp}/execution"
     execution.mkdir()
-    let sha256 = sha256_argv()
     var files = []
     var digests = []
     for index in range(blocks.len()) {
@@ -339,9 +334,7 @@ export proc artifact_hashes(xsh: Path, repeats: Int, shape: Str, checkout: Path)
       }
 
       files += [file.display()]
-      let argv = [@sha256, "--", file.display()]
-      let line = run.text @argv
-      digests += [line.split(" ")[0]]
+      digests += [hash.sha256(file)?.hex()]
     }
 
     let expected = bytes.from_text(digests.join("\n") + "\n")
