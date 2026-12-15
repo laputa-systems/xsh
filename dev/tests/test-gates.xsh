@@ -845,7 +845,7 @@ test test_route_witness_leaf_selects_its_direct_unit_cli_and_native_cases {
   let plan = gates.lane_plan(ctx, tests.Verification, selection)?
   let stages = [spec.stage for spec in plan]
   assert stages == [
-    "test-products",
+    "test-products", "test-products",
     "test-route-witness-unit",
     "test-route-witness-inherited-env",
     "test-route-witness-cli",
@@ -853,10 +853,11 @@ test test_route_witness_leaf_selects_its_direct_unit_cli_and_native_cases {
   ]
   assert "test-runtime" not in stages
 
-  let product_build = [spec for spec in plan |> where .stage == "test-products"][0]
-  assert product_build.argv[1..] == [
-    "build", "--locked", "--profile", "verification", "--target", ctx.target.triple,
-    "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi",
+  let builds = [spec.argv for spec in plan |> where .stage == "test-products"]
+  let build = ["cargo", "build", "--locked", "--profile", "verification", "--target", ctx.target.triple]
+  assert builds == [
+    [@build, "-p", "xsh", "--bins", "-p", "xshi", "--bin", "xshi"],
+    [@build, "-p", "xsht", "--bin", "xsht"],
   ]
 
   let unit = [spec for spec in plan |> where .stage == "test-route-witness-unit"][0]
