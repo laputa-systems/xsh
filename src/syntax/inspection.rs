@@ -26,6 +26,27 @@ impl SyntaxFinding {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, deser::Serialize)]
+pub struct SyntaxDiagnostic {
+    pub severity: &'static str,
+    pub code: Option<&'static str>,
+    pub message: String,
+    pub start: Option<usize>,
+    pub end: Option<usize>,
+}
+
+impl From<Diagnostic> for SyntaxDiagnostic {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self {
+            severity: diagnostic.severity.as_str(),
+            code: diagnostic.code.map(|code| code.name()),
+            message: diagnostic.message,
+            start: diagnostic.span.map(Span::start),
+            end: diagnostic.span.map(Span::end),
+        }
+    }
+}
+
 fn declarations(program: &ArenaProgram) -> Vec<SyntaxFinding> {
     let arena = &program.arena;
     program.symbol_owner().with_current(|| {

@@ -6873,12 +6873,13 @@ impl Evaluator {
                         ])))
                     }).collect(), Vec::new()),
                     Err(diagnostics) => (Vec::new(), diagnostics.into_iter().map(|diagnostic| {
+                        let diagnostic = crate::syntax::inspection::SyntaxDiagnostic::from(diagnostic);
                         LoweredValue::Record(Arc::new(BTreeMap::from([
-                            (Arc::from("severity"), text(diagnostic.severity.as_str().to_owned())),
-                            (Arc::from("code"), string(diagnostic.code.map(|code| code.name().to_owned()))),
+                            (Arc::from("severity"), text(diagnostic.severity.to_owned())),
+                            (Arc::from("code"), string(diagnostic.code.map(str::to_owned))),
                             (Arc::from("message"), text(diagnostic.message)),
-                            (Arc::from("start"), diagnostic.span.map_or(LoweredValue::Null, |span| offset(span.start()))),
-                            (Arc::from("end"), diagnostic.span.map_or(LoweredValue::Null, |span| offset(span.end()))),
+                            (Arc::from("start"), diagnostic.start.map_or(LoweredValue::Null, offset)),
+                            (Arc::from("end"), diagnostic.end.map_or(LoweredValue::Null, offset)),
                         ])))
                     }).collect()),
                 };

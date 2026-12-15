@@ -1,10 +1,23 @@
 use crate::xsht::cli::{CliOutput, text_bytes};
 use std::fmt::Write as _;
 use xsh::diagnostic::DiagnosticRenderer;
-use xsh::frontend::{source::SourceMap, syntax::inspection::inspect};
+use xsh::frontend::{source::SourceMap, syntax::inspection::{SyntaxDiagnostic, SyntaxFinding, inspect}};
 
 fn output(status: u8, stdout: String, stderr: String) -> CliOutput {
     CliOutput { status, stdout: text_bytes(stdout), stderr: text_bytes(stderr), trace_text: String::new(), syscall_summary: None }
+}
+
+#[derive(deser::Serialize)]
+struct JsonSnapshot {
+    findings: Vec<SyntaxFinding>,
+    diagnostics: Vec<SyntaxDiagnostic>,
+}
+
+fn json_snapshot(status: u8, snapshot: JsonSnapshot) -> CliOutput {
+    match deser_json::to_string(&snapshot) {
+        Ok(encoded) => output(status, format!("{encoded}\n"), String::new()),
+        Err(error) => output(2, String::new(), format!("xsht ast: cannot encode findings: {error}\n")),
+    }
 }
 
 pub fn ast_script(script: &str) -> CliOutput {
@@ -20,6 +33,12 @@ pub(crate) fn query_syntax(script: &str, at: Option<usize>, kind: Option<&str>, 
     let id = sources.add_file(script, source.clone());
     let mut findings = match inspect(&source, id, at.is_some()) {
         Ok(findings) => findings,
+        Err(diagnostics) if json => {
+            return json_snapshot(2, JsonSnapshot {
+                findings: Vec::new(),
+                diagnostics: diagnostics.into_iter().map(SyntaxDiagnostic::from).collect(),
+            });
+        }
         Err(diagnostics) => return output(2, String::new(), DiagnosticRenderer::new().render(&diagnostics, &sources)),
     };
     if let Some(offset) = at {
@@ -36,10 +55,7 @@ pub(crate) fn query_syntax(script: &str, at: Option<usize>, kind: Option<&str>, 
         findings.retain(|finding| finding.name.as_deref() == Some(name));
     }
     if json {
-        return match deser_json::to_string(&findings) {
-            Ok(encoded) => output(0, format!("{encoded}\n"), String::new()),
-            Err(error) => output(2, String::new(), format!("xsht ast: cannot encode findings: {error}\n")),
-        };
+        return json_snapshot(0, JsonSnapshot { findings, diagnostics: Vec::new() });
     }
     let mut text = String::new();
     for finding in findings {
@@ -75,6 +91,11 @@ mod tests {
         assert_eq!(selected.status, 0);
         assert!(String::from_utf8(selected.stdout).unwrap().contains("\tpure\tfirst\t"));
         let missing = query_syntax(path, None, None, Some("missing"), true);
-        assert_eq!(missing.stdout, b"[]\n");
+        assert!(String::from_utf8(missing.stdout).unwrap().contains("\"findings\":[]"));
+        std::fs::write(file.path(), "pure incomplete(").unwrap();
+        let invalid = query_syntax(path, None, None, None, true);
+        assert_eq!(invalid.status, 2);
+        assert!(invalid.stderr.is_empty());
+        assert!(String::from_utf8(invalid.stdout).unwrap().contains("\"severity\":\"error\""));
     }
 }
