@@ -85,8 +85,10 @@ jobs:
             "$binary" -- /tmp/classic.xsh
             readelf -lW "$binary" > /tmp/program-header
             readelf -dW "$binary" > /tmp/dynamic
-            ! grep -q INTERP /tmp/program-header
-            ! grep -q NEEDED /tmp/dynamic
+            if grep -q INTERP /tmp/program-header || grep -q NEEDED /tmp/dynamic; then
+              echo "XSH is not static" >&2
+              exit 1
+            fi
           '
           sudo chown -R "$(id -u):$(id -g)" "$store"
           tail -n "+$((before + 1))" "$store/v2/stats.log" > "$RUNNER_TEMP/forge-current-stats"
@@ -182,8 +184,10 @@ jobs:
             "$binary" -- /tmp/classic.xsh
             readelf -lW "$binary" > /tmp/program-header
             readelf -dW "$binary" > /tmp/dynamic
-            ! grep -q INTERP /tmp/program-header
-            ! grep -q NEEDED /tmp/dynamic
+            if grep -q INTERP /tmp/program-header || grep -q NEEDED /tmp/dynamic; then
+              echo "XSH is not static" >&2
+              exit 1
+            fi
           '
           sudo chown -R "$(id -u):$(id -g)" "$store"
           tail -n "+$((before + 1))" "$store/v2/stats.log" > "$RUNNER_TEMP/forge-current-stats"
