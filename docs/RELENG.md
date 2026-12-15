@@ -17,8 +17,8 @@ profile each test and gate uses.
 rebuilds the standard library (`-Z build-std=std`) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
-aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-mimalloc`;
-`xsht` is built separately with `xsht/native-tests,xsht/allocator-mimalloc`, so no
+aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
+`xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
 or fixture environment overrides. Linux products link statically against musl: with the
 host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
@@ -155,37 +155,17 @@ name-keyed sorts through one helper (0.5 to 0.8 MB), consolidating cold-path
 
 ## Allocator
 
-By default on Linux, `xsh` and `xsht` use mimalloc as the global allocator. `xshi` uses
-it on Linux only when its `laputa-asterinas` feature is enabled; the standard
-distribution ships the disabled stub. Other platforms use the system allocator.
-The jemalloc package in `Dockerfile.test` is a different thing: `cargo dev` preloads
-it into compiler steps only, to speed up builds, and no product links it.
-Changing the product allocator needs a paired runtime and memory comparison
-first.
+Linux shipping `xsh` and `xsht` select `xsh-allocator` explicitly in
+`dev/targets.xsh`. Their default Cargo builds select it too. A no-default
+build that does not specify `allocator-bun` keeps the system allocator,
+including Laputa's Linux seed `xsh`. Other platforms use the system allocator
+regardless of feature selection. Interactive Asterinas `xshi` also uses the system allocator. The normal
+distribution ships its disabled stub. The jemalloc package in `Dockerfile.test` is preloaded into compiler
+steps only; no shipping product links it.
 
-For a candidate build, disable the default Cargo features and explicitly select
-the Bun-derived allocator alongside the normal product features:
-
-```sh
-cargo build --release --locked -p xsh -p xsht --bin xsh --bin xsht \
-  --no-default-features --features xsh/allocator-bun,xsht/native-tests
-```
-
-The `xsht/native-tests` feature also restores `xsh`'s normal non-allocator
-features for this paired build. For `xsh` alone, use
-`--no-default-features --features allocator-bun,native-tests,net,ssh,tools`. Do not leave
-`allocator-mimalloc` selected for this experiment: Cargo features are additive.
-The candidate omits the Linux eager-commit constructor, and `xsht` counts
-allocations over the same backend as `xsh`. Neither selection changes `xshi`.
-
-`xsh` reserves mimalloc arenas without committing them up front
-(`src/entrypoints/allocator_commit.c`), so arena space a process never touches
-stays out of its resident memory. On hosts with transparent huge pages set to
-`always`, that costs allocation-heavy scripts kernel time: a 20,000-record JSON
-roundtrip takes about 13,000 page faults instead of about 520 and about 16%
-more CPU than with eager commit, which would add about 4 MB of idle and 13 MB
-of peak resident memory per process. Many `xsh` processes run at once, so the
-memory is kept.
+If the Linux cutover regresses guest boot, correctness or bounded allocation,
+revert the Linux allocator cutover rather than relying on Cargo feature
+unification or substituting the unqualified platform allocator.
 
 ## C toolchain
 
