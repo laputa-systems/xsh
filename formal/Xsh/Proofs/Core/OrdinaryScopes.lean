@@ -73,4 +73,10 @@ theorem parsed_scope_observations :
     observe "nested_scope" true = some ⟨"AssertionError", "Failed", "stored failure", []⟩ := by
   decide +kernel
 
+/-- Selected exhaustion and early rejection preserve the original error. -/
+theorem parsed_retry_selectors_preserve_failure :
+    observe "selector_matched" false = some ⟨"AssertionError", "Failed", "selected failure", []⟩ ∧
+    observe "selector_missed" false = some ⟨"AssertionError", "Failed", "unselected failure", []⟩ := by
+  decide +kernel
+
 end Xsh.Proofs.Core.OrdinaryScopes

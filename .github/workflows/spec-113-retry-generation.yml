@@ -1,0 +1,45 @@
+name: "Generate #113 selective retry evidence"
+on:
+  push:
+    branches: [dot/spec-113-retry-generation]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Generate Lean tree from the Rust parser
+        run: cargo test --locked -p xsh --lib syntax::spec_trees::write_spec_trees -- --ignored --exact
+      - name: Install pinned Lean
+        run: |
+          version=4.35.0
+          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$version"
+          name="lean-$version-linux_aarch64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/$name.tar.zst"
+          printf '%s  %s\n' c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028 "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
+          tar --zstd -xf "$RUNNER_TEMP/$name.tar.zst" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: Prove the retry cases and generate the production assertions
+        run: |
+          mkdir -p .work
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build spec-cases Xsh.Proofs.Core.OrdinaryScopes
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" exe spec-cases
+          LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/OrdinaryScopeCases.lean > .work/OrdinaryScopeCases.txt
+          test -s .work/OrdinaryScopeCases.txt
+          cp .work/OrdinaryScopeCases.txt formal/corpora/OrdinaryScopeCases.txt
+          git diff --check
+          for path in formal/Xsh/Conformance/Spec/Trees/OrdinaryScopes.lean tests/xsh/spec/ordinary_scopes.xsh formal/corpora/OrdinaryScopeCases.txt; do
+            printf 'GENERATED %s ' "$path"
+            base64 -w0 "$path"
+            printf '\n'
+          done
+      - name: Check production error replay
+        run: cargo test --locked -p xsh --lib runtime::eval::statement_cases_tests::production_matches_lean_ordinary_scope_contexts -- --exact

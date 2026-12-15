@@ -59,3 +59,31 @@ let nested_scope = {
   {outcome, trace: data_trace}
 }
 let case_nested_data_trace = nested_scope.trace
+
+let selector_matched = {
+  var attempts = 0
+  var trace = 0
+  let outcome: Result[Int] = retry [0ms] on (AssertionError.Failed {..}) {
+    attempts += 1
+    defer { trace = trace * 10 + 2 }
+    trace = trace * 10 + 1
+    assert false, "selected failure"
+    7
+  }
+  {outcome, attempts, trace}
+}
+let case_matching_retry_selector_trace = {attempts: selector_matched.attempts, trace: selector_matched.trace}
+
+let selector_missed = {
+  var attempts = 0
+  var trace = 0
+  let outcome: Result[Int] = retry [0ms] on (is Timeout) {
+    attempts += 1
+    defer { trace = trace * 10 + 2 }
+    trace = trace * 10 + 1
+    assert false, "unselected failure"
+    7
+  }
+  {outcome, attempts, trace}
+}
+let case_nonmatching_retry_selector_trace = {attempts: selector_missed.attempts, trace: selector_missed.trace}
