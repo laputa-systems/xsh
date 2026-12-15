@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 498
+Next: 501
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -428,7 +428,7 @@ match total() {
 
 - **Area:** Tests
 - **Where:** `xsht_syscall_trace_subprocess_spawn_reaches_exec` in `tests/runtime/linux.rs`, which waits with `wait_child_status(&mut child, Duration::from_secs(10))` (`tests/runtime/common.rs`)
-- **Problem:** The test runs `xsht trace --syscalls` on a script that spawns a subprocess, so every system call of the traced tree stops under ptrace. In gate batch 18 (2026-12-07, head `aaa03ed2d`, host at load 40 with five lanes building) it failed with `timed out waiting for canceled xsh process: signal: 9 (SIGKILL)` and stopped `test-runtime` and the rest of its chunk; the same eight cases passed when rerun alone minutes later. The bound cannot tell a hung trace from a slow one, as in XSH-255.
+- **Problem:** The test runs `xsht trace --syscalls` on a script that spawns a subprocess, so every system call of the traced tree stops under ptrace. In gate batch 18 (2026-12-07, head `aaa03ed2d`, host at load 40 with five lanes building) it failed with `timed out waiting for canceled xsh process: signal: 9 (SIGKILL)` and stopped `test-runtime` and the rest of its chunk; the same eight cases passed when rerun alone minutes later. The bound cannot tell a hung trace from a slow one, as in XSH-255. It recurred on 2026-12-15 in Crabc's matched AArch64 qualification ([job](https://github.com/joshuarli/crabc/actions/runs/49653171210/job/152931237565)) on the stock-musl side: the helper killed the subprocess after 10 s although the identical executable passed the previous run, and the timeout discarded the child's diagnostics.
 - **Recommendation:** Give the wait the progress-based liveness XSH-255 gives the signal storm (new trace output or a marker file counts as progress, with a generous hard cap), or share one helper between the two. Report the elapsed time in the failure detail.
 - **Fix with:** root-cause
 - **Effort:** S
@@ -838,6 +838,33 @@ proc main() {
 - **Recommendation:** Move the full deterministic comparison family to native XSH: regression thresholds and clean self-compare, unusable collection metadata, unique shifted definitions, and ambiguous or materially unmatched work. Reuse the existing inputs and preserve exact statuses, meaningful human rows, and JSON outcome and reasons. Compare old and new on the same binary, then delete only the Rust fixtures and helpers made redundant. Leave collection, timing, trace, and runtime tests in Rust.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-498 · P3 · The prlimit test can change limits before exec finishes, so Linux restores the old stack limit
+
+- **Area:** core tests, process limits
+- **Where:** `core/tests/test-prlimit.xsh`, `test_prlimit_shows_the_requested_resources_in_command_line_order`
+- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test read the inherited stack limits after it set 115/215. A [native ARM diagnostic](https://github.com/joshuarli/crabc/actions/runs/49655728830/job/152940445682) reproduced it 3 times in 300 when the test waits for `comm=sleep`, and 0 in 300 when it waits for the sleeping state. Linux's [finalize_exec](https://github.com/torvalds/linux/blob/v7.0/fs/exec.c#L1254-L1261) restores the saved stack limit, so a limit set between the `comm` change and the end of exec is lost. Both providers fail it the same way; it passed on replay.
+- **Recommendation:** Wait until the child has finished starting (for example, its sleeping state) before changing its limits. Acceptance: 300 runs on native AArch64 with no reversion.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-499 · P3 · The copied-executable stdlib test fails with ETXTBSY when a sibling inherits the write descriptor
+
+- **Area:** Rust integration tests
+- **Where:** `tests/stdlib_port.rs:515`
+- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw this test fail to execute its copied binary with errno 26 (ETXTBSY). A controlled inherited writable descriptor reproduced it on both providers; both ran the binary once the inheriting child exited. It passed on replay.
+- **Recommendation:** Reuse XSH's bounded ETXTBSY handling from `d825c9cb7` for this exec. Acceptance: the controlled-inheritance reproduction passes.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-500 · P3 · The process-group stdlib test can read the PID marker before the shell writes it
+
+- **Area:** stdlib tests
+- **Where:** `tests/xsh/stdlib/unix.xsh:163`
+- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test find the marker file before the shell had written its PID; parsing the empty marker exited 3. Both providers fail it the same way and pass with a complete marker. It passed on replay.
+- **Recommendation:** Publish the marker atomically (write then rename) or wait for a valid PID. Acceptance: the test passes with a delay injected between creating and writing the marker.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
