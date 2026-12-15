@@ -1,4 +1,4 @@
-name: XSH one-off size preflight
+name: XSH one-off production link map
 on:
   push:
     branches: [review/xsh-post-bun-size-preflight]
@@ -44,7 +44,7 @@ jobs:
           printf '%s  %s\n' 3d19fbd5fed823e9cc2b2b8abf39b3c8774d1784c218ce02d374e4040fd4bc2b "$entry/xsh" | sha256sum -c
           chmod 0755 "$entry/xsh"
           printf '%s\n' "$image" > "$RUNNER_TEMP/size-preflight-report/pinned-image"
-      - name: Build stripped and symbol-bearing optimized dist
+      - name: Build stripped optimized dist with diagnostic-only final-link maps
         shell: bash
         run: |
           set -euo pipefail
@@ -52,8 +52,32 @@ jobs:
           image=$(head -1 dev/images.lock)
           entry="$RUNNER_TEMP/size-preflight-inputs"
           report="$RUNNER_TEMP/size-preflight-report"
-          cp dev/musl-linker.sh "$entry/musl-linker.sh"
-          mount_flags=(-v "$PWD:/work" -v "$entry:/size-inputs:ro" -v xsh-size-cargo:/root/.cargo/registry)
+          # Preserve the checked-in wrapper's complete argument translation.
+          # Add exactly one report-only argument for each final product link.
+          python3 - dev/musl-linker.sh "$entry/musl-linker.sh" <<'PY'
+          from pathlib import Path
+          import sys
+          src, out = map(Path, sys.argv[1:])
+          code = src.read_text()
+          target = 'exec clang-23 '
+          assert code.count(target) == 1
+          instrumentation = """output=
+          prior=
+          for argument in "$@"; do
+            if [[ "$prior" == -o ]]; then output="$argument"; fi
+            prior="$argument"
+          done
+          case "$output" in
+            /work/target/x86_64-unknown-linux-musl/dist/deps/xsh-*|/work/target/x86_64-unknown-linux-musl/dist/deps/xsht-*)
+              arguments+=("-Wl,-Map=/size-map/${output##*/}.map")
+              ;;
+          esac
+          """
+          out.write_text(code.replace(target, instrumentation + target))
+          out.chmod(src.stat().st_mode & 0o777)
+          PY
+          mkdir -p "$report/maps"
+          mount_flags=(-v "$PWD:/work" -v "$entry:/size-inputs:ro" -v "$report/maps:/size-map" -v xsh-size-cargo:/root/.cargo/registry)
           build_flags=(
             -e "TARGET=$TARGET" -e DIST_PROFILE=dist -e XSH_CODEGEN=llvm -e "XSH_SOURCE_REVISION=$XSH_SOURCE_REVISION"
             -e CARGO_TARGET_DIR=/work/target -e CARGO_BUILD_WARNINGS=deny -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=2
@@ -92,16 +116,32 @@ jobs:
           cp "$GITHUB_WORKSPACE/control/.github/xsh-size-preflight/elf-map.py" "$RUNNER_TEMP/elf-map.py"
           python3 "$RUNNER_TEMP/elf-map.py" "$RUNNER_TEMP/size-preflight-stripped/xsh" "$RUNNER_TEMP/size-preflight-stripped/xsht" > "$report/stripped.json"
           jq -r 'to_entries[]|[.key,.value.file_bytes,.value.text,.value.executable_total,.value.rodata_total,.value.unwind_total,.value.dwarf_total,.value.symbols_total]|@tsv' "$report/stripped.json"
-          build -e CARGO_PROFILE_DIST_STRIP=false |& tee "$report/symbol-build.log"
-          python3 "$RUNNER_TEMP/elf-map.py" --symbols "target/$TARGET/dist/xsh" "target/$TARGET/dist/xsht" > "$report/symbols.json"
-          jq -r 'to_entries[]|[.key, (.value.code_owners.owner_bytes|.[0:18]|tojson)]|@tsv' "$report/symbols.json"
           python3 - "$report" <<'PY'
           import json, pathlib, sys
-          path = pathlib.Path(sys.argv[1])
-          a, b = [dict((pathlib.Path(k).name, v) for k, v in json.loads((path / n).read_text()).items()) for n in ('stripped.json','symbols.json')]
-          out = {k: {'text_byte_identical': a[k]['text_sha256'] == b[k]['text_sha256'], 'text_size_identical': a[k]['text'] == b[k]['text'], 'rodata_size_identical': a[k]['rodata_total'] == b[k]['rodata_total']} for k in a}
-          (path / 'twin-verification.json').write_text(json.dumps(out, indent=2)+'\n')
-          print(json.dumps(out))
+          root = pathlib.Path(sys.argv[1])
+          baseline = {
+              "xsh": (27848946, "5aa1240d20d67a7c96465e52017a4bbb8bc2a9f4c0719421433e68918b470cbe"),
+              "xsht": (41424562, "21072c4216aa183816ee3f80265770822cf3248163b99e1ff410a8b79a42a7a2"),
+          }
+          results = {}
+          for path, actual in json.loads((root / "stripped.json").read_text()).items():
+              key = pathlib.Path(path).name
+              expected_size, expected_sha = baseline[key]
+              maps = list((root / "maps").glob(f"{key}-*.map"))
+              results[key] = {
+                  "text_size": actual["text"], "text_sha256": actual["text_sha256"],
+                  "text_matches": (actual["text"], actual["text_sha256"]) == (expected_size, expected_sha),
+                  "map_names": [file.name for file in maps if file.stat().st_size > 0],
+              }
+          proof = json.dumps(results, indent=2)
+          (root / "link-map-verification.json").write_text(proof + "\n")
+          print(proof)
+          assert results.keys() == baseline.keys()
+          ok = all(r["text_matches"] and len(r["map_names"]) == 1 for r in results.values())
+          if not ok:
+              for path in (root / "maps").glob("*.map"):
+                  path.unlink()
+              raise SystemExit("no attribution: production .text or final-link map coverage changed")
           PY
           docker run --rm --init --platform linux/amd64 --user "$(id -u):$(id -g)" \
             --tmpfs /tmp:rw,nodev,exec,mode=1777 -e HOME=/tmp -w /work \
