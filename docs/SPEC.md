@@ -275,7 +275,7 @@ the cache and leaves the home path absent.
 
 When `XSH_PREPARED_CACHE_RECEIPT` holds an absolute path, `xsh` appends one
 JSON line to that file as the run finishes, saying what the cache actually did:
-`{"receipt":"xsh-prepared-cache","version":1,"pid":…,"policy":…,"entry":{"lookup":…,"store":…},"modules":{…},"units":{…}}`.
+`{"receipt":"xsh-prepared-cache","version":1,"pid":…,"policy":…,"entry":{"lookup":…,"store":…,"proof":…},"modules":{…},"units":{…},"phases":{…}}`.
 `policy` is `default` (setting unset), `directory` (an absolute setting) or
 `off`. The entry `lookup` is `disabled` (no cache was used), `hit` (a stored
 program ran), `miss` (no stored program matched, including a stored source
@@ -284,7 +284,16 @@ or failed validation and the program was prepared again) or
 `unreached` (the run ended before preparation). The entry `store` is `none`
 (nothing to store), `stored`, `store_failed` (the directory or file could not
 be written) or `store_declined` (the program is not cacheable, for example
-because it has errors). `modules` counts the `module.load` preparations of the
+because it has errors). The entry `proof` is `none`, `promoted` (the hit ran the
+full verifier and stored the proof it derived beside the image), `trusted` (the
+hit ran the structural verifier and installed the stored proof), `refused` (a
+stored proof did not match the executable, the image or the program, and the hit
+ran the full verifier; it replaced the proof with the one it derived unless the
+proof names another executable or proof format) or `promote_failed` (the hit ran
+the full verifier and could not write the proof it derived). `phases` counts
+each phase of loading a stored image,
+`decode`, `structure`, `proof` and `full`, with its monotonic nanoseconds.
+`modules` counts the `module.load` preparations of the
 run under the same names, where `hit` reused the image with its checked
 interface and `hit_checked` reused the image but checked the module again.
 `units` counts how those preparations obtained the shared program of an

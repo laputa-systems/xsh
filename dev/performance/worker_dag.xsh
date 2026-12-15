@@ -750,7 +750,9 @@ export proc private_directory(directory: Path) -> Result[Path, Error] {
 ## Builds one sample outside timing: program, inputs, cache and current
 ## outputs for the row. The primed cache is filled from the sample's own work
 ## directory, because prepared-program keys include the working directory; the
-## priming run's results then move aside and the row starts from fresh inputs.
+## priming run's results then move aside. A second run on fresh inputs takes
+## each entry's first hit, which may promote it in place, so the row measures
+## the entries every later run finds; the row then starts from fresh inputs.
 export proc prepare(root: Path, row: Row, xsh: Path, fixtures: Path) -> Result[Paths, Error] {
   let program = fp"{root}/program"
   let work = fp"{root}/work"
@@ -764,6 +766,14 @@ export proc prepare(root: Path, row: Row, xsh: Path, fixtures: Path) -> Result[P
     let done = launch_driver(xsh, program, work, 1, cache.display(), xdg, false)?
     let _ = verify(observe(work, done.status, done.stdout, done.stderr)?, "A", 1, TASKS, [], false)?
     work.rename(to: prime)
+    write_inputs(work)
+    let settled = launch_driver(xsh, program, work, 1, cache.display(), xdg, false)?
+    let _ = verify(observe(work, settled.status, settled.stdout, settled.stderr)?, "A", 1, TASKS, [], false)?
+    if settled.receipts != null {
+      let _ = receipt_summary("primed", settled.receipts, 1 + TASKS.len())?
+    }
+
+    work.remove()
     write_inputs(work)
     for task in row.current {
       fp"{prime}/outputs/{task}.txt".copy(to: fp"{work}/outputs/{task}.txt")

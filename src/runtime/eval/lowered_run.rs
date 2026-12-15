@@ -1239,7 +1239,9 @@ fn lowered_elf_info_value(path: PathValue, info: elf_module::ElfInfo) -> Lowered
 }
 
 fn child_cpu_ns() -> (i64, i64) {
+    // SAFETY: structure(none): reads no prepared IR; rusage is plain integers, for which all-zero bytes are valid.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: structure(none): reads no prepared IR; getrusage writes one rusage into the structure it is given.
     if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) } != 0 {
         return (0, 0);
     }
@@ -1332,18 +1334,15 @@ fn read_host_path_bytes_unnamed(path: &Path, span: Span) -> Result<Arc<[u8]>, Ru
         return Ok(bytes.into());
     }
 
-    let mut bytes = Arc::<[u8]>::new_uninit_slice(len);
-    let uninit = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
+    // SAFETY: structure(none): reads no prepared IR; zero is a valid u8,
+    // and new_zeroed_slice initializes the entire allocation to zero.
+    let mut bytes = unsafe { Arc::<[u8]>::new_zeroed_slice(len).assume_init() };
+    let buffer = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
     let mut initialized = 0usize;
     while initialized < len {
-        let chunk = unsafe {
-            std::slice::from_raw_parts_mut(
-                uninit[initialized..].as_mut_ptr().cast::<u8>(),
-                len - initialized,
-            )
-        };
+        let chunk = &mut buffer[initialized..];
         match file.read(chunk) {
-            Ok(0) => return Ok(initialized_prefix_to_arc(uninit, initialized)),
+            Ok(0) => return Ok(Arc::from(&buffer[..initialized])),
             Ok(read) => initialized += read,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => {
@@ -1355,9 +1354,9 @@ fn read_host_path_bytes_unnamed(path: &Path, span: Span) -> Result<Arc<[u8]>, Ru
     let mut extra = [0u8; 1];
     loop {
         match file.read(&mut extra) {
-            Ok(0) => return Ok(unsafe { bytes.assume_init() }),
+            Ok(0) => return Ok(bytes),
             Ok(read) => {
-                let mut value = unsafe { bytes.assume_init() }.to_vec();
+                let mut value = bytes.to_vec();
                 value.extend_from_slice(&extra[..read]);
                 file.read_to_end(&mut value)
                     .map_err(|error| RuntimeError::host("fs-read", &error).with_span(span))?;
@@ -1371,10 +1370,16 @@ fn read_host_path_bytes_unnamed(path: &Path, span: Span) -> Result<Arc<[u8]>, Ru
     }
 }
 
-fn initialized_prefix_to_arc(bytes: &[std::mem::MaybeUninit<u8>], initialized: usize) -> Arc<[u8]> {
-    let initialized =
-        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), initialized) };
-    initialized.into()
+#[cfg(test)]
+#[test]
+fn unnamed_host_file_read_preserves_contents_and_empty_files() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("input");
+    let span = Span::at(crate::source::SourceId::new(0), 0);
+    for contents in [b"\0data\xff".as_slice(), b"".as_slice()] {
+        std::fs::write(&path, contents).unwrap();
+        assert_eq!(&*read_host_path_bytes_unnamed(&path, span).unwrap(), contents);
+    }
 }
 
 #[cfg(feature = "native-tests")]
@@ -4037,8 +4042,10 @@ fn root_path_from_dir(dir: &Root, span: Span) -> Result<PathValue, RuntimeError>
     #[cfg(target_os = "macos")]
     {
         let mut buffer = [0 as libc::c_char; libc::PATH_MAX as usize];
+        // SAFETY: structure(none): reads no prepared IR; F_GETPATH writes at most PATH_MAX bytes into the buffer.
         let result = unsafe { libc::fcntl(fd, libc::F_GETPATH, buffer.as_mut_ptr()) };
         if result == 0 {
+            // SAFETY: structure(none): reads no prepared IR; a successful F_GETPATH wrote a NUL-terminated path into the buffer.
             let path = unsafe { CStr::from_ptr(buffer.as_ptr()) };
             let path = PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes()));
             if path.is_dir() {

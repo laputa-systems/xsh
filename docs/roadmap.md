@@ -55,15 +55,21 @@ Comparative scores remain unverified.
    Linux first. Take disjoint fixes in parallel, repro before changing code,
    and verify the actual affected route. Leave macOS-dependent fixes parked;
    do not turn this pass into a backlog burn-down or a language redesign.
-2. [Qualify and supersede mimalloc](#bun-derived-allocator-experiment) on the
-   supported Linux shipping products. Keep the incumbent as default until
-   the paired real-workload checks justify the replacement. Allocator
-   measurements and fixes needed for this decision belong in this step.
+2. The Linux allocator cutover landed in [#169](https://github.com/laputa-systems/xsh/pull/169)
+   and the interactive guest cleanup in [#170](https://github.com/laputa-systems/xsh/pull/170).
+   Record the exact post-cutover shipping baseline before broad performance work.
 3. Land the small [redesign preflight](#performance-redesign-preflight) before
    integrating invasive work. Only after the allocator cutover, refresh the
    shipping baseline and start the broader [performance checkpoint](#next-performance-checkpoint)
    and [binary-size campaign](#reduce-shipping-code-size). No new release gate;
    the Lean language-definition and unrelated work can continue.
+
+**Agent-first XSHT migration (owner, 2026-12-14; start now).** Run the
+[three migration lanes](#campaign-agent-first-xsht-tooling) in parallel:
+test policy, syntax and lint policy, and conversion of Rust black-box test
+families. Deliver large, coherent PRs that remove the Rust paths they
+replace. Typed XSH values are canonical; CLI output is derived. No
+allocator, release-gate, or performance-sequence change.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
@@ -193,7 +199,7 @@ Wave 5, shipping window (item 7, supplement 5): stop every lane so the host is q
 - **`NetResponse` gains `truncated` (2026-12-07, lane 96).** XSH-237 asked for the headers of a response whose body passes the limit. The parent chose an opt-in `truncate_body` argument and a `truncated: Bool` field on every response over a second response type, so one record shape describes every response; the cost is that a typed `NetResponse` literal written out in full must add `truncated: false` (five test files in this repository did). `FsRoot.exists` keeps a link the root refuses to follow as an error under the default, because a refusal is information and not absence.
 - **`Path.exists` follows links (2026-12-07, lane 94).** XSH-232 offered two fixes; the parent took the `test -e` meaning as the default, as POSIX, Python and Rust have it, and added `follow_symlinks: false` so consumers keep the entry meaning with one argument. It is a breaking change with the footer; Laputa and usr migrate at their next pin (item 9i lists the sites).
 - **Module contract rulings (2026-12-06, lane 91).** A contract entry and an export agree on a retained schema by content where both name one; where only the contract names one, the ground rule alone applies (a parameter admits everything the contract's does, a return is no wider). XSH-286 (an optional entry does not fit a required one) and XSH-299 (a loaded module's value entry that holds a stream is refused at `.require`; no stream hand-off between evaluators) are breaking fixes and carry the footer. XSH-302 is intended behavior and the SPEC now says so: an expected type reaches only a constructor in the position that has it.
-- **Cache hits keep full verification (2026-12-05).** The evaluator's unchecked accesses (`payload_unchecked`, `verified_string`, `verified_span`, block and instruction ids) rely on the verifier, so a trusted sealed image would turn an encoder bug, a build-identity collision or a shared home directory into undefined behavior. Order instead: cheaper verification, parse-free hits, check-free module hits, unit images. Revisit only if verification still dominates afterwards, and then only as a split in which a linear structural verifier always runs and semantic proofs are trusted under an owner-only local directory.
+- **Cache hits keep full verification (2026-12-05); reversed 2026-12-14 by [XSH-483](rfc/XSH-483-proof-carrying-prepared-images.md).** The evaluator's unchecked accesses (`payload_unchecked`, `verified_string`, `verified_span`, block and instruction ids) rely on the verifier, so a trusted sealed image would turn an encoder bug, a build-identity collision or a shared home directory into undefined behavior. The 2026-12-05 order was cheaper verification, parse-free hits, check-free module hits and unit images, with a revisit only if verification still dominated and then only as a split. It still dominates (60-80% of warm-hit CPU above an empty script), so entry hits take the split: a linear structural verifier that covers every unchecked access runs on every hit, and the semantic proof the first hit derives from the decoded bytes is persisted beside the image and trusted under the owner-only cache directory. Module and unit images keep full verification until XSH-483's later stages.
 - **The bounded hashing interface landed (2026-12-05, `487ddec75`).** XSH-241's measurement showed scratch equal to the input, peak RSS growing with file size and 1.65 to 2.12 times the native instructions, so `hash.digest_stream` and `FsRoot.read_chunks` were added; no consumer-specific fingerprint call.
 - **`sort -c`/`-m` bulk routes landed in a helper process (2026-12-05).** The in-process form cost +7.0% on every sort; the helper costs +0.33% and its second option parser hands anything unusual back.
 - **USR-172: implement the launcher stamp.** Keep the full digest check when the runtime is staged; on launch compare one stat line with a stamp.
@@ -256,6 +262,15 @@ Parked lanes (branches only; each worktree retired):
 
 ## Crabc-linked XSH on Asterinas
 
+**Promotion gate:** XSH’s mimalloc removal has landed, but stock musl stays
+release default until Crabc qualifies with the new Linux shipping allocator.
+Keep the System build as a diagnostic control, not shipping evidence. Run
+sealed Crabc + Forge and same-revision stock musl with the same shipping
+allocator and no target LLVM codegen fallback on native x86-64 and AArch64.
+Require the full Rust and native suites and verify linked test executables
+and release-shaped binaries. A partial corpus or musl-linked harness is not
+that result. Keep fixture skips explicit and the separate guest gate intact.
+
 Follow the [joint guest sequence](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#joint-guest-qualification)
 without changing the normal XSH build or allocator. XSH owns the
 release-shaped consumer recipe, pinned Forge backend, and startup and
@@ -269,6 +284,20 @@ component. This neither blocks other XSH work nor promotes a new runtime
 or default.
 
 The [P0 runtime slice](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#consumer-owned-static-runtime-p0) reuses this recipe and existing tests for clock/timer, process, descriptor and file workloads; add only named consumer rows. Compare the same XSH revision and backend, isolate the runtime change, and keep the broad speed/size queue and allocator decision separate. No default or tool pin changes.
+
+The owned-runtime target is Rustix's typed Linux API routed through the
+[Crabc libc provider](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#consumer-owned-static-runtime-p0) wherever practical, not through raw Linux by
+default. Trial the existing libc backend in the opt-in static build only. XSH
+pins `laputa-rustix` 1.1.6 and also locks upstream `rustix` 1.1.6; prove the
+effective backend and auxv feature for each linked package from the target
+build, plus the link providers. Scope any cfg to target artifacts and keep
+shipping and non-Linux builds unchanged.
+
+Run the same clock/deadline and descriptor handoff/close/reuse witnesses on
+raw + musl, libc + musl, then libc + Crabc on fixed Linux; replay exact
+candidate bytes on Asterinas. Record any remaining raw syscall, vDSO or generic
+`libc::syscall` paths that bypass retained Crabc wrappers. Keep allocator
+and locale changes out of the comparison. Add no second harness.
 
 The [exact static Crabc build `cea5da89…`](https://github.com/laputa-systems/asterinas/blob/c798aeed70a56b3a32ad049fcc2b383c0f0cbf9a/docs/forge-pvh-xsh-consumer.md#exact-crabc-linked-xsh)
 passed startup and SQLite as PID 1 on LLVM, recovered mixed Forge and
@@ -293,6 +322,80 @@ The performance execution order below takes priority over the older slice depend
 | IFC-2 | Functional cores: extend cleanup boundary only where it removes runner complexity | `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`, `formal/` | accepted pilot boundaries and deadline shielding | `cargo dev gate src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` and `xsh formal/scripts/check-inventory.xsh`; preserve cleanup ordering and failure precedence. |
 | L2 | Performance / semantic soundness: bring forward `MODE-EQUIV`, `STREAM-CURSOR` or `CLEAN-ORDER` | `formal/` | dependent optimization slice | `xsh formal/scripts/check-inventory.xsh` and `leanchecker --fresh`; close the relevant obligation in `formal/coverage.json`. |
 | MG1 | Performance: migrate excluded lint rules | corpus `.xsh`, `xsht-config.ini` | after M2; complete 2026-11-28 (`583023955`) | `xsht lint --only RULE` and `cargo dev test linux`; rule reports nothing and native suite passes. |
+
+## Campaign: agent-first XSHT tooling
+
+**Goal.** Move substantial tooling and behavioral tests out of Rust, not
+just expose Rust behind new wrappers. Put repo policy, selection, planning,
+analysis, presentation, and suitable test cases in XSH. Keep one trusted
+parser/checker and executor, plus low-level isolation, deadlines,
+cancellation, reaping, cleanup, and invariants that require Rust access.
+Typed XSH values and operations in tooling modules are the public
+contract. Execute that contract in tests. Human CLI output and explicit
+machine output are derived views; neither debug text nor JSON field names
+define the in-process API. No parallel runner, mirrored parser, duplicate
+schema, generic plugin framework, or ordinary runtime dependency.
+
+**1. Test policy and reporting PR.** Migrate a complete workflow:
+discovery/selection, run result consumption, slow and incomplete test
+reports, and duration-balanced deterministic sharding. Reuse the existing
+inventory, exact-ID execution and event ledger. Expose typed case IDs,
+metadata, durations and pass/fail/skip/incomplete results; keep each
+recorded run tied to its inventory and treat missing timings as unknown.
+Existing CLI switches and machine formats can stay as compatibility
+projections, not the contract or a second owner of policy. Compare old
+and new end to end on native fixtures and a real corpus slice, including
+failed and interrupted runs, stale or unknown selections, missing timings,
+and reproducible ties. Each eligible ID must appear in exactly one shard;
+explicit skips and incomplete runs remain visible. Keep the one execution
+engine and remove legacy policy, report, CLI glue or scripts each migrated
+workflow replaces. Don't duplicate a report already in XSH.
+
+**2. Syntax, lint and edit-policy PR.** Replace the Rust debug dump behind
+`xsht ast` with typed, immutable query results containing node kinds,
+relevant fields, child traversal, spans, and excerpts. Start with queries
+an agent can act on: find declarations or nodes of a kind, find the
+smallest enclosing node at a position, and inspect a selected subtree.
+Return typed parse diagnostics, preserve the source's span convention, and
+bind node references to that source snapshot. Don't force a whole-tree
+dump, make Rust arena IDs public, or mirror the internal tree. Use the
+typed view to port a cohesive family of existing syntax-only lint rules
+to XSH, not one proof-of-concept rule. Reuse the existing invocation,
+configuration and diagnostic semantics. Prove rule IDs, severity, spans,
+ordering, suppression, and applicable fixes on positive/negative fixtures
+and the existing corpus; remove the corresponding Rust rules. Phase
+checker-dependent rules and explain/fix policy in as the smallest
+typed semantic facts become necessary. Keep edit application centralized:
+reject stale spans and overlapping edits and recheck the resulting source.
+No mutable AST; reparsing or rechecking alone does not prove semantic
+equivalence.
+
+**3. Native XSH test conversion PRs.** Audit Rust tests by what they prove,
+not by file count. Start with whole suites whose contract is visible from
+XSH: applet behavior, language/runtime results and errors, CLI behavior
+where the native harness can express the same invocation, and lint
+diagnostics once their typed tooling exists. Move the full family in one
+PR, including negative and boundary cases, then delete the redundant
+Rust tests. Keep a small old-to-new coverage map in the PR: run both on the
+same revision before deletion, compare observable results, fixture
+behavior and discovery, and verify the existing native Linux gate really
+selects the new tests. Keep Rust tests that need internals, fault
+injection, ownership/concurrency checks, privileged or platform-specific
+conditions, process lifecycle controls, or direct measurement. If a
+repeated limitation blocks several otherwise portable suites, extend the
+native harness once, only for the demonstrated need. Don't count lost
+assertions, skips or less precise checks as migration.
+
+**Integration.** Start all three lanes now, with separate files and one
+coordinator for shared tooling entry points. Keep reviewable commits
+inside substantial PRs rather than a stream of tiny PRs; each landing
+must cover a complete workflow, rule family or test suite and make a legacy
+path unnecessary. Reuse the existing Linux gates and differential tests.
+Compare representative startup, memory and corpus time before switching
+an entry point to its new implementation. Until independent parity and
+integration evidence pass, leave default behavior and the allocator work
+alone. No new release gate. Expand next into the biggest remaining Rust
+policy or black-box test family, based on what the first integration shows.
 
 ## Campaign: Python to XSH
 
@@ -515,17 +618,14 @@ as a later startup/page-locality experiment, not a binary-size result.
 
 #### Bun-derived allocator experiment
 
-Superseding mimalloc on Linux is the prerequisite for the broader performance
-and binary-size campaigns. Keep mimalloc as the Linux default until the
-replacement passes correctness and representative shipping-profile comparisons.
-Cut over on exact qualified evidence, then pin the replacement for the new
-performance and size baselines. This does not authorize a macOS switch.
-Reconcile the existing [Linux `xsh`/`xsht` draft](https://github.com/laputa-systems/xsh/pull/169)
-with current master; its #147 prerequisite is merged. Revalidate the pinned
-test image and obtain native arm64 evidence; cross-checking the build is not
-native execution. Keep [interactive Asterinas `xshi`](https://github.com/laputa-systems/xsh/pull/170)
-on its separate guest proof. Confirm the selected Linux shipping products
-no longer pull mimalloc before using them as the broader performance baseline.
+[Linux `xsh` and `xsht` cut over in #169](https://github.com/laputa-systems/xsh/pull/169)
+(`c2cce427`), and [interactive Asterinas `xshi` moved to System in #170](https://github.com/laputa-systems/xsh/pull/170)
+(`cd439671`), removing the remaining mimalloc package from the workspace
+lock. The no-default guest seed and non-Linux builds keep System. The source
+cutover clears the prerequisite for broader performance and binary-size work;
+pin and verify exact post-cutover binaries, then run the redesign preflight
+before invasive work. The earlier guest receipt is for its pinned builds,
+not a current-master guest release. This does not authorize a macOS switch.
 The [Bun-derived candidate](RELENG.md#allocator)
 changes only the Rust allocation backend. Compare it on matching Linux products
 using the frozen startup, JSON, traversal and parallel stream workloads, the

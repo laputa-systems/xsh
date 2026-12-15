@@ -55,7 +55,7 @@ test test_uu_cp_cp_debug_default { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: yes, sparse detection: no" }
   uu.stdout_contains(r, expected)
 }
 
@@ -66,7 +66,7 @@ test test_uu_cp_cp_debug_default_empty_file_with_hole { |ctx|
   uu.truncate(s, "a", 10000)
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: SEEK_HOLE" } else { "copy offload: unknown, reflink: unknown, sparse detection: SEEK_HOLE" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: SEEK_HOLE" } else { "copy offload: unknown, reflink: yes, sparse detection: SEEK_HOLE" }
   uu.stdout_contains(r, expected)
   assert fs.stat(uu.at(s, "a"))?.blocks_512 == fs.stat(uu.at(s, "b"))?.blocks_512
 }
@@ -78,7 +78,7 @@ test test_uu_cp_cp_debug_default_less_than_512_bytes { |ctx|
   uu.truncate(s, "a", 400)
   let r = uu.invoke(s, "cp", ["--debug", "--reflink=auto", "--sparse=auto", "a", "b"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: yes, sparse detection: no" }
   uu.stdout_contains(r, expected)
 }
 
@@ -100,7 +100,7 @@ test test_uu_cp_cp_debug_default_with_hole { |ctx|
   let _ = bytes.write_at(uu.at(s, "a"), 16384, b"hello")?
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: SEEK_HOLE" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: SEEK_HOLE" } else { "copy offload: unknown, reflink: yes, sparse detection: no" }
   uu.stdout_contains(r, expected)
   assert fs.stat(uu.at(s, "a"))?.blocks_512 == fs.stat(uu.at(s, "b"))?.blocks_512
 }
@@ -111,7 +111,7 @@ test test_uu_cp_cp_debug_default_without_hole { |ctx|
   uu.write_bytes(s, "a", bytes.concat([b"hello", bytes.zero(10000)?]))
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: yes, sparse detection: no" }
   uu.stdout_contains(r, expected)
 }
 
@@ -132,7 +132,7 @@ test test_uu_cp_cp_debug_multiple_default { |ctx|
   uu.mkdir(s, "dir")
   let r = uu.invoke(s, "cp", ["--debug", "a", "b", "dir"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: yes, sparse detection: no" }
   assert r.stdout.utf8()?.split(expected).len() == 3
 }
 
@@ -152,7 +152,7 @@ test test_uu_cp_cp_debug_reflink_auto { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "--reflink=auto", "a", "b"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: yes, sparse detection: no" }
   uu.stdout_contains(r, expected)
 }
 
@@ -315,7 +315,7 @@ test test_uu_cp_cp_debug_sparse_auto { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "--sparse=auto", "a", "b"])?
   uu.succeeds(r)
-  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: yes, sparse detection: no" }
   uu.stdout_contains(r, expected)
 }
 

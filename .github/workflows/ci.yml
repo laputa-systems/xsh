@@ -113,7 +113,7 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@ee02e33a7710ff31328c1746de3034c72125c00b # Buildlib #108 candidate
+      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1 # Buildlib #108 merged commit
         with:
           executor: xsh
           install-musl-loader: 'false'

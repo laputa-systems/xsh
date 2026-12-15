@@ -10,10 +10,15 @@ read -r size digest extra < "$lock" || fail 'unreadable runtime lock'
 case "$size" in ''|0|0*|*[!0-9]*) fail 'invalid runtime size' ;; esac
 [ "${#digest}" -eq 64 ] || fail 'invalid runtime SHA-256'
 case "$digest" in *[!0-9a-f]*) fail 'invalid runtime SHA-256' ;; esac
+if command -v sha256sum >/dev/null 2>&1; then
+    checksum() { sha256sum < "$1"; }
+else
+    checksum() { shasum -a 256 < "$1"; }
+fi
 verify() {
     actual=$(wc -c < "$1") || return 1
     [ "$((actual + 0))" = "$size" ] || return 1
-    sum=$(sha256sum < "$1") || return 1
+    sum=$(checksum "$1") || return 1
     [ "${sum%% *}" = "$digest" ]
 }
 [ ! -L "$product" ] && [ -f "$product" ] && [ -x "$product" ] || fail "missing pinned runtime: $product"

@@ -80,7 +80,9 @@ pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
 mod module_contract;
 mod prepared_image;
-pub(crate) use prepared_image::{PreparedCliIndex, PreparedImage, PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
+pub(crate) use prepared_image::{
+    ImageProof, PreparedCliIndex, PreparedImage, PreparedImageBytes, PreparedImageSelection, ProofPolicy, SourceDigests, source_digests,
+};
 mod modules;
 mod require;
 mod set;
@@ -3728,7 +3730,9 @@ impl Evaluator {
     }
 
     fn check_env_write(&self, span: Span) -> Result<(), RuntimeError> {
-        if self.par_map_depth() > self.env.par_map_depth {
+        // A signal hook runs in the parent, not in the parallel item it
+        // interrupted. The parallel workers have their own signal state.
+        if !self.signal_state.hook_running && self.par_map_depth() > self.env.par_map_depth {
             return Err(RuntimeError::new("par-map-captured-write",
                 "a par-map callback cannot write its caller's environment").with_span(span));
         }

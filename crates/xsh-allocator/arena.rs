@@ -830,11 +830,37 @@ fn search_again_or_grow(only: Option<&'static Arena>, slices: usize) -> Option<T
     // Arenas are never unmapped, so the step has to overtake a buffer that keeps growing.
     let step = (step << (all().count() / 8).min(9)).min(step.max(LARGEST_STEP));
     let size = step.max(needed);
-    let arena = Arena::reserve(size, large_page_size()).or_else(|| {
-        let is_worth_trying = (needed..size).contains(&FALLBACK_SIZE);
-        is_worth_trying.then(|| Arena::reserve(FALLBACK_SIZE, None))?
-    })?;
+    let arena = reserve_with_fallback(size, needed, large_page_size(), Arena::reserve)?;
     Some((arena, arena.take(slices, slices, Want::Any)?))
+}
+
+// Prefer the configured reservation and keep the historical Bun fallback.
+// If both fail, one compact arena can still share the remaining address space
+// among multiple small allocations, rather than mapping every span separately.
+fn reserve_with_fallback<T>(
+    size: usize,
+    needed: usize,
+    large: Option<usize>,
+    mut reserve: impl FnMut(usize, Option<usize>) -> Option<T>,
+) -> Option<T> {
+    if let Some(arena) = reserve(size, large) {
+        return Some(arena);
+    }
+    let fallback_tried = (needed..size).contains(&FALLBACK_SIZE);
+    if fallback_tried && let Some(arena) = reserve(FALLBACK_SIZE, None) {
+        return Some(arena);
+    }
+    let compact = needed.next_multiple_of(GROUP);
+    let previous = if fallback_tried {
+        FALLBACK_SIZE
+    } else {
+        size.next_multiple_of(GROUP)
+    };
+    if compact < previous {
+        reserve(compact, None)
+    } else {
+        None
+    }
 }
 
 /// From `least` to `most` slices. A page that `may_stay_empty` leaves resident slices to those that will fill them.
@@ -995,6 +1021,47 @@ mod tests {
 
     use super::*;
     use std::vec::Vec;
+
+    #[test]
+    fn arena_reservation_can_fall_back_to_one_compact_arena() {
+        let mut attempts = Vec::new();
+        let result = reserve_with_fallback(1 << 30, 2 * SLICE, Some(2 << 20), |size, large| {
+            attempts.push((size, large));
+            (size == GROUP).then_some(size)
+        });
+        assert_eq!(result, Some(GROUP));
+        assert_eq!(
+            attempts,
+            [(1 << 30, Some(2 << 20)), (FALLBACK_SIZE, None), (GROUP, None)],
+        );
+    }
+
+    #[test]
+    fn arena_reservation_does_not_repeat_or_shrink_a_required_mapping() {
+        let mut attempts = Vec::new();
+        let needed = FALLBACK_SIZE + SLICE;
+        assert_eq!(
+            reserve_with_fallback(needed, needed, None, |size, _| {
+                attempts.push(size);
+                None::<()>
+            }),
+            None,
+        );
+        assert_eq!(attempts, [needed]);
+    }
+
+    #[test]
+    fn arena_reservation_keeps_the_successful_preferred_mapping() {
+        let mut attempts = Vec::new();
+        assert_eq!(
+            reserve_with_fallback(8 * GROUP, 2 * SLICE, None, |size, _| {
+                attempts.push(size);
+                Some(size)
+            }),
+            Some(8 * GROUP),
+        );
+        assert_eq!(attempts, [8 * GROUP]);
+    }
 
     #[test]
     fn a_search_skips_no_run_that_fits() {
@@ -1165,12 +1232,73 @@ mod tests {
         assert!(parts(0, arena.slices).all(|part| arena.uncommitted(part) == part.mask));
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn run_purge_test_isolated(child: &str, name: &str) -> bool {
+        if std::env::var_os(child).is_some() {
+            return true;
+        }
+        // These tests observe shared bitmap shelves and process-wide scavenger
+        // state. Other allocator tests must not run in the same process.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(child, "1")
+            .output()
+            .expect("start isolated allocator purge test");
+        assert!(
+            output.status.success() && std::string::String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+            "allocator purge subprocess {name}: {}\n{}\n{}",
+            output.status,
+            std::string::String::from_utf8_lossy(&output.stdout),
+            std::string::String::from_utf8_lossy(&output.stderr),
+        );
+        false
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn boundary_fixture_offsets() -> core::ops::Range<usize> {
+        // Include the second group: a region edge or the first record of a
+        // metadata system page can rule out every offset in the first group.
+        1..2 * GROUP / SLICE
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn boundary_fixture_offsets_cover_record_page_edges() {
+        // Match map::records_in_system_page's x86-64 region and metadata
+        // page geometry, including arbitrary record-array page alignment.
+        let region_records = (64 * 1024 * 1024) / SLICE;
+        let records_per_page = os::page_size() / size_of::<Page>();
+        let group_records = GROUP / SLICE;
+        let shares_prior_record = |start, skew, offset| {
+            let index = (start + offset) % region_records;
+            let before = (index + skew) % records_per_page;
+            before > 0 && index >= before && index - before + records_per_page <= region_records
+        };
+        for start in (0..region_records).step_by(group_records) {
+            for skew in 0..records_per_page {
+                assert!(
+                    boundary_fixture_offsets().any(|offset| shares_prior_record(start, skew, offset)),
+                    "no boundary record at region index {start}, metadata offset {skew}",
+                );
+            }
+        }
+        for (start, skew) in [(0, 1), (region_records - group_records, records_per_page - 1)] {
+            assert!(!(1..group_records).any(|offset| shares_prior_record(start, skew, offset)));
+        }
+    }
+
     #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn a_small_purge_returns_a_boundary_bitmap() {
+        if !run_purge_test_isolated(
+            "XSH_ALLOCATOR_PURGE_BOUNDARY_BITMAP_TEST_CHILD",
+            "arena::tests::a_small_purge_returns_a_boundary_bitmap",
+        ) {
+            return;
+        }
         crate::thread::init_process();
         let mapping = os::reserve_aligned(2 * GROUP, GROUP).unwrap();
-        let start = (1..64)
+        let start = boundary_fixture_offsets()
             .map(|slice| mapping + slice * SLICE)
             .find(|&address| {
                 map::find_or_add(address, false).unwrap();
@@ -1205,23 +1333,10 @@ mod tests {
     #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn a_purge_gives_back_records_and_bitmaps() {
-        const CHILD: &str = "XSH_ALLOCATOR_PURGE_RESIDENCY_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            // Other allocator tests can use the same bitmap shelves and
-            // change the process-wide scavenger state. Observe residency in
-            // a process which owns no unrelated allocator test activity.
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "arena::tests::a_purge_gives_back_records_and_bitmaps", "--test-threads=1"])
-                .env(CHILD, "1")
-                .output()
-                .expect("start isolated allocator residency test");
-            assert!(
-                output.status.success() && std::string::String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
-                "allocator residency subprocess: {}\n{}\n{}",
-                output.status,
-                std::string::String::from_utf8_lossy(&output.stdout),
-                std::string::String::from_utf8_lossy(&output.stderr),
-            );
+        if !run_purge_test_isolated(
+            "XSH_ALLOCATOR_PURGE_RESIDENCY_TEST_CHILD",
+            "arena::tests::a_purge_gives_back_records_and_bitmaps",
+        ) {
             return;
         }
         // `mincore` cannot tell a purged page from a resident one: when another

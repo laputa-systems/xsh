@@ -1,11 +1,6 @@
 use std::process::ExitCode;
 
 #[cfg(feature = "laputa-asterinas")]
-#[cfg(target_os = "linux")]
-#[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-#[cfg(feature = "laputa-asterinas")]
 mod xshi;
 
 #[cfg(feature = "laputa-asterinas")]
