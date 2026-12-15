@@ -594,6 +594,11 @@ speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
 do not add a size-first build, lower the optimization level for size, or
 remove supported features, verification, or diagnostics to hit a size target.
 
+The [post-cutover Linux x86-64 baseline](RELENG.md#post-cutover-linux-x86-64-size-baseline)
+includes a production linker map matched to both baseline `.text` hashes
+and sizes. Start with duplicated cold runtime paths and generic
+specializations; do not use symbol-bearing builds as shipping attribution.
+
 The SHA-verified [December 13 x86-64 musl prerelease](https://github.com/laputa-systems/xsh/releases/tag/release-439ecf3d859f6cd6bc04fb7d629fa773d35cf8a8)
 has 31,393,232 bytes in stripped `xsh`, of which 27,711,916 are `.text`;
 `xsht` is 45,654,864 bytes. Against the [December 10 prerelease](https://github.com/laputa-systems/xsh/releases/tag/release-087ac3551db12d6e4a313ee863e8dedfe0851216),

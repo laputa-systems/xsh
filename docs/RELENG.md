@@ -180,6 +180,56 @@ source in the previous image this added 28,888 bytes to `xsh`, 29,016 to
 musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 7.2% was accepted on 2026-11-07 as fixed libc cost in a 45 KB binary.
 
+## Post-cutover Linux x86-64 size baseline
+
+[Hosted build and evidence](https://github.com/laputa-systems/xsh/actions/runs/49474669573/job/152303223813)
+at source `7a6d9268412c77d3ceb25e9bec2159b893b20d30`: stock musl,
+Bun allocator, stripped `dist` (O2, fat LTO, one CGU, x86-64-v3), Nov 9
+rustc `5b7b37ae`, mold 3.0.0 `967cac2e`, using the locked test image.
+No PT_INTERP/DT_NEEDED, DWARF, or static symbol table in either product.
+
+| Unpacked bytes | File | .text | Executable sections | Read-only data | Unwind |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| xsh | 31,722,880 | 27,848,946 | 27,848,952 | 1,770,731 | 1,690,064 |
+| xsht | 46,276,864 | 41,424,562 | 41,424,568 | 2,269,098 | 1,980,184 |
+
+ELF SHA-256:
+
+- `xsh`: `2decebfb65cc4fcdf110bf8050a82c7b6a29a87a5911efc4b88505a0522b8d4c`
+- `xsht`: `f924eea23c0f9b8e8a7b4586b6665334eb968bd1fa55e775f2443fd860fab7dd`
+
+Eight existing native witnesses passed for binary stdin/views, process
+cleanup, and prepared-cache reuse/error behavior. This is a size baseline,
+not a release, a speed measurement, or full redesign qualification. Compared
+with the December 13 prerelease, these files are 329,648 and 622,000 bytes
+larger respectively; the source and mold revision changed, so that is not
+an allocator delta.
+
+The separate symbol-bearing build changed `.text` bytes and size (+2,624
+for `xsh`, +2,944 for `xsht`) and read-only data size; do not use it to
+attribute the stripped binaries. The [production final-link map](https://github.com/laputa-systems/xsh/actions/runs/49493479706)
+matched both baseline `.text` SHA-256 hashes and sizes. Nonoverlapping input
+ranges plus gaps account for all 27,848,946 and 41,424,562 bytes.
+
+| .text bytes by retained code label | xsh | xsht |
+| --- | ---: | ---: |
+| `xsh` | 13,565,975 | 19,635,482 |
+| Rust `core` + `alloc` | 5,336,705 | 7,895,942 |
+| `xsht` | 0 | 2,671,886 |
+| SQLite C archive | 1,447,765 | 1,447,765 |
+| `graviola` | 1,386,436 | 1,386,775 |
+| `xsh_registry` | 361,753 | 1,181,099 |
+| zstd C archive | 476,839 | 476,839 |
+| Remaining named ranges | 4,874,965 | 6,172,007 |
+| Unlabelled ranges and gaps | 398,508 | 556,767 |
+
+Group by the surviving demangled crate prefix (native archive where known).
+Fat LTO can move dependency code into callers and instantiate Rust generics
+for first-party use; folded/aliased code is counted once, not charged to each
+caller. Labels are not estimates of removable bytes. Start with duplicated
+cold runtime paths and generic specializations in one measured experiment;
+preserve behavior and the optimized profile, and validate speed separately.
+
 ## Size record
 
 SQLite adds `rusqlite` 0.43.0 with the `bundled` and `hooks` features and
