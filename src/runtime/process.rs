@@ -402,8 +402,9 @@ pub(crate) fn signal_snapshot() -> SignalSnapshot {
     }
 }
 
-pub(crate) fn install_hook_signal_handler(signal: i32) -> io::Result<SignalHandlerGuard> {
-    SignalHandlerGuard::install_many(&[signal])
+pub(crate) fn install_hook_signal_handler(signal: i32) -> io::Result<Option<SignalHandlerGuard>> {
+    let guard = SignalHandlerGuard::install_many_preserving_ignored(&[signal])?;
+    Ok((!guard.previous.is_empty()).then_some(guard))
 }
 
 extern "C" fn handle_cancellation_signal(signal: i32) {
