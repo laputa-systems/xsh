@@ -65,11 +65,12 @@ Comparative scores remain unverified.
    and [binary-size campaign](#reduce-shipping-code-size). No new release gate;
    the Lean language-definition and unrelated work can continue.
 
-**Agent-first XSHT tooling (owner, 2026-12-14; start now).** Run the
-[test and syntax slices](#campaign-agent-first-xsht-tooling) in parallel
-with the allocator work. Typed XSH values are the contract; terminal output
-and machine-readable transport are derived from them. This does not change
-the shipping runtime, release gates, or allocator and performance sequence.
+**Agent-first XSHT migration (owner, 2026-12-14; start now).** Run the
+[three migration lanes](#campaign-agent-first-xsht-tooling) in parallel:
+test policy, syntax and lint policy, and conversion of Rust black-box test
+families. Deliver large, coherent PRs that remove the Rust paths they
+replace. Typed XSH values are canonical; CLI output is derived. No
+allocator, release-gate, or performance-sequence change.
 
 **Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
 
@@ -325,61 +326,77 @@ The performance execution order below takes priority over the older slice depend
 
 ## Campaign: agent-first XSHT tooling
 
-**Goal.** Make the XSH tooling itself scriptable in XSH. Put policy
-and presentation in XSH; keep the one parser/checker, test execution and
-isolation, deadlines, cancellation, child reaping, and fixture cleanup in
-Rust. The public contract is typed XSH data and operations in tooling
-modules. Human CLI output and deliberate machine-readable output render the
-same values; neither Rust debug text nor JSON field names define the
-in-process API. No second runner, parser, schema by hand, plugin framework,
-or new dependency in the ordinary runtime. Keep existing commands as front
-doors where useful.
+**Goal.** Move substantial tooling and behavioral tests out of Rust, not
+just expose Rust behind new wrappers. Put repo policy, selection, planning,
+analysis, presentation, and suitable test cases in XSH. Keep one trusted
+parser/checker and executor, plus low-level isolation, deadlines,
+cancellation, reaping, cleanup, and invariants that require Rust access.
+Typed XSH values and operations in tooling modules are the public
+contract. Execute that contract in tests. Human CLI output and explicit
+machine output are derived views; neither debug text nor JSON field names
+define the in-process API. No parallel runner, mirrored parser, duplicate
+schema, generic plugin framework, or ordinary runtime dependency.
 
-**1. Scriptable tests.** Reuse the current inventory, exact-ID execution,
-and event ledger. Expose typed case IDs, case metadata, and result events
-with duration and explicit pass/fail/skip/incomplete outcomes. Keep
-committed results tied to the same inventory; treat missing timings as
-unknown, not zero. Don't hide skips or incomplete runs. First consumers:
-replace an existing slow-test report and plan duration-balanced shards in
-XSH. Planning is separate from execution and cannot loosen the runner's
-eligibility, process isolation, or deadlines. Keep the existing CLI/event
-formats as compatibility projections during migration, not dependencies of
-the new XSH policy. Use the existing fixture and corpus gates: for the same
-selected inventory, every eligible ID appears exactly once across the
-shards, stale and unknown selections are explicit errors, and tying or
-missing timing data still gives deterministic plans. Compare equivalent
-results and skip reasons with the existing runner; delete the replaced
-reporting or selection code only after parity.
+**1. Test policy and reporting PR.** Migrate a complete workflow:
+discovery/selection, run result consumption, slow and incomplete test
+reports, and duration-balanced deterministic sharding. Reuse the existing
+inventory, exact-ID execution and event ledger. Expose typed case IDs,
+metadata, durations and pass/fail/skip/incomplete results; keep each
+recorded run tied to its inventory and treat missing timings as unknown.
+Existing CLI switches and machine formats can stay as compatibility
+projections, not the contract or a second owner of policy. Compare old
+and new end to end on native fixtures and a real corpus slice, including
+failed and interrupted runs, stale or unknown selections, missing timings,
+and reproducible ties. Each eligible ID must appear in exactly one shard;
+explicit skips and incomplete runs remain visible. Keep the one execution
+engine and remove legacy policy, report, CLI glue or scripts each migrated
+workflow replaces. Don't duplicate a report already in XSH.
 
-**2. Actionable syntax and custom linting.** Replace the Rust debug dump
-behind `xsht ast` with an immutable syntax view that agents can query:
-node kind, child traversal, source span and source excerpt. Start with
-queries agents can act on: find a kind or declaration, inspect the
-smallest enclosing node at a position, or walk a selected subtree.
-Return parser diagnostics as typed values with distinguishable failure
-states. Keep node references local to a source snapshot; offsets refer to
-that exact source and use the same span convention as diagnostics. Use
-targeted traversal, not a forced tree dump or a public mirror of Rust's
-arena. CLI summaries, focused excerpts and structured output all render
-the typed query result. Don't commit to a public parse-tree layout, checker
-schema or bulk serialization when a real consumer has not needed it.
+**2. Syntax, lint and edit-policy PR.** Replace the Rust debug dump behind
+`xsht ast` with typed, immutable query results containing node kinds,
+relevant fields, child traversal, spans, and excerpts. Start with queries
+an agent can act on: find declarations or nodes of a kind, find the
+smallest enclosing node at a position, and inspect a selected subtree.
+Return typed parse diagnostics, preserve the source's span convention, and
+bind node references to that source snapshot. Don't force a whole-tree
+dump, make Rust arena IDs public, or mirror the internal tree. Use the
+typed view to port a cohesive family of existing syntax-only lint rules
+to XSH, not one proof-of-concept rule. Reuse the existing invocation,
+configuration and diagnostic semantics. Prove rule IDs, severity, spans,
+ordering, suppression, and applicable fixes on positive/negative fixtures
+and the existing corpus; remove the corresponding Rust rules. Phase
+checker-dependent rules and explain/fix policy in as the smallest
+typed semantic facts become necessary. Keep edit application centralized:
+reject stale spans and overlapping edits and recheck the resulting source.
+No mutable AST; reparsing or rechecking alone does not prove semantic
+equivalence.
 
-Use that view to port one existing syntax-only lint to XSH. Return the
-normal diagnostic values (rule ID, severity, message and spans), check
-positive and negative fixtures, and compare ordering, spans and severity
-on the existing lint corpus. Remove that rule's Rust implementation once
-both the XSH invocation and CLI agree on the same result. Only then add
-checker facts or edit proposals for a concrete second rule. Keep edit
-application in the existing path: reject stale, overlapping or invalid
-edits and recheck the candidate. No mutable tree or semantic-equivalence
-claim from rechecking alone.
+**3. Native XSH test conversion PRs.** Audit Rust tests by what they prove,
+not by file count. Start with whole suites whose contract is visible from
+XSH: applet behavior, language/runtime results and errors, CLI behavior
+where the native harness can express the same invocation, and lint
+diagnostics once their typed tooling exists. Move the full family in one
+PR, including negative and boundary cases, then delete the redundant
+Rust tests. Keep a small old-to-new coverage map in the PR: run both on the
+same revision before deletion, compare observable results, fixture
+behavior and discovery, and verify the existing native Linux gate really
+selects the new tests. Keep Rust tests that need internals, fault
+injection, ownership/concurrency checks, privileged or platform-specific
+conditions, process lifecycle controls, or direct measurement. If a
+repeated limitation blocks several otherwise portable suites, extend the
+native harness once, only for the demonstrated need. Don't count lost
+assertions, skips or less precise checks as migration.
 
-**Execution.** The test and syntax slices can start independently. Each
-ships through an existing XSH/XSHT entry point, exercises actual typed
-values in a script, and records what redundant code was removed. Reuse
-existing Linux verification; no additional release gate. Check startup,
-memory, and corpus time before making any tooling adapter the default.
-Expand the API only when a real consumer replaces another implementation.
+**Integration.** Start all three lanes now, with separate files and one
+coordinator for shared tooling entry points. Keep reviewable commits
+inside substantial PRs rather than a stream of tiny PRs; each landing
+must cover a complete workflow, rule family or test suite and make a legacy
+path unnecessary. Reuse the existing Linux gates and differential tests.
+Compare representative startup, memory and corpus time before switching
+an entry point to its new implementation. Until independent parity and
+integration evidence pass, leave default behavior and the allocator work
+alone. No new release gate. Expand next into the biggest remaining Rust
+policy or black-box test family, based on what the first integration shows.
 
 ## Campaign: Python to XSH
 
