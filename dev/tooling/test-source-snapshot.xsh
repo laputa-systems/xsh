@@ -21,3 +21,15 @@ test malformed_has_no_findings { |ctx|
   assert inspected.findings.is_empty()
   assert !inspected.diagnostics.is_empty()
 }
+
+test import_order_keeps_comments_manual { |ctx|
+  let imports: List[lint_imports.ImportKey] = [{path: "z", alias: null}, {path: "a", alias: "one"}, {path: "a", alias: null}]
+  let fixed = lint_imports.import_order("use z\nuse a as one\nuse a", imports)?
+  assert !fixed.manual
+  assert fixed.replacement == "use a\nuse a as one\nuse z\n"
+  let manual = lint_imports.import_order("use z # retain this\nuse a as one\nuse a", imports)?
+  assert manual.manual
+  assert manual.replacement == ""
+  let sorted: List[lint_imports.ImportKey] = [{path: "a", alias: null}, {path: "z", alias: null}]
+  assert lint_imports.import_order("use a\nuse z", sorted) == null
+}

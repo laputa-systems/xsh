@@ -66,3 +66,66 @@ export pure alias_findings(source: Str, imports: List[Import]) -> List[Finding] 
 export pure redundant_use_aliases(source: Str) -> List[Finding] {
   alias_findings(source, syntax.inspect(source, false).findings)
 }
+
+export type ImportKey = {path: Str, alias: Str?}
+export type SortAdvice = {manual: Bool, replacement: Str}
+
+pure byte_order_before(a: Str, b: Str) -> Bool {
+  var offset = 0
+  while offset < a.byte_len() and offset < b.byte_len() {
+    let left = a.byte_at(offset) ?? -1
+    let right = b.byte_at(offset) ?? -1
+    if left != right {
+      return left < right
+    }
+    offset += 1
+  }
+  a.byte_len() < b.byte_len()
+}
+
+pure import_before(a: ImportKey, b: ImportKey) -> Bool {
+  if a.path != b.path {
+    return byte_order_before(a.path, b.path)
+  }
+  if let left = a.alias {
+    if let right = b.alias {
+      return byte_order_before(left, right)
+    }
+    return false
+  }
+  b.alias != null
+}
+
+export pure import_order(source: Str, imports: List[ImportKey]) -> SortAdvice? {
+  var ordered = imports
+  var at = 1
+  var changed = false
+  while at < ordered.len() {
+    let next = ordered[at]
+    var insert_at = at
+    while insert_at > 0 and import_before(next, ordered[insert_at - 1]) {
+      ordered[insert_at] = ordered[insert_at - 1]
+      insert_at -= 1
+    }
+    if insert_at != at {
+      ordered[insert_at] = next
+      changed = true
+    }
+    at += 1
+  }
+  if !changed {
+    return null
+  }
+  if "#" in source {
+    return {manual: true, replacement: ""}
+  }
+  var lines: List[Str] = []
+  for row in ordered {
+    if let alias = row.alias {
+      lines += [f"use {row.path} as {alias}"]
+    } else {
+      lines += [f"use {row.path}"]
+    }
+  }
+  {manual: false, replacement: lines.join("\n") + "\n"}
+}

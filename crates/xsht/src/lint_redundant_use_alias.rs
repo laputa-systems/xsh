@@ -17,6 +17,24 @@ pub(super) fn lint_redundant_use_aliases(view: &CheckBundleView<'_>, source: &st
     }
 }
 
+static ORDER: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
+const IMPORT_POLICY: &str = include_str!("../../../dev/tooling/lint_imports.xsh");
+
+pub(super) fn import_order(source: &str, rows: Vec<Value>) -> Result<Option<(bool, String)>, String> {
+    let policy = ORDER.get_or_init(|| PreparedPureToolPolicy::prepare("<xsht:lint-imports>", IMPORT_POLICY, "import_order"))
+        .as_ref().map_err(Clone::clone)?;
+    match policy.evaluate(&[Value::Str(source.into()), Value::List(rows)])? {
+        Value::Null => Ok(None),
+        Value::Record(advice) => {
+            match (advice.get("manual"), advice.get("replacement")) {
+                (Some(Value::Bool(manual)), Some(Value::Str(replacement))) => Ok(Some((*manual, replacement.to_string()))),
+                _ => Err("invalid import ordering advice".into()),
+            }
+        }
+        _ => Err("expected import-order advice".into()),
+    }
+}
+
 fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagnostic>, String> {
     let arena = &view.program().arena;
     let mut source_id = None;
@@ -34,7 +52,7 @@ fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagn
         imports.push(Value::Record(RecordMap::from([
             ("kind".into(), Value::Str("use".into())),
             ("name".into(), name(import.alias)),
-            ("import_binding".into(), name(arena.names(import.path).last().copied())),
+            ("import_binding".into(), name(arena.names(import.path).last())),
             ("start".into(), Value::Int(i64::try_from(span.start()).expect("source offsets fit i64"))),
             ("end".into(), Value::Int(i64::try_from(span.end()).expect("source offsets fit i64"))),
         ])));
@@ -43,7 +61,7 @@ fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagn
     let policy = POLICY.get_or_init(|| {
         PreparedPureToolPolicy::prepare(
             "<xsht:lint-imports>",
-            include_str!("../../../dev/tooling/lint_imports.xsh"),
+            IMPORT_POLICY,
             "alias_findings",
         )
     }).as_ref().map_err(Clone::clone)?;
