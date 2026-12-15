@@ -55,6 +55,7 @@ keep the wrapper.
 | `node:sqlite` | Scope the connection with `with db = sqlite.open(file)? { ... }`. Test open mode, foreign keys and rollback on the same database fixture. |
 | `node:test`, `node:assert/strict` | Move the script's fixtures into `test` blocks, use `assert` and run `xsht test`. |
 | `node:zlib` | Use `compression.transform(src, dst, "gzip")` and add `decode: true` for gunzip. Zlib-wrapped and raw DEFLATE are unavailable ([XSH-489](../TODO.md#xsh-489--p4--compression-cannot-read-zlib-wrapped-or-raw-deflate-streams)). |
+| `fs.watch`, `chokidar` | Unavailable: XSH has no filesystem change notifications ([XSH-494](../TODO.md#xsh-494--p2--xsh-has-no-filesystem-change-notifications-so-node-dev-server-scripts-cannot-be-ported)). Keep dev servers that rebuild on change in TypeScript until it lands. |
 
 ## Run the next rebuild after a failure
 
