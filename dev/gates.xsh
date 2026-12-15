@@ -631,7 +631,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Api] when changed_path.starts_with("crates/xsh-registry/") or changed_path.starts_with("src/api/") or changed_path == "tests/libxsh_api.rs"
   return [Stdlib, Api] when changed_path == "src/stdlib.rs" or changed_path == "tests/stdlib_port.rs" or changed_path.starts_with("stdlib/") or changed_path.starts_with("src/modules/") or changed_path == "src/modules.rs"
   return [Docs, Api] when changed_path.starts_with("docs/snippets/api/")
-  return [Docs] when changed_path.starts_with("docs/")
+  return [Docs] when changed_path == "README.md" or changed_path.starts_with("docs/")
   return [Examples] when changed_path.starts_with("examples/")
   return [Formal] when changed_path.starts_with("formal/")
   return [Core] when changed_path.starts_with("core/")
@@ -2156,10 +2156,10 @@ export pure harness_arguments(argv: List[Str]) -> List[Str] {
 }
 
 ## Reports whether a Rust test harness run with `argv` selects the test `id`.
-## Thread-count options do not change the selection; any other option does not
-## qualify, so the caller treats the run as unselectable.
+## Like libtest, any positional filter can match; skips still take precedence.
+## Unknown options make the run unselectable.
 export pure harness_selects(id: Str, argv: List[Str]) -> Bool {
-  var filter: Str? = null
+  var filters: List[Str] = []
   var exact = false
   var index = 1
   let skips: List[Str] = collect {
@@ -2179,16 +2179,20 @@ export pure harness_selects(id: Str, argv: List[Str]) -> Bool {
       if word == "--exact" {
         exact = true
       } else if word.starts_with("--test-threads=") {
-      } else if word.starts_with("-") or filter != null {
+      } else if word.starts_with("-") {
         return false
       } else {
-        filter = word
+        filters += [word]
       }
       index += 1
     }
   }
-  if let required = filter {
-    return false when if exact { id != required } else { required not in id }
+  if ! filters.is_empty() {
+    var matched = false
+    for required in filters {
+      matched = true when if exact { id == required } else { required in id }
+    }
+    return false when ! matched
   }
   for skipped in skips {
     return false when if exact { id == skipped } else { skipped in id }
