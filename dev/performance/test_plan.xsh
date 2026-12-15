@@ -22,7 +22,7 @@ export pure cases(inventory: List[Str], timings: results.Reconciled) -> Result[L
   }
   Ok(collect {
     for id in chosen {
-      var estimate: Int? = null
+      var estimate = null
       if let Ok(measured) = timings.cases.get(id) {
         estimate = measured.duration_ns when measured.outcome == "passed"
       }
@@ -48,7 +48,7 @@ export pure plan(eligible: List[TestCase], shard_count: Int) -> Result[TestPlan,
   let ordered = eligible |> sort-by { .id } |> collect
   let known = ordered |> where { .estimate_ns != null } |> sort-by { -(.estimate_ns ?? 0) } |> collect
   let unknown = ordered |> where { .estimate_ns == null } |> collect
-  var shards = [TestShard(index: index, estimated_ns: 0, unknown: 0, cases: []) for index in range(shard_count)]
+  var shards = [TestShard(index:, estimated_ns: 0, unknown: 0, cases: []) for index in range(shard_count)]
   for entry in [@known, @unknown] {
     var target = 0
     for index in range(shard_count) {
