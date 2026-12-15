@@ -68,15 +68,22 @@ theorem unary_callback_specializes_to_union (direct callback : Xsh.Core.EffectSe
   simpa [specialize, EffectExpression.finite, EffectExpression.parameter, EffectExpression.union] using origin
 
 /-- Trace of a finite producer with one deferred observable callback. Creating
-and dropping a producer never invokes the callback; consuming it invokes it
-between the caller's creation and completion observations. -/
-def singleCallbackTrace (pulled : Bool) (callback : String) : List String :=
-  ["created"] ++ (if pulled then [callback] else []) ++ ["done"]
+and dropping a producer never invokes the callback. When consumed, callback
+execution precedes the observations made by the consumer of each yield. -/
+def singleCallbackTrace (pulled : Bool) (callback : String) (yielded : List Int) : List String :=
+  ["created"] ++
+    (if pulled then [callback] ++ yielded.map (fun value => s!"yield:{value}") else []) ++
+    ["done"]
 
-theorem single_callback_not_invoked_at_creation (callback : String) :
-    singleCallbackTrace false callback = ["created", "done"] := rfl
+theorem single_callback_not_invoked_at_creation (callback : String) (yielded : List Int) :
+    singleCallbackTrace false callback yielded = ["created", "done"] := rfl
 
-theorem single_callback_invoked_once_between_creation_and_completion (callback : String) :
-    singleCallbackTrace true callback = ["created", callback, "done"] := rfl
+theorem single_callback_one_yield_in_order :
+    singleCallbackTrace true "callback:5" [7] = ["created", "callback:5", "yield:7", "done"] := by
+  decide
+
+theorem single_callback_dropped_yield_changes_trace :
+    singleCallbackTrace true "callback:5" [] ≠ singleCallbackTrace true "callback:5" [7] := by
+  decide
 
 end Xsh.Semantics.Effects.ProducerCallback

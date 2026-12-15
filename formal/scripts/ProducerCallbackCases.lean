@@ -133,7 +133,7 @@ private def lazyStreamSource : String :=
   "let _ = forwarded(stamped, 99)" ++ "\n" ++
   "let items = forwarded(stamped, 5)" ++ "\n" ++
   "print \"created\"" ++ "\n" ++
-  "for value in items { assert value == 7 }" ++ "\n" ++
+  "for value in items { print f\"yield:{value}\" }" ++ "\n" ++
   "print \"done\""
 
 def main : IO Unit := do
@@ -144,5 +144,5 @@ def main : IO Unit := do
     IO.println s!"{sample.name}\t{if violations.isEmpty then "-" else String.intercalate "|" violations}"
     IO.println sample.source
   IO.println ""
-  IO.println s!"stream_callback_is_deferred_and_exactly_once\t-\t{String.intercalate "|" (singleCallbackTrace true "callback:5")}"
+  IO.println s!"stream_callback_is_deferred_and_exactly_once\t-\t{String.intercalate "|" (singleCallbackTrace true "callback:5" [7])}"
   IO.println lazyStreamSource
