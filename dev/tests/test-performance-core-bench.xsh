@@ -703,18 +703,18 @@ test test_a_terminating_signal_cancels_the_bench_run_and_removes_its_work { |ctx
     }
     let work = fp"{root}/.work/tmp/core-bench-{handle.pid}"
     let started = time.now()
-    while ! work.exists()? {
+    while ! work.exists() {
       if time.now() - started > 5000 {
-        test.fail(f"{name}: benchmark did not create its workspace")?
+        test.fail(f"{name}: benchmark did not create its workspace")
       }
       time.sleep(10ms)
     }
-    process.kill(handle.pid, signal: name)?
+    process.kill(handle.pid, signal: name)
     if let child = process.wait_timeout([handle], 6s)? {
       let status = child.status.shell_code()?
       assert status == codes.get(name)?, f"{name}: got {status}"
     } else {
-      test.fail(f"{name}: benchmark did not stop")?
+      test.fail(f"{name}: benchmark did not stop")
     }
     assert ! work.exists()?, f"{name}: workspace was left behind"
     assert stderr.read_text()? == "measurement interrupted; temporary work was removed\n"

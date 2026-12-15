@@ -141,3 +141,12 @@ proc exercise() [] -> Result[Int] {
   for value in items { let _ = value }
   Ok(0)
 }
+
+stream_callback_is_deferred_and_exactly_once	-	created|callback:5|yield:7|done
+proc stamped(value: Int) [io] -> Int { print f"callback:{value}"; value + 2 }
+stream forwarded(action, value) { yield action(value) }
+let _ = forwarded(stamped, 99)
+let items = forwarded(stamped, 5)
+print "created"
+for value in items { print f"yield:{value}" }
+print "done"

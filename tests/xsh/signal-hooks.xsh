@@ -12,7 +12,7 @@ test test_signal_hook_preserves_inherited_ignored_hup { |ctx|
 
 process.kill(process.current_pid()?, signal: "HUP")?
 print "after"
-""")?
+""")
   let child = process.run(process.command_argv(
     "sh", ["sh", "-c", r"""trap '' HUP; exec "$@" """, "sh", ctx.xsh_bin, script],
     root, {}, b"", stdout,
