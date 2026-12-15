@@ -2861,7 +2861,7 @@ fn migrated_import_lints_preserve_cli_diagnostics_and_joint_fix() {
     assert!(found.contains("help: drop the redundant alias"), "{found}");
     assert!(found.contains("help: sort import block -> use a\nuse z as z"), "{found}");
 
-    assert_lint_policy_checked_once(&fs::read_to_string(trace).unwrap());
+    assert_lint_policy_checked_once(&fs::read_to_string(&trace).unwrap());
 
     let fixed = run(true, false);
     assert!(fixed.status.success(), "{fixed:?}");
