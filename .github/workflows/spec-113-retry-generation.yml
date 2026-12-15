@@ -18,6 +18,8 @@ jobs:
           persist-credentials: false
       - name: Generate Lean tree from the Rust parser
         run: cargo test --locked -p xsh --lib syntax::spec_trees::write_spec_trees -- --ignored --exact
+      - name: Inspect the parser-exported selectors
+        run: grep -n 'selector_' formal/Xsh/Conformance/Spec/Trees/OrdinaryScopes.lean
       - name: Install pinned Lean
         run: |
           version=4.35.0
