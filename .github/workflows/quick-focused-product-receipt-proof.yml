@@ -1,0 +1,43 @@
+name: "Qualify XSH #347 focused product receipts"
+on:
+  push:
+    branches: [dot/quick-focused-product-receipt-proof]
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "3"
+      XSH_DEV_BUILD_PRELOAD: ""
+      DIST_PROFILE: verification
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: be58ac71131f40b8b6e37735d038064f5d2445a6
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Run syntax, API, and tooling and verify the written product receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = be58ac71131f40b8b6e37735d038064f5d2445a6
+          cargo dev gate --case test-syntax --case test-api --case test-tooling
+          python3 - <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          import json
+          target = "x86_64-unknown-linux-musl"
+          relative = f"{target}/verification/xsht"
+          binary = Path("target") / relative
+          actual = sha256(binary.read_bytes()).hexdigest()
+          for case in ("test-syntax", "test-api", "test-tooling"):
+              proof = json.loads(Path(f".work/gate/cases/{case}.json").read_text())
+              assert (proof["case"], proof["target"], proof["profile"]) == (case, target, "verification"), proof
+              products = [x for x in proof["products"] if x["under_target"] and x["path"] == relative]
+              assert len(products) == 1 and products[0]["digest"] == actual, proof
+              print(f"XSH_347_VERIFIED {case} {actual}")
+          PY
