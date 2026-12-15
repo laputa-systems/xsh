@@ -1,4 +1,4 @@
-name: Check-compare old and native contract verification
+name: Verify original and native check-compare contracts
 on:
   push:
     branches: [review/xsht-native-check-compare-dual]
