@@ -6,14 +6,22 @@
 ##! bootstrap, so no host interpreter is needed:
 ##!
 ##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test
+##!
+##! A native x86-64 pilot can opt in with XSH_CI_TARGET=x86_64-unknown-linux-musl.
+##! The target must match the host, the bootstrap binary, and mounted tools.
 
 ## The CI suites.
 export enum Suite { Lint, Test }
+
+## The pinned test image supports these native Linux hosts.
+export enum NativeTarget { Arm64, X86_64 }
 
 ## A command line that names no suite, a host input that is missing, or a
 ## command that failed with its shell status.
 export error CiContainerError =
   Usage(arguments: List[Str]) |
+  UnsupportedTarget(target: Str) |
+  NonNativeTarget(target: Str, host: Str) |
   MissingTool(tool: Str) |
   MissingVariable(name: Str) |
   Failed(command: Str, code: Int)
@@ -29,7 +37,27 @@ const FORGE_ROOT = "/opt/forge"
 const FORGE = "/opt/forge/bin/forge"
 const BACKEND = "/opt/forge/lib/librustc_codegen_forge.so"
 const CONTAINER_PYTHON = "/opt/cpython"
-const TARGET = "aarch64-unknown-linux-musl"
+const ARM64_TRIPLE = "aarch64-unknown-linux-musl"
+const X86_64_TRIPLE = "x86_64-unknown-linux-musl"
+const LINK_FLAGS = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
+
+## Parses only the two pinned Linux musl targets.
+export pure native_target(triple: Str) -> Result[NativeTarget, Error] {
+  match triple {
+    "aarch64-unknown-linux-musl" => Arm64
+    "x86_64-unknown-linux-musl" => X86_64
+    else => Err(CiContainerError.UnsupportedTarget(target: triple))
+  }
+}
+
+type TargetSettings = {platform: Str, machine: Str, triple: Str, rustflags: Str}
+
+pure target_settings(target: NativeTarget) -> TargetSettings {
+  match target {
+    Arm64 => {platform: "linux/arm64", machine: "aarch64", triple: ARM64_TRIPLE, rustflags: "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"}
+    X86_64 => {platform: "linux/amd64", machine: "x86_64", triple: X86_64_TRIPLE, rustflags: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"}
+  }
+}
 
 ## What the host half needs to start the container.
 export type HostInputs = {
@@ -70,7 +98,8 @@ export pure container_suite(arguments: List[Str]) -> Result[Suite, Error] {
 
 ## The `docker run` argv for a suite. The test suite runs privileged as the
 ## runner's user 1000 and selects one CI part.
-export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
+export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) -> List[Str] {
+  let settings = target_settings(target)
   let privileged = if suite == Test { ["--privileged"] } else { [] }
   let test_environment = if suite == Test {
     [
@@ -93,7 +122,7 @@ export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
     "--init",
     @privileged,
     "--platform",
-    "linux/arm64",
+    settings.platform,
     "-v",
     f"{inputs.root}:/work",
     "-w",
@@ -120,12 +149,12 @@ export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
     "-e",
     "CARGO_INCREMENTAL=0",
     "-e",
-    f"CARGO_BUILD_TARGET={TARGET}",
+    f"CARGO_BUILD_TARGET={settings.triple}",
     "-e",
-    f"TARGET={TARGET}",
+    f"TARGET={settings.triple}",
     @test_environment,
     "-e",
-    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol",
+    f"{settings.rustflags}={LINK_FLAGS}",
     inputs.image,
     CONTAINER_XSH,
     "dev/ci_container.xsh",
@@ -137,18 +166,19 @@ export pure host_argv(suite: Suite, inputs: HostInputs) -> List[Str] {
 ## The commands the container half runs in order. It first copies the Forge
 ## install to a root-owned directory. `cargo dev` would run the debug `xsh`
 ## under Forge's wrapper settings, so the test suite runs it directly.
-export pure container_commands(suite: Suite) -> List[List[Str]] {
-  let release = f"target/{TARGET}/release"
-  let debug = [f"target/{TARGET}/debug/xsh", "dev/main.xsh", "--"]
+export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[Str]] {
+  let triple = target_settings(target).triple
+  let release = f"target/{triple}/release"
+  let debug = [f"target/{triple}/debug/xsh", "dev/main.xsh", "--"]
   let checks = match suite {
     Lint => [
-      [FORGE, "build", "--release", "--target", TARGET, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
+      [FORGE, "build", "--release", "--target", triple, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
       [f"{release}/xsht", "check"],
       [f"{release}/xsht", "lint"],
       [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
     ],
     Test => [
-      [FORGE, "build", "--quiet", "--target", TARGET, "-p", "xsh", "--bin", "xsh"],
+      [FORGE, "build", "--quiet", "--target", triple, "-p", "xsh", "--bin", "xsh"],
       [@debug, "internal", "test-linux-ci"],
     ],
   }
@@ -198,11 +228,20 @@ proc host_inputs() [fs, process, env, time, error] -> Result[HostInputs, Error] 
 
 proc run_suite(arguments: List[Str]) [fs, process, env, time, error, io] {
   if arguments.len() == 1 and arguments[0].starts_with("--") {
-    run_all(container_commands(container_suite(arguments)?))
+    let target = native_target(env.get_or("CARGO_BUILD_TARGET", ARM64_TRIPLE)?)?
+    run_all(container_commands(container_suite(arguments)?, target))
     return
   }
 
-  run_all([host_argv(host_suite(arguments)?, host_inputs()?)])
+  let requested = env.get("XSH_CI_TARGET")
+  let target = native_target(requested ?? ARM64_TRIPLE)?
+  if let Ok(_) = requested {
+    let host = system.uname()?
+    guard host.sysname == "Linux" and host.machine == target_settings(target).machine else {
+      return Err(CiContainerError.NonNativeTarget(target: target_settings(target).triple, host: f"{host.sysname}/{host.machine}"))
+    }
+  }
+  run_all([host_argv(host_suite(arguments)?, host_inputs()?, target)])
 }
 
 proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
@@ -214,6 +253,14 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
     }
     Err(CiContainerError.Usage {..}) => {
       eprint "ci_container: expected lint, test, --lint-container or --test-container"
+      exit 2
+    }
+    Err(CiContainerError.UnsupportedTarget {target, ..}) => {
+      eprint f"ci_container: unsupported native Linux target {target}"
+      exit 2
+    }
+    Err(CiContainerError.NonNativeTarget {target, host, ..}) => {
+      eprint f"ci_container: {target} cannot run natively on {host}"
       exit 2
     }
     Err(CiContainerError.MissingTool {tool: missing, ..}) => {
