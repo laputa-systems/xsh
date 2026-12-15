@@ -830,15 +830,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-487 · P3 · Render native XSHT text coverage reports in XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/src/cli/coverage.rs, CoverageCollector::render and render_* helpers; tools/xsh-cov.xsh::render_text and tests/xsh/tooling-test.xsh
-- **Problem:** Rust renders text coverage reports even though the collector already holds complete typed line and decision facts. This is distinct from #275 test planning and from runtime event delivery.
-- **Recommendation:** Share and extend the existing tools/xsh-cov.xsh text renderer; retain collector and public forwarding/accessors, event lifecycle, and coverage JSON consumed by route_differential. Prove byte parity for both headings, differing per-test >=80 versus blended >80 truncation at 79/80/81, ordering and write errors; delete the Rust renderer.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-488 · P3 · Move both prefer-text-pattern lint recognizers into XSH
 
 - **Area:** Agent-first XSHT
@@ -1118,15 +1109,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-384 · P4 · Give a stage block after an empty call in a loop or condition head a targeted hint
-
-- **Area:** Checker diagnostics
-- **Where:** src/syntax/parser/expr.rs head stage parsing (~2585); check.for-iterator and check.block-params diagnostics
-- **Problem:** Since XSH-260, `for x in xs |> count() { |c| c > 1 } { n += 1 }` reads the first block as the loop body and reports check.for-iterator plus check.block-params at the block, which does not say that the `()` moved the block out of the stage.
-- **Recommendation:** When a head's body block takes block parameters right after an empty stage call, suggest dropping the `()` (`count { |c| ... }`).
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
 
 - **Area:** Modules, prepared cache
@@ -1323,15 +1305,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-473 · P4 · Container quarantine prepare and resolve is copied into four dev/performance modules
-
-- **Area:** dev tooling · leases
-- **Where:** dev/performance/tokei_case.xsh, laputa_plan.xsh, frontend_run.xsh, focused_case.xsh; dev/leases.xsh
-- **Problem:** Each module carries its own private copy of the lease quarantine prepare and resolve steps around an owned container (cleanup marker, unresolved state, resolution after verified cleanup). `focused_case.xsh` passes its callback state through the environment variable `XSH_FOCUSED_QUARANTINE` because XSH has no anonymous procs.
-- **Recommendation:** Hoist the two steps into `dev/leases.xsh` as exports with the lease file as argument, and make the four modules call them. Acceptance: one definition, the existing native tests of the four still pass.
-- **Fix with:** single-source-of-truth
-- **Effort:** S
-
 ### XSH-474 · P4 · dev/performance keeps two Python oracles by design: core_reference.py and oracle_mutants/service_oracle.py
 
 - **Area:** dev tooling · performance harnesses
@@ -1403,24 +1376,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Identify the minimal HTTP fixture operations shared by existing loopback tests and expose a bounded helper. Test fragmented requests and oversized headers with a local client.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
-
-### XSH-492 · P4 · The change gate has no verification owner for README.md
-
-- **Area:** Development tooling
-- **Where:** `dev/gates.xsh` areas_for, `dev/tests/test-gates.xsh`
-- **Problem:** At b8667321d, running `cargo dev gate README.md --plan` selects zero cases and exits 2 with `unknown verification owner: README.md`. A guide change that links from the README leaves the selection incomplete.
-- **Recommendation:** Map the root README to Docs so the prose guard checks it. Test both README.md alone and alongside a docs path, keeping genuinely unknown paths unresolved.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-493 · P4 · The formal corpus gate rejects its own two test filters
-
-- **Area:** Development tooling
-- **Where:** `dev/gates.xsh` test-formal-corpora, harness_selects and cargo discovery
-- **Problem:** At b8667321d, `cargo dev gate --case test-formal-corpora` exits 2 with `incomplete: test-formal-corpora raw_status=0`. The gate supplies production_matches_lean_ and lean_corpus:: together. harness_selects rejects a second positional filter, so the gate stops after discovery.
-- **Recommendation:** Split the selection into two single-filter cases or validate both filters with the same semantics as libtest. Test both groups and rejection of an unrelated case. Verify the gate executes its selected tests.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-495 · P4 · XSH has no locale-aware string collation
 

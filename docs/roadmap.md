@@ -363,6 +363,15 @@ and reproducible ties. Each eligible ID must appear in exactly one shard;
 explicit skips and incomplete runs remain visible. Keep the one execution
 engine and remove legacy policy, report, CLI glue or scripts each migrated
 workflow replaces. Don't duplicate a report already in XSH.
+[#448](https://github.com/laputa-systems/xsh/pull/448) moved coverage text
+rendering to one shared typed XSH renderer used by XSHT and the blended
+report tool. Rust still collects observations and writes the unchanged
+machine-readable coverage report.
+Defer XSH-486 if it would only move the final predicates: current discovery
+prunes files before parsing and uses the same selectors for runnable cases
+and selected invalid modules. Filtering a completed inventory cannot replace
+that boundary. Revisit with a single reusable selection model that feeds
+discovery and execution without a second walk or duplicated matching rules.
 
 **2. Syntax, lint and edit policy.** Defer the unused private declaration
 port. The callable prototype passed graph fixtures, but would replace

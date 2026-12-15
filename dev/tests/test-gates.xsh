@@ -680,6 +680,14 @@ test test_formal_corpora_gate_can_be_selected_by_case {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.plan_paths(ctx, tests.Verification, [], ["test-formal-corpora"], gates.Change)?
   assert [entry.id for entry in plan.cases] == ["test-formal-corpora"]
+  if let .RunCommand(spec) = plan.cases[0].execution {
+    let argv = ["/work/target/corpus", @gates.harness_arguments(spec.argv)]
+    assert gates.harness_selects("runtime::eval::statement_cases_tests::production_matches_lean_ordinary_scope_contexts", argv)
+    assert gates.harness_selects("lean_corpus::finite_conformance_cases_are_tests_ci_runs", argv)
+    assert ! gates.harness_selects("trace::lean::fixture", argv)
+  } else {
+    test.fail("formal corpus gate does not run a Cargo harness")
+  }
 }
 
 # Workflow files and the checker that reads them select the checker's native test.
@@ -1038,6 +1046,14 @@ test test_harness_selection_ignores_thread_count_options {
   assert ! gates.harness_selects("scenarios::l_forms", [harness, "--skip", "l_forms", "--test-threads=4"])
   assert ! gates.harness_selects("scenarios::l_forms", [harness, "--test-threads"])
   assert ! gates.harness_selects("scenarios::l_forms", [harness, "--include-ignored"])
+}
+
+test test_harness_selection_matches_any_exact_filter_unless_skipped {
+  let harness = "/work/target/focused"
+  let argv = [harness, "alpha::one", "beta::two", "--exact", "--skip", "alpha::one"]
+  assert gates.harness_selects("beta::two", argv)
+  assert ! gates.harness_selects("alpha::one", argv)
+  assert ! gates.harness_selects("beta::two_extra", argv)
 }
 
 test test_compile_residual_cases_skip_only_prefixes_another_case_runs {
@@ -1881,6 +1897,19 @@ test test_catalogue_preserves_documentation_verification_and_products {
   assert [entry.id for entry in plan.cases] == ["check-docs"]
   assert plan.products == [tests.Xsh, tests.Xsht]
   assert plan.cases[0].execution == .DocumentationCheck
+}
+
+test test_readme_routes_to_the_documentation_gate {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for paths in [["README.md"], ["README.md", "docs/TESTING.md"]] {
+    let plan = gates.plan_paths(ctx, tests.Verification, paths, [], gates.Change)?
+    assert plan.unresolved.is_empty()
+    assert [entry.id for entry in plan.cases] == ["check-docs"]
+    assert plan.cases[0].execution == .DocumentationCheck
+  }
+  let mixed = gates.plan_paths(ctx, tests.Verification, ["README.md", "unknown/README.md"], [], gates.Change)?
+  assert [entry.id for entry in mixed.cases] == ["check-docs"]
+  assert mixed.unresolved == ["unknown verification owner: unknown/README.md"]
 }
 
 test test_catalogue_preserves_combined_route_witness_exclusions {
