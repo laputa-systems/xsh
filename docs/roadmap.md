@@ -363,12 +363,11 @@ explicit skips and incomplete runs remain visible. Keep the one execution
 engine and remove legacy policy, report, CLI glue or scripts each migrated
 workflow replaces. Don't duplicate a report already in XSH.
 
-**2. Syntax, lint and edit policy.** Next, port the unused private
-declaration family (callables, constants, and types). Reuse the checker’s
-resolved references and reachability; expose only the typed facts the
-policy needs. Gate on matched findings and edit advice for used and unused
-private declarations, exports, and references across modules, then remove
-the replaced Rust policy.
+**2. Syntax, lint and edit policy.** Defer the unused private declaration
+port. The callable prototype passed graph fixtures, but would replace
+about 17 Rust lines while copying the graph per bundle; name resolution
+and signal shadowing would stay in Rust. Constants and types use separate
+facts. No PR or new graph bridge; keep the existing rules.
 Return typed parse diagnostics, preserve the source's span convention, and
 bind node references to that source snapshot. Don't force a whole-tree
 dump, make Rust arena IDs public, or mirror the internal tree.
