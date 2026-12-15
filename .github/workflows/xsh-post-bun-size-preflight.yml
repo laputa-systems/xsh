@@ -52,30 +52,27 @@ jobs:
           image=$(head -1 dev/images.lock)
           entry="$RUNNER_TEMP/size-preflight-inputs"
           report="$RUNNER_TEMP/size-preflight-report"
-          # Preserve the checked-in wrapper's complete argument translation.
-          # Add exactly one report-only argument for each final product link.
-          python3 - dev/musl-linker.sh "$entry/musl-linker.sh" <<'PY'
-          from pathlib import Path
-          import sys
-          src, out = map(Path, sys.argv[1:])
-          code = src.read_text()
-          target = 'exec clang-23 '
-          assert code.count(target) == 1
-          instrumentation = """output=
-          prior=
+          cp dev/musl-linker.sh "$entry/musl-linker.sh"
+          cat > "$entry/mold-with-map" <<'MOLD'
+          #!/bin/bash
+          output=
+          previous=
           for argument in "$@"; do
-            if [[ "$prior" == -o ]]; then output="$argument"; fi
-            prior="$argument"
+            if [[ "$previous" == -o ]]; then output="$argument"; fi
+            previous="$argument"
           done
-          case "$output" in
-            /work/target/x86_64-unknown-linux-musl/dist/deps/xsh-*|/work/target/x86_64-unknown-linux-musl/dist/deps/xsht-*)
-              arguments+=("-Wl,-Map=/size-map/${output##*/}.map")
-              ;;
-          esac
-          """
-          out.write_text(code.replace(target, instrumentation + target))
-          out.chmod(src.stat().st_mode & 0o777)
-          PY
+          if [[ -e /size-map/.enabled ]]; then
+            name=${output##*/}
+            case "$name" in
+              xsh|xsht|xsh-*|xsht-*)
+                printf '%s\n' "$output" >> /size-map/output-paths.txt
+                exec /opt/mold/bin/mold "$@" "-Map=/size-map/$name.map"
+                ;;
+            esac
+          fi
+          exec /opt/mold/bin/mold "$@"
+          MOLD
+          chmod 0755 "$entry/mold-with-map"
           mkdir -p "$report/maps"
           mount_flags=(-v "$PWD:/work" -v "$entry:/size-inputs:ro" -v "$report/maps:/size-map" -v xsh-size-cargo:/root/.cargo/registry)
           build_flags=(
@@ -89,14 +86,38 @@ jobs:
           # Match the documented x86 clang/mold branch. This mounts no cache or
           # alternative compiler backend; it uses the image's approved mold.
           build() {
-            docker run --rm --init --platform linux/amd64 "${mount_flags[@]}" "${build_flags[@]}" "$@" \
+            docker run --rm --init --platform linux/amd64 "${mount_flags[@]}" "${build_flags[@]}" \
               -w /work "$image" /bin/bash -ec '
-                ln -sf /opt/mold/bin/mold /usr/local/bin/mold
+                ln -sf /size-inputs/mold-with-map /usr/local/bin/mold
                 ln -sf /size-inputs/musl-linker.sh /usr/local/bin/xsh-mold-linker
                 rustc -vV; cargo -V; clang-23 --version; mold --version
+                if [[ "${1-}" == probe ]]; then
+                  set -euo pipefail
+                  mkdir -p /tmp/map-probe/src
+                  printf "%s\n" "[package]" "name = \"xsh\"" "version = \"0.0.0\"" "edition = \"2024\"" > /tmp/map-probe/Cargo.toml
+                  printf "%s\n" "fn main() { println!(\"native map witness\"); }" > /tmp/map-probe/src/main.rs
+                  unset CARGO_TARGET_DIR
+                  cd /tmp/map-probe
+                  cargo build --offline --release --target "$TARGET"
+                  cp "target/$TARGET/release/xsh" /tmp/without-map
+                  rm -rf target
+                  touch /size-map/.enabled
+                  cargo build --offline --locked --release --target "$TARGET"
+                  test "$(find /size-map -name "xsh*.map" -type f -size +0c | wc -l)" = 1
+                  cmp /tmp/without-map "target/$TARGET/release/xsh"
+                  "target/$TARGET/release/xsh"
+                  exit
+                fi
+                test -f /size-map/.enabled
                 /size-inputs/xsh dev/main.xsh -- internal dist
-              '
+              ' _ "${1-}"
           }
+          # Fail before compiling XSH unless the actual native Cargo driver
+          # reaches our pinned mold and the map is visible from the host.
+          build probe |& tee "$report/probe.log"
+          test "$(find "$report/maps" -name 'xsh*.map' -type f -size +0c | wc -l)" = 1
+          mv "$report/maps/output-paths.txt" "$report/probe-output-path.txt"
+          rm "$report/maps/"*.map
           build |& tee "$report/production-build.log"
           for name in xsh xsht; do cp "target/$TARGET/dist/$name" "$RUNNER_TEMP/size-preflight-stripped/$name"; done
           (
@@ -127,7 +148,7 @@ jobs:
           for path, actual in json.loads((root / "stripped.json").read_text()).items():
               key = pathlib.Path(path).name
               expected_size, expected_sha = baseline[key]
-              maps = list((root / "maps").glob(f"{key}-*.map"))
+              maps = [p for p in (root / "maps").glob("*.map") if p.stem == key or p.stem.startswith(key + "-")]
               results[key] = {
                   "text_size": actual["text"], "text_sha256": actual["text_sha256"],
                   "text_matches": (actual["text"], actual["text_sha256"]) == (expected_size, expected_sha),
