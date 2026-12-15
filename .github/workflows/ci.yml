@@ -53,10 +53,7 @@ jobs:
 
       - name: Pull pinned Linux test image
         run: |
-          expected="$(sed -n '2p' dev/images.lock)"
-          actual="$(sha256sum Dockerfile.test | cut -d ' ' -f 1)"
-          test "$actual" = "$expected" || { echo 'stale image lock: run cargo dev image build, publish the layout, and repin dev/images.lock' >&2; exit 1; }
-          image="$(sed -n '1p' dev/images.lock)"
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
           docker pull --platform linux/arm64 "$image"
 
       - name: Allow unprivileged user namespaces
@@ -127,10 +124,7 @@ jobs:
 
       - name: Pull pinned Linux test image
         run: |
-          expected="$(sed -n '2p' dev/images.lock)"
-          actual="$(sha256sum Dockerfile.test | cut -d ' ' -f 1)"
-          test "$actual" = "$expected" || { echo 'stale image lock: run cargo dev image build, publish the layout, and repin dev/images.lock' >&2; exit 1; }
-          image="$(sed -n '1p' dev/images.lock)"
+          image="$(dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
           test "$(uname -s):$(uname -m)" = Linux:x86_64
           docker pull --platform linux/amd64 "$image"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
