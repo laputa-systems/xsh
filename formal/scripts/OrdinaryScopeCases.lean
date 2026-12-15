@@ -15,7 +15,8 @@ private def checks (indent target : String) (expected : ErrorObservation) : List
 
 def main : IO Unit := do
   IO.println "# Lean-derived assertions for formal/tests/spec/ordinary_scopes.xsh"
-  for (binding, nested) in [("exhausted_scope", false), ("nested_scope", true)] do
+  for (binding, nested) in [("exhausted_scope", false), ("nested_scope", true),
+      ("selector_matched", false), ("selector_missed", false)] do
     let some result := observe binding nested
       | throw (IO.userError s!"{binding}: missing scope observation")
     let target := s!"{binding}.outcome"
