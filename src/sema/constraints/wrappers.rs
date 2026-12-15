@@ -96,7 +96,7 @@ pub(super) enum WrapperDependency { Type(super::TypeVariableId), Row(super::RowV
 enum WrapperDependencyNode<'a> { Type(&'a Type, usize), Row(RowTail, usize) }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum WrapperSource { Expression, MapKey }
+pub(super) enum WrapperSource { Expression, MapKey, ProcCompletion }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct WrapperOperations {
@@ -861,6 +861,7 @@ impl TypeConstraints {
             if *source_owner != owner { continue; }
             let entry = self.wrappers.entries.get(id).ok_or(ConstraintResolutionError::ForeignVariable)?;
             let group = match &entry.requirement.kind {
+                WrapperRequirementKind::ProcCompletion { group: WrapperGroupRef::Source(group), .. } => Some(*group),
                 WrapperRequirementKind::Field { boundary: WrapperBoundary::ProcCompletion { group: WrapperGroupRef::Source(group), .. }, .. }
                 | WrapperRequirementKind::KeyValidation { boundary: WrapperBoundary::ProcCompletion { group: WrapperGroupRef::Source(group), .. }, .. } => Some(*group),
                 _ => None,
@@ -892,7 +893,7 @@ impl TypeConstraints {
             Box::new(self.fresh_at_level(span, level)),
             Box::new(self.fresh_at_level(span, level)),
         );
-        self.register_wrapper(scope, WrapperRequirement {
+        self.register_source_wrapper(scope, WrapperRequirement {
             kind: WrapperRequirementKind::ProcCompletion {
                 group: WrapperGroupRef::Source(group),
                 returned: returned.clone(),
@@ -1014,6 +1015,7 @@ impl TypeConstraints {
     pub(crate) fn register_source_wrapper(&mut self, owner: CallableApplicationScope, requirement: WrapperRequirement<Type, EffectVariableId>) -> Result<WrapperOperationId, WrapperConstraintError> {
         self.commit_constraint_transaction(|this| {
             let role = match &requirement.kind {
+                WrapperRequirementKind::ProcCompletion { .. } => WrapperSource::ProcCompletion,
                 WrapperRequirementKind::KeyValidation { operation: crate::sema::wrapper_operation::WrapperOperationRef::Source(id), .. }
                     if this.operations.entries.get(id).is_some_and(|entry| matches!(entry.operation, crate::sema::sealed_operation::SealedOperation::MapKey { .. })) => WrapperSource::MapKey,
                 _ => WrapperSource::Expression,
