@@ -1305,15 +1305,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list
-
-- **Area:** Stdlib, JSON
-- **Where:** `json.declared_keys(text, path:)`
-- **Problem:** The path holds only object keys, so the declared order of `capabilities[i].input` in a code mode `task.json` is unreachable. Python reads it from insertion order. The judge port (`bench/codemode/harness_xsh/bindings.xsh`) reads the order from `yaml.compose`, since JSON is YAML.
-- **Recommendation:** Accept Int list indexes in the path (`path: ["capabilities", 0, "input"]`) and add a native test.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-439 · P4 · Two module-shadow edges after the binding relaxation
 
 - **Area:** Checker

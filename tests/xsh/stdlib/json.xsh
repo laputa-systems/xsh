@@ -647,3 +647,46 @@ test test_json_declared_keys_validate_the_document_before_selecting_an_object {
     }
   }
 }
+
+test test_json_declared_keys_select_objects_through_array_indexes {
+  let text = r"""{"capabilities":[{"input":{"z":0,"a":1}},{"input":{"b":2}}],"0":{"y":0,"x":1}}"""
+  assert json.declared_keys(text, path: ["capabilities", 0, "input"])? == ["z", "a"]
+  let mixed: List[Union[Str, Int]] = ["capabilities", 1, "input"]
+  assert json.declared_keys(text, mixed)? == ["b"]
+  let keys: List[Str] = ["0"]
+  assert json.declared_keys(text, keys)? == ["y", "x"]
+  let indexes: List[Int] = [0, 0]
+  assert json.declared_keys(r"""[[{"k":0,"j":1}]]""", indexes)? == ["k", "j"]
+}
+
+test test_json_declared_keys_array_path_reports_the_failed_step {
+  let text = r"""{"entries":[{"details":{"z":0}},null]}"""
+  for index in [-1, 2, 9223372036854775807] {
+    if let Err(.Schema {value_path, ..}) = json.declared_keys(text, ["entries", index]) {
+      assert value_path == f"entries[{index}]"
+    } else {
+      return test.fail("expected an array bounds error")
+    }
+  }
+  if let Err(.Schema {value_path, ..}) = json.declared_keys(text, ["entries", 1, "details"]) {
+    assert value_path == "entries[1]"
+  } else {
+    return test.fail("expected the selected item to be rejected as a non-object")
+  }
+  if let Err(.Schema {value_path, ..}) = json.declared_keys(text, ["entries", 0, "missing"]) {
+    assert value_path == "entries[0].missing"
+  } else {
+    return test.fail("expected the missing key to report its enclosing array index")
+  }
+  if let Err(.Schema {value_path, ..}) = json.declared_keys(text, ["entries", 0, 0]) {
+    assert value_path == "entries[0]"
+  } else {
+    return test.fail("expected the selected item to be rejected as a non-array")
+  }
+  if let Err(.Schema {value_path, ..}) = json.declared_keys(text, [0]) {
+    assert value_path == null
+  } else {
+    return test.fail("expected an object root to reject an array index")
+  }
+  test.error_kind(json.declared_keys(r"""[{},{"a":1,"a":2}]""", [0]), "CodecError.DuplicateKey")
+}

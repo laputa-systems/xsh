@@ -1659,6 +1659,15 @@ impl Type {
         ITEM.get_or_init(|| Self::Union(vec![Self::Str, Self::Path]))
     }
 
+    /// A declared-key lookup borrows its input and never writes back into a path list.
+    /// This argument check is specific to json.declared_keys, not general List subtyping.
+    pub(crate) fn accepts_json_declared_key_path(&self, actual: &Self) -> bool {
+        matches!(self, Self::List(item) if matches!(&**item, Self::Union(members)
+            if members.len() == 2 && members.contains(&Self::Str) && members.contains(&Self::Int)))
+            && matches!(actual.unvalidated(), Self::List(item)
+                if !item.contains_recovery() && matches!(item.unvalidated(), Self::Str | Self::Int | Self::UInt))
+    }
+
     pub(crate) fn is_readonly_argv_word_list(&self) -> bool {
         matches!(self, Self::List(item)
             if matches!(&**item, Self::Union(members)
