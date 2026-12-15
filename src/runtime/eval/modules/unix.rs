@@ -408,7 +408,7 @@ fn kill_public_realtime_signal(pid: rprocess::Pid, number: i32) -> std::io::Resu
         return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
     }
     // Rustix's checked named conversion does not represent public realtime signals.
-    // SAFETY: libc receives integers and retains no pointers. The public range
+    // SAFETY: structure(none). libc receives integers and retains no pointers. The public range
     // check excludes signal numbers reserved for libc's own use.
     if unsafe { libc::kill(pid.as_raw_nonzero().get(), number) } == 0 {
         Ok(())
