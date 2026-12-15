@@ -254,6 +254,10 @@ for id in model.children(tree, tree.root) {
 }
 """, root)
   let ran = run_argv(ctx, [fp"{ctx.core_dir}/unshare.xsh".display(), "-r", "-m", ctx.xsh_bin.display(), probe.display()])?
+  if ran.status == 1 and ran.stderr.trim() == "unshare: write failed /proc/self/setgroups: Permission denied" {
+    test.skip(ran.stderr.trim())
+    return
+  }
   if ran.status != 0 and ("unshare failed" in ran.stderr or "Operation not permitted" in ran.stderr) {
     test.skip(f"the kernel refuses a mount namespace here: {ran.stderr.trim()}")
     return
