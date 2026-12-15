@@ -784,7 +784,7 @@ impl Checker {
                 Some(wrapped)
             }
         }));
-        let inferred = self.normalize_inferred_proc_returns(owner, candidates, &propagated);
+        let inferred = self.normalize_inferred_proc_returns_impl(owner, candidates, &propagated, true);
 
         let conflicts = self.return_conflicts.take().unwrap_or_default();
         if let Some((left, right, span)) = conflicts.into_iter().next() {
@@ -829,6 +829,16 @@ impl Checker {
         candidates: Vec<InferredReturn>,
         propagated: &[(Type, Span)],
     ) -> Type {
+        self.normalize_inferred_proc_returns_impl(owner, candidates, propagated, false)
+    }
+
+    fn normalize_inferred_proc_returns_impl(
+        &mut self,
+        owner: super::EffectDeclarationId,
+        candidates: Vec<InferredReturn>,
+        propagated: &[(Type, Span)],
+        allow_mixed_application_error: bool,
+    ) -> Type {
         self.proc_return_sites.remove(&owner);
         let level = self.declaration_inference.pending(super::FunctionDeclarationId::new(owner)).map(|pending| pending.solver_level());
         let errors = propagated.iter().map(|(error, _)| error.clone()).collect::<Vec<_>>();
@@ -855,6 +865,24 @@ impl Checker {
             if !candidate.origin.return_applications().contains(&None) { self.stream_origin_inputs.transfers().decide_root(&candidate.origin); }
         }
         let forwards_applications = candidates.iter().any(|candidate| !candidate.origin.return_applications().contains(&None));
+        // For one ordinary forwarded application and one plain return,
+        // the plain path constrains only the success slot. Leave the error
+        // slot free until the source-local application envelope settles.
+        let mixed_error = if allow_mixed_application_error && errors.is_empty()
+            && completion_error.is_none() && candidates.len() == 2
+            && candidates.iter().filter(|candidate| {
+                let sources = candidate.origin.return_applications();
+                sources.len() == 1 && !sources.contains(&None)
+            }).count() == 1
+            && candidates.iter().any(|candidate| {
+                candidate.origin.return_applications().iter().copied().eq([None])
+                    && !matches!(candidate.ty, Type::Result(_, _) | Type::Unit | Type::Invalid)
+            })
+        {
+            level.map(|level| self.type_constraints.fresh_at_level(owner.body, level))
+        } else {
+            None
+        };
         for candidate in candidates {
             let applications = candidate.origin.return_applications();
             let retain_applications = !applications.contains(&None);
@@ -893,6 +921,10 @@ impl Checker {
                     }
                 } else if let Some(error) = &completion_error {
                     Self::proc_completion_envelope(candidate_ty.clone(), error)
+                } else if let Some(error) = &mixed_error
+                    && !matches!(candidate_ty, Type::Result(_, _) | Type::Unit)
+                {
+                    Type::Result(Box::new(candidate_ty.clone()), Box::new(error.clone()))
                 } else if errors.is_empty() && !forwards_applications && !matches!(candidate_ty, Type::Result(_, _) | Type::Unit) {
                     Type::Result(Box::new(candidate_ty.clone()), Box::new(Type::Unknown))
                 } else {
@@ -928,17 +960,6 @@ impl Checker {
             } else {
                 applications.extend(sources.into_iter().flatten());
             }
-        }
-        // A plain completion contributes a success but no error. If another
-        // path forwards an application, wait for that application's error
-        // domain instead of forcing its source-local envelope to base Error.
-        if !applications.is_empty() && !values.is_empty()
-            && let Some(level) = self.declaration_inference.pending(super::FunctionDeclarationId::new(owner))
-                .map(|pending| pending.solver_level())
-            && let Err(error) = self.type_constraints.ensure_proc_completion_group(owner, span, level)
-        {
-            self.error(span, &format!("proc completion wrapper failed: {error}"), DiagnosticCode::CheckLocalInference);
-            return false;
         }
         match self.type_constraints.finish_proc_completion_group(owner, propagated, &values, &applications) {
             Ok(_) => true,
