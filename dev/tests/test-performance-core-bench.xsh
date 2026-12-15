@@ -680,29 +680,44 @@ test test_a_terminating_signal_cancels_the_bench_run_and_removes_its_work { |ctx
   let xsh = fp"{directory}/xsh"
   script(xsh, "exec sleep 30\n")
   let root = fs.cwd()?
-  let body = r"""xsh=$1; script=$2; target=$3; shift 3
-"$xsh" "$script" -- --xsh "$target" --case core-wc-small --repeats 1 > "$OUT/stdout" 2> "$OUT/stderr" &
-pid=$!
-sleep 2
-[ -d "$ROOT/.work/tmp/core-bench-$pid" ] && echo working
-kill -"$SIGNAL" "$pid"
-wait "$pid"
-status=$?
-[ -d "$ROOT/.work/tmp/core-bench-$pid" ] && echo left-behind
-echo "$status"
-"""
   let codes: Map[Int] = {TERM: 143, INT: 130}
   for name in ["TERM", "INT"] {
-    let ran = env ({
-      XSH_MODULE_PATH: f"{root}/dev:{root}/core",
-      OUT: directory.display(),
-      ROOT: root.display(),
-      SIGNAL: name,
-    }) {
-      run.capture --text /bin/sh -c $body sh $ctx.xsh_bin fp"{root}/{BENCH}" $xsh
-    }?
-    assert ran.stdout == f"working\n{codes.get(name)?}\n", f"{name}: {ran.stdout} {ran.stderr}"
-    assert fp"{directory}/stderr".read_text()? == "measurement interrupted; temporary work was removed\n"
+    # A non-job-control shell ignores INT in asynchronous commands. Use an
+    # actual foreground-style child so this tests cancellation, not SIG_IGN.
+    let stdout = fp"{directory}/stdout"
+    let stderr = fp"{directory}/stderr"
+    let command = process.command_argv(
+      ctx.xsh_bin,
+      [ctx.xsh_bin, fp"{root}/{BENCH}", "--", "--xsh", xsh, "--case", "core-wc-small", "--repeats", "1"],
+      root,
+      {XSH_MODULE_PATH: f"{root}/dev:{root}/core"},
+      b"",
+      stdout,
+      stderr,
+    )
+    let handle = spawn command?
+    defer {
+      if let Ok(_) = process.kill(handle.pid, signal: "0") {
+        handle.cancel(signal: "KILL", kill_after: 0ms)
+      }
+    }
+    let work = fp"{root}/.work/tmp/core-bench-{handle.pid}"
+    let started = time.now()
+    while ! work.exists() {
+      if time.now() - started > 5000 {
+        test.fail(f"{name}: benchmark did not create its workspace")
+      }
+      time.sleep(10ms)
+    }
+    process.kill(handle.pid, signal: name)
+    if let child = process.wait_timeout([handle], 6s)? {
+      let status = child.status.shell_code()?
+      assert status == codes.get(name)?, f"{name}: got {status}"
+    } else {
+      test.fail(f"{name}: benchmark did not stop")
+    }
+    assert ! work.exists()?, f"{name}: workspace was left behind"
+    assert stderr.read_text()? == "measurement interrupted; temporary work was removed\n"
   }
 }
 
