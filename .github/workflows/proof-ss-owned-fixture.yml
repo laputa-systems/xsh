@@ -1,0 +1,65 @@
+name: Verify ss shared-namespace fixture
+on:
+  push:
+    branches: [proof/ss-owned-tcp-filter-fixture]
+permissions: {}
+jobs:
+  native:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: cf565c9f31180f182863f3f5fe6353a22d31c1f0
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify owned prebuilt XSH and XSHT
+        run: |
+          set -euo pipefail
+          version=439ecf3d859f6cd6bc04fb7d629fa773d35cf8a8
+          file="xsh-release-$version-aarch64-unknown-linux-musl.tar.xz"
+          mkdir -p "$RUNNER_TEMP/xsh-proof-bin"
+          cd "$RUNNER_TEMP/xsh-proof-bin"
+          curl -fsSL --retry 2 -o "$file" "https://github.com/laputa-systems/xsh/releases/download/release-$version/$file"
+          echo "9db88f1415c1da5050133127ac6c5c13d24b645222b6e54307d2edc3bd1147af  $file" | sha256sum -c -
+          tar -xf "$file"
+          uname -m
+          id -u
+      - name: Verify control, candidate, and forced same-port cross-family noise
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = cf565c9f31180f182863f3f5fe6353a22d31c1f0
+          file=core/tests/test-ss.xsh
+          test_id="$file::test_ss_filter_expressions_combine_ports_and_prefixes"
+          xsht="$RUNNER_TEMP/xsh-proof-bin/xsht"
+          "$xsht" check "$file"
+          "$xsht" test --jobs 1 --exact "$test_id"
+          add_noise() {
+            sed -i \
+              -e 's/address: Str, backlog: Int)/address: Str, backlog: Int, port: Int = 0)/' \
+              -e 's/address: address, port: 0/address: address, port: port/' \
+              -e 's/proc build_scene()/proc build_scene(six_port: Int = 0)/' \
+              -e 's/"inet6", "::1", 4)/"inet6", "::1", 4, six_port)/' \
+              -e '/^test test_ss_filter_expressions_combine_ports_and_prefixes /,/^}/ { /let scene = build_scene()/c\
+            let constants = linux.net_constants()\
+            let noise = linux.socket(constants.AF_INET, constants.SOCK_STREAM)?\
+            defer unix.close_fd(noise)\
+            linux.bind(noise, {family: "inet", address: "127.0.0.2", port: 0})\
+            linux.listen(noise, 1)\
+            let scene = build_scene(linux.getsockname(noise)?.port)?\
+          }' "$file"
+          }
+          add_noise
+          "$xsht" test --jobs 1 --exact "$test_id"
+          git show f422de0a5eedb9ad0af98cdcd2ec9a863c24e615:"$file" > "$file"
+          add_noise
+          if "$xsht" test --jobs 1 --exact "$test_id" > "$RUNNER_TEMP/unscoped.log" 2>&1; then
+            echo 'Unscoped baseline unexpectedly tolerated external listener'
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/unscoped.log"
+          grep -F '"sport", "ne", f":{a}"' "$RUNNER_TEMP/unscoped.log"
+          grep -F 'left: 3' "$RUNNER_TEMP/unscoped.log"
+          grep -F 'right: 2' "$RUNNER_TEMP/unscoped.log"
