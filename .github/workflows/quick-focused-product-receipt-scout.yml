@@ -1,0 +1,64 @@
+name: "Observe XSH #347 focused product receipt"
+on:
+  push:
+    branches: [dot/quick-focused-product-receipt-scout]
+permissions:
+  contents: read
+jobs:
+  scout:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "3"
+      XSH_DEV_BUILD_PRELOAD: ""
+      DIST_PROFILE: verification
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1e3f83c28b76c60bba1bd28a5a92781e9fb433c5
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare Cargo features and run focused syntax gate
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 1e3f83c28b76c60bba1bd28a5a92781e9fb433c5
+          target=x86_64-unknown-linux-musl
+          for cohort in combined xsht-only; do
+            if [ "$cohort" = combined ]; then set -- -p xsh -p xsht -p xshi; else set -- -p xsht; fi
+            cargo tree --locked --target "$target" "$@" -e normal --prefix none -f '{p}|{f}' > "$RUNNER_TEMP/$cohort.tree"
+            grep -E '^xsh v[^|]+\|' "$RUNNER_TEMP/$cohort.tree" | sort -u | sed "s/^/XSH_347_FEATURES $cohort /"
+          done
+          binary="target/$target/verification/xsht"
+          (
+            last=
+            while :; do
+              if [ -x "$binary" ]; then
+                current=$(stat -c '%Y:%i:%s' "$binary" 2>/dev/null || true)
+                if [ -n "$current" ] && [ "$current" != "$last" ]; then
+                  digest=$(sha256sum "$binary" 2>/dev/null || true)
+                  if [ -n "$digest" ] && [ "$current" = "$(stat -c '%Y:%i:%s' "$binary" 2>/dev/null || true)" ]; then
+                    printf 'XSH_347_PRODUCT %s %s %s\n' "$(date -u +%FT%TZ)" "$current" "$digest"
+                    last=$current
+                  fi
+                fi
+              fi
+              sleep 1
+            done
+          ) &
+          observer=$!
+          trap 'kill "$observer" 2>/dev/null || true; wait "$observer" 2>/dev/null || true' EXIT
+          set +e
+          cargo dev gate --case test-syntax 2>&1 | tee "$RUNNER_TEMP/gate.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          printf 'XSH_347_GATE_STATUS %s\n' "$status"
+          if [ -x "$binary" ]; then sha256sum "$binary" | sed 's/^/XSH_347_FINAL /'; fi
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if [ "$status" -eq 2 ] && grep -Ei 'product changed.*xsht|xsht.*product changed' "$RUNNER_TEMP/gate.log"; then
+            printf 'XSH_347_REPRODUCED\n'
+            exit 0
+          fi
+          exit "$status"
