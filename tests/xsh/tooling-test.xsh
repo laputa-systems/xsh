@@ -219,6 +219,25 @@ test test_runner_cov_json_out_writes_structured_report { |ctx|
   assert "api_hits" not in fields
 }
 
+
+test test_runner_cov_preserves_json_and_write_failure_with_text_report { |ctx|
+  let directory = test.temp_dir(ctx, name: "coverage-report-parity")?
+  let plain = fp"{directory}/plain.json"
+  let rendered = fp"{directory}/rendered.json"
+  let selection = "tests/xsh/basic.xsh::test_pass"
+  let plain_run = run.capture --text "xsht" test --exact $selection --cov-json $plain
+  let rendered_run = run.capture --text "xsht" test --cov --exact $selection --cov-json $rendered
+  assert plain_run.status.exited_with(0), plain_run.stdout + plain_run.stderr
+  assert rendered_run.status.exited_with(0), rendered_run.stdout + rendered_run.stderr
+  assert plain.read_bytes()? == rendered.read_bytes()?
+  assert "Source coverage" in rendered_run.stdout
+  let rejected = run.capture --text "xsht" test --cov --exact $selection --cov-json $directory
+  assert rejected.status.exited_with(1), rejected.stdout + rejected.stderr
+  assert "test coverage-json ... FAILED" in rejected.stdout
+  assert "failed to write coverage JSON" in rejected.stdout
+  assert "coverage report" in rejected.stdout
+}
+
 test test_runner_cov_json_includes_nested_xsh_processes { |ctx|
   let root = test.temp_dir(ctx, name: "nested-cov")?.resolve()?
   let child = fp"{root}/child.xsh"
