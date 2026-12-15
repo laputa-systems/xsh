@@ -14,7 +14,10 @@ fn production_matches_lean_producer_callback_effects() {
     let path = directory.path().join("producer_callback.xsh");
     for case in cases.split("\n\n") {
         let (row, source) = case.split_once('\n').unwrap();
-        let (name, denials) = row.split_once('\t').unwrap();
+        let (name, observation) = row.split_once('\t').unwrap();
+        let (denials, stdout) = observation
+            .split_once('\t')
+            .map_or((observation, None), |(denials, stdout)| (denials, Some(stdout)));
         let source = format!("{source}\n");
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
         assert!(parsed.diagnostics.is_empty(), "{name}: {:?}", parsed.diagnostics);
@@ -56,6 +59,10 @@ fn production_matches_lean_producer_callback_effects() {
                 "{name}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            if let Some(stdout) = stdout {
+                let expected = stdout.replace('|', "\n") + "\n";
+                assert_eq!(output.stdout, expected.as_bytes(), "{name}: stdout");
+            }
         }
     }
 }
