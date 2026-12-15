@@ -36,5 +36,21 @@ jobs:
           git rev-parse HEAD
           test "$(git diff --name-only efe41f84e29262021c3fb817639d7910fc0c580d HEAD)" = ".github/workflows/lean-kernel-recheck-baseline.yml"
           git show -s --format=%H efe41f84e29262021c3fb817639d7910fc0c580d
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core):' || true
+          test ! -r /sys/fs/cgroup/cpu.max || cat /sys/fs/cgroup/cpu.max
+          (
+            while :; do
+              row=$(ps -eo pid=,ppid=,etimes=,times=,rss=,nlwp=,comm=,args= -ww | awk '
+                $7 ~ /^(lean|lake|leanchecker|con-leche|con-ron)/ &&
+                ($0 ~ /--from-export|--export|lake check|export-|leanchecker-par|lean4lean|con-leche|con-ron/) { print substr($0, 1, 240) }
+              ')
+              if [ -n "$row" ]; then
+                printf 'XSH_290_PROFILE %s columns=pid,ppid,wall_s,cpu_s,rss_kib,threads,comm,args\n%s\n' "$(date -u +%FT%TZ)" "$row"
+              fi
+              sleep 10
+            done
+          ) &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
           /usr/bin/time -f 'XSH_290 elapsed_s=%e max_rss_kib=%M exit=%x' \
             sh dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-fresh.xsh
