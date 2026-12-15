@@ -107,7 +107,7 @@ regex-lite = "0.1.9"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "hooks"] }
 indexmap = "2.14.0"
 rustc-hash = "2.1.3"
-rustix = { package = "laputa-rustix", version = "1.1.6", registry = "mycrates", features = [
+rustix = { package = "laputa-rustix", version = "1.1.7", registry = "mycrates", features = [
     "event", "fs", "linux_5_11", "mount", "net", "param", "pipe", "process", "pty", "stdio",
     "system", "termios", "thread", "time",
 ] }

@@ -565,10 +565,6 @@ pub struct SignalHandlerGuard {
 }
 
 impl SignalHandlerGuard {
-    fn install_many(signals: &[i32]) -> io::Result<Self> {
-        Self::install_many_with(signals, handle_cancellation_signal as *const () as usize)
-    }
-
     // Exec preserves ignored dispositions, so the CLI must not replace one
     // while installing handlers for cancellation signals.
     fn install_many_preserving_ignored(signals: &[i32]) -> io::Result<Self> {

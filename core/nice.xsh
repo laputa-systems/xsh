@@ -141,26 +141,24 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     adjustment = parsed
   }
 
+  if opts.command.is_empty() and opts.adjustment != null {
+    gnu.usage_error("a command must be given with an adjustment", 125)
+  }
+
+  let current = process.priority() ?? { |failure|
+    gnu.error(f"cannot get niceness: {failure_text(failure)}")
+    exit 125
+  }
+
   if opts.command.is_empty() {
-    if opts.adjustment != null {
-      gnu.usage_error("a command must be given with an adjustment", 125)
-    }
-
-    match process.priority() {
-      Ok(current) => gnu.write_text(f"{current}\n")
-      Err(failure) => {
-        gnu.error(f"cannot get niceness: {failure_text(failure)}")
-        exit 125
-      }
-    }
-
+    gnu.write_text(f"{current}\n")
     return
   }
 
   # A refused change is a warning when it is about privilege: the command
   # still runs, at the niceness it already had. If the warning cannot be
   # written, the command does not run.
-  if let Err(failure) = process.nice(adjustment) {
+  if let Err(failure) = process.set_priority(0, current + adjustment) {
     if (failure.errno ?? 0) == 1 or (failure.errno ?? 0) == 13 {
       gnu.error(f"cannot set niceness: {failure_text(failure)}")
       if io.flush_stderr() is Err(_) { exit 125 }
