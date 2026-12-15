@@ -1,0 +1,192 @@
+# Disposable diagnostic for XSH #269 and Buildlib #108; do not merge.
+name: Native x86 Forge exact cache proof
+on:
+  push:
+    branches: [review/native-forge-cache-proof]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+env:
+  CACHE_KEY: native-xsh-forge-${{ github.run_id }}-${{ github.run_attempt }}-99310c7a08279bb3ed59473e514d0adb0db288ef
+  XSH_SHA: 99310c7a08279bb3ed59473e514d0adb0db288ef
+jobs:
+  cold:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    outputs:
+      inventory: ${{ steps.inventory.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 99310c7a08279bb3ed59473e514d0adb0db288ef
+          lfs: true
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@ee02e33a7710ff31328c1746de3034c72125c00b
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/native-xsh-forge-store
+          key: ${{ env.CACHE_KEY }}
+      - name: Require unique-key cold miss
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: test "$CACHE_HIT" != true && test ! -e "$RUNNER_TEMP/native-xsh-forge-store"
+      - name: Pin native inputs and stage Cargo dependency sources (network allowed)
+        run: |
+          test "$(git rev-parse HEAD)" = "$XSH_SHA"
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+          image="$(sed -n '1p' dev/images.lock)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          forge="$(dirname "$(dirname "$(realpath "$(command -v forge)")")")"
+          python="$(dirname "$(dirname "$(command -v python3)")")"
+          test -f "$forge/lib/librustc_codegen_forge.so"
+          docker run --rm --platform linux/amd64 --entrypoint /opt/cpython/bin/python3 \
+            -v "$python:/opt/cpython:ro" "$image" --version
+          echo "TEST_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "LOCKED_FORGE_ROOT=$forge" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/registry" "$RUNNER_TEMP/cargo-git" "$RUNNER_TEMP/native-xsh-forge-store"
+          docker run --rm --platform linux/amd64 -w /work -v "$PWD:/work" \
+            -v "$RUNNER_TEMP/registry:/root/.cargo/registry" \
+            -v "$RUNNER_TEMP/cargo-git:/root/.cargo/git" "$image" \
+            cargo fetch --locked --target x86_64-unknown-linux-musl
+      - name: Build and run XSH with the exact pinned Forge and no container network
+        run: |
+          test ! -e target
+          store="$RUNNER_TEMP/native-xsh-forge-store"
+          if sudo test -f "$store/v2/stats.log"; then
+            before="$(sudo cat "$store/v2/stats.log" | wc -l)"
+          else
+            before=0
+          fi
+          docker run --rm --platform linux/amd64 --network none -w /work -v "$PWD:/work" \
+            -v "$LOCKED_FORGE_ROOT:/opt/forge-install:ro" \
+            -v "$store:/forge-store" \
+            -v "$RUNNER_TEMP/registry:/root/.cargo/registry" \
+            -v "$RUNNER_TEMP/cargo-git:/root/.cargo/git" \
+            -e FORGE_HOME=/tmp/forge-home -e FORGE_STORE=/forge-store \
+            -e FORGE_NO_LLVM_FALLBACK=1 -e FORGE_OFFLINE=1 -e CARGO_INCREMENTAL=0 \
+            -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+            "$TEST_IMAGE" sh -euc '
+            cp -RP /opt/forge-install /opt/forge
+            export FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so
+            /opt/forge/bin/forge build --locked --offline --no-llvm-fallback --release --target x86_64-unknown-linux-musl -p xsh --bin xsh
+            binary=target/x86_64-unknown-linux-musl/release/xsh
+            printf "%s\n" "print (27 * 3)" > /tmp/classic.xsh
+            test "$("$binary" -- /tmp/classic.xsh)" = 81
+            "$binary" -- /tmp/classic.xsh
+            readelf -lW "$binary" > /tmp/program-header
+            readelf -dW "$binary" > /tmp/dynamic
+            ! grep -q INTERP /tmp/program-header
+            ! grep -q NEEDED /tmp/dynamic
+          '
+          sudo chown -R "$(id -u):$(id -g)" "$store"
+          tail -n "+$((before + 1))" "$store/v2/stats.log" > "$RUNNER_TEMP/forge-current-stats"
+      - id: inventory
+        name: Record cold store units and blobs
+        run: |
+          (cd "$RUNNER_TEMP/native-xsh-forge-store/v2" && find units blobs -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) > "$RUNNER_TEMP/forge-inventory"
+          test -s "$RUNNER_TEMP/forge-inventory"
+          sha256sum "$RUNNER_TEMP/forge-inventory"
+          echo "digest=$(sha256sum "$RUNNER_TEMP/forge-inventory" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/native-xsh-forge-store
+          key: ${{ env.CACHE_KEY }}
+
+  warm:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    needs: cold
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 99310c7a08279bb3ed59473e514d0adb0db288ef
+          lfs: true
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@ee02e33a7710ff31328c1746de3034c72125c00b
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/native-xsh-forge-store
+          key: ${{ env.CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Require a fresh runner exact cache hit and byte-identical store
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          COLD_DIGEST: ${{ needs.cold.outputs.inventory }}
+        run: |
+          test "$CACHE_HIT" = true
+          (cd "$RUNNER_TEMP/native-xsh-forge-store/v2" && find units blobs -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) > "$RUNNER_TEMP/forge-inventory"
+          test -s "$RUNNER_TEMP/forge-inventory"
+          sha256sum "$RUNNER_TEMP/forge-inventory"
+          test "$(sha256sum "$RUNNER_TEMP/forge-inventory" | cut -d ' ' -f 1)" = "$COLD_DIGEST"
+      - name: Pin native inputs and stage Cargo dependency sources (network allowed)
+        run: |
+          test "$(git rev-parse HEAD)" = "$XSH_SHA"
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+          image="$(sed -n '1p' dev/images.lock)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          forge="$(dirname "$(dirname "$(realpath "$(command -v forge)")")")"
+          python="$(dirname "$(dirname "$(command -v python3)")")"
+          test -f "$forge/lib/librustc_codegen_forge.so"
+          docker run --rm --platform linux/amd64 --entrypoint /opt/cpython/bin/python3 \
+            -v "$python:/opt/cpython:ro" "$image" --version
+          echo "TEST_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "LOCKED_FORGE_ROOT=$forge" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/registry" "$RUNNER_TEMP/cargo-git" "$RUNNER_TEMP/native-xsh-forge-store"
+          docker run --rm --platform linux/amd64 -w /work -v "$PWD:/work" \
+            -v "$RUNNER_TEMP/registry:/root/.cargo/registry" \
+            -v "$RUNNER_TEMP/cargo-git:/root/.cargo/git" "$image" \
+            cargo fetch --locked --target x86_64-unknown-linux-musl
+      - name: Build and run XSH with the exact pinned Forge and no container network
+        run: |
+          test ! -e target
+          store="$RUNNER_TEMP/native-xsh-forge-store"
+          if sudo test -f "$store/v2/stats.log"; then
+            sudo wc -l < /dev/null >/dev/null
+            before="$(sudo cat "$store/v2/stats.log" | wc -l)"
+          else
+            before=0
+          fi
+          docker run --rm --platform linux/amd64 --network none -w /work -v "$PWD:/work" \
+            -v "$LOCKED_FORGE_ROOT:/opt/forge-install:ro" \
+            -v "$store:/forge-store" \
+            -v "$RUNNER_TEMP/registry:/root/.cargo/registry" \
+            -v "$RUNNER_TEMP/cargo-git:/root/.cargo/git" \
+            -e FORGE_HOME=/tmp/forge-home -e FORGE_STORE=/forge-store \
+            -e FORGE_NO_LLVM_FALLBACK=1 -e FORGE_OFFLINE=1 -e CARGO_INCREMENTAL=0 \
+            -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+            "$TEST_IMAGE" sh -euc '
+            cp -RP /opt/forge-install /opt/forge
+            export FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so
+            /opt/forge/bin/forge build --locked --offline --no-llvm-fallback --release --target x86_64-unknown-linux-musl -p xsh --bin xsh
+            binary=target/x86_64-unknown-linux-musl/release/xsh
+            printf "%s\n" "print (27 * 3)" > /tmp/classic.xsh
+            test "$("$binary" -- /tmp/classic.xsh)" = 81
+            "$binary" -- /tmp/classic.xsh
+            readelf -lW "$binary" > /tmp/program-header
+            readelf -dW "$binary" > /tmp/dynamic
+            ! grep -q INTERP /tmp/program-header
+            ! grep -q NEEDED /tmp/dynamic
+          '
+          sudo chown -R "$(id -u):$(id -g)" "$store"
+          tail -n "+$((before + 1))" "$store/v2/stats.log" > "$RUNNER_TEMP/forge-current-stats"
+      - name: Require a Forge hit from this offline build, not just transport restore
+        run: |
+          awk -F '\t' '$1 == "hit" { hits++ } END { print "exact offline Forge store hits:", hits+0; exit hits < 1 }' "$RUNNER_TEMP/forge-current-stats"
