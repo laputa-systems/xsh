@@ -703,7 +703,7 @@ test test_a_terminating_signal_cancels_the_bench_run_and_removes_its_work { |ctx
     }
     let work = fp"{root}/.work/tmp/core-bench-{handle.pid}"
     let started = time.now()
-    while ! (work.exists()?) {
+    while ! work.exists()? {
       if time.now() - started > 5000 {
         test.fail(f"{name}: benchmark did not create its workspace")?
       }
@@ -716,7 +716,7 @@ test test_a_terminating_signal_cancels_the_bench_run_and_removes_its_work { |ctx
     } else {
       test.fail(f"{name}: benchmark did not stop")?
     }
-    assert ! (work.exists()?), f"{name}: workspace was left behind"
+    assert ! work.exists()?, f"{name}: workspace was left behind"
     assert stderr.read_text()? == "measurement interrupted; temporary work was removed\n"
   }
 }
