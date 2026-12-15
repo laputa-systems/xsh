@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: cf565c9f31180f182863f3f5fe6353a22d31c1f0
+          ref: 3af61ef7f5beeb1fa9bcd6552978117a064ca9da
           fetch-depth: 0
           persist-credentials: false
       - name: Verify owned prebuilt XSH and XSHT
@@ -30,7 +30,7 @@ jobs:
       - name: Verify control, candidate, and forced same-port cross-family noise
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = cf565c9f31180f182863f3f5fe6353a22d31c1f0
+          test "$(git rev-parse HEAD)" = 3af61ef7f5beeb1fa9bcd6552978117a064ca9da
           file=core/tests/test-ss.xsh
           test_id="$file::test_ss_filter_expressions_combine_ports_and_prefixes"
           xsht="$RUNNER_TEMP/xsh-proof-bin/xsht"
