@@ -775,4 +775,10 @@ pub enum RuntimeOp {
     FsLockIdentity,
     NetDownloadAt,
     SyntaxInspect,
+    BytesDecodeLossy,
+    BytesHex,
+    BytesRepeat,
+    TextOrd,
+    TextRepeat,
+    TextTrimEnd,
 }

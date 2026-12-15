@@ -68,6 +68,22 @@ pub fn count_lines(text: &str) -> usize {
     count_lines_bytes(text.as_bytes())
 }
 
+/// Repeat an immutable slice, checking the final length and reserving it before copying.
+pub(super) fn repeat_bytes(bytes: &[u8], count: i64) -> Option<Vec<u8>> {
+    if count <= 0 || bytes.is_empty() {
+        return Some(Vec::new());
+    }
+    let size = bytes.len().checked_mul(usize::try_from(count).ok()?)?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(size).ok()?;
+    output.extend_from_slice(bytes);
+    while output.len() < size {
+        let length = output.len().min(size - output.len());
+        output.extend_from_within(..length);
+    }
+    Some(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
