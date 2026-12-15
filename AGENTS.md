@@ -1,13 +1,20 @@
 # Agent Guide
 
 XSH is a standalone scripting language, toolchain, and core command collection.
+
+Read the [XSH Charter](docs/charter.md) before design or priority decisions.
+
+For fleet-owned work, read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md):
+**Own the stack. Kill needless machinery. Prove it where it runs.**
+
 Before editing, read the [tour](docs/user-tour.md), nearest code and tests, and
 the topic owner below. For capability or architecture work, apply the
 [design principles](docs/DESIGN.md): keep the core/substrate small and make
 userspace growth remove machinery rather than duplicate its responsibilities.
 
 For Ubuntu bootstrap and default verification, see [Development](docs/DEVELOPMENT.md).
-If you are porting Python, start with the [Python-to-XSH porting guide](docs/python-porting-guide.md)
+Start with the [Python](docs/python-porting-guide.md) or
+[TypeScript and JavaScript](docs/typescript-porting-guide.md) porting guide
 and add any reusable lessons from your port.
 
 ## Commands and invariants

@@ -195,15 +195,21 @@ impl DecodeValue for Value {
 
 pub(crate) struct Decoded<T: DecodeValue = Value>(pub(crate) T);
 
-enum DeclaredEntry {
-    Table(Vec<(Arc<str>, DeclaredEntry)>),
+pub(crate) enum DeclaredPathComponent<'a> {
+    Key(&'a str),
+    Index(i64),
+}
+
+enum DeclaredEntry<const KEEP_LISTS: bool> {
+    Table(Vec<(Arc<str>, Self)>),
+    List(Vec<Self>),
     Other,
 }
 
-impl DecodeValue for DeclaredEntry {
+impl<const KEEP_LISTS: bool> DecodeValue for DeclaredEntry<KEEP_LISTS> {
     const KEEPS_DECLARATION_ORDER: bool = true;
     fn atom(_: DecodedAtom) -> Self { Self::Other }
-    fn list(_: Vec<Self>) -> Self { Self::Other }
+    fn list(values: Vec<Self>) -> Self { if KEEP_LISTS { Self::List(values) } else { Self::Other } }
     fn record(mut fields: std::collections::BTreeMap<Arc<str>, Self>, declared: Vec<Arc<str>>, _: &mut State) -> Self {
         Self::Table(declared.into_iter().map(|key| {
             let entry = fields.remove(&key).expect("declared key has a decoded value");
@@ -212,31 +218,74 @@ impl DecodeValue for DeclaredEntry {
     }
 }
 
-pub(crate) fn declared_keys(format: Format, text: &str, path: &[String], span: Span) -> Result<Vec<Arc<str>>, RuntimeError> {
-    let (label, container, expected) = match format {
+pub(crate) fn declared_keys(
+    format: Format, text: &str, path: &[DeclaredPathComponent<'_>], span: Span,
+) -> Result<Vec<Arc<str>>, RuntimeError> {
+    if path.iter().any(|step| matches!(step, DeclaredPathComponent::Index(_))) {
+        select_declared_keys::<true>(format, text, path, span)
+    } else {
+        select_declared_keys::<false>(format, text, path, span)
+    }
+}
+
+fn select_declared_keys<const KEEP_LISTS: bool>(
+    format: Format, text: &str, path: &[DeclaredPathComponent<'_>], span: Span,
+) -> Result<Vec<Arc<str>>, RuntimeError> {
+    use DeclaredPathComponent::{Index, Key};
+    let (label, container, expected_table) = match format {
         Format::Toml => ("TOML", "table", "a table"),
         Format::Json => ("JSON", "object", "an object"),
         _ => unreachable!("declared_keys is registered for TOML and JSON"),
     };
-    let mut table = match decode_text_into::<DeclaredEntry>(format, text, span)? {
-        DeclaredEntry::Table(entries) => entries,
-        DeclaredEntry::Other => return Err(failure("Schema", format.identifier(), format!("{label} root is not {expected}"), span)),
+    let expected = |entry: &DeclaredEntry<KEEP_LISTS>, next: Option<&DeclaredPathComponent<'_>>| match (entry, next) {
+        (DeclaredEntry::List(_), Some(Index(_))) | (DeclaredEntry::Table(_), None | Some(Key(_))) => None,
+        (_, Some(Index(_))) => Some("an array"),
+        _ => Some(expected_table),
     };
-    for (depth, component) in path.iter().enumerate() {
+    let mut entry = decode_text_into::<DeclaredEntry<KEEP_LISTS>>(format, text, span)?;
+    if let Some(expected) = expected(&entry, path.first()) {
+        return Err(failure("Schema", format.identifier(), format!("{label} root is not {expected}"), span));
+    }
+    let mut value_path = String::new();
+    for (depth, step) in path.iter().enumerate() {
+        use std::fmt::Write as _;
+        match step {
+            Key(key) => {
+                if depth != 0 { value_path.push('.'); }
+                value_path.push_str(key);
+            }
+            Index(index) => write!(&mut value_path, "[{index}]").expect("writing to a String"),
+        }
         let schema = |message: String| {
             let mut error = failure("Schema", format.identifier(), message, span);
-            error.payload.insert("value_path".into(), Value::Str(path[..=depth].join(".").into()));
+            error.payload.insert("value_path".into(), Value::Str(value_path.as_str().into()));
             error
         };
-        let Some(index) = table.iter().position(|(key, _)| key.as_ref() == component.as_str()) else {
-            return Err(schema(format!("{label} {container} has no key `{component}`")));
+        entry = match (entry, step) {
+            (DeclaredEntry::Table(mut entries), Key(key)) => {
+                let Some(index) = entries.iter().position(|(name, _)| name.as_ref() == *key) else {
+                    return Err(schema(format!("{label} {container} has no key `{key}`")));
+                };
+                entries.swap_remove(index).1
+            }
+            (DeclaredEntry::List(mut entries), Index(index)) => {
+                let Some(offset) = usize::try_from(*index).ok().filter(|&offset| offset < entries.len()) else {
+                    return Err(schema(format!("{label} array index {index} is out of bounds")));
+                };
+                entries.swap_remove(offset)
+            }
+            _ => unreachable!("path container checked before selecting a child"),
         };
-        table = match table.swap_remove(index).1 {
-            DeclaredEntry::Table(entries) => entries,
-            DeclaredEntry::Other => return Err(schema(format!("{label} key `{component}` is not {expected}"))),
-        };
+        if let Some(expected) = expected(&entry, path.get(depth + 1)) {
+            let selected = match step {
+                Key(key) => format!("key `{key}`"),
+                Index(index) => format!("array item at index {index}"),
+            };
+            return Err(schema(format!("{label} {selected} is not {expected}")));
+        }
     }
-    Ok(table.into_iter().map(|(key, _)| key).collect())
+    let DeclaredEntry::Table(entries) = entry else { unreachable!("declared keys target checked as a table") };
+    Ok(entries.into_iter().map(|(key, _)| key).collect())
 }
 
 enum DecodeContainer<T> {

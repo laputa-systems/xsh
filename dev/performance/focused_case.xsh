@@ -181,8 +181,6 @@ export type Observed = {stdout: Bytes, diagnostics: Any}
 export type Qualified = {case: workloads.Workload, root: Path, fixtures: Any}
 
 # The identity of the marker that a launch published, and the text it wrote.
-type Quarantine = {lease: Str, marker_dev: Int, marker_ino: Int, lease_dev: Int, lease_ino: Int, message: Str}
-
 ## A refused or help command line: its status and the text to print.
 export type Refusal = {status: Int, text: Str}
 
@@ -490,54 +488,12 @@ export proc assert_unchanged(
   check.ensure(fixture_snapshot(config, case_name, root)? == fixtures, "tested fixtures changed during focused check")
 }
 
-# Fences the native lease before a container starts: the marker and the lease
-# text name the launch until `resolve_launch_quarantine` clears them.
-proc prepare_quarantine(lease: leases.NativeLease, detail: Str) [fs, error] -> Result[Quarantine, Error] {
-  let before = fs.stat(lease.native, follow_symlinks: false)?
-  leases.mark_cleanup_unresolved(lease, detail)
-  let marker = fs.stat(leases.marker_path(lease.native), follow_symlinks: false)?
-  Ok(
-    Quarantine(
-      lease: lease.native.display(),
-      marker_dev: marker.dev,
-      marker_ino: marker.ino,
-      lease_dev: before.dev,
-      lease_ino: before.ino,
-      message: f"{leases.UNRESOLVED_PREFIX} util-linux {detail}\n",
-    ),
-  )
-}
-
-## Clears the fence of the launch whose quarantine `QUARANTINE_VARIABLE`
-## holds, once the container is proven gone: empties the lease file, then
-## removes the marker. A marker or lease that is not the launch's, or one that
-## cannot be removed, keeps the fence.
+## Clears the launch's fence after the cleanup callback proves the container gone.
 export proc resolve_launch_quarantine() [fs, process, env, time, error] -> Result[Unit, Error] {
-  let quarantine = json.decode(env.get(QUARANTINE_VARIABLE)?)?.require(Quarantine)?
-  let lease = fp"{quarantine.lease}"
-  let marker = leases.marker_path(lease)
-  let current = fs.stat(marker, follow_symlinks: false)?
-  check.ensure(
-    current.kind == "file" and current.dev == quarantine.marker_dev and current.ino == quarantine.marker_ino,
-    "cleanup marker identity changed before resolution",
-  )
-  let native = fs.stat(lease, follow_symlinks: false)?
-  check.ensure(
-    native.kind == "file" and native.dev == quarantine.lease_dev and native.ino == quarantine.lease_ino,
-    "native lease identity changed before resolution",
-  )
-  lease.truncate(0)
-  fs.sync_path(lease)
-  match marker.remove(missing_ok: false) {
-    Ok(_) => fs.sync_path(marker.parent())
-    Err(failure) => {
-      let restored = bytes.from_text(quarantine.message)
-      let _ = try {
-        let _ = bytes.write_at(lease, 0, restored, regular: true)?
-        lease.truncate(restored.len())
-      }
-      return Err(failure)
-    }
+  let quarantine = json.decode(env.get(QUARANTINE_VARIABLE)?)?.require(leases.Quarantine)?
+  leases.resolve_quarantine(fp"{quarantine.lease}", quarantine, .BoundLease) ?? { |failure|
+    if let leases.QuarantineError.IdentityChanged {message} = failure { return check.ensure(false, message) }
+    return Err(failure)
   }
 }
 
@@ -662,7 +618,7 @@ export proc observe(
   guard let lease = rt.lease else { return Err(failed("container execution requires the original native lease")) }
   let command = launch_command(config, case, work, rt)?
   tokei.verify_image_id(config.image_id)
-  let quarantine = prepare_quarantine(lease, f"focused {case.name}: container launch in progress")?
+  let quarantine = leases.prepare_quarantine(lease.native, f"focused {case.name}: container launch in progress", .BoundLease)?
   let overlay: Map[Str] = {XSH_FOCUSED_QUARANTINE: json.encode(quarantine)?}
   let finished = env (overlay) {
     check.checked_docker(command, config.scratch, rt.timeout_seconds, on_cleanup_verified: resolve_launch_quarantine)?

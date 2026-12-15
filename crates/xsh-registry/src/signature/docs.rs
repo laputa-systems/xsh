@@ -309,7 +309,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "declared_keys") => Some((
             "List the decoded member names of a JSON object in source order.",
-            "Validates the whole document. The optional path contains literal object keys and defaults to the root. A missing key or non-object yields CodecError.Schema.",
+            "Validates the whole document. The optional path defaults to the root. Str steps select literal object keys; Int steps select zero-based array indexes. Missing keys, invalid indexes, and wrong container types (including a non-object target) yield CodecError.Schema.",
             &["json", "text", "order"],
         )),
         ("toml", "declared_keys") => Some((
@@ -1505,7 +1505,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "command_argv") => Some((
             "Builds a command plan from an executable and argv list.",
-            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session. A spawned child otherwise leads its own process group, and optional new_session runs setsid in the child so that it also leads a new session; its handle still owns it, so cancel and scope exit signal its group. Only detach releases a child from its handle. Every child starts with the default actions for HUP, INT, QUIT, TERM, USR1, USR2, ALRM, TSTP, TTIN, TTOU, XCPU, and XFSZ even when the script ignores them; optional ignore_hup starts it ignoring HUP instead, and PIPE follows the action process.set_signal_action holds.",
+            "Arguments remain separate values; no shell expansion, word splitting, or implicit command execution occurs. The target selects the program by PATH name or path, and the child receives argv exactly: argv[0] is its first item and need not name the target. Env accepts a Record or Map[Str, Bytes]; map values overlay inherited environment entries without UTF-8 conversion, with the same environment-name and NUL validation as record entries. Optional env_clear uses only the supplied env entries instead of overlaying the parent; omitted env then means an empty environment. A bare target is searched using the child's PATH; use a path target when there is no PATH. Stdin accepts Path or Bytes; byte content is delivered exactly while captured output drains, without a temporary file; empty Bytes closes input, and text must be explicitly encoded. Optional accept declares unique ordinary exit codes in 0..255 and is retained by execution and owned waits. Optional same_group applies to spawn: the child stays in the caller's process group instead of leading its own, so its handle signals and cancels address the child's pid alone and never the caller's group; it conflicts with detach and new_session. A spawned child otherwise leads its own process group, and optional new_session runs setsid in the child so that it also leads a new session; its handle still owns it, so cancel and scope exit signal its group. Only detach releases a child from its handle. Every child starts with the default actions for HUP, INT, QUIT, TERM, USR1, USR2, ALRM, TSTP, TTIN, TTOU, XCPU, and XFSZ even when the script ignores them; optional ignore_hup starts it ignoring HUP instead, and PIPE follows the action process.set_signal_action holds.",
             &["process", "argv", "plan"],
         )),
         ("process", "run") => Some((
@@ -2265,6 +2265,21 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Only a queue from List.to_queue accepts items, and only from the code that owns it: any other stream, a queue that a consumer has already drained to its end, and a call from inside a par-map callback fail. Items leave in the order they were pushed; aliases of the queue share its items.",
             &["stream", "queue", "work-list"],
         )),
+        ("Bytes", "decode_lossy") => Some((
+            "Decodes UTF-8 text, replacing malformed subsequences with U+FFFD.",
+            "Valid UTF-8, including NUL and an existing U+FFFD, is preserved. A truncated but otherwise valid prefix at the end yields one replacement. Use utf8() to reject malformed input instead.",
+            &["bytes", "utf8", "conversion", "replace"],
+        )),
+        ("Bytes", "hex") => Some((
+            "Encodes bytes as lowercase hexadecimal.",
+            "Each byte yields exactly two digits without a prefix or separators.",
+            &["bytes", "hex", "encoding"],
+        )),
+        ("Bytes" | "Str", "repeat") => Some((
+            "Repeats the receiver count times.",
+            "Nonpositive counts and empty receivers yield an empty value. The method returns an error if the requested output exceeds available capacity.",
+            &["bytes", "text", "repeat"],
+        )),
         ("Bytes", "utf8") => Some((
             "Decodes bytes as UTF-8 text.",
             "Invalid byte sequences are an error; keep Bytes when text validity is not guaranteed.",
@@ -2504,7 +2519,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         ("Float", "format_number") => Some(("Formats one numeric value using a portable conversion.", "Conversions are g/G, e/E, f/F, d/i, o/u and x/X. Precision defaults to six and is bounded to 0..1000000. Floating conversions use libc rounding. Integer conversions truncate toward zero and require finite signed 64-bit range; unsigned conversions render the resulting two-complement bit pattern. Width, padding and format-string parsing belong to the caller.", &["text", "numeric"])),
         ("Float", "format") => Some((
             "Formats a floating-point value with an optional precision.",
-            "The result is display text and is not a lossless numeric serialization contract.",
+            "For fixed decimal precision inside an interpolated string, use value.format(precision: n) within the interpolation. The result is display text, not a lossless numeric serialization contract.",
             &["numeric", "display"],
         )),
         ("Float", "sqrt" | "pow" | "exp" | "ln" | "log" | "sin" | "cos" | "tan" | "abs") => Some((
@@ -2646,6 +2661,16 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Normalizes lexical path components, still a RelPath.",
             "Every `..` of a RelPath has a component before it to cancel, so the normalized path holds no `..` and is `.` when nothing is left.",
             &["path", "rel-path", "normalization"],
+        )),
+        ("Str", "trim_end") => Some((
+            "Removes trailing Unicode whitespace.",
+            "Uses the same whitespace as trim(), but preserves leading and internal characters.",
+            &["text", "unicode", "whitespace"],
+        )),
+        ("Str", "ord") => Some((
+            "Returns the Unicode scalar value of a single character.",
+            "Returns null unless the receiver contains exactly one Unicode scalar, not one grapheme cluster. This is not the first UTF-8 byte.",
+            &["text", "unicode", "code-point"],
         )),
         ("Str", "trim") => Some((
             "Removes surrounding Unicode whitespace.",

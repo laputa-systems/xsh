@@ -2,6 +2,8 @@
 
 # Porting Python to XSH
 
+For Node scripts, see [Porting TypeScript and JavaScript to XSH](typescript-porting-guide.md).
+
 Use this living guide before porting a Python tool. Port the observable
 contract, not the Python object model. Use the [tour](user-tour.md),
 [agent context](agent-context.md) and `xsht api` for syntax and signatures on

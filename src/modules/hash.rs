@@ -63,7 +63,7 @@ pub(crate) fn digest_file(
 }
 
 pub(crate) fn digest_hex(digest: &DigestValue) -> String {
-    hex(&digest.bytes)
+    crate::modules::bytes::hex_encode(&digest.bytes)
 }
 
 pub(crate) fn digest_base64(digest: &DigestValue) -> String {
@@ -456,16 +456,6 @@ fn crc32_with_polynomial(bytes: &[u8], polynomial: u32) -> u32 {
         }
     }
     !crc
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(TABLE[(byte >> 4) as usize] as char);
-        output.push(TABLE[(byte & 0x0f) as usize] as char);
-    }
-    output
 }
 
 #[cfg(test)]

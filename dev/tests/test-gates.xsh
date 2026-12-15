@@ -680,6 +680,14 @@ test test_formal_corpora_gate_can_be_selected_by_case {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.plan_paths(ctx, tests.Verification, [], ["test-formal-corpora"], gates.Change)?
   assert [entry.id for entry in plan.cases] == ["test-formal-corpora"]
+  if let .RunCommand(spec) = plan.cases[0].execution {
+    let argv = ["/work/target/corpus", @gates.harness_arguments(spec.argv)]
+    assert gates.harness_selects("runtime::eval::statement_cases_tests::production_matches_lean_ordinary_scope_contexts", argv)
+    assert gates.harness_selects("lean_corpus::finite_conformance_cases_are_tests_ci_runs", argv)
+    assert ! gates.harness_selects("trace::lean::fixture", argv)
+  } else {
+    test.fail("formal corpus gate does not run a Cargo harness")
+  }
 }
 
 # Workflow files and the checker that reads them select the checker's native test.
@@ -837,7 +845,7 @@ test test_route_witness_leaf_selects_its_direct_unit_cli_and_native_cases {
   let plan = gates.lane_plan(ctx, tests.Verification, selection)?
   let stages = [spec.stage for spec in plan]
   assert stages == [
-    "test-products",
+    "test-products", "test-products",
     "test-route-witness-unit",
     "test-route-witness-inherited-env",
     "test-route-witness-cli",
@@ -845,10 +853,11 @@ test test_route_witness_leaf_selects_its_direct_unit_cli_and_native_cases {
   ]
   assert "test-runtime" not in stages
 
-  let product_build = [spec for spec in plan |> where .stage == "test-products"][0]
-  assert product_build.argv[1..] == [
-    "build", "--locked", "--profile", "verification", "--target", ctx.target.triple,
-    "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi",
+  let builds = [spec.argv for spec in plan |> where .stage == "test-products"]
+  let build = ["cargo", "build", "--locked", "--profile", "verification", "--target", ctx.target.triple]
+  assert builds == [
+    [@build, "-p", "xsh", "--bins", "-p", "xshi", "--bin", "xshi"],
+    [@build, "-p", "xsht", "--bin", "xsht"],
   ]
 
   let unit = [spec for spec in plan |> where .stage == "test-route-witness-unit"][0]
@@ -1040,6 +1049,14 @@ test test_harness_selection_ignores_thread_count_options {
   assert ! gates.harness_selects("scenarios::l_forms", [harness, "--include-ignored"])
 }
 
+test test_harness_selection_matches_any_exact_filter_unless_skipped {
+  let harness = "/work/target/focused"
+  let argv = [harness, "alpha::one", "beta::two", "--exact", "--skip", "alpha::one"]
+  assert gates.harness_selects("beta::two", argv)
+  assert ! gates.harness_selects("alpha::one", argv)
+  assert ! gates.harness_selects("beta::two_extra", argv)
+}
+
 test test_compile_residual_cases_skip_only_prefixes_another_case_runs {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.lane_plan(ctx, tests.Verification, gates.select(harness_owner_paths)?)?
@@ -1175,12 +1192,11 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi",
       ]
       let xsht_integration = [spec for spec in plan |> where .stage == "test-xsht"][0]
-      assert xsht_integration.argv[xsht_integration.argv.len() - 6..] == [
+      assert xsht_integration.argv[xsht_integration.argv.len() - 4..] == [
         "--skip", "lint_format_invariance::formatting_preserves_lints_on_laputa_corpus",
-        "--skip", "examples::example_corpus_is_formatted",
         "--skip", "lint_performance::repository_lint_is_clean_within_wall_budget",
       ]
-      assert tests.xsht_integration_exclusions == xsht_integration.argv[xsht_integration.argv.len() - 6..]
+      assert tests.xsht_integration_exclusions == xsht_integration.argv[xsht_integration.argv.len() - 4..]
       assert "examples::example_corpus_lints_without_warnings" not in tests.xsht_integration_exclusions
       assert "lint_performance::lint_gate_terminates_and_reaps_process_at_wall_deadline" not in tests.xsht_integration_exclusions
       let product = tests.product_path(ctx, profile, tests.Xsht)
@@ -1882,6 +1898,19 @@ test test_catalogue_preserves_documentation_verification_and_products {
   assert [entry.id for entry in plan.cases] == ["check-docs"]
   assert plan.products == [tests.Xsh, tests.Xsht]
   assert plan.cases[0].execution == .DocumentationCheck
+}
+
+test test_readme_routes_to_the_documentation_gate {
+  let ctx = fixtures.linux_context(p"/repo")?
+  for paths in [["README.md"], ["README.md", "docs/TESTING.md"]] {
+    let plan = gates.plan_paths(ctx, tests.Verification, paths, [], gates.Change)?
+    assert plan.unresolved.is_empty()
+    assert [entry.id for entry in plan.cases] == ["check-docs"]
+    assert plan.cases[0].execution == .DocumentationCheck
+  }
+  let mixed = gates.plan_paths(ctx, tests.Verification, ["README.md", "unknown/README.md"], [], gates.Change)?
+  assert [entry.id for entry in mixed.cases] == ["check-docs"]
+  assert mixed.unresolved == ["unknown verification owner: unknown/README.md"]
 }
 
 test test_catalogue_preserves_combined_route_witness_exclusions {

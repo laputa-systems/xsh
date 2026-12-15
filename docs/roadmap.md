@@ -342,8 +342,14 @@ the native test drives the real runner, including missing IDs and skips.
 [#276](https://github.com/laputa-systems/xsh/pull/276) and
 [#283](https://github.com/laputa-systems/xsh/pull/283) move 15 black-box CLI
 cases into native XSH with exact output/status and copied-product checks.
+[#441](https://github.com/laputa-systems/xsh/pull/441) moved the example corpus into native XSH and removed its Rust driver after side-by-side verification.
 Keep the independent FIFO rendezvous test in Rust until the descriptor API
 can preserve its nonblocking write-only open and cleanup.
+[#452](https://github.com/laputa-systems/xsh/pull/452) moved all 16
+`xsht check --compare-with` black-box tests into XSH and removed their Rust
+driver; the independent internal effect-facts test remains in Rust. The
+[exact native gate](https://github.com/laputa-systems/xsh/actions/runs/49647125454)
+passed all 16 cases and 17,288 total; lint, Rust and Lean checks also passed.
 [#274](https://github.com/laputa-systems/xsh/pull/274) lands typed source
 queries behind `xsht ast` and moves redundant alias and import ordering
 policy into one checked XSH program, with CLI diagnostics and autofix parity.
@@ -362,12 +368,29 @@ and reproducible ties. Each eligible ID must appear in exactly one shard;
 explicit skips and incomplete runs remain visible. Keep the one execution
 engine and remove legacy policy, report, CLI glue or scripts each migrated
 workflow replaces. Don't duplicate a report already in XSH.
+[#448](https://github.com/laputa-systems/xsh/pull/448) moved coverage text
+rendering to one shared typed XSH renderer used by XSHT and the blended
+report tool. Rust still collects observations and writes the unchanged
+machine-readable coverage report.
+Defer XSH-486 if it would only move the final predicates: current discovery
+prunes files before parsing and uses the same selectors for runnable cases
+and selected invalid modules. Filtering a completed inventory cannot replace
+that boundary. Revisit with a single reusable selection model that feeds
+discovery and execution without a second walk or duplicated matching rules.
 
 **2. Syntax, lint and edit policy.** Defer the unused private declaration
 port. The callable prototype passed graph fixtures, but would replace
 about 17 Rust lines while copying the graph per bundle; name resolution
 and signal shadowing would stay in Rust. Constants and types use separate
 facts. No PR or new graph bridge; keep the existing rules.
+XSH-488's [paired optimized x86-64 pilot](https://github.com/laputa-systems/xsh/actions/runs/49636859279)
+preserved ordered lint results and spans on the fixed corpus and focused cases.
+With the suffix-copy fix, nine paired runs still put median enabled lint time
+at 21.13 s vs 17.33 s for Rust (22.1% paired overhead; median A/A change
+below 1%). Peak RSS changed by 0.8% paired. The 5% time budget failed.
+Keep the Rust rules and preserve `34194b3f` as an experiment. Revisit only
+with a smaller shared checked-token view that demonstrably cuts projection
+and boundary cost, without a second recognizer.
 Return typed parse diagnostics, preserve the source's span convention, and
 bind node references to that source snapshot. Don't force a whole-tree
 dump, make Rust arena IDs public, or mirror the internal tree.
@@ -500,6 +523,8 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 | P10 | Remove the interpreter | — | Remove `cpython` from `.github/tools.lock.json` and the `buildlib/setup` `tools: cpython` inputs, and drop `python3` from `scripts/setup-dev`. Remove the Python notes in `TESTING.md` (native macOS section) and `DEVELOPMENT.md`. Acceptance: `git ls-files '*.py'` lists only the kept files named in this section, and CI, Lint and a Release dispatch pass. |
 
 XSH gaps found while porting (a missing stdlib operation, a checker or lint defect) get fixed in XSH or filed in `TODO.md` with a minimal reproduction. A Python workaround is never an acceptable substitute. Add reusable lessons to the [Python porting guide](python-porting-guide.md).
+
+For Node scripts, record reusable lessons in the [TypeScript porting guide](typescript-porting-guide.md).
 
 ## Campaign: performance and profiling
 

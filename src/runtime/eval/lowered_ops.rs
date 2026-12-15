@@ -2096,6 +2096,28 @@ fn lowered_close_matches(
     ))
 }
 
+fn lowered_repeat_value(
+    bytes: &[u8],
+    count: &LoweredValue,
+    as_text: bool,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let LoweredValue::Int(count) = count else {
+        return Err(RuntimeError::new("type-error", "repeat expected Int").with_span(span));
+    };
+    let Some(repeated) = crate::runtime::text_bytes::repeat_bytes(bytes, *count) else {
+        let kind = if as_text { "str-repeat" } else { "bytes-repeat" };
+        return Ok(lowered_result_err(kind, "repeated value exceeds available capacity"));
+    };
+    let value = if as_text {
+        let text = String::from_utf8(repeated).expect("whole UTF-8 repetitions remain UTF-8");
+        LoweredValue::Str(text.into())
+    } else {
+        LoweredValue::Bytes(repeated.into())
+    };
+    Ok(LoweredValue::ResultOk(Box::new(value)))
+}
+
 pub(super) fn lowered_str_method_value(
     text: &LoweredValue,
     name: &str,
@@ -2105,6 +2127,18 @@ pub(super) fn lowered_str_method_value(
     let text_value = lowered_str_arg(text, name, span)?;
     match name {
         "trim" if args.is_empty() => lowered_trim_str_value(text, span),
+        "trim_end" if args.is_empty() => {
+            let (backing, start, _) = lowered_str_parts(text).expect("checked Str receiver");
+            Ok(lowered_str_view_value(backing, start, start + text_value.trim_end().len()))
+        }
+        "ord" if args.is_empty() => {
+            let mut chars = text_value.chars();
+            Ok(match (chars.next(), chars.next()) {
+                (Some(scalar), None) => LoweredValue::Int(i64::from(u32::from(scalar))),
+                _ => LoweredValue::Null,
+            })
+        }
+        "repeat" if args.len() == 1 => lowered_repeat_value(text_value.as_bytes(), &args[0], true, span),
         "lower" if args.is_empty() => {
             if text_value.is_ascii() {
                 if !text_value.bytes().any(|byte| byte.is_ascii_uppercase()) {
@@ -2567,6 +2601,11 @@ pub(super) fn lowered_bytes_method_value(
             let (backing, start, _) = lowered_bytes_parts(receiver).expect("checked bytes receiver");
             Ok(lowered_bytes_view_value(backing, start + range.start, start + range.end))
         }
+        "decode_lossy" if args.is_empty() => Ok(LoweredValue::Str(
+            String::from_utf8_lossy(bytes).as_ref().into(),
+        )),
+        "hex" if args.is_empty() => Ok(LoweredValue::Str(crate::modules::bytes::hex_encode(bytes).into())),
+        "repeat" if args.len() == 1 => lowered_repeat_value(bytes, &args[0], false, span),
         "utf8" if args.is_empty() => match std::str::from_utf8(bytes) {
             Ok(text) => Ok(LoweredValue::ResultOk(Box::new(LoweredValue::Str(
                 text.into(),

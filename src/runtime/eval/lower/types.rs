@@ -256,6 +256,8 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
         },
         Type::Str => match name.as_str().as_str() {
             "trim"
+            | "trim_end"
+            | "ord"
             | "lower"
             | "upper"
             | "nfc"
@@ -282,7 +284,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             "split" => arg_count == 1 || arg_count == 2,
             "wrap" | "delete" | "starts_with" | "ends_with" => arg_count == 1,
             "replace" | "translate" => arg_count == 2,
-            "byte_at" => arg_count == 1,
+            "byte_at" | "repeat" => arg_count == 1,
             "percent_decode" => arg_count <= 1,
             "byte_slice" | "find" => arg_count == 1 || arg_count == 2,
             "close_matches" => (1..=3).contains(&arg_count),
@@ -290,10 +292,10 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
         },
         Type::Bytes => match name.as_str().as_str() {
             "trim" | "lines" | "count_lines" | "len" | "lower" | "base64" | "base32" | "md5"
-            | "sha1" | "sha256" | "sha512" | "utf8" | "is_empty" => arg_count == 0,
+            | "sha1" | "sha256" | "sha512" | "utf8" | "decode_lossy" | "hex" | "is_empty" => arg_count == 0,
             "dump" | "strings" => arg_count <= 1,
             "chunks" | "compare" | "starts_with" | "ends_with" => arg_count == 1,
-            "byte_at" | "split" => arg_count == 1,
+            "byte_at" | "split" | "repeat" => arg_count == 1,
             "slice" | "find" => arg_count == 1 || arg_count == 2,
             _ => false,
         },

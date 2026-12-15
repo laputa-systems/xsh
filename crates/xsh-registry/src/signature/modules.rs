@@ -2389,13 +2389,13 @@ fn hash_module() -> ModuleSig {
     ])
 }
 
-fn declared_keys_sig(op: RuntimeOp) -> ModuleFnSig {
-    sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(Type::Str)))], codec_result(Type::List(Box::new(Type::Str))), true, op)
+fn declared_keys_sig(op: RuntimeOp, path_item: Type) -> ModuleFnSig {
+    sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(path_item)))], codec_result(Type::List(Box::new(Type::Str))), true, op)
 }
 
 fn json_module() -> ModuleSig {
     module_sig(vec![
-        ("declared_keys", declared_keys_sig(RuntimeOp::JsonDeclaredKeys)),
+        ("declared_keys", declared_keys_sig(RuntimeOp::JsonDeclaredKeys, Type::Union(vec![Type::Str, Type::Int]))),
         (
             "decode",
             sig(
@@ -3814,6 +3814,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -3840,6 +3841,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -3866,6 +3868,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -3892,6 +3895,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -3918,6 +3922,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -3944,6 +3949,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -3970,6 +3976,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -3996,6 +4003,7 @@ fn process_module() -> ModuleSig {
                     default_param("cpu_max", Type::Int),
                     default_param("accept", Type::List(Box::new(Type::Int))),
                     default_param("same_group", Type::Bool),
+                    default_param("env_clear", Type::Bool),
                 ],
                 Type::Command,
                 true,
@@ -5475,7 +5483,7 @@ fn text_codec_entries(ops: [RuntimeOp; 4]) -> Vec<(&'static str, super::ModuleFn
 fn toml_module() -> ModuleSig {
     let mut entries = text_codec_entries([RuntimeOp::TomlDecode, RuntimeOp::TomlEncode, RuntimeOp::TomlRead, RuntimeOp::TomlWrite]);
     entries[1].1 = sig(vec![param("value", Type::Any), codec_source()], codec_result(Type::Str), true, RuntimeOp::TomlEncode);
-    entries.push(("declared_keys", declared_keys_sig(RuntimeOp::TomlDeclaredKeys)));
+    entries.push(("declared_keys", declared_keys_sig(RuntimeOp::TomlDeclaredKeys, Type::Str)));
     module_sig(entries)
 }
 

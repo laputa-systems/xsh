@@ -159,3 +159,44 @@ test test_bytes_zero_allocation_failure_retains_errno {
   assert bytes.zero(0)? == b""
   assert bytes.zero(2)? == b"\0\0"
 }
+
+test test_lossy_utf8_replaces_malformed_subsequences_and_preserves_valid_bytes {
+  assert b"".decode_lossy() == ""
+  assert b"a\0b".decode_lossy() == "a\0b"
+  assert b"a\xffb".decode_lossy() == "a\u{fffd}b"
+  assert b"x\xf0\x9fy".decode_lossy() == "x\u{fffd}y"
+  assert b"\xe2\x82".decode_lossy() == "\u{fffd}"
+  assert b"\xed\xa0\x80\xc0\xaf".decode_lossy() == "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}"
+  assert b"\0c\xc3\xa9\xf0\x9f\xa6\x80\xef\xbf\xbd\0"[1..11].decode_lossy() == "cé🦀\u{fffd}"
+  test.error_kind(b"a\xffb".utf8(), "invalid-utf8")
+}
+
+test test_hex_encodes_raw_owned_and_sliced_bytes {
+  assert b"".hex() == ""
+  assert b"\0\x01\xab\xff".hex() == "0001abff"
+  assert b"x\x02\xffy"[1..3].hex() == "02ff"
+}
+
+test test_repeat_preserves_bytes_and_unicode_and_rejects_impossible_sizes {
+  assert b"x\0\xffy"[1..3].repeat(3)? == b"\0\xff\0\xff\0\xff"
+  assert b"xy".repeat(-2)? == b""
+  assert b"xy".repeat(0)? == b""
+  assert b"".repeat(9223372036854775807)? == b""
+  assert "uné🦀".repeat(2)? == "uné🦀uné🦀"
+  assert "é".repeat(-1)? == ""
+  assert "".repeat(9223372036854775807)? == ""
+  test.error_kind(b"xy".repeat(9223372036854775807), "bytes-repeat")
+  test.error_kind("é".repeat(9223372036854775807), "str-repeat")
+}
+
+test test_text_trim_end_ord_and_fixed_decimals {
+  assert " \tcafé\u{2003}\n".trim_end() == " \tcafé"
+  assert "\t\u{2003}".trim_end() == ""
+  assert "A".ord() == 65
+  assert "é".ord() == 233
+  assert "🦀".ord() == 129408
+  assert "".ord() == null
+  assert "e\u{301}".ord() == null
+  let x = 1.25
+  assert f"v={x.format(precision: 4)}" == "v=1.2500"
+}

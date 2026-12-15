@@ -1,4 +1,5 @@
 use ci_container as ci
+use ci_image
 
 pure inputs() -> ci.HostInputs {
   {
@@ -155,7 +156,9 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
   fp"{python}/bin".mkdir()
   fake_tool(fp"{python}/bin/python3", "exit 0")
   fp"{root}/dev".mkdir()
-  fp"{root}/dev/images.lock".write("pinned-image\nlayout-digest\n")
+  fp"{root}/Dockerfile.test".write("fixture\n")
+  let digest = hash.sha256(fp"{root}/Dockerfile.test")?.hex()
+  fp"{root}/dev/images.lock".write(f"pinned-image\n{digest}\n")
   let script = fp"{fs.cwd()?}/dev/ci_container.xsh"
   let status = process.run(
     process.command_argv(
@@ -265,4 +268,23 @@ test test_the_runtime_lock_pins_every_ci_target_to_one_release {
     ), row[1]
     assert row[4] == rows[0][4]
   }
+}
+
+test test_image_checksum_fails_closed { |ctx|
+  let root = test.temp_dir(ctx, name: "ci-image-lock")?
+  fp"{root}/dev".mkdir()
+  let dockerfile = fp"{root}/Dockerfile.test"
+  let lock = fp"{root}/dev/images.lock"
+  assert ci_image.pinned_image(root) is Err(_)
+  dockerfile.write("fixture\n")
+  let digest = hash.sha256(dockerfile)?.hex()
+  lock.write(f"pinned-image\n{digest}\n")
+  assert ci_image.pinned_image(root)? == "pinned-image"
+  dockerfile.write("changed\n")
+  match ci_image.pinned_image(root) {
+    Ok(_) => assert false
+    Err(error) => assert error.message == "stale image lock: run cargo dev image build, publish the layout, and repin dev/images.lock"
+  }
+  lock.write("pinned-image\n")
+  assert ci_image.pinned_image(root) is Err(_)
 }

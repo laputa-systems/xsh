@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 489
+Next: 502
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -262,6 +262,15 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
+### XSH-494 · P2 · XSH has no filesystem change notifications, so Node dev-server scripts cannot be ported
+
+- **Area:** stdlib · fs
+- **Where:** fs module (no watch API); consumers: stuff crates/stuff-worker/scripts/dev.mjs, stats cloudflare/scripts/dev.ts, niceforge scripts/dev.mjs, tansu scripts/dev-hmr.mjs
+- **Problem:** The TypeScript-to-XSH campaign (stuff docs/roadmap.md, approved 2026-12-15) cannot port development servers that rebuild on change. Stuff's stuff-worker dev.mjs watches crate source and asset trees recursively and selected files in parent directories, debounces events, queues changes received during a build, closes its watchers on shutdown and reports watcher errors. XSH a9b1734f rejects `fs.watch(p".")` with `check.unknown-module-api: unknown module API fs.watch`, and no other watcher exists. Found by the stuff-worker pilot port (2026-12-15).
+- **Recommendation:** Add a watcher API backed by inotify on Linux and FSEvents or kqueue on macOS. It should report events, cover subtrees recursively, surface errors instead of dropping them, and release watchers when the scope ends. Test event delivery, recursive coverage, error reporting and cleanup, including changes made while a child process runs. Then document it in the TypeScript porting guide's fs.watch row.
+- **Fix with:** architect
+- **Effort:** L
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -419,7 +428,7 @@ match total() {
 
 - **Area:** Tests
 - **Where:** `xsht_syscall_trace_subprocess_spawn_reaches_exec` in `tests/runtime/linux.rs`, which waits with `wait_child_status(&mut child, Duration::from_secs(10))` (`tests/runtime/common.rs`)
-- **Problem:** The test runs `xsht trace --syscalls` on a script that spawns a subprocess, so every system call of the traced tree stops under ptrace. In gate batch 18 (2026-12-07, head `aaa03ed2d`, host at load 40 with five lanes building) it failed with `timed out waiting for canceled xsh process: signal: 9 (SIGKILL)` and stopped `test-runtime` and the rest of its chunk; the same eight cases passed when rerun alone minutes later. The bound cannot tell a hung trace from a slow one, as in XSH-255.
+- **Problem:** The test runs `xsht trace --syscalls` on a script that spawns a subprocess, so every system call of the traced tree stops under ptrace. In gate batch 18 (2026-12-07, head `aaa03ed2d`, host at load 40 with five lanes building) it failed with `timed out waiting for canceled xsh process: signal: 9 (SIGKILL)` and stopped `test-runtime` and the rest of its chunk; the same eight cases passed when rerun alone minutes later. The bound cannot tell a hung trace from a slow one, as in XSH-255. It recurred on 2026-12-15 in Crabc's matched AArch64 qualification ([job](https://github.com/joshuarli/crabc/actions/runs/49653171210/job/152931237565)) on the stock-musl side: the helper killed the subprocess after 10 s although the identical executable passed the previous run, and the timeout discarded the child's diagnostics.
 - **Recommendation:** Give the wait the progress-based liveness XSH-255 gives the signal storm (new trace output or a marker file counts as progress, with a generous hard cap), or share one helper between the two. Report the elapsed time in the failure detail.
 - **Fix with:** root-cause
 - **Effort:** S
@@ -550,15 +559,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-379 · P3 · cargo dev gate reports xsht integration cases incomplete because their build relinks the prepared xsht
-
-- **Area:** Build tooling
-- **Where:** `product_builds` in dev/test_workflows.xsh (one `cargo build -p xsh --bins -p xsht --bin xsht -p xshi --bin xshi`); `xsht_target` cases in dev/gates.xsh (`-p xsht --test integration`); product observation `ProductChanged` in dev/gates.xsh
-- **Problem:** Every case built from `xsht_target` (test-syntax, test-tooling, test-api, test-lint-format-corpus) ends `incomplete: <case> product changed: xsht` in a local `cargo dev gate`, although its tests pass. Reproduced on origin/master 5b5c463dd with `cargo dev gate --case test-syntax` (rc=2) on 2026-12-12. Cause: the product step builds xsh in the same Cargo invocation as xsht, so feature unification adds xsh's `default` feature to the xsh library xsht links (`cargo tree -e normal -f '{p}|{f}'` shows `allocator-mimalloc,default,native-tests,net,ssh,tools` combined versus the same list without `default` for `-p xsht` alone). The case's `-p xsht --test integration` build drops `default`, recompiles xsh and relinks target/<triple>/<profile>/xsht, and the product guard sees a new digest.
-- **Recommendation:** Build the xsht product in its own Cargo invocation (or with the exact package selection its cases use) so the prepared binary is the one the cases rebuild; keep one `test-products` stage and update the plan-shape tests in dev/tests/test-gates.xsh. Then confirm `cargo dev gate --case test-syntax --case test-api --case test-tooling` passes.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-382 · P3 · Check a generic function passed to utils.cache through a piped `_` argument or an inferred parameter
 
 - **Area:** sema
@@ -673,15 +673,6 @@ match total() {
 - **Where:** compact indexed build of generic stage calls (`err[compact.indexed-build]`)
 - **Problem:** `let lists = [["a"], ["b"]]` then `lists |> fold([]) { |all, mine| all + mine }` fails `xsht check` and `xsh` with "indexed IR could not encode `full_ir_verification`: generic call substitution contains dynamic type List[Any]". The empty seed is inferred as `List[Any]`. Found on master (2026-12-13) by the code mode judge port (`bench/codemode/harness_xsh/rejudge.xsh`), which flattens with a `for` loop instead.
 - **Recommendation:** Infer the seed's element type from the block's result, or reject the program with a checker diagnostic that asks for an annotated seed, and add a native test for both forms.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-435 · P3 · The `lint.redundant-optional-fallback` fix leaves parentheses the checker rejects
-
-- **Area:** Lint
-- **Where:** the `lint.redundant-optional-fallback` fix
-- **Problem:** `exit != null and (exit ?? 0) in codes` is fixed to `exit != null and (exit) in codes`, which fails `xsht check` with `check.redundant-parens`. Seen with `xsht lint --fix --only lint.redundant-optional-fallback` on master (2026-12-13) in the code mode judge port.
-- **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -803,39 +794,12 @@ proc main() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-484 · P3 · Finish the native XSHT example corpus migration
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/examples.rs; native ARM run 49571730167; agent-first XSHT roadmap
-- **Problem:** Example runtime, trace and formatting/lint behavior still has a parallel Rust corpus driver during the migration.
-- **Recommendation:** Use the in-flight dual run to reconcile every original case, prove exact fixture/stdout/status/trace parity, then remove the redundant Rust corpus path and confirm native discovery.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-485 · P3 · Move the XSHT check-compare CLI contract tests to native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/cli.rs, compare_fixture and xsht_check_compare_* tests
-- **Problem:** The coherent check-compare black-box suite still authors synthetic fixtures and inspects CLI outcomes in Rust.
-- **Recommendation:** Port the whole expressible family, including accept/reject cases, diagnostics, import and symlink boundaries where the native harness can express them. Prove old/new parity on the same binary and delete only redundant Rust tests.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-486 · P3 · Move native XSHT selection policy behind the existing typed plan
 
 - **Area:** Agent-first XSHT
 - **Where:** crates/xsht/src/xsht/test.rs, test_id_matches and exact_set_selects_file; #275 typed planning and sharding
 - **Problem:** Rust still owns CLI filtering and file-selection policy alongside the typed planning introduced by #275.
 - **Recommendation:** Reuse the typed inventory and runner. Prove listing/execution agree on selector union, missing and newline IDs, explicit files and diagnostics. Preserve file pre-pruning, exact manifest revalidation and bounded discovery. Delete genuinely replaced Rust policy; stop if a second predicate or discovery pass is needed.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-487 · P3 · Render native XSHT text coverage reports in XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/src/cli/coverage.rs, CoverageCollector::render and render_* helpers; tools/xsh-cov.xsh::render_text and tests/xsh/tooling-test.xsh
-- **Problem:** Rust renders text coverage reports even though the collector already holds complete typed line and decision facts. This is distinct from #275 test planning and from runtime event delivery.
-- **Recommendation:** Share and extend the existing tools/xsh-cov.xsh text renderer; retain collector and public forwarding/accessors, event lifecycle, and coverage JSON consumed by route_differential. Prove byte parity for both headings, differing per-test >=80 versus blended >80 truncation at 79/80/81, ordering and write errors; delete the Rust renderer.
 - **Fix with:** none
 - **Effort:** M
 
@@ -847,6 +811,51 @@ proc main() {
 - **Recommendation:** Use only a narrow internal trusted lexer/checker projection, never a public AST expansion or second parser. Prove exact enabled/disabled diagnostic, span, suppression, escaping and Unicode parity before deleting both Rust recognizers. Stop without meaningful net Rust deletion or if enabled corpus wall time or peak RSS regresses materially.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-497 · P3 · Move the XSHT profile comparison CLI contract to native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** crates/xsht/tests/cli.rs (profile_compare_* and its exclusive fixture helpers); crates/xsht/tests/fixtures/profile/compare-{base,new}.json
+- **Problem:** Four deterministic black-box tests for comparing profile documents still author fixtures, invoke the CLI, and assert text and JSON in Rust.
+- **Recommendation:** Move the full deterministic comparison family to native XSH: regression thresholds and clean self-compare, unusable collection metadata, unique shifted definitions, and ambiguous or materially unmatched work. Reuse the existing inputs and preserve exact statuses, meaningful human rows, and JSON outcome and reasons. Compare old and new on the same binary, then delete only the Rust fixtures and helpers made redundant. Leave collection, timing, trace, and runtime tests in Rust.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-498 · P3 · The prlimit test can change limits before exec finishes, so Linux restores the old stack limit
+
+- **Area:** core tests, process limits
+- **Where:** `core/tests/test-prlimit.xsh`, `test_prlimit_shows_the_requested_resources_in_command_line_order`
+- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test read the inherited stack limits after it set 115/215. A [native ARM diagnostic](https://github.com/joshuarli/crabc/actions/runs/49655728830/job/152940445682) reproduced it 3 times in 300 when the test waits for `comm=sleep`, and 0 in 300 when it waits for the sleeping state. Linux's [finalize_exec](https://github.com/torvalds/linux/blob/v7.0/fs/exec.c#L1254-L1261) restores the saved stack limit, so a limit set between the `comm` change and the end of exec is lost. Both providers fail it the same way; it passed on replay.
+- **Recommendation:** Wait until the child has finished starting (for example, its sleeping state) before changing its limits. Acceptance: 300 runs on native AArch64 with no reversion.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-499 · P3 · The copied-executable stdlib test fails with ETXTBSY when a sibling inherits the write descriptor
+
+- **Area:** Rust integration tests
+- **Where:** `tests/stdlib_port.rs:515`
+- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw this test fail to execute its copied binary with errno 26 (ETXTBSY). A controlled inherited writable descriptor reproduced it on both providers; both ran the binary once the inheriting child exited. It passed on replay.
+- **Recommendation:** Reuse XSH's bounded ETXTBSY handling from `d825c9cb7` for this exec. Acceptance: the controlled-inheritance reproduction passes.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-500 · P3 · The process-group stdlib test can read the PID marker before the shell writes it
+
+- **Area:** stdlib tests
+- **Where:** `tests/xsh/stdlib/unix.xsh:163`
+- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test find the marker file before the shell had written its PID; parsing the empty marker exited 3. Both providers fail it the same way and pass with a complete marker. It passed on replay.
+- **Recommendation:** Publish the marker atomically (write then rename) or wait for a valid PID. Acceptance: the test passes with a delay injected between creating and writing the marker.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-501 · P3 · The tee exit-mode test can miss the broken-pipe message on a loaded runner
+
+- **Area:** core tests, tee
+- **Where:** `core/tests/test-tee.xsh`, `test_tee_exit_mode_reports_each_failed_output_in_the_current_chunk`
+- **Problem:** On 2026-12-15 the native Ubuntu job of [run 49659478823](https://github.com/laputa-systems/xsh/actions/runs/49659478823) (a docs-only PR) failed this test: stderr held only `tee: /dev/full: No space left on device`, without the expected `tee: 'standard output': Broken pipe`. The test expects both failures in the same chunk, so the closed-stdout reader has to be gone before tee writes; on a loaded runner the write can land before the reader closes.
+- **Recommendation:** Make the test close the reader deterministically before tee's first write (for example, wait for the reader to exit, or start tee with a stdout pipe whose read end is already closed). Do not drop the broken-pipe assertion. Acceptance: the test passes 200 times under parallel load.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
@@ -1118,15 +1127,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-384 · P4 · Give a stage block after an empty call in a loop or condition head a targeted hint
-
-- **Area:** Checker diagnostics
-- **Where:** src/syntax/parser/expr.rs head stage parsing (~2585); check.for-iterator and check.block-params diagnostics
-- **Problem:** Since XSH-260, `for x in xs |> count() { |c| c > 1 } { n += 1 }` reads the first block as the loop body and reports check.for-iterator plus check.block-params at the block, which does not say that the `()` moved the block out of the stage.
-- **Recommendation:** When a head's body block takes block parameters right after an empty stage call, suggest dropping the `()` (`count { |c| ... }`).
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
 
 - **Area:** Modules, prepared cache
@@ -1160,15 +1160,6 @@ proc main() {
 - **Where:** src/sema (bounded-literal check for a parameter whose type is a Union of validated Int types)
 - **Problem:** With `type Small = Int range 1..=9`, `type Big = Int range 100..=200` and `describe(item: Union[Small, Big])`, `describe(150)` is rejected with 'outside the range of `Int range 1..=9`'; `describe(5)` prints `small 5`. The checker apparently compares the literal with only the first bounded member. Reproduction: the reviewer's `l99review/p6/two.xsh`.
 - **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-394 · P4 · lint.prefer-inferred-variant suggests a bare variant that does not resolve after `?` in a comparison
-
-- **Area:** xsht lint
-- **Where:** crates/xsht/src/lint.rs (prefer-inferred-variant)
-- **Problem:** `assert test_workflows.test_part("all")? == test_workflows.All` draws prefer-inferred-variant, but the suggested `== All` fails to check with check.unresolved-name: the right side of `==` gets no expected type from the left side's `?` result. Found writing dev/tests/test-native-workflows.xsh::test_ci_test_part_names_select_one_half_and_reject_unknown_names, which now compares against `Ok(test_workflows.All)` instead.
-- **Recommendation:** Fire the lint only where the checker actually supplies the expected type (or make `==` propagate the left operand type to a bare variant); add a lint test with the `?` comparison shape.
 - **Fix with:** none
 - **Effort:** S
 
@@ -1287,33 +1278,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list
-
-- **Area:** Stdlib, JSON
-- **Where:** `json.declared_keys(text, path:)`
-- **Problem:** The path holds only object keys, so the declared order of `capabilities[i].input` in a code mode `task.json` is unreachable. Python reads it from insertion order. The judge port (`bench/codemode/harness_xsh/bindings.xsh`) reads the order from `yaml.compose`, since JSON is YAML.
-- **Recommendation:** Accept Int list indexes in the path (`path: ["capabilities", 0, "input"]`) and add a native test.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
-### XSH-439 · P4 · Two module-shadow edges after the binding relaxation
-
-- **Area:** Checker
-- **Where:** `reads_standard_module` in `src/sema/check/scopecheck.rs`; `check.module-command-syntax` in `src/sema/check/command.rs`
-- **Problem:** After bindings may take a standard module's name, two edges remain. `let csv = o; print f"{csv?.decode ?? 0}"` is accepted, because a null-safe field read is not counted as a module read. It runs correctly from the binding but goes unreported. `run json.encode foo` with `json` bound may still report `check.module-command-syntax`, which matches on spelling (read from the code, not run). Found by the soundness review of `feat/module-shadow` (2026-12-13).
-- **Recommendation:** Count `name?.member` as a read in `reads_standard_module`, and make the command-syntax check skip a name that resolves to a binding. Add both cases to `tests/xsh/checker-modules.xsh`, together with the `time`, `system`, `group` and `linux` bindings that left the old rejection list.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-463 · P4 · `Bytes` has no `hex` or `repeat`, and `Str` has no `repeat`
-
-- **Area:** stdlib bytes and strings
-- **Where:** `Bytes` and `Str` methods
-- **Problem:** `data.sha256().hex()` exists, but a plain `Bytes` value has no `hex()`, so `dev/performance/compression/reference.xsh` keeps a private `hex` helper for gzip CRC fields. Test fixtures that need `b"data" * 100` build the text in a loop (`repeated` in `dev/tests/test-compression-bun.xsh`), because neither `Bytes` nor `Str` has `repeat`.
-- **Recommendation:** Add `Bytes.hex()`, `Bytes.repeat(count)` and `Str.repeat(count)`, with native tests.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-464 · P4 · A module cannot find files beside itself
 
 - **Area:** stdlib process, modules
@@ -1339,15 +1303,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** The dev/performance ports hit four gaps. `Bytes` has no lossy UTF-8 decode (`b"a\xffb".decode_lossy()` is unknown), `Str` has no `trim_end`, there is no `ord` (code point of a character), and `f"{x:.4f}"` is rejected (`expected :>N, :<N, or :0N`), so floats are formatted with `.format(precision: 4)`. Each is a small private helper in corpus/pycompat.xsh, corpus/inventory_support.xsh or core_bench.xsh.
 - **Recommendation:** Add the four to the stdlib or document the canonical spelling in `xsht api`. Acceptance: each has an api entry and a test, and the private helpers go.
 - **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
-### XSH-473 · P4 · Container quarantine prepare and resolve is copied into four dev/performance modules
-
-- **Area:** dev tooling · leases
-- **Where:** dev/performance/tokei_case.xsh, laputa_plan.xsh, frontend_run.xsh, focused_case.xsh; dev/leases.xsh
-- **Problem:** Each module carries its own private copy of the lease quarantine prepare and resolve steps around an owned container (cleanup marker, unresolved state, resolution after verified cleanup). `focused_case.xsh` passes its callback state through the environment variable `XSH_FOCUSED_QUARANTINE` because XSH has no anonymous procs.
-- **Recommendation:** Hoist the two steps into `dev/leases.xsh` as exports with the lease file as argument, and make the four modules call them. Acceptance: one definition, the existing native tests of the four still pass.
-- **Fix with:** single-source-of-truth
 - **Effort:** S
 
 ### XSH-474 · P4 · dev/performance keeps two Python oracles by design: core_reference.py and oracle_mutants/service_oracle.py
@@ -1386,12 +1341,38 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-478 · P4 · A command's `env:` only overlays the inherited environment, so a clean-environment child needs `env -i`
+### XSH-489 · P4 · Compression cannot read zlib-wrapped or raw DEFLATE streams
 
-- **Area:** stdlib · process
-- **Where:** `command_argv` `env:` option
-- **Problem:** bench/consolidation/run.py launched the container runner with an exact environment. `env:` on `command_argv` adds to the parent's environment, so dev/performance/consolidation_harness.xsh runs `/usr/bin/env -i VAR=... xsh ...` to get a clean one. The clean environment is part of what the benchmark measures.
-- **Recommendation:** Add an option that replaces the environment (for example `env_clear: true`). Acceptance: a native test shows that an unlisted parent variable is absent in the child, and the `env -i` wrapper goes.
+- **Area:** stdlib compression
+- **Where:** `xsht api --details full api:compression.transform enum:archive.Compression`, `tests/xsh/stdlib/compression.xsh`
+- **Problem:** Neither format list includes the data produced by Node's deflateSync or deflateRawSync. A gzip stream uses different framing, so substituting gzip breaks consumers.
+- **Recommendation:** Support explicit zlib and raw DEFLATE formats in compression.transform. Check both directions with fixed vectors and reject mismatched framing.
 - **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
+- **Effort:** M
 
+### XSH-490 · P4 · A script cannot set the creation mask for a child
+
+- **Area:** Process, filesystem
+- **Where:** `xsht api --details full api:fs.umask api:process.command_argv`, `tests/xsh/stdlib/fs_prims.xsh`
+- **Problem:** fs.umask() reads the mask. A Node launcher that calls process.umask(0o077) before creating a child cannot express that policy on the launch. Setting modes on the launcher's own files misses files the child creates.
+- **Recommendation:** Evaluate a per-child mask on command launch. Test a child creating a file under a restrictive mask and verify that the parent mask stays unchanged.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-491 · P4 · A TCP listener leaves HTTP fixture scripts to parse requests by hand
+
+- **Area:** stdlib net
+- **Where:** `xsht api module:net`, `tests/xsh/stdlib/net_sockets.xsh`
+- **Problem:** net.listen accepts TCP connections and net.request is a client. Porting a node:http createServer fixture needs request framing and response writing even for a loopback test.
+- **Recommendation:** Identify the minimal HTTP fixture operations shared by existing loopback tests and expose a bounded helper. Test fragmented requests and oversized headers with a local client.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-495 · P4 · XSH has no locale-aware string collation
+
+- **Area:** stdlib · strings
+- **Where:** string comparison and sort; TypeScript porting guide's `localeCompare` row
+- **Problem:** XSH compares strings by code point only. `["ä", "z"]` sorts as `["z", "ä"]`, while Node's `localeCompare` and `Intl.Collator` sort it as `["ä", "z"]` and follow the locale: under `LC_ALL=da_DK.UTF-8`, Node orders `"aa"` after `"z"`. Scripts that sort human-facing text with `localeCompare` cannot be ported with identical output. The usr skills port (usr #196, 2026-12-15) worked around this by restricting IDs to `^[a-z0-9][a-z0-9-]*$`, where code-point and locale order agree.
+- **Recommendation:** Decide whether XSH needs collation at all. Most fleet ports sort machine identifiers, where code-point order is the better contract. If it does, add an explicit collator (a locale argument and no dependence on ambient `LC_*`) backed by a vetted Unicode collation implementation, with tests for accents, the Danish `aa` rule and stability. Until then, the guide tells porters to pin code-point order and restrict the input alphabet.
+- **Fix with:** architect
+- **Effort:** M

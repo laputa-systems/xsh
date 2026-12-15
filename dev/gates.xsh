@@ -631,7 +631,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Api] when changed_path.starts_with("crates/xsh-registry/") or changed_path.starts_with("src/api/") or changed_path == "tests/libxsh_api.rs"
   return [Stdlib, Api] when changed_path == "src/stdlib.rs" or changed_path == "tests/stdlib_port.rs" or changed_path.starts_with("stdlib/") or changed_path.starts_with("src/modules/") or changed_path == "src/modules.rs"
   return [Docs, Api] when changed_path.starts_with("docs/snippets/api/")
-  return [Docs] when changed_path.starts_with("docs/")
+  return [Docs] when changed_path == "README.md" or changed_path.starts_with("docs/")
   return [Examples] when changed_path.starts_with("examples/")
   return [Formal] when changed_path.starts_with("formal/")
   return [Core] when changed_path.starts_with("core/")
@@ -859,13 +859,47 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
   }
 }
 
+# The focused gate binds receipt digests before preparing its Rust harnesses.
+# An XSHT integration harness also builds the binary; prepare that product
+# with the same package graph rather than unifying it with XSH's default features.
+pure has_xsht_harness(profile: tests.TestProfile, commands: List[contract.CommandSpec]) -> Bool {
+  for spec in commands {
+    continue when spec.executable != "cargo" or spec.argv[1] != "test"
+    let argv = harness_build_argv(spec.argv)
+    var xsht = false
+    var same_profile = false
+    for index in range(2, argv.len() - 1) {
+      xsht = true when argv[index] == "-p" and argv[index + 1] == "xsht"
+      same_profile = true when argv[index] == "--profile" and argv[index + 1] == tests.profile_name(profile)
+    }
+
+    return true when xsht and same_profile
+  }
+
+  false
+}
+
+pure focused_product_builds(ctx: context.Context, profile: tests.TestProfile,
+    products: List[tests.Product], commands: List[contract.CommandSpec]) -> Result[List[contract.CommandSpec], Error] {
+  if tests.Xsht in products and has_xsht_harness(profile, commands) {
+    let other = [product for product in products if product != .Xsht]
+    let tools = tests.product_builds(ctx, profile, other)?
+    let xsht = tests.product_builds(ctx, profile, [tests.Xsht])?
+    return [@tools, @xsht]
+  }
+
+  tests.product_builds(ctx, profile, products)
+}
+
 ## Maps each selected area to its focused compiler or Rust gate and native
 ## behavioral module. No area runs the whole native corpus.
 export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selection: Selection) -> Result[List[contract.CommandSpec], Error] {
   let root_target = ["-p", "xsh", "--test", "integration"]
   let xsht_target = ["-p", "xsht", "--test", "integration"]
   let root_lib = ["-p", "xsh", "--lib"]
-  var plan = tests.product_builds(ctx, profile, required_products(selection))?
+  let products = required_products(selection)
+  let combined = tests.product_builds(ctx, profile, products)?
+  var plan = combined
   for area in selection.areas {
     match area {
       Compile => plan += [stages.command("check-compile", ctx.target.triple, "cargo",
@@ -912,7 +946,9 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
   for file in selection.native_files {
     plan += [native_gate(ctx, profile, file)]
   }
-  plan
+  let commands = plan[combined.len()..]
+  let preparation = focused_product_builds(ctx, profile, products, commands)?
+  [@preparation, @commands]
 }
 
 proc docs_gate(ctx: context.Context, profile: tests.TestProfile) [fs, process, env, error, io] {
@@ -2156,10 +2192,10 @@ export pure harness_arguments(argv: List[Str]) -> List[Str] {
 }
 
 ## Reports whether a Rust test harness run with `argv` selects the test `id`.
-## Thread-count options do not change the selection; any other option does not
-## qualify, so the caller treats the run as unselectable.
+## Like libtest, any positional filter can match; skips still take precedence.
+## Unknown options make the run unselectable.
 export pure harness_selects(id: Str, argv: List[Str]) -> Bool {
-  var filter: Str? = null
+  var filters: List[Str] = []
   var exact = false
   var index = 1
   let skips: List[Str] = collect {
@@ -2179,16 +2215,20 @@ export pure harness_selects(id: Str, argv: List[Str]) -> Bool {
       if word == "--exact" {
         exact = true
       } else if word.starts_with("--test-threads=") {
-      } else if word.starts_with("-") or filter != null {
+      } else if word.starts_with("-") {
         return false
       } else {
-        filter = word
+        filters += [word]
       }
       index += 1
     }
   }
-  if let required = filter {
-    return false when if exact { id != required } else { required not in id }
+  if ! filters.is_empty() {
+    var matched = false
+    for required in filters {
+      matched = true when if exact { id == required } else { required in id }
+    }
+    return false when ! matched
   }
   for skipped in skips {
     return false when if exact { id == skipped } else { skipped in id }
@@ -2536,7 +2576,12 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
   }
   let source_ns = time.monotonic()? - source_started
   print "compilation: preparing selected executable products outside the runtime budget"
-  tests.run_commands(tests.product_builds(ctx, profile, plan.products)?)
+  let planned_commands: List[contract.CommandSpec] = collect {
+    for entry in plan.cases {
+      if let .RunCommand(spec) = entry.execution { yield spec }
+    }
+  }
+  tests.run_commands(focused_product_builds(ctx, profile, plan.products, planned_commands)?)
   var native: NativeUser? = null
   var native_prepared = false
   let binding_started = time.monotonic()?
