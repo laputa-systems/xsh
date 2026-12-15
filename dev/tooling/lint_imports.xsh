@@ -22,21 +22,15 @@ pure skip_blanks(text: Str, start: Int) -> Int {
 # No edits if comments or line breaks are between use/path/as/name.
 pure redundant_alias_deletion(source: Str, finding: Import, alias: Str) -> Deletion? {
   let text = source.byte_slice(finding.start, finding.end - finding.start)
-  if !text.starts_with("use") {
-    return null
-  }
+  return null unless text.starts_with("use")
   let path_start = skip_blanks(text, 3)
-  if path_start == 3 {
-    return null
-  }
+  return null when path_start == 3
   var path_end = path_start
   while path_end < text.byte_len() and !blank(text.byte_at(path_end) ?? -1) {
     path_end += 1
   }
   let as_start = skip_blanks(text, path_end)
-  if !text.byte_slice(as_start).starts_with("as") {
-    return null
-  }
+  return null unless text.byte_slice(as_start).starts_with("as")
   let alias_start = skip_blanks(text, as_start + 2)
   let tail = text.byte_slice(alias_start)
   if alias_start == as_start + 2 or !tail.starts_with(alias) or !tail.byte_slice(alias.byte_len()).trim().is_empty() {
@@ -47,24 +41,24 @@ pure redundant_alias_deletion(source: Str, finding: Import, alias: Str) -> Delet
 
 ## Apply the alias rule to observations from an existing parser snapshot.
 export pure alias_findings(source: Str, imports: List[Import]) -> List[Finding] {
-  var out: List[Finding] = []
-  for finding in imports {
-    continue when finding.kind != "use"
-    if let alias = finding.name {
-      if finding.import_binding == alias {
-        out += [{
-          code: "lint.redundant-use-alias",
-          severity: "warning",
-          message: f"`as {alias}` repeats the name this `use` already binds",
-          label: "the last path segment is the binding",
-          start: finding.start,
-          end: finding.end,
-          deletion: redundant_alias_deletion(source, finding, alias),
-        }]
+  collect {
+    for finding in imports {
+      continue when finding.kind != "use"
+      if let alias = finding.name {
+        if finding.import_binding == alias {
+          yield {
+            code: "lint.redundant-use-alias",
+            severity: "warning",
+            message: f"`as {alias}` repeats the name this `use` already binds",
+            label: "the last path segment is the binding",
+            start: finding.start,
+            end: finding.end,
+            deletion: redundant_alias_deletion(source, finding, alias),
+          }
+        }
       }
     }
   }
-  out
 }
 
 
@@ -83,16 +77,14 @@ pure byte_order_before(a: Str, b: Str) -> Bool {
   while offset < a.byte_len() and offset < b.byte_len() {
     let left = a.byte_at(offset) ?? -1
     let right = b.byte_at(offset) ?? -1
-    if left != right {
-      return left < right
-    }
+    return left < right when left != right
     offset += 1
   }
   a.byte_len() < b.byte_len()
 }
 
 pure import_before(a: ImportKey, b: ImportKey) -> Bool {
-  if a.path != b.path {
+  guard a.path == b.path else {
     return byte_order_before(a.path, b.path)
   }
   if let left = a.alias {
@@ -122,18 +114,15 @@ export pure import_order(source: Str, imports: List[ImportKey]) -> SortAdvice? {
     }
     at += 1
   }
-  if !changed {
-    return null
-  }
-  if "#" in source {
-    return {manual: true, replacement: ""}
-  }
-  var lines: List[Str] = []
-  for row in ordered {
-    if let alias = row.alias {
-      lines += [f"use {row.path} as {alias}"]
-    } else {
-      lines += [f"use {row.path}"]
+  return null unless changed
+  return {manual: true, replacement: ""} when "#" in source
+  let lines = collect {
+    for row in ordered {
+      if let alias = row.alias {
+        yield f"use {row.path} as {alias}"
+      } else {
+        yield f"use {row.path}"
+      }
     }
   }
   {manual: false, replacement: lines.join("\n") + "\n"}

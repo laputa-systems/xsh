@@ -43,3 +43,17 @@ test import_order_keeps_comments_manual {
   let sorted: List[lint_imports.ImportKey] = [{path: "a", alias: null}, {path: "z", alias: null}]
   assert lint_imports.import_order("use a\nuse z", sorted) == null
 }
+
+
+test source_queries_keep_snapshot_ranges {
+  let source = "pure measured() -> Int { (42) }"
+  let inspected = snapshots.inspect(source, include_groups: true)
+  assert inspected.diagnostics.is_empty()
+  let declarations = snapshots.of_kind(inspected, "pure")
+  assert declarations.len() == 1
+  assert declarations[0].name == "measured"
+  let inner = snapshots.enclosing(inspected, 27)
+  assert inner.len() == 3
+  let contents = snapshots.contained(inspected, declarations[0].start, declarations[0].end)
+  assert contents.len() == 4
+}
