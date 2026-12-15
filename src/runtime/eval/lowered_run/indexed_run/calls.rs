@@ -75,7 +75,7 @@ pub(in crate::runtime::eval) fn indexed_callable_identity(
 }
 
 impl Evaluator {
-    #[cfg(feature = "native-tests")]
+    #[cfg(any(feature = "native-tests", feature = "tools"))]
     pub(in crate::runtime::eval) fn call_indexed_direct(
         &mut self,
         function: LoweredFunctionKey,

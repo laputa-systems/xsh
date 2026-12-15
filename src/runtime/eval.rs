@@ -156,6 +156,57 @@ pub struct EvalOutput {
     pub last_status: Option<ProcessStatus>,
 }
 
+/// A checked, reusable, declaration-only script used by shipped tooling.
+#[cfg(feature = "tools")]
+pub struct PreparedPureToolPolicy {
+    sources: Arc<SourceMap>,
+    program: Arc<FullProgram>,
+    function: LoweredFunctionKey,
+    span: Span,
+}
+
+#[cfg(feature = "tools")]
+impl PreparedPureToolPolicy {
+    pub fn prepare(label: &str, source: &str, function: &str) -> Result<Self, String> {
+        let mut sources = SourceMap::new();
+        let id = sources.add_file(label, source);
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(id, source);
+        if let Some(diagnostic) = parsed.diagnostics.first() {
+            return Err(diagnostic.message.clone());
+        }
+        let program = &parsed.arena;
+        if program.statement_ids().any(|statement| {
+            use crate::syntax::arena::ArenaStmtKind;
+            let kind = match program.arena.stmt_kind(statement) {
+                ArenaStmtKind::Export(inner) => program.arena.stmt_kind(inner),
+                kind => kind,
+            };
+            !matches!(kind, ArenaStmtKind::PureDef(_) | ArenaStmtKind::TypeDef(_))
+        }) {
+            return Err("tool policy must contain only pure and type declarations".into());
+        }
+        program.symbol_owner().with_current(|| {
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+            let plan = evaluator.prepare_compact_indexed_only_or_diagnostic(program, id, false)
+                .map_err(|diagnostic| diagnostic.message)?;
+            let compiled = evaluator.indexed_program.ok_or_else(|| "tool policy did not install a checked program".to_string())?;
+            let function = LoweredFunctionKey::Name(Name::intern(function));
+            if compiled.function_view(function, CallableKind::Pure).ok().flatten().is_none() {
+                return Err("tool policy does not declare the requested pure function".into());
+            }
+            Ok(Self { sources: evaluator.sources, program: compiled, function, span: plan.script_span })
+        })
+    }
+
+    pub fn evaluate(&self, args: &[Value]) -> Result<Value, String> {
+        let mut evaluator = Evaluator::new_with_shared_sources(Vec::new(), Arc::clone(&self.sources));
+        evaluator.indexed_program = Some(Arc::clone(&self.program));
+        evaluator.call_indexed_direct(self.function, CallableKind::Pure, args, self.span)
+            .ok_or_else(|| "checked tool policy function was not found".to_string())?
+            .map_err(|error| error.message.clone())
+    }
+}
+
 #[cfg(feature = "native-tests")]
 #[derive(Clone, Debug, Default)]
 pub struct TestEvalOutput {

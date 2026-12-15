@@ -6,6 +6,8 @@
 //! not mistaken for the ordinary script-running contract.
 
 pub mod evaluator {
+    #[cfg(feature = "tools")]
+    pub use crate::runtime::eval::PreparedPureToolPolicy;
     /// Prefix for ordinary route-witness test environment names.
     #[cfg(feature = "native-tests")]
     #[doc(hidden)]

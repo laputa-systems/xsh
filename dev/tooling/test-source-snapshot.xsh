@@ -5,7 +5,7 @@ test typed_alias_report { |ctx|
   let source = "# café\nuse checks.disk as disk\nuse a.b as other\n"
   let inspected = snapshots.inspect(source)
   assert inspected.diagnostics.is_empty()
-  let findings = lint_imports.redundant_use_aliases(source, inspected)
+  let findings = lint_imports.redundant_use_aliases(source)
   assert findings.len() == 1
   let finding = findings[0]
   assert finding.code == "lint.redundant-use-alias"

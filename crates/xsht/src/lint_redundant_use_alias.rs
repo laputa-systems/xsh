@@ -2,10 +2,99 @@ use xsh::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label};
 use xsh::frontend::check::CheckBundleView;
 use xsh::frontend::source::Span;
 use xsh::frontend::syntax::arena::ArenaStmtKind;
+use xsh::execution::{
+    evaluator::PreparedPureToolPolicy,
+    value::{RecordMap, Value},
+};
+
+static POLICY: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
+
+pub(super) fn lint_redundant_use_aliases(view: &CheckBundleView<'_>, source: &str) -> Vec<Diagnostic> {
+    match script_findings(view, source) {
+        Ok(diagnostics) => diagnostics,
+        Err(error) => vec![Diagnostic::error(format!("XSHT import policy failed: {error}"))
+            .with_code(DiagnosticCode::LintRedundantUseAlias)],
+    }
+}
+
+fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagnostic>, String> {
+    let arena = &view.program().arena;
+    let mut source_id = None;
+    let mut imports = Vec::new();
+    for id in view.statement_ids() {
+        let statement = arena.stmt(id);
+        let ArenaStmtKind::Use(id) = statement.kind else { continue };
+        let import = arena.use_stmt(id);
+        let name = |name: Option<xsh::frontend::symbols::Name>| name.map_or(Value::Null, |name| Value::Str(name.to_string().into()));
+        let span = statement.span;
+        if source_id.is_some_and(|id| id != span.source_id) {
+            return Err("imports crossed source snapshots".into());
+        }
+        source_id = Some(span.source_id);
+        imports.push(Value::Record(RecordMap::from([
+            ("kind".into(), Value::Str("use".into())),
+            ("name".into(), name(import.alias)),
+            ("import_binding".into(), name(arena.names(import.path).last().copied())),
+            ("start".into(), Value::Int(i64::try_from(span.start()).expect("source offsets fit i64"))),
+            ("end".into(), Value::Int(i64::try_from(span.end()).expect("source offsets fit i64"))),
+        ])));
+    }
+    let Some(source_id) = source_id else { return Ok(Vec::new()) };
+    let policy = POLICY.get_or_init(|| {
+        PreparedPureToolPolicy::prepare(
+            "<xsht:lint-imports>",
+            include_str!("../../../dev/tooling/lint_imports.xsh"),
+            "alias_findings",
+        )
+    }).as_ref().map_err(Clone::clone)?;
+    let result = policy.evaluate(&[Value::Str(source.into()), Value::List(imports)])?;
+    let Value::List(findings) = result else { return Err("expected a list of findings".into()) };
+    let text = |record: &RecordMap, key: &str| match record.get(key) {
+        Some(Value::Str(text)) => Ok(text.to_string()),
+        _ => Err(format!("invalid policy text field {key}")),
+    };
+    let checked_span = |record: &RecordMap| {
+        let offset = |key: &str| match record.get(key) {
+            Some(Value::Int(value)) => usize::try_from(*value).map_err(|_| format!("invalid policy offset {key}")),
+            _ => Err(format!("invalid policy field {key}")),
+        };
+        let start = offset("start")?;
+        let end = offset("end")?;
+        if source.get(start..end).is_none() {
+            return Err("policy span is outside the original source".into());
+        }
+        Ok(Span::new(source_id, start, end))
+    };
+    findings.into_iter().map(|finding| {
+        let Value::Record(finding) = finding else { return Err("expected a finding record".into()) };
+        if text(&finding, "code")? != DiagnosticCode::LintRedundantUseAlias.name()
+            || text(&finding, "severity")? != "warning"
+        {
+            return Err("import policy returned an unknown diagnostic".into());
+        }
+        let span = checked_span(&finding)?;
+        let mut diagnostic = Diagnostic::warning(text(&finding, "message")?)
+            .with_code(DiagnosticCode::LintRedundantUseAlias)
+            .with_label(Label::primary(span, text(&finding, "label")?));
+        match finding.get("deletion") {
+            Some(Value::Null) => {}
+            Some(Value::Record(edit)) => {
+                let edit = checked_span(edit)?;
+                if edit.start() < span.start() || edit.end() > span.end() || edit.is_empty() {
+                    return Err("policy deletion lies outside its diagnostic".into());
+                }
+                diagnostic = diagnostic.with_fix_hint(FixHint::deletion(edit, "drop the redundant alias"));
+            }
+            _ => return Err("invalid policy deletion".into()),
+        }
+        Ok(diagnostic)
+    }).collect()
+}
 
 /// `use a.b` already binds `b`, so `use a.b as b` says the same thing twice.
 /// Dropping the alias leaves the binding, and so the program, unchanged.
-pub(super) fn lint_redundant_use_aliases(view: &CheckBundleView<'_>, source: &str) -> Vec<Diagnostic> {
+#[cfg(test)]
+fn legacy_findings(view: &CheckBundleView<'_>, source: &str) -> Vec<Diagnostic> {
     let program = view.program();
     let mut diagnostics = Vec::new();
     for statement in view.statement_ids() {
@@ -40,6 +129,7 @@ pub(super) fn lint_redundant_use_aliases(view: &CheckBundleView<'_>, source: &st
 /// line with nothing between its words but blanks. Any other layout (a
 /// comment or a line break inside the statement) gets the warning without a
 /// fix, because deleting text there could drop the comment.
+#[cfg(test)]
 fn alias_clause_span(source: &str, statement: Span, alias: &str) -> Option<Span> {
     let text = source.get(statement.start()..statement.end())?;
     let rest = text.strip_prefix("use")?;
@@ -61,7 +151,7 @@ fn alias_clause_span(source: &str, statement: Span, alias: &str) -> Option<Span>
 
 #[cfg(test)]
 mod tests {
-    use super::{alias_clause_span, lint_redundant_use_aliases};
+    use super::{alias_clause_span, legacy_findings, lint_redundant_use_aliases};
     use xsh::diagnostic::{Diagnostic, DiagnosticCode};
     use xsh::frontend::check::CheckBundleView;
     use xsh::frontend::source::{SourceId, Span};
@@ -76,7 +166,11 @@ mod tests {
             None,
             Some(SourceId::new(0)),
         );
-        parsed.arena.symbol_owner().with_current(|| lint_redundant_use_aliases(&view, source))
+        parsed.arena.symbol_owner().with_current(|| {
+            let migrated = lint_redundant_use_aliases(&view, source);
+            assert_eq!(migrated, legacy_findings(&view, source));
+            migrated
+        })
     }
 
     fn apply(diagnostics: &[Diagnostic], source: &str) -> String {

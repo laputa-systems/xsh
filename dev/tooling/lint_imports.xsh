@@ -1,4 +1,4 @@
-use source_snapshot as source_syntax
+export type Import = {kind: Str, name: Str?, import_binding: Str?, start: Int, end: Int}
 
 export type Deletion = {start: Int, end: Int}
 export type Finding = {code: Str, severity: Str, message: Str, label: Str, start: Int, end: Int, deletion: Deletion?}
@@ -16,7 +16,7 @@ pure skip_blanks(text: Str, start: Int) -> Int {
 }
 
 # No edits if comments or line breaks are between use/path/as/name.
-pure redundant_alias_deletion(source: Str, finding: source_syntax.Finding, alias: Str) -> Deletion? {
+pure redundant_alias_deletion(source: Str, finding: Import, alias: Str) -> Deletion? {
   let text = source.byte_slice(finding.start, finding.end - finding.start)
   if !text.starts_with("use") {
     return null
@@ -41,9 +41,10 @@ pure redundant_alias_deletion(source: Str, finding: source_syntax.Finding, alias
   {start: finding.start + path_end, end: finding.start + alias_start + alias.byte_len()}
 }
 
-export pure redundant_use_aliases(source: Str, snapshot: source_syntax.Snapshot) -> List[Finding] {
+export pure alias_findings(source: Str, imports: List[Import]) -> List[Finding] {
   var out: List[Finding] = []
-  for finding in source_syntax.of_kind(snapshot, "use") {
+  for finding in imports {
+    continue when finding.kind != "use"
     if let alias = finding.name {
       if finding.import_binding == alias {
         out += [{
@@ -59,4 +60,9 @@ export pure redundant_use_aliases(source: Str, snapshot: source_syntax.Snapshot)
     }
   }
   out
+}
+
+
+export pure redundant_use_aliases(source: Str) -> List[Finding] {
+  alias_findings(source, syntax.inspect(source, false).findings)
 }
