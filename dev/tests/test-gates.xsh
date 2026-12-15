@@ -1177,7 +1177,6 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       let xsht_integration = [spec for spec in plan |> where .stage == "test-xsht"][0]
       assert xsht_integration.argv[xsht_integration.argv.len() - 6..] == [
         "--skip", "lint_format_invariance::formatting_preserves_lints_on_laputa_corpus",
-        "--skip", "examples::example_corpus_is_formatted",
         "--skip", "lint_performance::repository_lint_is_clean_within_wall_budget",
       ]
       assert tests.xsht_integration_exclusions == xsht_integration.argv[xsht_integration.argv.len() - 6..]
