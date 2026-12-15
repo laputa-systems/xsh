@@ -11,7 +11,7 @@ cli main(inventory: Path, events: Path, exit_code: Int, count: Int, index: Int) 
   let ids = results.ids_of(results.case_file(inventory)?)?
   let event_text = results.event_file(events)?
   let initial = results.records(event_text)?[0]
-  let historical = results.ids_of(results.field(initial, "selected").require(List[Any])?)?
+  let historical = results.ids_of(results.field(initial, "selected").require()?)?
   let timings = results.xsht_timing_run(event_text, historical, exit_code)?
   let planned = test_plan.plan(test_plan.cases(ids, timings)?, count)?
   assert index >= 0 and index < count, "shard index is out of range"
