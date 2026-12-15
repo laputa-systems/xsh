@@ -23,6 +23,7 @@ test malformed_has_no_findings {
   let inspected = snapshots.inspect("pure missing(")
   assert inspected.findings.is_empty()
   assert !inspected.diagnostics.is_empty()
+  assert inspected.diagnostics[0].start != null
 }
 
 test import_order_keeps_comments_manual {

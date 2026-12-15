@@ -1,5 +1,5 @@
 //! Source-side observations shared by tooling entry points; these are not arena IDs.
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, LabelStyle};
 use crate::source::{SourceId, Span};
 use crate::syntax::{
     arena::{ArenaProgram, ArenaStmtKind},
@@ -37,12 +37,15 @@ pub struct SyntaxDiagnostic {
 
 impl From<Diagnostic> for SyntaxDiagnostic {
     fn from(diagnostic: Diagnostic) -> Self {
+        let span = diagnostic.span.or_else(|| {
+            diagnostic.labels.iter().find(|label| label.style == LabelStyle::Primary).map(|label| label.span)
+        });
         Self {
             severity: diagnostic.severity.as_str(),
             code: diagnostic.code.map(|code| code.name()),
             message: diagnostic.message,
-            start: diagnostic.span.map(Span::start),
-            end: diagnostic.span.map(Span::end),
+            start: span.map(Span::start),
+            end: span.map(Span::end),
         }
     }
 }

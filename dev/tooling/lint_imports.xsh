@@ -45,6 +45,7 @@ pure redundant_alias_deletion(source: Str, finding: Import, alias: Str) -> Delet
   {start: finding.start + path_end, end: finding.start + alias_start + alias.byte_len()}
 }
 
+## Apply the alias rule to observations from an existing parser snapshot.
 export pure alias_findings(source: Str, imports: List[Import]) -> List[Finding] {
   var out: List[Finding] = []
   for finding in imports {
@@ -67,6 +68,7 @@ export pure alias_findings(source: Str, imports: List[Import]) -> List[Finding] 
 }
 
 
+## Find aliases that restate the default import binding.
 export pure redundant_use_aliases(source: Str) -> List[Finding] {
   alias_findings(source, syntax.inspect(source, false).findings)
 }
@@ -102,6 +104,7 @@ pure import_before(a: ImportKey, b: ImportKey) -> Bool {
   b.alias != null
 }
 
+## Recommend ordering by module path, then alias; comments require a manual edit.
 export pure import_order(source: Str, imports: List[ImportKey]) -> SortAdvice? {
   var ordered = imports
   var at = 1
