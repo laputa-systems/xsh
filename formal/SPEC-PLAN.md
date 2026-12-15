@@ -64,16 +64,17 @@ The last pull request deletes `docs/SPEC.md`, its template and its generation.
   nominal error values and authored callable boundaries. The quantified mixed
   fragment checks plain scalar callbacks and base-`Error` Result callbacks,
   including the unselected branch, returned success, and preserved nominal
-  failure. Inferred mixed callbacks with a narrower error domain and general
-  effect joins remain separate.
+  failure. The ordinary one-plain-branch/one-callback slice also checks nominal error
+  domains and two independent instantiations of the same forwarder. General
+  effect joins and recursive mixed completion remain separate.
 - Parts of 8.5 and 9.3, contextual Result construction and normalization:
   `Xsh/Results/ContextualConstruction.lean` selects the present Result
   context, projects constructor types from resolved evidence, and models
   error conversion at an inferred ordinary proc's outer Error boundary.
   `corpora/ContextualResultCases.txt` compares constructor and call types,
   checks named-order inference examples, and replays values and messages.
-  General constraint solving and the mixed inferred Result application
-  mismatch remain separate.
+  General constraint solving and mixed inferred Result applications outside
+  the ordinary-join fragment remain separate.
 
 - **Statement and value position (8.1).** `Xsh/Typing/StatementPosition.lean`
   defines consumption in each position. The Lean-emitted statement-position

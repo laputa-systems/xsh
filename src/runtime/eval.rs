@@ -3730,7 +3730,9 @@ impl Evaluator {
     }
 
     fn check_env_write(&self, span: Span) -> Result<(), RuntimeError> {
-        if self.par_map_depth() > self.env.par_map_depth {
+        // A signal hook runs in the parent, not in the parallel item it
+        // interrupted. The parallel workers have their own signal state.
+        if !self.signal_state.hook_running && self.par_map_depth() > self.env.par_map_depth {
             return Err(RuntimeError::new("par-map-captured-write",
                 "a par-map callback cannot write its caller's environment").with_span(span));
         }

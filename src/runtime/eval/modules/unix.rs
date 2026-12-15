@@ -365,15 +365,7 @@ impl Evaluator {
         let delivered = if let Some(signal) = named {
             rprocess::kill_process(pid, signal).map_err(std::io::Error::from)
         } else {
-            // The range check uses libc's public realtime endpoints and
-            // excludes its private signals. Do not construct a Rustix Signal:
-            // named Rustix values do not cover this range.
-            // SAFETY: kill takes two integer arguments and retains no pointers.
-            if unsafe { libc::kill(pid.as_raw_nonzero().get(), number) } == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
+            kill_public_realtime_signal(pid, number)
         };
         match delivered {
             Ok(()) => Ok(Value::ok(Value::Unit)),
@@ -409,6 +401,20 @@ fn is_public_realtime_signal(number: i32) -> bool {
     { (libc::SIGRTMIN()..=libc::SIGRTMAX()).contains(&number) }
     #[cfg(not(target_os = "linux"))]
     { let _ = number; false }
+}
+
+fn kill_public_realtime_signal(pid: rprocess::Pid, number: i32) -> std::io::Result<()> {
+    if !is_public_realtime_signal(number) {
+        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    // Rustix's checked named conversion does not represent public realtime signals.
+    // SAFETY: libc receives integers and retains no pointers. The public range
+    // check excludes signal numbers reserved for libc's own use.
+    if unsafe { libc::kill(pid.as_raw_nonzero().get(), number) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(test)]
