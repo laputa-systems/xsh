@@ -182,12 +182,13 @@ pub(crate) fn failure(operation: &str, error: Error, span: crate::source::Span) 
         Error::InvalidData(detail) => ("InvalidData", detail.to_string(), None),
         Error::Limit => ("Limit", "query result exceeds its materialization limit".to_string(), None),
         Error::Engine(error) => {
-            let raw = match &error {
-                rusqlite::Error::SqliteFailure(raw, _) | rusqlite::Error::SqlInputError { error: raw, .. } => Some(raw),
+            let engine = match &error {
+                rusqlite::Error::SqliteFailure(raw, detail) => Some((raw, detail.as_deref())),
+                rusqlite::Error::SqlInputError { error: raw, msg, .. } => Some((raw, Some(msg.as_str()))),
                 _ => None,
             };
-            match raw {
-                Some(raw) => {
+            match engine {
+                Some((raw, detail)) => {
                     let variant = match raw.code {
                         ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => "Busy",
                         ErrorCode::ConstraintViolation => "Constraint",
@@ -197,7 +198,11 @@ pub(crate) fn failure(operation: &str, error: Error, span: crate::source::Span) 
                         ErrorCode::TooBig => "Limit",
                         _ => "Engine",
                     };
-                    (variant, raw.to_string(), Some(raw.extended_code))
+                    let detail = match detail {
+                        Some(detail) if !detail.is_empty() => format!("{raw}: {detail}"),
+                        _ => raw.to_string(),
+                    };
+                    (variant, detail, Some(raw.extended_code))
                 }
                 None => {
                     let detail = match error {

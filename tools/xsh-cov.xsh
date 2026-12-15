@@ -1,5 +1,6 @@
 use context
 use test_workflows as tests
+use tooling.coverage_report
 
 error ScriptError = Failed(kind: Str, message: Str)
 
@@ -191,50 +192,13 @@ proc merge_reports(root: Path, inputs: List[SuiteInput]) [fs, error] -> Result[C
   }
 }
 
-proc render_text(report: CoverageReport) [error] -> Result[Str] {
-  var lines = ["coverage report", "API coverage"]
-  let totals = report.totals
-
-  for row in totals {
-    let {group: group_name, covered, total, ..} = row
-    lines += [f"{group_name}: {covered}/{total}"]
-  }
-
-  lines += ["", "uncovered standard APIs"]
-  let uncovered = report.uncovered
-
-  if uncovered.is_empty() {
-    lines += ["  none"]
-  } else {
-    var count = 0
-
-    for api_id in uncovered {
-      if count < 80 {
-        lines += [f"  {api_id}"]
-      }
-
-      count += 1
-    }
-
-    if uncovered.len() > 80 {
-      lines += ["  ..."]
-    }
-  }
-
-  lines += ["", "APIs covered by examples/tests"]
-  let covered_rows = report.covered
-
-  if covered_rows.is_empty() {
-    lines += ["  none"]
-  } else {
-    for row in covered_rows {
-      let {api_id, total, ..} = row
-      lines += [f"  {api_id}: {total}"]
-    }
-  }
-
-  lines += [""]
-  lines.join("\n")
+pure render_text(report: CoverageReport) -> Str {
+  let native_api = coverage_report.ApiReport(
+    totals: report.totals,
+    uncovered: report.uncovered,
+    covered: [coverage_report.ApiCount(row.api_id, row.total) for row in report.covered],
+  )
+  ["coverage report", @coverage_report.render_api(native_api, false), ""].join("\n")
 }
 
 proc main(...argv: List[Str]) [fs, process, env, error, io] {
@@ -246,7 +210,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   let suites = discover_suites(root)?
   let inputs = run_suites(root, suites, out_dir, xsht_path(root)?)?
   let report = merge_reports(root, inputs)?
-  let report_text = render_text(report)?
+  let report_text = render_text(report)
   json_path.parent().mkdir()
   text_path.parent().mkdir()
   json.write(json_path, report)

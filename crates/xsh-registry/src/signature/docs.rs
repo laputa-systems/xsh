@@ -309,7 +309,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "declared_keys") => Some((
             "List the decoded member names of a JSON object in source order.",
-            "Validates the whole document. The optional path contains literal object keys and defaults to the root. A missing key or non-object yields CodecError.Schema.",
+            "Validates the whole document. The optional path defaults to the root. Str steps select literal object keys; Int steps select zero-based array indexes. Missing keys, invalid indexes, and wrong container types (including a non-object target) yield CodecError.Schema.",
             &["json", "text", "order"],
         )),
         ("toml", "declared_keys") => Some((

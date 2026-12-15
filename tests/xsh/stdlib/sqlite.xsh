@@ -19,6 +19,37 @@ test test_sqlite_memory_is_private_and_preserves_table_shape {
   }
 }
 
+test test_sqlite_keeps_engine_detail_in_structured_errors {
+  with db = sqlite.memory()? {
+    if let Err(.Engine {message, operation, code, extended_code}) = db.execute("UPDATE meta SET value = ? WHERE key = ?", ["new", "version"]) {
+      assert "no such table: meta" in message
+      assert operation == "execute"
+      assert code == 1
+      assert extended_code == 1
+    } else {
+      test.fail("expected SqliteError.Engine for a missing table")
+    }
+    let _ = db.execute("CREATE TABLE item (value INTEGER CONSTRAINT positive_value CHECK (value > 0))")?
+    if let Err(.Constraint {message, operation, code, extended_code}) = db.execute("INSERT INTO item VALUES (0)") {
+      assert "CHECK constraint failed: positive_value" in message
+      assert operation == "execute"
+      assert code == 19
+      assert extended_code == 275
+    } else {
+      test.fail("expected SqliteError.Constraint for a failed CHECK")
+    }
+  }
+}
+
+test test_sqlite_renders_engine_detail { |ctx|
+  let failed = test.expect(ctx, """
+with db = sqlite.memory()? {
+  let _ = db.execute("UPDATE meta SET value = ? WHERE key = ?", ["new", "version"])?
+}
+""", status: 3, stderr: ["sqlite.execute:", "no such table: meta"])?
+  assert failed.stdout == ""
+}
+
 test test_sqlite_binds_values_without_interpreting_text {
   with db = sqlite.memory()? {
     let _ = db.execute("CREATE TABLE item (value)")?

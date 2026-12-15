@@ -1,4 +1,7 @@
-use xsh::host::json::Value as JsonValue;
+use xsh::{
+    execution::{evaluator::PreparedPureToolPolicy, value::{RecordMap, Value}},
+    host::json::Value as JsonValue,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +14,21 @@ use xsh::frontend::syntax::arena::{
 };
 use xsh::frontend::syntax::node::BinaryOp;
 
+
+const REPORT_POLICY: &str = include_str!("../../../../dev/tooling/coverage_report.xsh");
+static POLICY: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
+
+fn report_record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Record(RecordMap::Dynamic(fields.into_iter().map(|(name, value)| (name.into(), value)).collect()))
+}
+
+fn report_count(count: usize) -> Value {
+    Value::Int(i64::try_from(count).expect("coverage counts fit i64"))
+}
+
+fn report_text(text: &str) -> Value {
+    Value::Str(text.into())
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CoverageCollector {
@@ -228,32 +246,41 @@ impl CoverageCollector {
     }
 
     pub fn render(&self) -> String {
-        let mut output = String::new();
-        output.push_str("coverage report\n");
-        for status in ["complete", "incomplete", "missing"] {
-            output.push_str(&format!("coverage traces {status}: {}\n", self.test_status.values().filter(|value| value.as_str() == status).count()));
+        self.try_render().expect("checked XSHT coverage report policy")
+    }
+
+    pub(crate) fn try_render(&self) -> Result<String, String> {
+        let policy = POLICY.get_or_init(|| PreparedPureToolPolicy::prepare(
+            "<xsht:coverage-report>", REPORT_POLICY, &["render_native"],
+        )).as_ref().map_err(Clone::clone)?;
+        let status_count = |status| report_count(self.test_status.values().filter(|value| value.as_str() == status).count());
+        let files = self.source_file_coverages().iter().map(|file| report_record([
+            ("file", report_text(&file.file)), ("basis", report_text(&file.basis)), ("category", report_text(&file.category)),
+            ("executable_lines", report_count(file.executable_lines)), ("covered_lines", report_count(file.covered_lines)),
+            ("total_procs", report_count(file.total_procs)), ("covered_procs", report_count(file.covered_procs)),
+        ])).collect();
+        let unavailable = self.source_hits.keys().filter(|file| self.read_source_text(file).is_none())
+            .map(|file| report_text(file)).collect();
+        let api = if self.include_api {
+            report_record([
+                ("totals", Value::List(self.api_totals().iter().map(|(group, covered, total)| report_record([
+                    ("group", report_text(group)), ("covered", report_count(*covered)), ("total", report_count(*total)),
+                ])).collect())),
+                ("uncovered", Value::List(self.uncovered_apis().iter().map(|api| report_text(api)).collect())),
+                ("covered", Value::List(self.covered_apis().iter().map(|(api, total)| report_record([
+                    ("api_id", report_text(api)), ("total", Value::Int(i64::try_from(*total).expect("coverage count fits i64"))),
+                ])).collect())),
+            ])
+        } else { Value::Null };
+        let report = report_record([
+            ("complete", status_count("complete")), ("incomplete", status_count("incomplete")), ("missing", status_count("missing")),
+            ("observed", report_count(self.observed_source_files.len())), ("files", Value::List(files)),
+            ("unavailable", Value::List(unavailable)), ("api", api),
+        ]);
+        match policy.evaluate("render_native", &[report])? {
+            Value::Str(text) => Ok(text.to_string()),
+            _ => Err("coverage policy did not return text".into()),
         }
-        output.push_str("Source coverage\n");
-        self.render_source_totals(&mut output);
-        output.push('\n');
-        output.push_str("least covered source files\n");
-        self.render_least_covered_source_files(&mut output);
-        output.push_str("\nunavailable source files\n");
-        let unavailable: Vec<_> = self.source_hits.keys().filter(|file| self.read_source_text(file).is_none()).collect();
-        if unavailable.is_empty() { output.push_str("  none\n"); }
-        for file in unavailable { output.push_str(&format!("  {file} (unreadable)\n")); }
-        if self.include_api {
-            output.push('\n');
-            output.push_str("API coverage\n");
-            self.render_api_totals(&mut output);
-            output.push('\n');
-            output.push_str("uncovered standard APIs\n");
-            self.render_uncovered_apis(&mut output);
-            output.push('\n');
-            output.push_str("APIs covered by tests\n");
-            self.render_covered_apis(&mut output);
-        }
-        output
     }
 
     pub fn write_json(&self, path: &str) -> Result<(), String> {
@@ -562,69 +589,6 @@ impl CoverageCollector {
             .and_then(|root| fs::read_to_string(root.join(path)).ok())
     }
 
-    fn render_source_totals(&self, output: &mut String) {
-        let files = self.source_file_coverages();
-        let executable_lines: usize = files.iter().map(|file| file.executable_lines).sum();
-        let covered_lines: usize = files.iter().map(|file| file.covered_lines).sum();
-        let total_procs: usize = files.iter().map(|file| file.total_procs).sum();
-        let covered_procs: usize = files.iter().map(|file| file.covered_procs).sum();
-        output.push_str(&format!(
-            "scope: {} source files ({} observed)\n",
-            files.len(),
-            self.observed_source_files.len()
-        ));
-        for basis in ["ast", "lines"] {
-            let selected: Vec<_> = files.iter().filter(|file| file.basis == basis).collect();
-            let total: usize = selected.iter().map(|file| file.executable_lines).sum();
-            let covered: usize = selected.iter().map(|file| file.covered_lines).sum();
-            output.push_str(&format!("source lines ({basis}): {covered}/{total} ({})\n", percent_text(covered, total)));
-            let total_procs: usize = selected.iter().map(|file| file.total_procs).sum();
-            let covered_procs: usize = selected.iter().map(|file| file.covered_procs).sum();
-            output.push_str(&format!("proc entries ({basis}): {covered_procs}/{total_procs} ({})\n", percent_text(covered_procs, total_procs)));
-        }
-        if files.iter().all(|file| file.basis == "lines") || files.iter().all(|file| file.basis == "ast") {
-            output.push_str(&format!("source lines: {covered_lines}/{executable_lines} ({})\n", percent_text(covered_lines, executable_lines)));
-        }
-        if files.iter().all(|file| file.basis == "lines") || files.iter().all(|file| file.basis == "ast") {
-            output.push_str(&format!("proc entries: {covered_procs}/{total_procs} ({})\n", percent_text(covered_procs, total_procs)));
-        }
-    }
-
-    fn render_least_covered_source_files(&self, output: &mut String) {
-        let mut files = self.source_file_coverages();
-        files.sort_by(|a, b| {
-            coverage_basis_points(a.covered_lines, a.executable_lines)
-                .cmp(&coverage_basis_points(b.covered_lines, b.executable_lines))
-                .then_with(|| b.executable_lines.cmp(&a.executable_lines))
-                .then_with(|| a.file.cmp(&b.file))
-        });
-        let mut count = 0usize;
-        for file in files {
-            if file.executable_lines == 0 {
-                continue;
-            }
-            output.push_str(&format!(
-                "  {:<32} lines {:>6} procs {:>6}\n",
-                truncate_middle(&format!("{}{}", file.file, if file.category == "outside_root" { " (outside_root)" } else { "" }), 32),
-                percent_text(file.covered_lines, file.executable_lines),
-                percent_text(file.covered_procs, file.total_procs),
-            ));
-            count += 1;
-            if count >= 20 {
-                break;
-            }
-        }
-        if count == 0 {
-            output.push_str("  none\n");
-        }
-    }
-
-    fn render_api_totals(&self, output: &mut String) {
-        for (group, covered, total) in self.api_totals() {
-            output.push_str(&format!("{group}: {covered}/{total}\n"));
-        }
-    }
-
     fn api_totals(&self) -> Vec<(String, usize, usize)> {
         let standard = standard_api_ids();
         let mut totals = BTreeMap::<String, (usize, usize)>::new();
@@ -664,37 +628,11 @@ impl CoverageCollector {
             .collect()
     }
 
-    fn render_uncovered_apis(&self, output: &mut String) {
-        let mut count = 0usize;
-        for api_id in self.uncovered_apis() {
-            output.push_str(&format!("  {api_id}\n"));
-            count += 1;
-            if count >= 80 {
-                output.push_str("  ...\n");
-                break;
-            }
-        }
-        if count == 0 {
-            output.push_str("  none\n");
-        }
-    }
-
     fn uncovered_apis(&self) -> Vec<String> {
         standard_api_ids()
             .into_iter()
             .filter(|api_id| !self.api_hits.contains_key(api_id))
             .collect()
-    }
-
-    fn render_covered_apis(&self, output: &mut String) {
-        let mut count = 0usize;
-        for (api_id, total) in self.covered_apis() {
-            output.push_str(&format!("  {api_id}: {total}\n"));
-            count += 1;
-        }
-        if count == 0 {
-            output.push_str("  none\n");
-        }
     }
 
     fn covered_apis(&self) -> Vec<(&str, u64)> {
@@ -1118,39 +1056,6 @@ fn proc_decl_name(line: &str) -> Option<&str> {
         .find(|ch: char| ch == '(' || ch.is_whitespace())
         .unwrap_or(rest.len());
     if end == 0 { None } else { Some(&rest[..end]) }
-}
-
-fn coverage_basis_points(covered: usize, total: usize) -> usize {
-    if total == 0 {
-        return 10_000;
-    }
-    covered.saturating_mul(10_000) / total
-}
-
-fn percent_text(covered: usize, total: usize) -> String {
-    if total == 0 {
-        return "n/a".to_string();
-    }
-    let tenths = covered.saturating_mul(1000) / total;
-    format!("{}.{:01}%", tenths / 10, tenths % 10)
-}
-
-fn truncate_middle(text: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max_chars {
-        return text.to_string();
-    }
-    if max_chars <= 3 {
-        return chars.into_iter().take(max_chars).collect();
-    }
-    let left = (max_chars - 1) / 2;
-    let right = max_chars - left - 1;
-    let prefix: String = chars.iter().take(left).collect();
-    let suffix: String = chars
-        .iter()
-        .skip(chars.len().saturating_sub(right))
-        .collect();
-    format!("{prefix}...{suffix}")
 }
 
 #[allow(clippy::single_call_fn)]

@@ -129,6 +129,30 @@ test test_redundant_optional_fallback_fix_requires_checked_presence_and_inert_da
   }
 }
 
+test test_redundant_optional_fallback_fix_rechecks_parenthesized_membership { |ctx|
+  let file = script(
+    ctx,
+    r"""pure present(value: Int?, codes: List[Int]) -> Bool {
+  value != null and (value ?? 0) in codes
+}
+
+pure check_code(value: Int, codes: List[Int]) -> Bool { value in codes }
+
+pure select(value: Int?, codes: List[Int]) -> Bool {
+  guard value != null else { return false }
+  check_code(value ?? 0, codes)
+}
+""",
+  )?
+  assert_checked(file)
+  assert findings(file, "lint.redundant-optional-fallback")? == 2
+  let text = fixed(file, "lint.redundant-optional-fallback")?
+  assert "value != null and value in codes" in text, text
+  assert "check_code(value, codes)" in text, text
+  assert_checked(file)
+  assert findings(file, "lint.redundant-optional-fallback")? == 0
+}
+
 test test_constant_key_projection_identity_require_fix_keeps_boundaries { |ctx|
   let file = script(
     ctx,

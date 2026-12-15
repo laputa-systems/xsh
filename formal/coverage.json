@@ -2467,7 +2467,13 @@
         "TextPercentDecode",
         "FsLockIdentity",
         "NetDownloadAt",
-        "SyntaxInspect"
+        "SyntaxInspect",
+        "BytesDecodeLossy",
+        "BytesHex",
+        "BytesRepeat",
+        "TextOrd",
+        "TextRepeat",
+        "TextTrimEnd"
       ]
     },
     "types.callable_contract": {
