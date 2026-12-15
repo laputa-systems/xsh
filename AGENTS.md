@@ -1,6 +1,10 @@
 # Agent Guide
 
 XSH is a standalone scripting language, toolchain, and core command collection.
+
+For fleet-owned work, read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md):
+**Own the stack. Kill needless machinery. Prove it where it runs.**
+
 Before editing, read the [tour](docs/user-tour.md), nearest code and tests, and
 the topic owner below. For capability or architecture work, apply the
 [design principles](docs/DESIGN.md): keep the core/substrate small and make
