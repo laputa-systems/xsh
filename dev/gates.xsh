@@ -882,7 +882,7 @@ pure has_xsht_harness(profile: tests.TestProfile, commands: List[contract.Comman
 pure focused_product_builds(ctx: context.Context, profile: tests.TestProfile,
     products: List[tests.Product], commands: List[contract.CommandSpec]) -> Result[List[contract.CommandSpec], Error] {
   if tests.Xsht in products and has_xsht_harness(profile, commands) {
-    let other = [product for product in products if product != tests.Xsht]
+    let other = [product for product in products if product != .Xsht]
     let tools = tests.product_builds(ctx, profile, other)?
     let xsht = tests.product_builds(ctx, profile, [tests.Xsht])?
     return [@tools, @xsht]
@@ -897,7 +897,9 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
   let root_target = ["-p", "xsh", "--test", "integration"]
   let xsht_target = ["-p", "xsht", "--test", "integration"]
   let root_lib = ["-p", "xsh", "--lib"]
-  var plan: List[contract.CommandSpec] = []
+  let products = required_products(selection)
+  let combined = tests.product_builds(ctx, profile, products)?
+  var plan = combined
   for area in selection.areas {
     match area {
       Compile => plan += [stages.command("check-compile", ctx.target.triple, "cargo",
@@ -944,8 +946,9 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
   for file in selection.native_files {
     plan += [native_gate(ctx, profile, file)]
   }
-  let preparation = focused_product_builds(ctx, profile, required_products(selection), plan)?
-  [@preparation, @plan]
+  let commands = plan[combined.len()..]
+  let preparation = focused_product_builds(ctx, profile, products, commands)?
+  [@preparation, @commands]
 }
 
 proc docs_gate(ctx: context.Context, profile: tests.TestProfile) [fs, process, env, error, io] {
