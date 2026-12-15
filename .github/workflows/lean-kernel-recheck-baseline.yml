@@ -1,0 +1,38 @@
+name: "Measure XSH #290 paranoid kernel recheck"
+on:
+  push:
+    branches: [dot/lean-kernel-recheck-baseline]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install and verify sandbox prerequisites
+        run: |
+          if ! command -v bwrap >/dev/null || ! command -v zstd >/dev/null || ! test -x /usr/bin/time; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap zstd time
+          fi
+          bwrap --version
+          getconf _NPROCESSORS_ONLN
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
+      - name: Install pinned Lean
+        run: |
+          version=4.35.0
+          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$version"
+          name="lean-$version-linux_aarch64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/$name.tar.zst"
+          printf '%s  %s\n' c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028 "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
+          tar --zstd -xf "$RUNNER_TEMP/$name.tar.zst" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: Measure the unchanged bounded paranoid check
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^
+          /usr/bin/time -f 'XSH_290 elapsed_s=%e max_rss_kib=%M exit=%x' \
+            sh dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-fresh.xsh
