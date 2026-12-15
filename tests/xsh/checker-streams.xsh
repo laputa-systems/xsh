@@ -270,8 +270,8 @@ test test_checker_explains_empty_stage_call_before_head_block_params { |ctx|
     assert "[check.block-params]" in checked.stderr, checked.stderr
     assert hint not in checked.stderr, checked.stderr
   }
-  expect_clean(ctx, r"""for item in [1, 2] |> map { |n| n + 1 } { print $item }""")?
-  expect_clean(ctx, r"""if [1, 2] |> all { |n| n > 0 } { print "yes" }""")?
+  expect_clean(ctx, r"""for item in [1, 2] |> map { |n| n + 1 } { print $item }""")
+  expect_clean(ctx, r"""if [1, 2] |> all { |n| n > 0 } { print "yes" }""")
 }
 
 test test_checker_rejects_list_comprehension_domains_and_conditions { |ctx|
