@@ -1254,6 +1254,39 @@ mod tests {
         false
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn boundary_fixture_offsets() -> core::ops::Range<usize> {
+        // Include the second group: a region edge or the first record of a
+        // metadata system page can rule out every offset in the first group.
+        1..2 * GROUP / SLICE
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn boundary_fixture_offsets_cover_record_page_edges() {
+        // Match map::records_in_system_page's x86-64 region and metadata
+        // page geometry, including arbitrary record-array page alignment.
+        let region_records = (64 * 1024 * 1024) / SLICE;
+        let records_per_page = os::page_size() / size_of::<Page>();
+        let group_records = GROUP / SLICE;
+        let shares_prior_record = |start, skew, offset| {
+            let index = (start + offset) % region_records;
+            let before = (index + skew) % records_per_page;
+            before > 0 && index >= before && index - before + records_per_page <= region_records
+        };
+        for start in (0..region_records).step_by(group_records) {
+            for skew in 0..records_per_page {
+                assert!(
+                    boundary_fixture_offsets().any(|offset| shares_prior_record(start, skew, offset)),
+                    "no boundary record at region index {start}, metadata offset {skew}",
+                );
+            }
+        }
+        for (start, skew) in [(0, 1), (region_records - group_records, records_per_page - 1)] {
+            assert!(!(1..group_records).any(|offset| shares_prior_record(start, skew, offset)));
+        }
+    }
+
     #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn a_small_purge_returns_a_boundary_bitmap() {
@@ -1265,7 +1298,7 @@ mod tests {
         }
         crate::thread::init_process();
         let mapping = os::reserve_aligned(2 * GROUP, GROUP).unwrap();
-        let start = (1..64)
+        let start = boundary_fixture_offsets()
             .map(|slice| mapping + slice * SLICE)
             .find(|&address| {
                 map::find_or_add(address, false).unwrap();
