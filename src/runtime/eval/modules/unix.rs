@@ -348,22 +348,36 @@ impl Evaluator {
                     .with_span(span),
             ))));
         }
-        let Some(signal) = signal_from_i32(signal.number) else {
+        let number = signal.number;
+        let named = signal_from_i32(number);
+        if named.is_none() && !is_public_realtime_signal(number) {
             return Ok(module_error("invalid-signal", "invalid signal", span));
-        };
+        }
         if pid.as_raw_nonzero().get() == std::process::id() as i32
             && self
                 .signal_hooks
                 .values()
-                .any(|hook| hook.signal.number == signal.as_raw_nonzero().get())
+                .any(|hook| hook.signal.number == number)
         {
-            record_signal(signal.as_raw_nonzero().get());
+            record_signal(number);
             return Ok(Value::ok(Value::Unit));
         }
-        match rprocess::kill_process(pid, signal) {
+        let delivered = if let Some(signal) = named {
+            rprocess::kill_process(pid, signal).map_err(std::io::Error::from)
+        } else {
+            // The range check uses libc's public realtime endpoints and
+            // excludes its private signals. Do not construct a Rustix Signal:
+            // named Rustix values do not cover this range.
+            // SAFETY: kill takes two integer arguments and retains no pointers.
+            if unsafe { libc::kill(pid.as_raw_nonzero().get(), number) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        };
+        match delivered {
             Ok(()) => Ok(Value::ok(Value::Unit)),
             Err(error) => {
-                let error = std::io::Error::from(error);
                 let (kind, message) = match error.raw_os_error() {
                     Some(n) if n == rio::Errno::SRCH.raw_os_error() => {
                         ("process-missing", "process does not exist".to_string())
@@ -388,6 +402,13 @@ impl Evaluator {
 
 fn signal_from_i32(signal: i32) -> Option<rprocess::Signal> {
     rprocess::Signal::from_named_raw(signal)
+}
+
+fn is_public_realtime_signal(number: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    { (libc::SIGRTMIN()..=libc::SIGRTMAX()).contains(&number) }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = number; false }
 }
 
 #[cfg(test)]
