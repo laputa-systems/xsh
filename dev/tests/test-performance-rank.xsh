@@ -192,10 +192,10 @@ test test_exact_shard_plan_reuses_measured_runs_and_conserves_membership [error]
 
 test test_duration_balancing_uses_longest_jobs_first [error] {
   let cases = [
-    test_plan.TestCase(id: "b", estimate_ns: 5),
-    test_plan.TestCase(id: "a", estimate_ns: 5),
-    test_plan.TestCase(id: "c", estimate_ns: 3),
-    test_plan.TestCase(id: "d", estimate_ns: 3),
+    test_plan.TestCase("b", 5),
+    test_plan.TestCase("a", 5),
+    test_plan.TestCase("c", 3),
+    test_plan.TestCase("d", 3),
   ]
   let plan = test_plan.plan(cases, 2)?
   assert plan.shards[0].estimated_ns == 8 and plan.shards[1].estimated_ns == 8
@@ -222,7 +222,7 @@ test test_timing_runs_preserve_skips_without_weakening_exact_acceptance [error] 
 # the canonical inventory and preserving status and diagnostics.
 proc fixture_command(root: Path, bin: Path, args: List[Str], output: Path) [fs, process, error] -> Result[Int] {
   let diagnostics = fp"{output.parent()}/diagnostics"
-  let cmd = process.command_argv(bin, [bin.display(), @args], root, {}, b"", output, diagnostics, timeout: 30s)
+  let cmd = process.command_argv(bin, [bin, @args], root, {}, b"", output, diagnostics, timeout: 30s)
   let status = process.run(cmd)?
   status.shell_code()
 }
@@ -257,17 +257,18 @@ test test_real_xsht_consumes_exact_shards_and_refuses_missing_ids [fs, process, 
   zero_history.write(encode(zero_rows)?)
 
   let script = fp"{repository}/dev/performance/cli/test-plan.xsh"
-  var observed: List[Str] = []
-  for index in range(3) {
-    let shard = fp"{root}/shard-{index}.json"
-    let invocation = [script.display(), "--", inventory_file.display(), zero_history.display(), "0", "3", f"{index}"]
-    assert fixture_command(repository, ctx.xsh_bin, invocation, shard)? == 0, fp"{root}/diagnostics".read_text()?
-    let ids = results.ids_of(results.case_file(shard)?)?
-    assert ids.len() == 1
-    let events = fp"{root}/shard-{index}.jsonl"
-    assert fixture_command(root, runner, ["test", "--exact-ids-file", shard.display(), "--events-jsonl", events.display()], output)? == 0, fp"{root}/diagnostics".read_text()?
-    let executed = results.reconcile_xsht(results.event_file(events)?, ids, 0)?
-    observed += executed.selected
+  let observed = collect {
+    for index in range(3) {
+      let shard = fp"{root}/shard-{index}.json"
+      let invocation = [script.display(), "--", inventory_file.display(), zero_history.display(), "0", "3", f"{index}"]
+      assert fixture_command(repository, ctx.xsh_bin, invocation, shard)? == 0, fp"{root}/diagnostics".read_text()?
+      let ids = results.ids_of(results.case_file(shard)?)?
+      assert ids.len() == 1
+      let events = fp"{root}/shard-{index}.jsonl"
+      assert fixture_command(root, runner, ["test", "--exact-ids-file", shard.display(), "--events-jsonl", events.display()], output)? == 0, fp"{root}/diagnostics".read_text()?
+      let executed = results.reconcile_xsht(results.event_file(events)?, ids, 0)?
+      for id in executed.selected { yield id }
+    }
   }
   assert results.ids(observed)? == inventory
 
@@ -289,10 +290,10 @@ test test_real_xsht_consumes_exact_shards_and_refuses_missing_ids [fs, process, 
 }
 
 test test_zero_and_unknown_durations_still_produce_executable_shards [error] {
-  let zero_a = test_plan.TestCase(id: "a", estimate_ns: 0)
-  let zero_b = test_plan.TestCase(id: "b", estimate_ns: 0)
-  let unknown_a = test_plan.TestCase(id: "a", estimate_ns: null)
-  let unknown_b = test_plan.TestCase(id: "b", estimate_ns: null)
+  let zero_a = test_plan.TestCase("a", 0)
+  let zero_b = test_plan.TestCase("b", 0)
+  let unknown_a = test_plan.TestCase("a", null)
+  let unknown_b = test_plan.TestCase("b", null)
   for cases in [[zero_a, unknown_b], [zero_a, zero_b], [unknown_a, unknown_b]] {
     let planned = test_plan.plan(cases, 2)?
     assert test_plan.exact_ids(planned.shards[0]) == ["a"]
