@@ -680,13 +680,15 @@ test test_formal_corpora_gate_can_be_selected_by_case {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.plan_paths(ctx, tests.Verification, [], ["test-formal-corpora"], gates.Change)?
   assert [entry.id for entry in plan.cases] == ["test-formal-corpora"]
-  let argv = match plan.cases[0].execution {
-    RunCommand(spec) => ["/work/target/corpus", @gates.harness_arguments(spec.argv)]
+  match plan.cases[0].execution {
+    gates.RunCommand(spec) => {
+      let argv = ["/work/target/corpus", @gates.harness_arguments(spec.argv)]
+      assert gates.harness_selects("runtime::eval::statement_cases_tests::production_matches_lean_ordinary_scope_contexts", argv)
+      assert gates.harness_selects("runtime::eval::lean_corpus::fixture", argv)
+      assert ! gates.harness_selects("trace::lean::fixture", argv)
+    },
     else => test.fail("formal corpus gate does not run a Cargo harness")
   }
-  assert gates.harness_selects("runtime::eval::statement_cases_tests::production_matches_lean_ordinary_scope_contexts", argv)
-  assert gates.harness_selects("runtime::eval::lean_corpus::fixture", argv)
-  assert ! gates.harness_selects("trace::lean::fixture", argv)
 }
 
 # Workflow files and the checker that reads them select the checker's native test.
