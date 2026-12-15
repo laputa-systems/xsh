@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 484
+Next: 485
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,6 +19,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-484 · P1 · Unused SignalHandlerGuard::install_many blocks the Linux verification build
+
+- **Area:** runtime · signals
+- **Where:** src/runtime/process.rs:568, dev/docker.xsh
+- **Problem:** At XSH efe41f84e the signal installers use install_many_preserving_ignored or install_many_with. The unused install_many wrapper triggers dead_code. On threadripper at f727ddb07, cargo dev gate core/nice.xsh core/tests/test-fdu-scan.xsh core/tests/test-getty.xsh tests/xsh/stdlib/tty_prims.xsh with the pinned Docker Forge failed before tests with container status 101 because build.warnings denies the warning.
+- **Recommendation:** Check all callers, remove the unused private wrapper if still unreferenced and rerun the same gate with warnings denied. Preserve the existing treatment of ignored signals.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
