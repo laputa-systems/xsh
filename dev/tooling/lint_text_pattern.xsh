@@ -34,14 +34,15 @@ pure tags(tokens: List[Token], at: Int, expected: List[Str]) -> Bool {
   true
 }
 
-pure split_advice(source: Str, statement: Statement, later: List[Statement]) -> Advice? {
+pure split_advice(source: Str, statement: Statement, statements: List[Statement], first_later: Int) -> Advice? {
   guard let split = statement.split else { return null }
   return null when split.separator.len() != 1
   guard let delimiter = plain_literal(source, split.separator[0]) else { return null }
   var largest = -1
   var first = null
   var distinct = false
-  for next in later {
+  for later in range(first_later, statements.len()) {
+    let next = statements[later]
     for at in range(if next.tokens.len() >= 4 { next.tokens.len() - 3 } else { 0 }) {
       if !tags(next.tokens, at, ["Ident", "LBracket", "Int", "RBracket"]) or spelling(source, next.tokens[at]) != split.name {
         continue
@@ -104,7 +105,7 @@ export pure positional_text(source: Str, statements: List[Statement]) -> List[Ad
     var at = 0
     for statement in statements {
       at += 1
-      if let advice = split_advice(source, statement, statements[at..]) { yield advice }
+      if let advice = split_advice(source, statement, statements, at) { yield advice }
       for advice in prefix_advice(source, statement.tokens) { yield advice }
     }
   }
