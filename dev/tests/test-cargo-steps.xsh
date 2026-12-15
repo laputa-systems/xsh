@@ -689,7 +689,7 @@ docs.build_release(ctx)?
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration --no-run {preloaded}",
-    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip examples::example_corpus_is_formatted --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
   ]
   for selection in ["--lib", @[f"--test {harness}" for harness in test_workflows.ssh_offline_harnesses]] {
     expected_log += [
@@ -779,7 +779,7 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test allocator preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test fork preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global preload=",
-    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip examples::example_corpus_is_formatted --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --lib preload=",
     @[f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --test {harness} preload=" for harness in test_workflows.ssh_offline_harnesses],
   ]

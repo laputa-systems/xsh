@@ -1495,21 +1495,23 @@ fn bare_command_fixture_is_proc_command() {
 #[test]
 fn formatter_is_idempotent_on_example_catalog() {
     use xsh::frontend::source::SourceId;
-    use xsht::examples::load_catalog;
-
     let root = super::workspace_root();
-    let catalog = load_catalog(&root).expect("load examples/catalog.json");
-    for case in catalog.examples {
-        let path = root.join(&case.path);
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|_| panic!("read {}", case.path));
+    let mut paths = std::fs::read_dir(root.join("examples"))
+        .expect("read examples directory")
+        .map(|entry| entry.expect("read example entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "xsh"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    for path in paths {
+        let name = path.strip_prefix(&root).expect("example in workspace").display();
+        let source = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("read {name}"));
 
         let source_id = SourceId::new(0);
         let first = Formatter::new().format_source(source_id, &source);
         assert!(
             first.diagnostics.is_empty(),
             "{}: formatter produced diagnostics on original source: {:?}",
-            case.path,
+            name,
             first.diagnostics
         );
 
@@ -1517,7 +1519,7 @@ fn formatter_is_idempotent_on_example_catalog() {
         assert!(
             reparsed.diagnostics.is_empty(),
             "{}: formatted output has parse errors:\n---\n{}\n---\n{:?}",
-            case.path,
+            name,
             first.formatted,
             reparsed.diagnostics
         );
@@ -1527,7 +1529,7 @@ fn formatter_is_idempotent_on_example_catalog() {
         assert_eq!(
             second.formatted, first.formatted,
             "{}: formatter is not idempotent (running fmt twice gives different output)",
-            case.path,
+            name,
         );
     }
 }

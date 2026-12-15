@@ -16,7 +16,6 @@ const repository_lint_budget_test_filter = "lint_performance::repository_lint_is
 ## Test cases omitted from broad XSHT integration runs, including the separately guarded lint budget case.
 export const xsht_integration_exclusions = [
   "--skip", "lint_format_invariance::formatting_preserves_lints_on_laputa_corpus",
-  "--skip", "examples::example_corpus_is_formatted",
   "--skip", repository_lint_budget_test_filter,
 ]
 
