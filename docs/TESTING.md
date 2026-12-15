@@ -1753,7 +1753,9 @@ qualified, and live battery readings are tested only with fixtures.
 ## Generated docs
 
 `make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
-`docs/getting-started.md`, and `docs/agent-context.md` from `docs/templates/`,
+`docs/getting-started.md`, `docs/agent-context.md`, and the
+[Python](python-porting-guide.md) and [TypeScript](typescript-porting-guide.md)
+porting guides from `docs/templates/`,
 the snippets under `docs/snippets/` (`tour`, `spec`, and `guide`), and the
 diagnostic and API sources. There is no generated reference: `xsht api`,
 `xsht help` and `xsht lint --list` answer from the code, and the grammar is
