@@ -12,8 +12,11 @@ test typed_alias_report {
   assert finding.severity == "warning"
   assert finding.start == 8
   assert source.byte_slice(finding.start, finding.end - finding.start) == "use checks.disk as disk"
-  let edit = finding.deletion?
-  assert source.byte_slice(edit.start, edit.end - edit.start) == " as disk"
+  if let edit = finding.deletion {
+    assert source.byte_slice(edit.start, edit.end - edit.start) == " as disk"
+  } else {
+    assert false, "expected an alias deletion"
+  }
 }
 
 test malformed_has_no_findings {
@@ -24,12 +27,18 @@ test malformed_has_no_findings {
 
 test import_order_keeps_comments_manual {
   let imports: List[lint_imports.ImportKey] = [{path: "z", alias: null}, {path: "a", alias: "one"}, {path: "a", alias: null}]
-  let fixed = lint_imports.import_order("use z\nuse a as one\nuse a", imports)?
-  assert !fixed.manual
-  assert fixed.replacement == "use a\nuse a as one\nuse z\n"
-  let manual = lint_imports.import_order("use z # retain this\nuse a as one\nuse a", imports)?
-  assert manual.manual
-  assert manual.replacement == ""
+  if let fixed = lint_imports.import_order("use z\nuse a as one\nuse a", imports) {
+    assert !fixed.manual
+    assert fixed.replacement == "use a\nuse a as one\nuse z\n"
+  } else {
+    assert false, "expected an import replacement"
+  }
+  if let manual = lint_imports.import_order("use z # retain this\nuse a as one\nuse a", imports) {
+    assert manual.manual
+    assert manual.replacement == ""
+  } else {
+    assert false, "expected a manual suggestion"
+  }
   let sorted: List[lint_imports.ImportKey] = [{path: "a", alias: null}, {path: "z", alias: null}]
   assert lint_imports.import_order("use a\nuse z", sorted) == null
 }
