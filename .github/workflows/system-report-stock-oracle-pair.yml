@@ -1,0 +1,76 @@
+# Disposable comparison; do not merge.
+name: System-report baseline versus SIGQUIT test patch
+on:
+  push:
+    branches: [review/system-report-stock-oracle-pair]
+permissions:
+  contents: read
+jobs:
+  paired-trace:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython
+          lock: .github/tools.lock.json
+      - name: Compare the exact trace fixture on one native host
+        shell: bash -euo pipefail {0}
+        run: |
+          git fetch --depth 1 origin fa3de2b1b01b3701b59954209a30e77d0119016f
+          image="$(sed -n '1p' dev/images.lock)"
+          test "$(sha256sum Dockerfile.test | cut -d' ' -f1)" = "$(sed -n '2p' dev/images.lock)"
+          test "$(uname -m)" = aarch64
+          docker pull --platform linux/arm64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/arm64
+          pythonroot="$(dirname "$(dirname "$(command -v python3)")")"
+          cat > "$RUNNER_TEMP/system-report-pair.sh" <<'SH'
+          set -euo pipefail
+          work=/tmp/system-report-pair
+          mkdir -p "$work"
+          cp -a /input/. "$work"
+          cd "$work"
+          git config --global --add safe.directory "$work"
+          git checkout --detach a9b1734fa817c90c79a9cfc93c350408751c9e1e
+          export CARGO_INCREMENTAL=0 CARGO_BUILD_TARGET=aarch64-unknown-linux-musl
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
+          export PATH="/opt/cpython/bin:$PATH"
+          export XSH_CODEGEN=llvm XSH_OS_STRESS_REPEAT=25
+          selector=tests/xsh/system-report.xsh::test_system_report_live_command_syscall_trace_has_no_child_process
+          cat /sys/fs/cgroup/memory.events || true
+          failed=0
+          for phase in baseline test-only; do
+            if [ "$phase" = test-only ]; then
+              git show fa3de2b1b01b3701b59954209a30e77d0119016f:src/runtime/process.rs > src/runtime/process.rs
+              test "$(git diff --name-only)" = src/runtime/process.rs
+              test "$(git hash-object src/runtime/process.rs)" = 7b929025b520cd76e88d304117676d5a54f2e64d
+            else
+              test -z "$(git diff --name-only)"
+            fi
+            export CARGO_TARGET_DIR="$work/target-$phase"
+            cargo build --locked --profile verification --target aarch64-unknown-linux-musl -p xsh -p xsht --bin xsh --bin xsht
+            bin="$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/verification"
+            sha256sum "$bin/xsh" "$bin/xsht"
+            for iteration in 1 2 3 4 5; do
+              scratch="$work/scratch-$phase-$iteration"
+              install -d -o 1000 -g 1000 -m 0700 "$scratch" "$scratch/home" "$scratch/tmp"
+              install -o 1000 -g 1000 -m 0600 /dev/null "$scratch/xsht-config.ini"
+              echo "SYSTEM_REPORT_TRACE $phase $iteration"
+              if ! HOME="$scratch/home" TMPDIR="$scratch/tmp" XDG_CACHE_HOME="$scratch/home/.cache" PATH="$bin:$PATH" \
+                  setpriv --reuid=1000 --regid=1000 --clear-groups "$bin/xsht" test --jobs 1 \
+                    --exact-id "$selector" --events-jsonl "$scratch/events.jsonl" 2>&1 | tee "$scratch/test.log"; then
+                failed=1
+              fi
+              grep -Fq "1 passed; 0 failed; 0 skipped" "$scratch/test.log" || failed=1
+              cat /sys/fs/cgroup/memory.events || true
+            done
+          done
+          exit "$failed"
+          SH
+          docker run --rm --init --privileged --platform linux/arm64 -v "$PWD:/input:ro" \
+            -v "$RUNNER_TEMP/system-report-pair.sh:/pair.sh:ro" -v "$pythonroot:/opt/cpython:ro" \
+            "$image" /bin/bash /pair.sh
