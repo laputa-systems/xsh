@@ -2576,12 +2576,12 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
   }
   let source_ns = time.monotonic()? - source_started
   print "compilation: preparing selected executable products outside the runtime budget"
-  let commands: List[contract.CommandSpec] = collect {
+  let planned_commands: List[contract.CommandSpec] = collect {
     for entry in plan.cases {
       if let .RunCommand(spec) = entry.execution { yield spec }
     }
   }
-  tests.run_commands(focused_product_builds(ctx, profile, plan.products, commands)?)
+  tests.run_commands(focused_product_builds(ctx, profile, plan.products, planned_commands)?)
   var native: NativeUser? = null
   var native_prepared = false
   let binding_started = time.monotonic()?

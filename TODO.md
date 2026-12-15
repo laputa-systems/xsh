@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 497
+Next: 498
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -803,15 +803,6 @@ proc main() {
 - **Fix with:** Reproduce under load in the pinned test image; confirm with the SEGV case repeated in a loop.
 - **Effort:** S
 
-### XSH-485 · P3 · Move the XSHT check-compare CLI contract tests to native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/cli.rs, compare_fixture and xsht_check_compare_* tests
-- **Problem:** The coherent check-compare black-box suite still authors synthetic fixtures and inspects CLI outcomes in Rust.
-- **Recommendation:** Port the whole expressible family, including accept/reject cases, diagnostics, import and symlink boundaries where the native harness can express them. Prove old/new parity on the same binary and delete only redundant Rust tests.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-486 · P3 · Move native XSHT selection policy behind the existing typed plan
 
 - **Area:** Agent-first XSHT
@@ -827,6 +818,15 @@ proc main() {
 - **Where:** crates/xsht/src lint.prefer-text-pattern Rust implementation and its CLI fixtures; typed source tooling from #274
 - **Problem:** Rust still implements two diagnostic-only recognizers: positional use after a typed split and the prefix-check/byte-slice idiom.
 - **Recommendation:** Use only a narrow internal trusted lexer/checker projection, never a public AST expansion or second parser. Prove exact enabled/disabled diagnostic, span, suppression, escaping and Unicode parity before deleting both Rust recognizers. Stop without meaningful net Rust deletion or if enabled corpus wall time or peak RSS regresses materially.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-497 · P3 · Move the XSHT profile comparison CLI contract to native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** crates/xsht/tests/cli.rs (profile_compare_* and its exclusive fixture helpers); crates/xsht/tests/fixtures/profile/compare-{base,new}.json
+- **Problem:** Four deterministic black-box tests for comparing profile documents still author fixtures, invoke the CLI, and assert text and JSON in Rust.
+- **Recommendation:** Move the full deterministic comparison family to native XSH: regression thresholds and clean self-compare, unusable collection metadata, unique shifted definitions, and ambiguous or materially unmatched work. Reuse the existing inputs and preserve exact statuses, meaningful human rows, and JSON outcome and reasons. Compare old and new on the same binary, then delete only the Rust fixtures and helpers made redundant. Leave collection, timing, trace, and runtime tests in Rust.
 - **Fix with:** none
 - **Effort:** M
 
