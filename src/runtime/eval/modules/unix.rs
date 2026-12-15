@@ -7,7 +7,6 @@ use crate::source::Span;
 use rustix::{io as rio, process as rprocess};
 #[cfg(feature = "native-tests")]
 use std::collections::BTreeMap;
-use std::num::NonZeroI32;
 
 /// The native-test double for the `unix` process-group, PID 1, tty, identity,
 /// hostname, and exec entries. While installed those entries return fixed
@@ -388,7 +387,17 @@ impl Evaluator {
 }
 
 fn signal_from_i32(signal: i32) -> Option<rprocess::Signal> {
-    NonZeroI32::new(signal)
-        // SAFETY: structure(none): reads no prepared IR. Nothing here establishes rustix's precondition that the number names a signal outside the libc-reserved range: https://github.com/laputa-systems/xsh/issues/262
-        .map(|signal| unsafe { rprocess::Signal::from_raw_nonzero_unchecked(signal) })
+    rprocess::Signal::from_named_raw(signal)
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    #[test]
+    fn process_signal_numbers_map_to_named_signals() {
+        for signal in [rprocess::Signal::HUP, rprocess::Signal::INT, rprocess::Signal::TERM] {
+            assert_eq!(signal_from_i32(signal.as_raw()), Some(signal));
+        }
+    }
 }
