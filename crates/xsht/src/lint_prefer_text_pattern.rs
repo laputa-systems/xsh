@@ -1,4 +1,5 @@
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, Label, Severity};
+use xsh::execution::{evaluator::PreparedPureToolPolicy, value::{RecordMap, Value}};
 use xsh::frontend::check::Type;
 use xsh::frontend::source::Span;
 use xsh::frontend::syntax::arena::{
@@ -6,206 +7,109 @@ use xsh::frontend::syntax::arena::{
 };
 use xsh::frontend::syntax::token::TokenTag;
 
-/// A token of a statement: its tag and its text.
-type Token<'a> = (TokenTag, &'a str, usize);
+static POLICY: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
 
-fn tokens(source: &str, span: Span) -> Vec<Token<'_>> {
-    let Some(text) = source.get(span.range()) else {
-        return Vec::new();
-    };
-    let table = xsh::frontend::syntax::lexer::Lexer::new(span.source_id, text)
-        .lex_compact()
-        .token_table;
-    (0..table.len())
-        .filter_map(|index| {
-            let start = table.start_at(index)?;
-            let end = table.end_at(index, text)?;
-            let tag = table.tag_at(index)?;
-            (tag != TokenTag::Eof).then_some((tag, text.get(start..end)?, span.start() + start))
-        })
-        .collect()
+fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Record(RecordMap::Dynamic(fields.into_iter().map(|(name, value)| (name.into(), value)).collect()))
 }
 
-/// The text of a plain `"..."` literal that holds no escape, so its bytes
-/// are the ones written.
-fn plain_literal<'a>(token: &Token<'a>) -> Option<&'a str> {
-    let (tag, text, _) = *token;
-    (tag == TokenTag::String && !text.contains('\\'))
-        .then(|| text.strip_prefix('"')?.strip_suffix('"'))
-        .flatten()
-        .filter(|inner| !inner.is_empty() && !inner.contains(['"', '{', '}']))
+fn offset(n: usize) -> Value {
+    Value::Int(i64::try_from(n).expect("source offsets fit i64"))
 }
 
-/// Two shapes that take text apart by position, where a text pattern names
-/// the pieces instead.
-///
-/// The first is a `let parts = text.split("SEP")` whose pieces later
-/// statements of the block read as `parts[0]`, `parts[1]`: the pattern
-/// `f"{a}SEP{b}"` binds them and fails to match where an index would be out
-/// of range. The second is `text.starts_with("PREFIX")` in a statement that
-/// also slices `text` at the prefix's length, which `f"PREFIX{rest}"` says
-/// once.
-///
-/// Neither is rewritten. A pattern matches the whole text and its last hole
-/// takes the rest, so `f"{a}:{b}"` keeps a second `:` in `b` where `split`
-/// would make a third piece; which the author means is not in the code.
-pub(super) fn lint_positional_text(linter: &mut super::Linter<'_>, stmts: &[StmtId]) {
-    for (index, stmt) in stmts.iter().enumerate() {
-        if let Some(diagnostic) = split_read_by_position(linter, stmts, index) {
-            linter.diagnostics.push(diagnostic);
-        }
-        let span = linter.arena.stmt(*stmt).span;
-        linter
-            .diagnostics
-            .extend(prefix_test_with_slice(linter.source, span));
-    }
+// Keep the exact per-statement lexer boundary: a nested statement is seen
+// separately by the linter's block hook, and its range is not a parser API.
+fn tokens(source: &str, span: Span, origin: usize) -> Value {
+    let Some(text) = source.get(span.range()) else { return Value::List(Vec::new()) };
+    let table = xsh::frontend::syntax::lexer::Lexer::new(span.source_id, text).lex_compact().token_table;
+    let base = span.start() - origin;
+    Value::List((0..table.len()).filter_map(|index| {
+        let tag = match table.tag_at(index)? {
+            TokenTag::Eof => return None,
+            TokenTag::Ident => "Ident",
+            TokenTag::LBracket => "LBracket",
+            TokenTag::RBracket => "RBracket",
+            TokenTag::LBrace => "LBrace",
+            TokenTag::DollarLBrace => "DollarLBrace",
+            TokenTag::RBrace => "RBrace",
+            TokenTag::Dot => "Dot",
+            TokenTag::LParen => "LParen",
+            TokenTag::RParen => "RParen",
+            TokenTag::Int => "Int",
+            TokenTag::String => "String",
+            _ => "Other",
+        };
+        let start = table.start_at(index)?;
+        let end = table.end_at(index, text)?;
+        text.get(start..end)?;
+        Some(record([("tag", Value::Str(tag.into())), ("start", offset(base + start)), ("end", offset(base + end))]))
+    }).collect())
 }
 
-fn split_read_by_position(
-    linter: &super::Linter<'_>,
-    stmts: &[StmtId],
-    index: usize,
-) -> Option<Diagnostic> {
+fn split_binding(linter: &super::Linter<'_>, statement: StmtId, origin: usize) -> Option<Value> {
     let arena = linter.arena;
-    let stmt = arena.stmt(stmts[index]);
-    let ArenaStmtKind::Let {
-        target,
-        initializer: ArenaExprOrRun::Expr(initializer),
-        ..
-    } = stmt.kind
-    else {
-        return None;
-    };
-    let ArenaBindingTargetKind::Name(name) = arena.binding_target(target).kind else {
-        return None;
-    };
-    let ArenaExprKind::Call { callee, args } = arena.expr(initializer).kind else {
-        return None;
-    };
-    let ArenaExprKind::Field { base, name: method } = arena.expr(callee).kind else {
-        return None;
-    };
-    if method.as_str().as_str() != "split"
-        || linter.expr_types.get(&arena.expr(base).span) != Some(&Type::Str)
-    {
-        return None;
-    }
-    let [separator] = arena.call_args(args) else {
-        return None;
-    };
-    let ArenaCallArgKind::Positional(separator) = separator.kind else {
-        return None;
-    };
-    let separator_span = arena.expr(separator).span;
-    let separator = tokens(linter.source, separator_span);
-    let [separator] = separator.as_slice() else {
-        return None;
-    };
-    let separator = plain_literal(separator)?;
-    // The pieces read by a literal position in the rest of the block.
-    let name = name.as_str();
-    let mut positions = Vec::new();
-    for later in &stmts[index + 1..] {
-        let later = tokens(linter.source, arena.stmt(*later).span);
-        for window in later.windows(4) {
-            if let [
-                (TokenTag::Ident, word, _),
-                (TokenTag::LBracket, ..),
-                (TokenTag::Int, position, _),
-                (TokenTag::RBracket, ..),
-            ] = window
-                && *word == name.as_str()
-                && let Ok(position) = position.parse::<usize>()
-                && !positions.contains(&position)
-            {
-                positions.push(position);
-            }
-        }
-    }
-    if positions.len() < 2 {
-        return None;
-    }
-    let pieces = positions.iter().max()? + 1;
-    let holes = (0..pieces)
-        .map(|piece| format!("{{{}}}", (b'a' + (piece % 26) as u8) as char))
-        .collect::<Vec<_>>()
-        .join(separator);
-    Some(
-        Diagnostic::new(
-            Severity::Note,
-            "pieces of a split are read by position; a text pattern names them",
-        )
-        .with_code(DiagnosticCode::LintPreferTextPattern)
-        .with_label(Label::secondary(
-            stmt.span,
-            format!("`{name}[N]` is read below; consider `if let f\"{holes}\" = ...`"),
-        ))
-        .with_note(
-            "the pattern must match the whole text, and its last hole takes the rest, including any further separator",
-        ),
-    )
+    let ArenaStmtKind::Let { target, initializer: ArenaExprOrRun::Expr(initializer), .. } = arena.stmt(statement).kind else { return None };
+    let ArenaBindingTargetKind::Name(name) = arena.binding_target(target).kind else { return None };
+    let ArenaExprKind::Call { callee, args } = arena.expr(initializer).kind else { return None };
+    let ArenaExprKind::Field { base, name: method } = arena.expr(callee).kind else { return None };
+    if method.as_str().as_str() != "split" || linter.expr_types.get(&arena.expr(base).span) != Some(&Type::Str) { return None }
+    let [separator] = arena.call_args(args) else { return None };
+    let ArenaCallArgKind::Positional(separator) = separator.kind else { return None };
+    Some(record([
+        ("name", Value::Str(name.to_string().into())),
+        ("separator", tokens(linter.source, arena.expr(separator).span, origin)),
+    ]))
 }
 
-fn prefix_test_with_slice(source: &str, span: Span) -> Vec<Diagnostic> {
-    let tokens = tokens(source, span);
-    let mut diagnostics = Vec::new();
-    // A statement nested in this one is visited with its own block, so only
-    // a test outside every brace of this statement is this statement's.
-    let mut depth = 0usize;
-    for (at, window) in tokens.windows(6).enumerate() {
-        match window[0].0 {
-            TokenTag::LBrace | TokenTag::DollarLBrace => depth += 1,
-            TokenTag::RBrace => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if depth != 0 {
-            continue;
-        }
-        let [
-            (TokenTag::Ident, subject, start),
-            (TokenTag::Dot, ..),
-            (TokenTag::Ident, "starts_with", _),
-            (TokenTag::LParen, ..),
-            literal,
-            (TokenTag::RParen, _, end),
-        ] = window
-        else {
-            continue;
-        };
-        // A name that is itself a field, as in `entry.name.starts_with`, is
-        // not the whole subject.
-        if at > 0 && tokens[at - 1].0 == TokenTag::Dot {
-            continue;
-        }
-        let Some(prefix) = plain_literal(literal) else {
-            continue;
-        };
-        let sliced = tokens[at + 6..].windows(5).any(|later| {
-            matches!(
-                later,
-                [(TokenTag::Ident, word, _), (TokenTag::Dot, ..), (TokenTag::Ident, "byte_slice", _), (TokenTag::LParen, ..), (TokenTag::Int, offset, _)]
-                    if word == subject && offset.parse::<usize>() == Ok(prefix.len())
-            )
-        });
-        if !sliced {
-            continue;
-        }
-        diagnostics.push(
-            Diagnostic::new(
-                Severity::Note,
-                "a prefix test and a slice at its length say one thing twice; a text pattern says it once",
-            )
-            .with_code(DiagnosticCode::LintPreferTextPattern)
-            .with_label(Label::secondary(
-                Span::new(span.source_id, *start, end + 1),
-                format!(
-                    "`{subject}.byte_slice({}, ...)` follows; consider `if let f\"{prefix}{{rest}}\" = {subject}`",
-                    prefix.len()
-                ),
-            )),
-        );
+pub(super) fn lint_positional_text(linter: &mut super::Linter<'_>, statements: &[StmtId]) {
+    match policy_findings(linter, statements) {
+        Ok(findings) => linter.diagnostics.extend(findings),
+        Err(error) => linter.diagnostics.push(Diagnostic::error(format!("XSHT positional text policy failed: {error}"))
+            .with_code(DiagnosticCode::LintPreferTextPattern)),
     }
-    diagnostics
+}
+
+fn policy_findings(linter: &super::Linter<'_>, statements: &[StmtId]) -> Result<Vec<Diagnostic>, String> {
+    let Some((first, rest)) = statements.split_first() else { return Ok(Vec::new()) };
+    let first = linter.arena.stmt(*first).span;
+    let last = rest.last().map_or(first, |last| linter.arena.stmt(*last).span);
+    let Some(source) = linter.source.get(first.start()..last.end()) else { return Ok(Vec::new()) };
+    if !source.contains("split") && !source.contains("starts_with") { return Ok(Vec::new()) }
+    let rows = statements.iter().map(|&statement| {
+        let span = linter.arena.stmt(statement).span;
+        record([
+            ("start", offset(span.start() - first.start())),
+            ("end", offset(span.end() - first.start())),
+            ("tokens", tokens(linter.source, span, first.start())),
+            ("split", split_binding(linter, statement, first.start()).unwrap_or(Value::Null)),
+        ])
+    }).collect();
+    let policy = POLICY.get_or_init(|| PreparedPureToolPolicy::prepare(
+        "<xsht:positional-text>", include_str!("../../../dev/tooling/lint_text_pattern.xsh"), &["positional_text"],
+    )).as_ref().map_err(Clone::clone)?;
+    let Value::List(advice) = policy.evaluate("positional_text", &[Value::Str(source.into()), Value::List(rows)])? else {
+        return Err("expected a list of notes".into());
+    };
+    advice.into_iter().map(|row| {
+        let Value::Record(row) = row else { return Err("expected a note record".into()) };
+        let field = |key: &str| row.iter().find_map(|(name, value)| (name == key).then_some(value));
+        let (Some(Value::Bool(split)), Some(Value::Int(start)), Some(Value::Int(end)), Some(Value::Str(detail))) =
+            (field("split"), field("start"), field("end"), field("detail")) else { return Err("invalid note fields".into()) };
+        let start = usize::try_from(*start).map_err(|_| "invalid note start")?;
+        let end = usize::try_from(*end).map_err(|_| "invalid note end")?;
+        if source.get(start..end).is_none() { return Err("note span is outside the block".into()) }
+        let message = if *split {
+            "pieces of a split are read by position; a text pattern names them"
+        } else {
+            "a prefix test and a slice at its length say one thing twice; a text pattern says it once"
+        };
+        let diagnostic = Diagnostic::new(Severity::Note, message)
+            .with_code(DiagnosticCode::LintPreferTextPattern)
+            .with_label(Label::secondary(Span::new(first.source_id, first.start() + start, first.start() + end), detail.to_string()));
+        Ok(if *split {
+            diagnostic.with_note("the pattern must match the whole text, and its last hole takes the rest, including any further separator")
+        } else { diagnostic })
+    }).collect()
 }
 
 #[cfg(test)]
