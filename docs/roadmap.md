@@ -378,6 +378,14 @@ port. The callable prototype passed graph fixtures, but would replace
 about 17 Rust lines while copying the graph per bundle; name resolution
 and signal shadowing would stay in Rust. Constants and types use separate
 facts. No PR or new graph bridge; keep the existing rules.
+XSH-488's [paired optimized x86-64 pilot](https://github.com/laputa-systems/xsh/actions/runs/49636859279)
+preserved ordered lint results and spans on the fixed corpus and focused cases.
+With the suffix-copy fix, nine paired runs still put median enabled lint time
+at 21.13 s vs 17.33 s for Rust (22.1% paired overhead; median A/A change
+below 1%). Peak RSS changed by 0.8% paired. The 5% time budget failed.
+Keep the Rust rules and preserve `34194b3f` as an experiment. Revisit only
+with a smaller shared checked-token view that demonstrably cuts projection
+and boundary cost, without a second recognizer.
 Return typed parse diagnostics, preserve the source's span convention, and
 bind node references to that source snapshot. Don't force a whole-tree
 dump, make Rust arena IDs public, or mirror the internal tree.
