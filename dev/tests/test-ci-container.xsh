@@ -275,7 +275,7 @@ test test_image_checksum_fails_closed { |ctx|
   fp"{root}/dev".mkdir()
   let dockerfile = fp"{root}/Dockerfile.test"
   let lock = fp"{root}/dev/images.lock"
-  assert match ci_image.pinned_image(root) { Ok(_) => false; Err(_) => true }
+  assert ci_image.pinned_image(root) is Err(_)
   dockerfile.write("fixture\n")
   let digest = hash.sha256(dockerfile)?.hex()
   lock.write(f"pinned-image\n{digest}\n")
@@ -286,5 +286,5 @@ test test_image_checksum_fails_closed { |ctx|
     Err(error) => assert error.message == "stale image lock: run cargo dev image build, publish the layout, and repin dev/images.lock"
   }
   lock.write("pinned-image\n")
-  assert match ci_image.pinned_image(root) { Ok(_) => false; Err(_) => true }
+  assert ci_image.pinned_image(root) is Err(_)
 }
