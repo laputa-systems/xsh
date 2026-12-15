@@ -857,15 +857,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-496 · P3 · SQLite errors discard the engine's detailed message
-
-- **Area:** stdlib · sqlite
-- **Where:** `src/modules/sqlite.rs` (error conversion from `rusqlite::Error`)
-- **Problem:** On release `a9b1734f`, executing `UPDATE meta SET value = ? WHERE key = ?` against a database that has no `meta` table fails with `sqlite.execute: Error code 1: SQL logic error`. Node's `node:sqlite` reports SQLite's own detail, `no such table: meta`. The XSH module drops the detail string that `rusqlite::Error::SqliteFailure` carries, so ported operations scripts cannot report which table, column or constraint failed. Found by the agentctl `scripts/ops` port (TypeScript-to-XSH campaign, 2026-12-15). That port accepted the different text as a recorded exception.
-- **Recommendation:** Keep the engine's detailed message in the structured SQLite error, alongside its category and numeric primary and extended codes, and include it in the rendered message. Add regressions for a missing table and for a constraint violation, whose detail names the constraint. Then update the `node:sqlite` row of the TypeScript porting guide.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
