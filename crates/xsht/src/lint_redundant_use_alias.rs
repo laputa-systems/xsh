@@ -17,17 +17,20 @@ pub(super) fn lint_redundant_use_aliases(view: &CheckBundleView<'_>, source: &st
     }
 }
 
-static ORDER: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
 const IMPORT_POLICY: &str = include_str!("../../../dev/tooling/lint_imports.xsh");
+
+fn import_policy() -> Result<&'static PreparedPureToolPolicy, String> {
+    POLICY.get_or_init(|| PreparedPureToolPolicy::prepare(
+        "<xsht:lint-imports>", IMPORT_POLICY, &["import_order", "alias_findings"],
+    )).as_ref().map_err(Clone::clone)
+}
 
 fn field<'a>(record: &'a RecordMap, key: &str) -> Option<&'a Value> {
     record.iter().find_map(|(spelling, value)| (spelling == key).then_some(value))
 }
 
 pub(super) fn import_order(source: &str, rows: Vec<Value>) -> Result<Option<(bool, String)>, String> {
-    let policy = ORDER.get_or_init(|| PreparedPureToolPolicy::prepare("<xsht:lint-imports>", IMPORT_POLICY, "import_order"))
-        .as_ref().map_err(Clone::clone)?;
-    match policy.evaluate(&[Value::Str(source.into()), Value::List(rows)])? {
+    match import_policy()?.evaluate("import_order", &[Value::Str(source.into()), Value::List(rows)])? {
         Value::Null => Ok(None),
         Value::Record(advice) => {
             match (field(&advice, "manual"), field(&advice, "replacement")) {
@@ -62,14 +65,7 @@ fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagn
         ]))));
     }
     let Some(source_id) = source_id else { return Ok(Vec::new()) };
-    let policy = POLICY.get_or_init(|| {
-        PreparedPureToolPolicy::prepare(
-            "<xsht:lint-imports>",
-            IMPORT_POLICY,
-            "alias_findings",
-        )
-    }).as_ref().map_err(Clone::clone)?;
-    let result = policy.evaluate(&[Value::Str(source.into()), Value::List(imports)])?;
+    let result = import_policy()?.evaluate("alias_findings", &[Value::Str(source.into()), Value::List(imports)])?;
     let Value::List(findings) = result else { return Err("expected a list of findings".into()) };
     let text = |record: &RecordMap, key: &str| match field(record, key) {
         Some(Value::Str(text)) => Ok(text.to_string()),

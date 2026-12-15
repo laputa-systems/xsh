@@ -161,13 +161,13 @@ pub struct EvalOutput {
 pub struct PreparedPureToolPolicy {
     sources: Arc<SourceMap>,
     program: Arc<FullProgram>,
-    function: LoweredFunctionKey,
+    functions: BTreeMap<&'static str, LoweredFunctionKey>,
     span: Span,
 }
 
 #[cfg(feature = "tools")]
 impl PreparedPureToolPolicy {
-    pub fn prepare(label: &str, source: &str, function: &str) -> Result<Self, String> {
+    pub fn prepare(label: &str, source: &str, exports: &[&'static str]) -> Result<Self, String> {
         let mut sources = SourceMap::new();
         let id = sources.add_file(label, source);
         let parsed = crate::syntax::parser::Parser::parse_source_arena_only(id, source);
@@ -190,18 +190,23 @@ impl PreparedPureToolPolicy {
             let plan = evaluator.prepare_compact_indexed_only_or_diagnostic(program, id, false)
                 .map_err(|diagnostic| diagnostic.message)?;
             let compiled = evaluator.indexed_program.take().ok_or_else(|| "tool policy did not install a checked program".to_string())?;
-            let function = LoweredFunctionKey::Name(Name::intern(function));
-            if compiled.function_view(function, CallableKind::Pure).ok().flatten().is_none() {
-                return Err("tool policy does not declare the requested pure function".into());
+            let mut functions = BTreeMap::new();
+            for &export in exports {
+                let function = LoweredFunctionKey::Name(Name::intern(export));
+                if compiled.function_view(function, CallableKind::Pure).ok().flatten().is_none() {
+                    return Err(format!("tool policy does not declare pure function {export}"));
+                }
+                functions.insert(export, function);
             }
-            Ok(Self { sources: Arc::clone(&evaluator.sources), program: compiled, function, span: plan.script_span })
+            Ok(Self { sources: Arc::clone(&evaluator.sources), program: compiled, functions, span: plan.script_span })
         })
     }
 
-    pub fn evaluate(&self, args: &[Value]) -> Result<Value, String> {
+    pub fn evaluate(&self, export: &str, args: &[Value]) -> Result<Value, String> {
+        let function = *self.functions.get(export).ok_or_else(|| format!("undeclared tool policy function {export}"))?;
         let mut evaluator = Evaluator::new_with_shared_sources(Vec::new(), Arc::clone(&self.sources));
         evaluator.indexed_program = Some(Arc::clone(&self.program));
-        evaluator.call_indexed_direct(self.function, CallableKind::Pure, args, self.span)
+        evaluator.call_indexed_direct(function, CallableKind::Pure, args, self.span)
             .ok_or_else(|| "checked tool policy function was not found".to_string())?
             .map_err(|error| error.message.clone())
     }
