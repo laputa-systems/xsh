@@ -648,7 +648,15 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         && let Some(collector) = coverage.as_mut()
     {
         stdout.push('\n');
-        stdout.push_str(&collector.render());
+        match collector.try_render() {
+            Ok(report) => stdout.push_str(&report),
+            Err(message) => {
+                failed += 1;
+                coverage_error.get_or_insert(message.clone());
+                stdout.push_str("test coverage ... FAILED\n");
+                failure_details.push(("coverage".to_string(), message, Vec::new(), Vec::new()));
+            }
+        }
     }
 
     if !failure_details.is_empty() {

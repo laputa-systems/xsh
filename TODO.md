@@ -685,15 +685,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-435 · P3 · The `lint.redundant-optional-fallback` fix leaves parentheses the checker rejects
-
-- **Area:** Lint
-- **Where:** the `lint.redundant-optional-fallback` fix
-- **Problem:** `exit != null and (exit ?? 0) in codes` is fixed to `exit != null and (exit) in codes`, which fails `xsht check` with `check.redundant-parens`. Seen with `xsht lint --fix --only lint.redundant-optional-fallback` on master (2026-12-13) in the code mode judge port.
-- **Recommendation:** Drop the parentheses with the fallback when they only grouped it, and add a fix test whose output must pass `xsht check`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
@@ -856,15 +847,6 @@ proc main() {
 - **Recommendation:** Use only a narrow internal trusted lexer/checker projection, never a public AST expansion or second parser. Prove exact enabled/disabled diagnostic, span, suppression, escaping and Unicode parity before deleting both Rust recognizers. Stop without meaningful net Rust deletion or if enabled corpus wall time or peak RSS regresses materially.
 - **Fix with:** none
 - **Effort:** M
-
-### XSH-496 · P3 · SQLite errors discard the engine's detailed message
-
-- **Area:** stdlib · sqlite
-- **Where:** `src/modules/sqlite.rs` (error conversion from `rusqlite::Error`)
-- **Problem:** On release `a9b1734f`, executing `UPDATE meta SET value = ? WHERE key = ?` against a database that has no `meta` table fails with `sqlite.execute: Error code 1: SQL logic error`. Node's `node:sqlite` reports SQLite's own detail, `no such table: meta`. The XSH module drops the detail string that `rusqlite::Error::SqliteFailure` carries, so ported operations scripts cannot report which table, column or constraint failed. Found by the agentctl `scripts/ops` port (TypeScript-to-XSH campaign, 2026-12-15). That port accepted the different text as a recorded exception.
-- **Recommendation:** Keep the engine's detailed message in the structured SQLite error, alongside its category and numeric primary and extended codes, and include it in the rendered message. Add regressions for a missing table and for a constraint violation, whose detail names the constraint. Then update the `node:sqlite` row of the TypeScript porting guide.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
@@ -1181,15 +1163,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-394 · P4 · lint.prefer-inferred-variant suggests a bare variant that does not resolve after `?` in a comparison
-
-- **Area:** xsht lint
-- **Where:** crates/xsht/src/lint.rs (prefer-inferred-variant)
-- **Problem:** `assert test_workflows.test_part("all")? == test_workflows.All` draws prefer-inferred-variant, but the suggested `== All` fails to check with check.unresolved-name: the right side of `==` gets no expected type from the left side's `?` result. Found writing dev/tests/test-native-workflows.xsh::test_ci_test_part_names_select_one_half_and_reject_unknown_names, which now compares against `Ok(test_workflows.All)` instead.
-- **Recommendation:** Fire the lint only where the checker actually supplies the expected type (or make `==` propagate the left operand type to a bare variant); add a lint test with the `?` comparison shape.
-- **Fix with:** none
-- **Effort:** S
-
 ```xsh
 const boundary = rx"\bfoo"
 const word = rx"^\w$"
@@ -1303,15 +1276,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** The util-linux lease writes its cleanup fence into the lease file it holds. Python wrote through the locked descriptor (`os.pwrite`, `os.ftruncate`, `os.fsync`), so the text always reached the locked inode. XSH can only write by path, which opens the name again; if the name were replaced after the lock was taken, the fence would go to the new file while the old inode stays locked. The port checks the device and inode after it locks, but cannot close the window before the write.
 - **Recommendation:** Give `FsLock` positional write, truncate and sync methods that act on its descriptor, or let `bytes.write_at` and `Path.truncate` take a held `FsLock`. Then make `mark_cleanup_unresolved` write through the lock.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-436 · P4 · `json.declared_keys` cannot reach an object inside a list
-
-- **Area:** Stdlib, JSON
-- **Where:** `json.declared_keys(text, path:)`
-- **Problem:** The path holds only object keys, so the declared order of `capabilities[i].input` in a code mode `task.json` is unreachable. Python reads it from insertion order. The judge port (`bench/codemode/harness_xsh/bindings.xsh`) reads the order from `yaml.compose`, since JSON is YAML.
-- **Recommendation:** Accept Int list indexes in the path (`path: ["capabilities", 0, "input"]`) and add a native test.
-- **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
 ### XSH-439 · P4 · Two module-shadow edges after the binding relaxation

@@ -680,7 +680,7 @@ test test_formal_corpora_gate_can_be_selected_by_case {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.plan_paths(ctx, tests.Verification, [], ["test-formal-corpora"], gates.Change)?
   assert [entry.id for entry in plan.cases] == ["test-formal-corpora"]
-  if let gates.RunCommand(spec) = plan.cases[0].execution {
+  if let .RunCommand(spec) = plan.cases[0].execution {
     let argv = ["/work/target/corpus", @gates.harness_arguments(spec.argv)]
     assert gates.harness_selects("runtime::eval::statement_cases_tests::production_matches_lean_ordinary_scope_contexts", argv)
     assert gates.harness_selects("lean_corpus::finite_conformance_cases_are_tests_ci_runs", argv)

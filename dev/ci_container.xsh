@@ -10,6 +10,8 @@
 ##! A native x86-64 pilot can opt in with XSH_CI_TARGET=x86_64-unknown-linux-musl.
 ##! The target must match the host, the bootstrap binary, and mounted tools.
 
+use ci_image
+
 ## The CI suites.
 export enum Suite { Lint, Test }
 
@@ -221,7 +223,7 @@ proc host_inputs() [fs, process, env, time, error] -> Result[HostInputs, Error] 
     settings: settings,
     python: tool("python3")?.parent().parent(),
     xsh: applet.current_exe()?.resolve()?,
-    image: fp"{root}/dev/images.lock".read_lines()?[0],
+    image: ci_image.pinned_image(root)?,
     test_part: env.get("XSH_CI_TEST_PART") ?? "all",
   }
 }
