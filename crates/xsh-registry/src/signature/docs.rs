@@ -1746,6 +1746,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("syntax", "inspect") => Some((
             "Read declarations and optionally surface groups as typed findings.",
             "Malformed source returns diagnostics and no findings. Offsets are zero-based and half-open.",
+            &[],
         )),
         ("test", "ok" | "eq" | "ne" | "error_kind") => Some((
             "Asserts one native-test condition.",

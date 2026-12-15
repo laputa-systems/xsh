@@ -81,7 +81,7 @@ pub fn main() -> ExitCode {
         }) => finish_timed("lint", |timings| {
             lint_files_timed(&files, fix, runless, only, deny_notes, timings)
         }),
-        Ok(Command::Ast { script, at, kind, json }) => finish_command(|| query_syntax(&script, at, kind.as_deref(), json)),
+        Ok(Command::Ast { script, at, kind, name, json }) => finish_command(|| query_syntax(&script, at, kind.as_deref(), name.as_deref(), json)),
         Ok(Command::Highlight { script }) => finish_command(|| highlight_script(&script)),
         Ok(Command::Desugar { script }) => finish_command(|| desugar_script(&script)),
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
@@ -144,6 +144,7 @@ enum Command {
         script: String,
         at: Option<usize>,
         kind: Option<String>,
+        name: Option<String>,
         json: bool,
     },
     Highlight {
@@ -463,7 +464,7 @@ fn parse_ast(args: &[String]) -> Result<Command, String> {
             Some("json") => true,
             Some(_) => return Err("`xsht ast --format` accepts text or json".to_string()),
         };
-        Ok(Command::Ast { script: script.clone(), at, kind: parsed.value("--kind").map(str::to_string), json })
+        Ok(Command::Ast { script: script.clone(), at, kind: parsed.value("--kind").map(str::to_string), name: parsed.value("--name").map(str::to_string), json })
     })
 }
 

@@ -8,10 +8,10 @@ fn output(status: u8, stdout: String, stderr: String) -> CliOutput {
 }
 
 pub fn ast_script(script: &str) -> CliOutput {
-    query_syntax(script, None, None, false)
+    query_syntax(script, None, None, None, false)
 }
 
-pub(crate) fn query_syntax(script: &str, at: Option<usize>, kind: Option<&str>, json: bool) -> CliOutput {
+pub(crate) fn query_syntax(script: &str, at: Option<usize>, kind: Option<&str>, name: Option<&str>, json: bool) -> CliOutput {
     let source = match std::fs::read_to_string(script) {
         Ok(source) => source,
         Err(error) => return output(2, String::new(), format!("xsht: failed to read '{script}': {error}\n")),
@@ -32,6 +32,9 @@ pub(crate) fn query_syntax(script: &str, at: Option<usize>, kind: Option<&str>, 
     if let Some(kind) = kind {
         findings.retain(|finding| finding.kind == kind);
     }
+    if let Some(name) = name {
+        findings.retain(|finding| finding.name.as_deref() == Some(name));
+    }
     if json {
         return match deser_json::to_string(&findings) {
             Ok(encoded) => output(0, format!("{encoded}\n"), String::new()),
@@ -48,4 +51,30 @@ pub(crate) fn query_syntax(script: &str, at: Option<usize>, kind: Option<&str>, 
             .expect("writing to String cannot fail");
     }
     output(0, text, String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_and_declarations_share_source_byte_spans() {
+        let source = "# café\npure first() -> Int { (1) }\n";
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), source).unwrap();
+        let path = file.path().to_str().unwrap();
+        let offset = source.find('1').unwrap();
+        let json = query_syntax(path, Some(offset), None, None, true);
+        assert_eq!(json.status, 0);
+        let json = String::from_utf8(json.stdout).unwrap();
+        assert!(json.find("\"kind\":\"paren\"").unwrap() < json.find("\"kind\":\"pure\"").unwrap());
+        let invalid = query_syntax(path, Some(source.find('é').unwrap() + 1), None, None, false);
+        assert_eq!(invalid.status, 2);
+        assert!(invalid.stdout.is_empty());
+        let selected = query_syntax(path, None, Some("pure"), Some("first"), false);
+        assert_eq!(selected.status, 0);
+        assert!(String::from_utf8(selected.stdout).unwrap().contains("\tpure\tfirst\t"));
+        let missing = query_syntax(path, None, None, Some("missing"), true);
+        assert_eq!(missing.stdout, b"[]\n");
+    }
 }

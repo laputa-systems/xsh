@@ -377,6 +377,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         options: &[
             OptionSpec { names: &["--at"], arg: OptionArg::value_or_equals("BYTE"), repeatable: false, description: "Show enclosing nodes at a zero-based UTF-8 byte offset, smallest first" },
             OptionSpec { names: &["--kind"], arg: OptionArg::value_or_equals("KIND"), repeatable: false, description: "Show only findings of the selected kind" },
+            OptionSpec { names: &["--name"], arg: OptionArg::value_or_equals("NAME"), repeatable: false, description: "Find an exact declaration name" },
             OptionSpec { names: &["--format"], arg: OptionArg::value_or_equals("FORMAT").in_usage("text|json"), repeatable: false, description: "Render text or JSON" },
         ],
         removed: &[],

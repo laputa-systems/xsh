@@ -15,3 +15,7 @@ export pure of_kind(snapshot: Snapshot, kind: Str) -> List[Finding] {
 export pure enclosing(snapshot: Snapshot, offset: Int) -> List[Finding] {
   [finding for finding in snapshot.findings if finding.start <= offset and offset < finding.end]
 }
+
+export pure contained(snapshot: Snapshot, start: Int, end: Int) -> List[Finding] {
+  [finding for finding in snapshot.findings if start <= finding.start and finding.end <= end]
+}

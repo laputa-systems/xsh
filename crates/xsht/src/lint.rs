@@ -6213,10 +6213,10 @@ fn import_policy_key(arena: &AstArena, stmt: StmtId) -> xsh::execution::value::V
     let use_stmt = arena.use_stmt(use_id);
     let path = arena.names(use_stmt.path).map(|part| part.to_string()).collect::<Vec<_>>().join(".");
     let alias = use_stmt.alias.map_or(Value::Null, |name| Value::Str(name.to_string().into()));
-    Value::Record(RecordMap::from([
+    Value::Record(RecordMap::Dynamic(BTreeMap::from([
         ("path".into(), Value::Str(path.into())),
         ("alias".into(), alias),
-    ]))
+    ])))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

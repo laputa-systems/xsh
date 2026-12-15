@@ -20,13 +20,17 @@ pub(super) fn lint_redundant_use_aliases(view: &CheckBundleView<'_>, source: &st
 static ORDER: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
 const IMPORT_POLICY: &str = include_str!("../../../dev/tooling/lint_imports.xsh");
 
+fn field<'a>(record: &'a RecordMap, key: &str) -> Option<&'a Value> {
+    record.iter().find_map(|(spelling, value)| (spelling == key).then_some(value))
+}
+
 pub(super) fn import_order(source: &str, rows: Vec<Value>) -> Result<Option<(bool, String)>, String> {
     let policy = ORDER.get_or_init(|| PreparedPureToolPolicy::prepare("<xsht:lint-imports>", IMPORT_POLICY, "import_order"))
         .as_ref().map_err(Clone::clone)?;
     match policy.evaluate(&[Value::Str(source.into()), Value::List(rows)])? {
         Value::Null => Ok(None),
         Value::Record(advice) => {
-            match (advice.get("manual"), advice.get("replacement")) {
+            match (field(&advice, "manual"), field(&advice, "replacement")) {
                 (Some(Value::Bool(manual)), Some(Value::Str(replacement))) => Ok(Some((*manual, replacement.to_string()))),
                 _ => Err("invalid import ordering advice".into()),
             }
@@ -49,13 +53,13 @@ fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagn
             return Err("imports crossed source snapshots".into());
         }
         source_id = Some(span.source_id);
-        imports.push(Value::Record(RecordMap::from([
+        imports.push(Value::Record(RecordMap::Dynamic(std::collections::BTreeMap::from([
             ("kind".into(), Value::Str("use".into())),
             ("name".into(), name(import.alias)),
             ("import_binding".into(), name(arena.names(import.path).last())),
             ("start".into(), Value::Int(i64::try_from(span.start()).expect("source offsets fit i64"))),
             ("end".into(), Value::Int(i64::try_from(span.end()).expect("source offsets fit i64"))),
-        ])));
+        ]))));
     }
     let Some(source_id) = source_id else { return Ok(Vec::new()) };
     let policy = POLICY.get_or_init(|| {
@@ -67,12 +71,12 @@ fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagn
     }).as_ref().map_err(Clone::clone)?;
     let result = policy.evaluate(&[Value::Str(source.into()), Value::List(imports)])?;
     let Value::List(findings) = result else { return Err("expected a list of findings".into()) };
-    let text = |record: &RecordMap, key: &str| match record.get(key) {
+    let text = |record: &RecordMap, key: &str| match field(record, key) {
         Some(Value::Str(text)) => Ok(text.to_string()),
         _ => Err(format!("invalid policy text field {key}")),
     };
     let checked_span = |record: &RecordMap| {
-        let offset = |key: &str| match record.get(key) {
+        let offset = |key: &str| match field(record, key) {
             Some(Value::Int(value)) => usize::try_from(*value).map_err(|_| format!("invalid policy offset {key}")),
             _ => Err(format!("invalid policy field {key}")),
         };
@@ -94,7 +98,7 @@ fn script_findings(view: &CheckBundleView<'_>, source: &str) -> Result<Vec<Diagn
         let mut diagnostic = Diagnostic::warning(text(&finding, "message")?)
             .with_code(DiagnosticCode::LintRedundantUseAlias)
             .with_label(Label::primary(span, text(&finding, "label")?));
-        match finding.get("deletion") {
+        match field(&finding, "deletion") {
             Some(Value::Null) => {}
             Some(Value::Record(edit)) => {
                 let edit = checked_span(edit)?;

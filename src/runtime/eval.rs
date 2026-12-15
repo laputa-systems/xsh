@@ -189,12 +189,12 @@ impl PreparedPureToolPolicy {
             let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
             let plan = evaluator.prepare_compact_indexed_only_or_diagnostic(program, id, false)
                 .map_err(|diagnostic| diagnostic.message)?;
-            let compiled = evaluator.indexed_program.ok_or_else(|| "tool policy did not install a checked program".to_string())?;
+            let compiled = evaluator.indexed_program.take().ok_or_else(|| "tool policy did not install a checked program".to_string())?;
             let function = LoweredFunctionKey::Name(Name::intern(function));
             if compiled.function_view(function, CallableKind::Pure).ok().flatten().is_none() {
                 return Err("tool policy does not declare the requested pure function".into());
             }
-            Ok(Self { sources: evaluator.sources, program: compiled, function, span: plan.script_span })
+            Ok(Self { sources: Arc::clone(&evaluator.sources), program: compiled, function, span: plan.script_span })
         })
     }
 

@@ -1,7 +1,7 @@
 use source_snapshot as snapshots
 use lint_imports
 
-test typed_alias_report { |ctx|
+test typed_alias_report {
   let source = "# café\nuse checks.disk as disk\nuse a.b as other\n"
   let inspected = snapshots.inspect(source)
   assert inspected.diagnostics.is_empty()
@@ -16,13 +16,13 @@ test typed_alias_report { |ctx|
   assert source.byte_slice(edit.start, edit.end - edit.start) == " as disk"
 }
 
-test malformed_has_no_findings { |ctx|
+test malformed_has_no_findings {
   let inspected = snapshots.inspect("pure missing(")
   assert inspected.findings.is_empty()
   assert !inspected.diagnostics.is_empty()
 }
 
-test import_order_keeps_comments_manual { |ctx|
+test import_order_keeps_comments_manual {
   let imports: List[lint_imports.ImportKey] = [{path: "z", alias: null}, {path: "a", alias: "one"}, {path: "a", alias: null}]
   let fixed = lint_imports.import_order("use z\nuse a as one\nuse a", imports)?
   assert !fixed.manual
