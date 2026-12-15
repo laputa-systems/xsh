@@ -1314,15 +1314,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-478 · P4 · A command's `env:` only overlays the inherited environment, so a clean-environment child needs `env -i`
-
-- **Area:** stdlib · process
-- **Where:** `command_argv` `env:` option
-- **Problem:** bench/consolidation/run.py launched the container runner with an exact environment. `env:` on `command_argv` adds to the parent's environment, so dev/performance/consolidation_harness.xsh runs `/usr/bin/env -i VAR=... xsh ...` to get a clean one. The clean environment is part of what the benchmark measures.
-- **Recommendation:** Add an option that replaces the environment (for example `env_clear: true`). Acceptance: a native test shows that an unlisted parent variable is absent in the child, and the `env -i` wrapper goes.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-489 · P4 · Compression cannot read zlib-wrapped or raw DEFLATE streams
 
 - **Area:** stdlib compression
