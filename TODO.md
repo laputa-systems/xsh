@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 485
+Next: 489
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -812,6 +812,51 @@ proc main() {
 - **Fix with:** Reproduce under load in the pinned test image; confirm with the SEGV case repeated in a loop.
 - **Effort:** S
 
+### XSH-484 · P3 · Finish the native XSHT example corpus migration
+
+- **Area:** Agent-first XSHT
+- **Where:** crates/xsht/tests/examples.rs; native ARM run 49571730167; agent-first XSHT roadmap
+- **Problem:** Example runtime, trace and formatting/lint behavior still has a parallel Rust corpus driver during the migration.
+- **Recommendation:** Use the in-flight dual run to reconcile every original case, prove exact fixture/stdout/status/trace parity, then remove the redundant Rust corpus path and confirm native discovery.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-485 · P3 · Move the XSHT check-compare CLI contract tests to native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** crates/xsht/tests/cli.rs, compare_fixture and xsht_check_compare_* tests
+- **Problem:** The coherent check-compare black-box suite still authors synthetic fixtures and inspects CLI outcomes in Rust.
+- **Recommendation:** Port the whole expressible family, including accept/reject cases, diagnostics, import and symlink boundaries where the native harness can express them. Prove old/new parity on the same binary and delete only redundant Rust tests.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-486 · P3 · Move native XSHT selection policy behind the existing typed plan
+
+- **Area:** Agent-first XSHT
+- **Where:** crates/xsht/src/xsht/test.rs, test_id_matches and exact_set_selects_file; #275 typed planning and sharding
+- **Problem:** Rust still owns CLI filtering and file-selection policy alongside the typed planning introduced by #275.
+- **Recommendation:** Reuse the typed inventory and runner. Prove listing/execution agree on selector union, missing and newline IDs, explicit files and diagnostics. Preserve file pre-pruning, exact manifest revalidation and bounded discovery. Delete genuinely replaced Rust policy; stop if a second predicate or discovery pass is needed.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-487 · P3 · Render native XSHT text coverage reports in XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** crates/xsht/src/cli/coverage.rs, CoverageCollector::render and render_* helpers; tools/xsh-cov.xsh::render_text and tests/xsh/tooling-test.xsh
+- **Problem:** Rust renders text coverage reports even though the collector already holds complete typed line and decision facts. This is distinct from #275 test planning and from runtime event delivery.
+- **Recommendation:** Share and extend the existing tools/xsh-cov.xsh text renderer; retain collector and public forwarding/accessors, event lifecycle, and coverage JSON consumed by route_differential. Prove byte parity for both headings, differing per-test >=80 versus blended >80 truncation at 79/80/81, ordering and write errors; delete the Rust renderer.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-488 · P3 · Move both prefer-text-pattern lint recognizers into XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** crates/xsht/src lint.prefer-text-pattern Rust implementation and its CLI fixtures; typed source tooling from #274
+- **Problem:** Rust still implements two diagnostic-only recognizers: positional use after a typed split and the prefix-check/byte-slice idiom.
+- **Recommendation:** Use only a narrow internal trusted lexer/checker projection, never a public AST expansion or second parser. Prove exact enabled/disabled diagnostic, span, suppression, escaping and Unicode parity before deleting both Rust recognizers. Stop without meaningful net Rust deletion or if enabled corpus wall time or peak RSS regresses materially.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks
@@ -1143,15 +1188,6 @@ const space = rx"^\s$"
 print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
 ```
 
-### XSH-396 · P4 · `xsht lint --fix` applies `missing-f-prefix`, which changes a literal's value
-
-- **Area:** Lint
-- **Where:** the `lint.missing-f-prefix` fix (`docs/SPEC.md`, plain strings whose `{name}` names a binding)
-- **Problem:** In a test with a local `tree`, `xsht lint --fix` rewrote the Git revision `"HEAD^{tree}"` to `f"HEAD^{tree}"`. The rewritten program passed `xsht check`, but it would have passed `HEAD^<tree id>` to Git. The other fixes in the same run kept the program's meaning; this one silently changes a value. Found while porting the gate source observer to XSH. `r"HEAD^{tree}"` keeps the literal and gets no warning.
-- **Recommendation:** Keep the warning, but show the `f` prefix as a suggestion that `--fix` does not apply, or offer both `f"..."` and `r"..."` as choices. Add a lint test that `--fix` leaves `"HEAD^{tree}"` unchanged when a binding `tree` is in scope.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
 
 - **Area:** checker
@@ -1257,15 +1293,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Where:** `fs.lock` and `FsLock` (only `path` and `shared` are readable); `mark_cleanup_unresolved` in `dev/leases.xsh`
 - **Problem:** The util-linux lease writes its cleanup fence into the lease file it holds. Python wrote through the locked descriptor (`os.pwrite`, `os.ftruncate`, `os.fsync`), so the text always reached the locked inode. XSH can only write by path, which opens the name again; if the name were replaced after the lock was taken, the fence would go to the new file while the old inode stays locked. The port checks the device and inode after it locks, but cannot close the window before the write.
 - **Recommendation:** Give `FsLock` positional write, truncate and sync methods that act on its descriptor, or let `bytes.write_at` and `Path.truncate` take a held `FsLock`. Then make `mark_cleanup_unresolved` write through the lock.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-423 · P4 · `lint.prefer-record-constructor` suggests a spread with an override that the checker rejects
-
-- **Area:** Lint
-- **Where:** the `lint.prefer-record-constructor` rule and the checker's `check.named-arg` and `check.record-constructor` rules for record constructors
-- **Problem:** For `let changed: Row = {...base, size: 2}` with `type Row = {name: Str, size: Int}`, lint warns "schema record can use its named constructor". The constructor form `Row(...base, size: 2)` fails `xsht check` with "parameter `size` supplied more than once" and "duplicate constructor field". So a typed record literal that overrides a spread field cannot satisfy both tools. The P5 port met this in `dev/tests/test-util-linux-check.xsh` and replaced each spread with a helper that builds the whole record. Reproduction (XSH 0.0.1, `308d42e`): the two forms above, in a `main` that prints `changed.size`; the literal form prints `2`.
-- **Recommendation:** Either let a named argument after a spread replace the spread field, as the record literal does, or stop the lint from suggesting the constructor when the literal overrides a spread field. Add a lint test for the override case.
 - **Fix with:** none
 - **Effort:** S
 

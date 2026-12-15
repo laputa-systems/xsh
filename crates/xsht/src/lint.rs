@@ -2332,7 +2332,8 @@ impl<'a> Linter<'a> {
 
     /// `"{name}"` without an `f` prefix is literal text, the most common
     /// f-string mistake. Fires only when every `{...}` is a dotted name and
-    /// the literal would be a valid f-string, so the fix changes nothing else.
+    /// the literal would be a valid f-string. Interpolation changes its value,
+    /// so this is a manual choice rather than a bulk fix.
     fn lint_missing_f_prefix(&mut self, expr: ExprId) {
         let Some((label, first, replacement, names)) = self.missing_f_prefix(expr) else {
             return;
@@ -2359,15 +2360,18 @@ impl<'a> Linter<'a> {
             label,
             format!("`{first}` is a binding in scope"),
         ))
-        .with_fix_hint(FixHint::replacement(
-            span,
-            if path {
-                "use `fp\"...\"` to interpolate"
-            } else {
-                "use `f\"...\"` to interpolate"
-            },
-            replacement,
-        ));
+        .with_fix_hint(
+            FixHint::replacement(
+                span,
+                if path {
+                    "use `fp\"...\"` to interpolate (apply manually)"
+                } else {
+                    "use `f\"...\"` to interpolate (apply manually)"
+                },
+                replacement,
+            )
+            .dangerous(),
+        );
         if unresolved.is_empty() {
             self.diagnostics.push(diagnostic);
         } else {
@@ -4005,6 +4009,38 @@ impl<'a> Linter<'a> {
         };
         if !matches!(self.expr_types.get(&value.span), Some(Type::Record(_))) {
             return;
+        }
+        let literal_fields = self.arena.record_fields(fields);
+        if literal_fields.len() > 1
+            && literal_fields
+                .iter()
+                .any(|field| matches!(field.kind, ArenaRecordFieldKind::Spread { .. }))
+        {
+            // A record literal can override fields from a spread. A named
+            // constructor rejects the duplicate. Keep the advice only when
+            // the checker proves the inputs have disjoint static keys.
+            let mut keys = FxHashSet::default();
+            for field in literal_fields {
+                match field.kind {
+                    ArenaRecordFieldKind::Named { name, .. }
+                    | ArenaRecordFieldKind::Shorthand { name, .. } => {
+                        if !keys.insert(name) {
+                            return;
+                        }
+                    }
+                    ArenaRecordFieldKind::Spread { expr, .. } => {
+                        let Some(Type::Record(spread)) =
+                            self.expr_types.get(&self.arena.expr(expr).span)
+                        else {
+                            return;
+                        };
+                        if spread.keys().any(|name| !keys.insert(*name)) {
+                            return;
+                        }
+                    }
+                    _ => return,
+                }
+            }
         }
         let mut diagnostic = Diagnostic::new(
             Severity::Warning,
