@@ -443,7 +443,17 @@ Across nine optimized x86-64 pairs, median wall time was 17.62 s indexed,
 18.28 s with the original XSH scan, and 18.21 s for the repeat control.
 The 96-candidate fixture dropped from 0.51 s to 0.03 s end to end.
 This compares two XSH implementations with the same bridge, not XSH
-against Rust. Keep the Rust rules while the direct paired gate runs.
+against Rust.
+
+The [direct Rust comparison](https://github.com/laputa-systems/xsh/actions/runs/49831819993)
+compared the indexed policy with unchanged Rust at `b8667321`, on one
+optimized x86-64 musl runner and its shared baseline corpus. Ordered
+diagnostics and exit status matched. The median of nine paired changes
+was **+17.00% wall time** and **+0.53% peak RSS**. Five runs with the rule
+deselected showed no consistent slowdown. The enabled result exceeds the
+3% ceiling: retain the Rust rules. Measure projection, invocation and
+evaluation on the actual corpus before changing the bridge; the
+synthetic attribution cannot establish which cost explains this gap.
 
 The [original-token parity witness](https://github.com/laputa-systems/xsh/actions/runs/49812484226)
 passed focused shapes but found one corpus span whose standalone re-lex
