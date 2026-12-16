@@ -449,3 +449,33 @@ assert trace == [1, 2, 7]
     status: 0,
   )?
 }
+
+# Xsh.Proofs.Core.Producers.Witness.delegated_failure_cleanup_witness.
+test test_delegated_producer_failure_cleans_inner_before_outer { |ctx|
+  test.expect(
+    ctx,
+    r"""var trace: List[Int] = []
+stream inner() -> Stream[Int] {
+  defer { trace += [7] }
+  errdefer { trace += [8] }
+  trace += [1]
+  yield 0
+  assert false, "inner failed"
+}
+stream outer() -> Stream[Int] {
+  defer { trace += [5] }
+  yield @inner()
+  trace += [9]
+}
+let caught: Result[Unit] = try {
+  for _ in outer() { trace += [2] }
+}
+match caught {
+  Err(AssertionError.Failed {message}) => assert "inner failed" in message
+  else => assert false
+}
+assert trace == [1, 2, 8, 7, 5]
+""",
+    status: 0,
+  )?
+}
