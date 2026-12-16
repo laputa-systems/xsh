@@ -525,7 +525,7 @@ fn checked_document(path: &'static str) -> super::document::Document {
 
 const LEAN_DOCUMENT_CHUNK: usize = 1000;
 
-fn lean_export_module(definition: &str, document: &str) -> String {
+fn lean_export_module(definition: &str, document: &str, point_field_word: Option<u32>) -> String {
     assert!(document.is_ascii(), "the exported raw-IR document is ASCII");
     let chunks = document.as_bytes().chunks(LEAN_DOCUMENT_CHUNK)
         .map(|chunk| std::str::from_utf8(chunk).expect("ASCII chunks are UTF-8")).collect::<Vec<_>>();
@@ -535,8 +535,25 @@ fn lean_export_module(definition: &str, document: &str) -> String {
         output.push('\n');
     }
     let parts = (0..chunks.len()).map(|index| format!("{definition}{index}")).collect::<Vec<_>>().join(" ++ ");
-    output.push_str(&format!("def {definition} : List Nat :=\n  {parts}\n\nend Xsh.IR.Raw\n"));
+    output.push_str(&format!("def {definition} : List Nat :=\n  {parts}\n\n"));
+    if let Some(word) = point_field_word {
+        output.push_str(&format!("def exportedPointFieldWord : String := \"\\\"{word:08x}\\\"\"\n\n"));
+    }
+    output.push_str("end Xsh.IR.Raw\n");
     output
+}
+
+fn exported_point_field_word(document: &super::document::Document) -> u32 {
+    use super::document::Field;
+    let symbol_base = document.iter().find_map(|(name, field)| match (*name, field) {
+        ("symbolBase", Field::Word(base)) => Some(*base),
+        _ => None,
+    }).expect("points document exports symbolBase");
+    let index = document.iter().find_map(|(name, field)| match (*name, field) {
+        ("symbols", Field::Texts(symbols)) => symbols.iter().position(|symbol| symbol == "x"),
+        _ => None,
+    }).expect("points document exports field x");
+    symbol_base.checked_add(u32::try_from(index).expect("field index fits a word")).expect("field word fits")
 }
 
 fn lean_raw_ir_modules() -> Vec<(&'static str, String)> {
@@ -544,7 +561,8 @@ fn lean_raw_ir_modules() -> Vec<(&'static str, String)> {
     for (script, module, definition) in LEAN_RAW_EXPORTS {
         let mut document = checked_document(script);
         relabel_checkout(&mut document);
-        modules.push((module, lean_export_module(definition, &super::document::encode(&document).unwrap())));
+        let point_field_word = (script == EXPORTED_SCRIPT).then(|| exported_point_field_word(&document));
+        modules.push((module, lean_export_module(definition, &super::document::encode(&document).unwrap(), point_field_word)));
     }
     modules
 }
