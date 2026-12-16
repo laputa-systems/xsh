@@ -7,7 +7,7 @@ print "visible"
 """)
   let source = unix.open_fd(p"/dev/null", write: true)?
   defer unix.close_fd(source)
-  unix.dup_fd(source, 117)?
+  unix.dup_fd(source, 117)
   defer unix.close_fd(117)
   let report = fp"{root}/report.json"
   let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
