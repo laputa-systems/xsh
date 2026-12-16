@@ -130,6 +130,12 @@ fn to_crate_src_dir() -> PathBuf {
         .current_dir(manifest_dir)
         .output()
         .expect("cargo metadata failed");
+    assert!(
+        output.status.success(),
+        "cargo metadata failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let text = String::from_utf8(output.stdout).expect("cargo metadata is not UTF-8");
     let json: JsonValue =
