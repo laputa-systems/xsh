@@ -1188,6 +1188,7 @@ impl<'a> Linter<'a> {
                 self.collect_callable_edge_binding_target(target);
             }
             ArenaStmtKind::Assert { condition, message } => {
+                rules::statement(self, stmt_id, rules::StatementSite::TryResultAssertion, exported);
                 self.lint_expr(condition);
                 if let Some(message) = message {
                     self.lint_expr(message);
