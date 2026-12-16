@@ -1,7 +1,7 @@
-name: XSH-488 split suffix (disposable)
+name: XSH-488 indexed policy vs Rust (disposable)
 on:
   push:
-    branches: [dot/xsh488-split-suffix]
+    branches: [dot/xsh488-rust-pair]
 permissions:
   contents: read
 jobs:
@@ -12,11 +12,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: 325fd215a3e064ef483d77d370440637953f336b
           lfs: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 34194b3f5de7cf3da0216cf07aae41438a2256e7
+          ref: b8667321de5b0222d4a154c5a52fe780745bef8e
           lfs: true
           path: .work/paired-base
       - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1
@@ -54,8 +55,8 @@ jobs:
             done
             docker run --rm --platform linux/amd64 -v "$PWD/target:/owned-target" --entrypoint /bin/sh "$image" -ec 'rm -rf -- /owned-target/*'
           )
-          build "$root/.work/paired-base" 34194b3f5de7cf3da0216cf07aae41438a2256e7 "$out/bin-a"
-          build "$root" "$GITHUB_SHA" "$out/bin-b"
+          build "$root/.work/paired-base" b8667321de5b0222d4a154c5a52fe780745bef8e "$out/bin-a"
+          build "$root" 325fd215a3e064ef483d77d370440637953f336b "$out/bin-b"
       - name: Compare ordered reports and interleave optimized measurements
         run: |
           set -euo pipefail
@@ -74,10 +75,11 @@ jobs:
             if line.starts_with("é") { print line.byte_slice(1, length: 1) }
           }
           XSH
+          rule=lint.prefer-text-pattern
           run_lint() {
             local bin="$1" tag="$2"; shift 2
             set +e
-            LC_ALL=C /usr/bin/time -f '%e %M' -o "$out/$tag.measure" "$out/bin-$bin/xsht" lint --only lint.prefer-text-pattern "$@" > "$out/$tag.stdout" 2> "$out/$tag.stderr"
+            LC_ALL=C /usr/bin/time -f '%e %M' -o "$out/$tag.measure" "$out/bin-$bin/xsht" lint --only "$rule" "$@" > "$out/$tag.stdout" 2> "$out/$tag.stderr"
             local rc=$?
             set -e
             printf '%s\n' "$rc" > "$out/$tag.status"
@@ -93,6 +95,12 @@ jobs:
           test "$(grep -hFc 'note[lint.prefer-text-pattern]:' "$out"/fixture-a.{stdout,stderr} | awk '{sum += $1} END {print sum}')" -eq 2
           grep -hF 'line.byte_slice(2, ...)' "$out"/fixture-a.{stdout,stderr}
           grep -hF '`parts[N]` is read below' "$out"/fixture-a.{stdout,stderr}
+          rule=lint.empty-sentinel
+          run_lint a disabled-fixture-a "$out/fixture/sample.xsh"
+          run_lint b disabled-fixture-b "$out/fixture/sample.xsh"
+          same disabled-fixture-a disabled-fixture-b
+          if grep -hF 'note[lint.prefer-text-pattern]:' "$out"/disabled-fixture-?.{stdout,stderr}; then exit 1; fi
+          rule=lint.prefer-text-pattern
           run_lint a warm-a
           run_lint b warm-b
           same warm-a warm-b
@@ -104,19 +112,23 @@ jobs:
             fi
             same warm-a "a-$i"; same warm-a "b-$i"; same warm-a "control-$i"
             printf 'pair=%s A=%s B=%s A-control=%s\n' "$i" "$(cat "$out/a-$i.measure")" "$(cat "$out/b-$i.measure")" "$(cat "$out/control-$i.measure")"
+            awk 'NR == 1 { a=$1; rss=$2; next } { if (a <= 0 || rss <= 0) exit 1; print 100*($1/a-1), 100*($2/rss-1) }' "$out/a-$i.measure" "$out/b-$i.measure" >> "$out/enabled-ratios"
           done
-          for n in 24 96; do
-            file="$out/fixture/scale-$n.xsh"
-            {
-              printf 'proc probe(line: Str) [io] {\n'
-              for ((i=0;i<n;i++)); do printf '  let a%s = line.split("=")\n  print a%s[0] + a%s[0]\n' "$i" "$i" "$i"; done
-              printf '  if line.starts_with("é") { print line.byte_slice(1, length: 1) }\n}\n'
-            } > "$file"
-            for i in 1 2 3; do
-              run_lint a "scale-$n-a-$i" "$file"
-              run_lint b "scale-$n-b-$i" "$file"
-              same "scale-$n-a-$i" "scale-$n-b-$i"
-              test "$(cat "$out/scale-$n-a-$i.status")" = 0
-              printf 'scale=%s pair=%s A=%s B=%s\n' "$n" "$i" "$(cat "$out/scale-$n-a-$i.measure")" "$(cat "$out/scale-$n-b-$i.measure")"
-            done
+          rule=lint.empty-sentinel
+          run_lint a disabled-warm-a
+          run_lint b disabled-warm-b
+          same disabled-warm-a disabled-warm-b
+          for i in 1 2 3 4 5; do
+            if (( i % 2 )); then
+              run_lint a "off-a-$i"; run_lint b "off-b-$i"; run_lint a "off-control-$i"
+            else
+              run_lint a "off-control-$i"; run_lint b "off-b-$i"; run_lint a "off-a-$i"
+            fi
+            same disabled-warm-a "off-a-$i"; same disabled-warm-a "off-b-$i"; same disabled-warm-a "off-control-$i"
+            printf 'disabled pair=%s A=%s B=%s A-control=%s\n' "$i" "$(cat "$out/off-a-$i.measure")" "$(cat "$out/off-b-$i.measure")" "$(cat "$out/off-control-$i.measure")"
           done
+          test "$(wc -l < "$out/enabled-ratios")" -eq 9
+          wall=$(sort -n -k1,1 "$out/enabled-ratios" | awk 'NR==5 {print $1}')
+          rss=$(sort -n -k2,2 "$out/enabled-ratios" | awk 'NR==5 {print $2}')
+          printf 'median enabled paired change: wall=%s%% peak_RSS=%s%%\n' "$wall" "$rss"
+          awk -v pct="$wall" 'BEGIN { exit !(pct <= 3) }'
