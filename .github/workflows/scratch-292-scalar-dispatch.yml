@@ -64,7 +64,7 @@ jobs:
                   if let Some(span) = failure {
                       let (a, b) = (a.unwrap_err(), b.unwrap_err());
                       assert_eq!(a.span, Some(span));
-                      assert_eq!((a.kind, a.message, a.span), (b.kind, b.message, b.span));
+                      assert_eq!((a.kind.as_str(), a.message.as_str(), a.span), (b.kind.as_str(), b.message.as_str(), b.span));
                   } else {
                       assert_eq!(a.unwrap(), b.unwrap());
                   }
@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           cpu="$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')"
           printf 'pinned CPU: %s\n' "$cpu"
-          cargo test --locked --profile verification -p xsh --lib --no-run --message-format=json > "$RUNNER_TEMP/cargo.jsonl"
+          cargo test --locked --profile verification -p xsh --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.jsonl"
           test_binary="$(python3 -c 'import json,sys; rows=(json.loads(line) for line in open(sys.argv[1])); print(next(x["executable"] for x in rows if x.get("executable") and x["target"]["name"]=="xsh" and x["profile"]["test"]))' "$RUNNER_TEMP/cargo.jsonl")"
           output="$(taskset -c "$cpu" "$test_binary" scratch_292_scalar_dispatch_cost --nocapture --test-threads=1)"
           printf '%s\n' "$output"
