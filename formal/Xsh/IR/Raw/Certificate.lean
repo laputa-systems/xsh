@@ -49,7 +49,12 @@ private def exportedSymbolWord (name : String) : String :=
 private def extraFieldPrefix : String := "\"extra\":[\"00000000\",\"00000000\","
 
 /-- The field `x` that instruction 1 (`ExprField`) reads. -/
-private def pointFieldWord : String := exportedSymbolWord "x"
+private def pointFieldWord : String := exportedPointFieldWord
+
+-- Validate the generated projection once against the same canonical decoder.
+set_option maxRecDepth 10000 in
+private theorem pointFieldWord_matches_export : pointFieldWord = exportedSymbolWord "x" := by
+  decide +kernel
 
 private def beforeOperands : String := ",\"00000002\",\"00000000\",\"00000000\",\"00000000\","
 
