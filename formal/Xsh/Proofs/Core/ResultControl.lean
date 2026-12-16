@@ -97,6 +97,16 @@ theorem integer_optional_fallback (machine : Machine world) (fuel : Nat)
       | none => runValue machine fuel next (.call callee args) := by
   cases value <;> simp [runValue, evaluated, Outcome.bind, Value.eraseNominal]
 
+/-- A successful Result is a fallback boundary even when its payload is null.
+    Handler evaluation is skipped and the payload and operand frame survive. -/
+theorem successful_result_skips_fallback_handler (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (left : Expr) (payload : Datum)
+    (parameter : Option RawName) (body : List Statement)
+    (evaluated : runValue machine fuel start left = .value (.ok payload) next) :
+    runValue machine (fuel + 1) start (.binary .resultFallback left (.handlerBlock parameter body)) =
+      .value payload next := by
+  simp [runValue, evaluated, Outcome.bind, Value.eraseNominal]
+
 /-- A handler receives the original error. The named binder and implicit
     item routes both start with the left operand's resulting frame. -/
 theorem fallback_handler_error (machine : Machine world) (fuel : Nat)
