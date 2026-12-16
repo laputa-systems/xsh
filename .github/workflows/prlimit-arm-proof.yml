@@ -66,6 +66,6 @@ jobs:
               exit 1
             fi
             printf "%s PASS\n" "$1"
-          ' _
+          ' _ '{}'
           test "$(find "$LOG_DIR" -maxdepth 1 -type f | wc -l)" -eq 300
           echo '300/300 focused native AArch64 tests passed'
