@@ -34,31 +34,12 @@ pure tags(tokens: List[Token], at: Int, expected: List[Str]) -> Bool {
   true
 }
 
-pure split_advice(source: Str, statement: Statement, statements: List[Statement], first_later: Int) -> Advice? {
+type Positions = {low: Int, high: Int}
+
+pure split_advice(source: Str, statement: Statement, largest: Int) -> Advice? {
   guard let split = statement.split else { return null }
   return null when split.separator.len() != 1
   guard let delimiter = plain_literal(source, split.separator[0]) else { return null }
-  var largest = -1
-  var first = null
-  var distinct = false
-  for later in range(first_later, statements.len()) {
-    let next = statements[later]
-    for at in range(if next.tokens.len() >= 4 { next.tokens.len() - 3 } else { 0 }) {
-      if !tags(next.tokens, at, ["Ident", "LBracket", "Int", "RBracket"]) or spelling(source, next.tokens[at]) != split.name {
-        continue
-      }
-      if let Ok(position) = decimal(spelling(source, next.tokens[at + 2])) {
-        guard position >= 0 else { continue }
-        if let initial = first {
-          distinct = true when initial != position
-        } else {
-          first = position
-        }
-        largest = position when largest < position
-      }
-    }
-  }
-  return null unless distinct
   let alphabet = "abcdefghijklmnopqrstuvwxyz"
   let holes = [f"{"{"}{alphabet.byte_slice(pos % 26, length: 1)}{"}"}" for pos in range(largest + 1)]
   {
@@ -99,13 +80,53 @@ pure prefix_advice(source: Str, tokens: List[Token]) -> List[Advice] {
   }
 }
 
+# Each indexed sighting contributes to the current block's suffix only.
+pure split_positions(source: Str, statements: List[Statement]) -> Map[Int] {
+  var first = statements.len()
+  var names: Map[Bool] = {}
+  for i in range(statements.len()) {
+    guard let split = statements[i].split else { continue }
+    guard split.separator.len() == 1 and plain_literal(source, split.separator[0]) != null else { continue }
+    first = i when i < first
+    names[split.name] = true
+  }
+  var suffix: Map[Positions] = {}
+  var matches: Map[Int] = {}
+  for reverse in range(statements.len() - first) {
+    let at = statements.len() - 1 - reverse
+    let statement = statements[at]
+    # Query before inserting this statement: only later statements count.
+    if let split = statement.split {
+      if let Ok(found) = suffix.get(split.name) {
+        matches[f"{at}"] = found.high when found.low != found.high
+      }
+    }
+    break when at == first
+    let tokens = statement.tokens
+    for i in range(if tokens.len() >= 4 { tokens.len() - 3 } else { 0 }) {
+      if tokens[i].tag != "Ident" or tokens[i + 1].tag != "LBracket" or tokens[i + 2].tag != "Int" or tokens[i + 3].tag != "RBracket" { continue }
+      let name = spelling(source, tokens[i])
+      guard names.get(name) == Ok(true) else { continue }
+      guard let Ok(position) = decimal(spelling(source, tokens[i + 2])) else { continue }
+      guard position >= 0 else { continue }
+      let old = suffix.get(name) ?? {low: position, high: position}
+      suffix[name] = {low: if position < old.low { position } else { old.low }, high: if position > old.high { position } else { old.high }}
+    }
+  }
+  matches
+}
+
 ## Return ordered note advice; no edits are proposed.
 export pure positional_text(source: Str, statements: List[Statement]) -> List[Advice] {
+  let positions = split_positions(source, statements)
   collect {
-    var at = 0
-    for statement in statements {
-      at += 1
-      if let advice = split_advice(source, statement, statements, at) { yield advice }
+    for at in range(statements.len()) {
+      let statement = statements[at]
+      if statement.split != null {
+        if let Ok(largest) = positions.get(f"{at}") {
+          if let advice = split_advice(source, statement, largest) { yield advice }
+        }
+      }
       for advice in prefix_advice(source, statement.tokens) { yield advice }
     }
   }

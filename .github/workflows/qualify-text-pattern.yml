@@ -1,0 +1,122 @@
+name: XSH-488 split suffix (disposable)
+on:
+  push:
+    branches: [dot/xsh488-split-suffix]
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 34194b3f5de7cf3da0216cf07aae41438a2256e7
+          lfs: true
+          path: .work/paired-base
+      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - name: Build both optimized binaries through the pinned Linux harness
+        env:
+          XSH_CI_TARGET: x86_64-unknown-linux-musl
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          out="$RUNNER_TEMP/xsh488"
+          mkdir -p "$out/bin-a" "$out/bin-b" "$out/store"
+          export FORGE_STORE="$out/store"
+          image=$(sed -n '1p' dev/images.lock)
+          test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          printf 'paired image=%s\n' "$image"
+          build() (
+            cd "$1"
+            test "$(git rev-parse HEAD)" = "$2"
+            test "$(sed -n '1p' dev/images.lock)" = "$image"
+            test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+            dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
+            for tool in xsh xsht; do
+              cp "target/$XSH_CI_TARGET/release/$tool" "$3/$tool"
+              readelf -h "$3/$tool" | grep -E 'Machine:.*X86-64'
+              readelf -l "$3/$tool" > "$3/$tool.phdrs"
+              if grep -F INTERP "$3/$tool.phdrs"; then exit 1; fi
+              sha256sum "$3/$tool"
+            done
+            docker run --rm --platform linux/amd64 -v "$PWD/target:/owned-target" --entrypoint /bin/sh "$image" -ec 'rm -rf -- /owned-target/*'
+          )
+          build "$root/.work/paired-base" 34194b3f5de7cf3da0216cf07aae41438a2256e7 "$out/bin-a"
+          build "$root" "$GITHUB_SHA" "$out/bin-b"
+      - name: Compare ordered reports and interleave optimized measurements
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/xsh488"
+          cd .work/paired-base
+          mkdir "$out/fixture"
+          cat > "$out/fixture/sample.xsh" <<'XSH'
+          proc both(line: Str) [io] {
+            let parts = line.split("=")
+            print parts[0] + parts[1]
+            if line.starts_with("é") { print line.byte_slice(2, length: 1) }
+          }
+          proc neither(line: Str) [io] {
+            let parts = line.split("=")
+            print parts[0]
+            if line.starts_with("é") { print line.byte_slice(1, length: 1) }
+          }
+          XSH
+          run_lint() {
+            local bin="$1" tag="$2"; shift 2
+            set +e
+            LC_ALL=C /usr/bin/time -f '%e %M' -o "$out/$tag.measure" "$out/bin-$bin/xsht" lint --only lint.prefer-text-pattern "$@" > "$out/$tag.stdout" 2> "$out/$tag.stderr"
+            local rc=$?
+            set -e
+            printf '%s\n' "$rc" > "$out/$tag.status"
+          }
+          same() {
+            for ext in stdout stderr status; do
+              diff -u <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d' "$out/$1.$ext") <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d' "$out/$2.$ext")
+            done
+          }
+          run_lint a fixture-a "$out/fixture/sample.xsh"
+          run_lint b fixture-b "$out/fixture/sample.xsh"
+          same fixture-a fixture-b
+          test "$(grep -hFc 'note[lint.prefer-text-pattern]:' "$out"/fixture-a.{stdout,stderr} | awk '{sum += $1} END {print sum}')" -eq 2
+          grep -hF 'line.byte_slice(2, ...)' "$out"/fixture-a.{stdout,stderr}
+          grep -hF '`parts[N]` is read below' "$out"/fixture-a.{stdout,stderr}
+          run_lint a warm-a
+          run_lint b warm-b
+          same warm-a warm-b
+          for i in 1 2 3 4 5 6 7 8 9; do
+            if (( i % 2 )); then
+              run_lint a "a-$i"; run_lint b "b-$i"; run_lint a "control-$i"
+            else
+              run_lint a "control-$i"; run_lint b "b-$i"; run_lint a "a-$i"
+            fi
+            same warm-a "a-$i"; same warm-a "b-$i"; same warm-a "control-$i"
+            printf 'pair=%s A=%s B=%s A-control=%s\n' "$i" "$(cat "$out/a-$i.measure")" "$(cat "$out/b-$i.measure")" "$(cat "$out/control-$i.measure")"
+          done
+          for n in 24 96; do
+            file="$out/fixture/scale-$n.xsh"
+            {
+              printf 'proc probe(line: Str) [io] {\n'
+              for ((i=0;i<n;i++)); do printf '  let a%s = line.split("=")\n  print a%s[0] + a%s[0]\n' "$i" "$i" "$i"; done
+              printf '  if line.starts_with("é") { print line.byte_slice(1, length: 1) }\n}\n'
+            } > "$file"
+            for i in 1 2 3; do
+              run_lint a "scale-$n-a-$i" "$file"
+              run_lint b "scale-$n-b-$i" "$file"
+              same "scale-$n-a-$i" "scale-$n-b-$i"
+              test "$(cat "$out/scale-$n-a-$i.status")" = 0
+              printf 'scale=%s pair=%s A=%s B=%s\n' "$n" "$i" "$(cat "$out/scale-$n-a-$i.measure")" "$(cat "$out/scale-$n-b-$i.measure")"
+            done
+          done
