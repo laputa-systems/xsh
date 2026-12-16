@@ -103,7 +103,8 @@ proc sleep_signal_exit_status(ctx: TestContext, signal: Str) [fs, process, time,
   )?
   defer child.cancel(signal: "KILL", kill_after: 0ms)
 
-  process.set_rlimit("core", soft: 0, pid: child.pid)?
+  # Linux pipes core dumps when RLIMIT_CORE is 0; 1 aborts the pipe and is below ELF min_coredump for files.
+  process.set_rlimit("core", soft: 1, pid: child.pid)
   assert sleep_signals.await_sleeping_with(child.pid, signal, "SigCgt", expect_set: false)?, signal
   process.kill(child.pid, signal:)
 
