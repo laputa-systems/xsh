@@ -108,6 +108,26 @@ for changed in changes {
 }
 ```
 
+## Publish a complete build
+
+When readers need several files from one build, prepare them in a fresh
+directory on the destination filesystem. Validate the whole directory
+before publishing it. For the first install, `fs.rename_noreplace(prepared,
+destination)?` fails if another writer created the destination. For a
+replacement, `fs.rename_exchange(prepared, destination)?` swaps the two
+names. The old build is now at `prepared`. Clean it up after the swap.
+
+Test a failed rebuild with a previous build in place. Readers should still
+see the previous files. If the filesystem cannot exchange directories,
+report the error. Removing the destination first would leave readers
+without a build. A reader that needs a consistent set across multiple
+opens must also pin the generation it reads.
+
+Treat process supervision as a separate port. If stopping a process tree
+depends on a group ID, session ID or start time, verify those fields on
+each supported host. A PID alone can belong to a different process by
+the time the watcher restarts.
+
 ## Run the next rebuild after a failure
 
 The [extensions rebuild queue](https://github.com/joshuarli/extensions/blob/1dff3aca65a8815970216c6e344fd24475905a30/scripts/rebuild-queue.ts)
