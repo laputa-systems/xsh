@@ -756,23 +756,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-444 · P3 · A debug `xsh` on macOS loses signals that arrive while they are blocked
-
-- **Area:** Runtime, signals
-- **Where:** `on_preparation_stack` in `src/runner.rs` and `SignalsRoutedToWorker` in `src/runtime/process.rs`; seen through `unix.signal_setup`
-- **Problem:** `tests/xsh/stdlib/unix_daemon.xsh::test_daemon_start_forwards_startup_signals_the_worker_receives_after_setup` fails on macOS arm64 with a debug `xsh` and passes with a verification one. A worker that sends HUP and TERM to itself while both are blocked (inherited from `daemon_start`) and then calls `unix.signal_setup` sees none of them with a debug build and both with a verification build (reproduction: `main.xsh` calling `unix.daemon_start` on a worker that does `process.kill(process.current_pid()?, signal: "HUP")`, sleeps, then drains `unix.take_signals()`). Debug builds run the script on a worker thread while the main thread blocks every signal; XNU keeps a signal pending on one thread when every thread blocks it, so it stays pending on the main thread and the worker's later unblock never receives it. Linux keeps a process-wide pending set, so it is not affected.
-- **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
-- **Fix with:** root-cause
-- **Effort:** M
-### XSH-445 · P3 · Core tests assume Linux file and atime behavior
-
-- **Area:** Tests, macOS
-- **Where:** `core/tests/test-ls.xsh::test_ls_sorts_names_bytewise_whatever_the_collating_locale`, `core/tests/test-touch.xsh::test_touch_relative_reference_preserves_each_time`, `core/tests/test-gnu-test.xsh::test_gnu_test_test_N_log`
-- **Problem:** On macOS arm64 (2026-12-13, debug build, after the resolved test temp root) three of these still fail at HEAD: `ls` lists `_x a b` without `B`, because the default APFS volume is case-insensitive and `B` and `b` are one file (open PR #271 renames the fixture); `touch` leaves `atime_ns` at the current time instead of the reference time; `test -N` returns 1 where GNU expects 0, an atime comparison as well. The fourth, the TUI terminal restore test's `PENDIN` assumption, was fixed in `1e2002f12` (PR #253).
-- **Recommendation:** Decide whether the applets are wrong on macOS (touch and `test -N` atime handling) or the tests assume Linux, then fix the applets or skip the cases on hosts without the property, naming it in the skip reason. Land PR #271 or an equivalent change for the `ls` case.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process

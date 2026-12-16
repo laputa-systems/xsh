@@ -164,8 +164,10 @@ pub fn on_preparation_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
             .stack_size(UNOPTIMIZED_STACK_BYTES)
             .spawn_scoped(scope, work)
             .expect("spawn the preparation thread");
-        let _routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
-        worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        let routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
+        routed
+            .join(worker)
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     })
 }
 

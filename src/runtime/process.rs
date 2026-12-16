@@ -438,6 +438,52 @@ impl SignalsRoutedToWorker {
             Self(previous)
         }
     }
+
+    pub(crate) fn join<R: Send>(
+        &self,
+        worker: std::thread::ScopedJoinHandle<'_, R>,
+    ) -> std::thread::Result<R> {
+        #[cfg(target_os = "macos")]
+        while !worker.is_finished() {
+            self.relay_pending_signals();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        worker.join()
+    }
+
+    /// XNU leaves a process-directed signal pending on this thread when every
+    /// thread blocks it, even after the worker unblocks it. Consuming each
+    /// pending signal here and sending it back to the process delivers it to
+    /// the worker once the worker stops blocking it.
+    #[cfg(target_os = "macos")]
+    fn relay_pending_signals(&self) {
+        // SAFETY: sigpending initializes the set before sigismember reads it,
+        // sigwait consumes only a signal sigismember reported pending on this
+        // thread and returns that valid signal number, and kill targets this
+        // process.
+        unsafe {
+            let mut pending: libc::sigset_t = std::mem::zeroed();
+            if libc::sigpending(&mut pending) != 0 {
+                return;
+            }
+            // Darwin defines NSIG as 32, counting the unused signal 0.
+            for signal in 1..32 {
+                if libc::sigismember(&pending, signal) != 1 {
+                    continue;
+                }
+                let mut selected: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut selected);
+                libc::sigaddset(&mut selected, signal);
+                let mut received = 0;
+                if libc::sigwait(&selected, &mut received) == 0 && received == signal {
+                    let _ = rustix::process::kill_process(
+                        rustix::process::getpid(),
+                        rustix::process::Signal::from_raw_unchecked(received),
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl Drop for SignalsRoutedToWorker {
