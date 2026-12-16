@@ -782,7 +782,7 @@ match c { .Gzip => print "yes", else => print "other" }
 test test_imported_enum_payload_patterns_suggest_the_visible_alias { |ctx|
   let root = test.temp_dir(ctx, name: "qualified-enum-pattern-hint")?
   fp"{root}/kinds.xsh".write_atomic(variant_pattern_kinds)
-  test.expect(
+  let matched = test.expect(
     ctx,
     r"""use kinds as k
 let value = k.Tree(3)
@@ -795,7 +795,8 @@ match value {
     status: 2,
     stderr: ["enum constructor pattern `Tree` needs qualification", "use `k.Tree(...)` to match this variant"],
   )?
-  test.expect(
+  assert "constructor patterns require a Result value" not in matched.stderr
+  let if_let = test.expect(
     ctx,
     r"""use kinds as k
 if let Tree(depth) = k.Tree(3) {
@@ -806,6 +807,7 @@ if let Tree(depth) = k.Tree(3) {
     status: 2,
     stderr: ["enum constructor pattern `Tree` needs qualification", "use `k.Tree(...)` to match this variant"],
   )?
+  assert "constructor patterns require a Result value" not in if_let.stderr
   test.expect(
     ctx,
     r"""use kinds as k
