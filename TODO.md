@@ -795,24 +795,6 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-499 · P3 · The copied-executable stdlib test fails with ETXTBSY when a sibling inherits the write descriptor
-
-- **Area:** Rust integration tests
-- **Where:** `tests/stdlib_port.rs:515`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw this test fail to execute its copied binary with errno 26 (ETXTBSY). A controlled inherited writable descriptor reproduced it on both providers; both ran the binary once the inheriting child exited. It passed on replay.
-- **Recommendation:** Reuse XSH's bounded ETXTBSY handling from `d825c9cb7` for this exec. Acceptance: the controlled-inheritance reproduction passes.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-500 · P3 · The process-group stdlib test can read the PID marker before the shell writes it
-
-- **Area:** stdlib tests
-- **Where:** `tests/xsh/stdlib/unix.xsh:163`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test find the marker file before the shell had written its PID; parsing the empty marker exited 3. Both providers fail it the same way and pass with a complete marker. It passed on replay.
-- **Recommendation:** Publish the marker atomically (write then rename) or wait for a valid PID. Acceptance: the test passes with a delay injected between creating and writing the marker.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
 
 - **Area:** Runtime qualification
