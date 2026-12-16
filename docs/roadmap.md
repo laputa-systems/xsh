@@ -275,10 +275,17 @@ that result. Keep fixture skips explicit and the separate guest gate intact.
 tested Crabc `550302eed`, XSH `57c2e10a0` and Forge `4aafc513`. The quota,
 loop, Cargo hygiene and nested fixtures now pass on both providers and
 architectures, and every nested-native inventory has zero failures. Three
-gaps remain. The ARM reflink case needs an accelerated guest (XSH-505).
-Repository lint exceeds its unchanged 15-second budget in isolation
-(XSH-509). An x86 Crabc sleep case received signal 9 instead of 11 once
-(XSH-512). Retain stock musl.
+gaps remained. Two are now closed. The ARM reflink case passed in an accelerated guest on
+sentry (macOS arm64, QEMU 11.1.4 `-accel hvf -cpu host`, the run's pinned
+Alpine guest, init and nonce rule): 3/3 fresh-nonce passes for each
+provider. The `xsh` binaries rebuilt at `57c2e10a0` matched the run's
+recorded sha256. The test executables were rebuilt because the run kept no
+executables, only receipts. The guard refused outside the guest and with a
+mismatched or withheld nonce, which closes XSH-505. Repository lint now
+passes its unchanged 15-second budget on four CPUs ([#491](https://github.com/laputa-systems/xsh/pull/491),
+median 8.8 s, XSH-509). The x86 Crabc sleep case that received signal 9
+instead of 11 once (XSH-512) is under investigation. Retain stock musl until a fresh
+matched run at an XSH revision with #491 passes and XSH-512 is resolved.
 
 Follow the [joint guest sequence](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#joint-guest-qualification)
 without changing the normal XSH build or allocator. XSH owns the
