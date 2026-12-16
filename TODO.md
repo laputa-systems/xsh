@@ -253,15 +253,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-505 · P2 · Reflink qualification needs a native accelerated ARM guest
-
-- **Area:** Linux qualification
-- **Where:** `tests/core_compat_extra/{cp,rm}.rs`, `docs/TESTING.md` Linux
-- **Problem:** In https://github.com/joshuarli/crabc/actions/runs/49725076608 all four providers and architecture combinations passed the 26 privileged cases and the non-guest refusal control. Both x86 providers passed reflink under diskless QEMU TCG. Both native ARM runners lacked /dev/kvm. The scored case failed at the QEMU firmware identity guard as expected outside the guest. The ARM guard has no positive guest evidence yet.
-- **Recommendation:** Run cp::privileged::test_cp_reflink_always_override on both linked ARM providers on a native AArch64 KVM host or sentry with HVF. Use the pinned virt guest with PL031, fw-cfg, guest root and matching fresh launch nonce. Retain the non-guest refusal and never fall back to ARM emulation.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-512 · P2 · The x86 Crabc sleep signal case observed SIGKILL instead of SIGSEGV
 
 - **Area:** Linux qualification
