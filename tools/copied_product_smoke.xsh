@@ -28,12 +28,14 @@ type ApiSummary = {standard_modules: Int}
 
 type Run = {stdout: Bytes, stderr: Bytes}
 
-type Check = {name: Str, stdout_sha256: Str, stderr_sha256: Str}
+type Check = {name: Str, status: Int, stdout_sha256: Str, stderr_sha256: Str}
 
 type Options = {bin_dir: Path, core_archive: Path, out: Path, linux: Bool, linux_platform: Str}
 
 # The members are regular files: `S_IFREG`.
 const REGULAR_FILE = 0o100000
+
+const XSHI_DISABLED = "xshi: disabled — build with the laputa-asterinas feature to enable the interactive shell\n"
 
 const PRODUCTS = ["xsh", "xshi", "xsht"]
 
@@ -107,7 +109,7 @@ type Step = {name: Str, argv: List[Str], workdir: Path}
 
 # Runs `argv` in `workdir`: on this host with a minimal environment, or with
 # `linux` in the `xsh-test` image with `bundle` mounted at `/bundle`.
-proc run_product(argv: List[Str], bundle: Path, workdir: Path, linux: Bool, platform: Str) [process, fs, env, error] -> Result[Run, Error] {
+proc run_product(argv: List[Str], bundle: Path, workdir: Path, linux: Bool, platform: Str, expected_status: Int) [process, fs, env, error] -> Result[Run, Error] {
   let result = if linux {
     let inside = if workdir == bundle { "/bundle" } else { f"/bundle/{workdir.relative_to(bundle)}" }
     let mount = f"{bundle}:/bundle:rw"
@@ -120,7 +122,7 @@ proc run_product(argv: List[Str], bundle: Path, workdir: Path, linux: Bool, plat
     }?
   }
 
-  guard result.status.ok else {
+  guard result.status.exited_with(expected_status) else {
     let code = result.status.shell_code() ?? -1
     return Err(SmokeError.Failed(f"{argv[0]} exited {code}: {result.stderr.utf8() ?? "(not text)"}"))
   }
@@ -134,7 +136,7 @@ proc check_entry(check: Check) [error] -> Result[Str, Error] {
   let out = json.encode(check.stdout_sha256)?
   let err = json.encode(check.stderr_sha256)?
   f"""    {name}: {{
-      "status": 0,
+      "status": {check.status},
       "stdout_sha256": {out},
       "stderr_sha256": {err}
     }}"""
@@ -168,7 +170,7 @@ proc render_report(host: Str, options: Options, image: Str?, products: List[Chec
 pure expected_stdout(name: Str) -> Str? {
   match name {
     "xsh" => "'a b'\n"
-    "xshi" => "ok\n"
+    "xshi" => ""
     "xsht_check" => ""
     "core_module_check" => ""
     "core_ls" => "payload.txt\n"
@@ -186,7 +188,7 @@ pure is_check_summary(text: Bytes) -> Bool {
 
 # Runs every step of the smoke test, writes the report and prints the tally.
 proc smoke(options: Options, root: Path, scratch: Path) [fs, process, env, io, error] {
-  let products = [Check(name:, stdout_sha256: hash.sha256(fp"{options.bin_dir}/{name}".resolve()?)?.hex(), stderr_sha256: "") for name in PRODUCTS]
+  let products = [Check(name:, status: 0, stdout_sha256: hash.sha256(fp"{options.bin_dir}/{name}".resolve()?)?.hex(), stderr_sha256: "") for name in PRODUCTS]
   let package = options.core_archive.resolve()?
   let package_hash = hash.sha256(package)?.hex()
   validate_core_sidecar(root, package)
@@ -236,7 +238,8 @@ proc smoke(options: Options, root: Path, scratch: Path) [fs, process, env, io, e
   var checks: List[Check] = []
   var live_identity: Any = null
   for step in steps {
-    let ran = run_product(step.argv, bundle, step.workdir, linux, options.linux_platform)?
+    let status = if step.name == "xshi" { 1 } else { 0 }
+    let ran = run_product(step.argv, bundle, step.workdir, linux, options.linux_platform, status)?
     let want = expected_stdout(step.name)
     if want != null and ran.stdout != bytes.from_text(want) {
       return Err(SmokeError.Failed(f"{step.name} stdout differs: {ran.stdout.utf8() ?? "(not text)"}"))
@@ -244,7 +247,8 @@ proc smoke(options: Options, root: Path, scratch: Path) [fs, process, env, io, e
 
     # `xsht check` ends with its one-line timing summary on standard error.
     let summary_only = step.name in ["xsht_check", "core_module_check"] and is_check_summary(ran.stderr)
-    if !ran.stderr.is_empty() and !summary_only {
+    let disabled_stub = step.name == "xshi" and ran.stderr == bytes.from_text(XSHI_DISABLED)
+    if (!ran.stderr.is_empty() and !summary_only and !disabled_stub) or (step.name == "xshi" and !disabled_stub) {
       return Err(SmokeError.Failed(f"{step.name} wrote stderr: {ran.stderr.utf8() ?? "(not text)"}"))
     }
 
@@ -271,11 +275,11 @@ proc smoke(options: Options, root: Path, scratch: Path) [fs, process, env, io, e
       fp"{bundle}/saved-identity.json".write(ran.stdout)
     }
 
-    checks += [Check(name: step.name, stdout_sha256: ran.stdout.sha256().hex(), stderr_sha256: ran.stderr.sha256().hex())]
+    checks += [Check(name: step.name, status:, stdout_sha256: ran.stdout.sha256().hex(), stderr_sha256: ran.stderr.sha256().hex())]
   }
 
   if linux {
-    let replayed = run_product([binary.xsh, packaged_report, "--", "--from", "/bundle/saved-identity.json", "--section", "identity", "--json"], bundle, unrelated, linux, options.linux_platform)?
+    let replayed = run_product([binary.xsh, packaged_report, "--", "--from", "/bundle/saved-identity.json", "--section", "identity", "--json"], bundle, unrelated, linux, options.linux_platform, 0)?
     let replay = try { json.decode(replayed.stdout as Str)?.require(ReplayReport)? }
     guard let again = replay else {
       return Err(SmokeError.Failed("packaged system-report replay differs from saved identity"))
@@ -285,7 +289,7 @@ proc smoke(options: Options, root: Path, scratch: Path) [fs, process, env, io, e
       return Err(SmokeError.Failed("packaged system-report replay differs from saved identity"))
     }
 
-    checks += [Check(name: "system_report_replay", stdout_sha256: replayed.stdout.sha256().hex(), stderr_sha256: replayed.stderr.sha256().hex())]
+    checks += [Check(name: "system_report_replay", status: 0, stdout_sha256: replayed.stdout.sha256().hex(), stderr_sha256: replayed.stderr.sha256().hex())]
   }
 
   let image: Str? = if linux {

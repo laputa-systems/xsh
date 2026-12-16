@@ -913,7 +913,8 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 `cargo dev dist` creates packaging products under `target/$TARGET/dist`.
 `tools/copied_product_smoke.xsh` checks copied distribution binaries against a
 core archive from `cargo dev release core`. Run it from the repository root and
-use its `--help` for archive and output paths. Keep test runs in
+use its `--help` for archive and output paths. It verifies that the copied `xshi`
+rejects interactive execution with the disabled distribution stub diagnostic. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with
