@@ -1,0 +1,90 @@
+name: "XSH 290 canonical projection A/B (scratch)"
+on:
+  push:
+    branches: [dot/lean290-symbol-projection]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install and verify sandbox prerequisites
+        run: |
+          if ! command -v bwrap >/dev/null || ! command -v zstd >/dev/null || ! test -x /usr/bin/time; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap zstd time
+          fi
+          bwrap --version
+          getconf _NPROCESSORS_ONLN
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
+      - name: Install pinned Lean
+        run: |
+          version=4.35.0
+          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$version"
+          name="lean-$version-linux"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/$name.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
+          tar --zstd -xf "$RUNNER_TEMP/$name.tar.zst" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: Compare unchanged Raw certificate against checked canonical projection
+        shell: bash
+        run: |
+          base=$(git rev-parse HEAD^)
+          git show -s --format='XSH_290 baseline_sha=%H' "$base"
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/lean290-symbol-projection.yml"
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core):'
+          lean --version
+          mkdir -p .work/lean290
+          export LEAN_PATH="$GITHUB_WORKSPACE/.work/formal-build/lib/lean"
+          cd formal
+          module=Xsh.IR.Raw.Certificate
+          profile() {
+            local label=$1 seconds=$2
+            shift 2
+            local status=0
+            local timefile="$GITHUB_WORKSPACE/.work/lean290/$label.time"
+            printf 'XSH_290 start phase=%s\n' "$label"
+            bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc \
+              --bind "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" --tmpfs /tmp -- \
+              /usr/bin/time -o "$timefile" -f 'elapsed_s=%e user_s=%U system_s=%S max_rss_kib=%M exit=%x' \
+              timeout -k 10s "$seconds" "$@" || status=$?
+            test ! -f "$timefile" || sed "s/^/XSH_290 phase=$label command_status=$status /" "$timefile"
+            return "$status"
+          }
+          profile dependencies 600 lake build Xsh.IR.Raw.Agreement Xsh.IR.Raw.Exported
+          profile old_build 600 lake build "$module"
+          sha256sum "$LEAN_PATH/Xsh/IR/Raw/Certificate.olean"
+          profile old_warm 550 leanchecker-paranoid "$module"
+          python3 - <<'PY'
+          import json, pathlib, re
+          root = pathlib.Path("Xsh/IR/Raw")
+          generated = (root / "Exported.lean").read_text()
+          chunks = re.findall(r"def exportedDocumentCodes(\d+) : List Nat :=\s*\[([^\]]*)\]", generated)
+          assert [int(i) for i, _ in chunks] == list(range(len(chunks))) and chunks
+          canonical = json.loads(bytes(int(n) for _, data in chunks for n in re.findall(r"\d+", data)))
+          value = int(canonical["symbolBase"], 16) + canonical["symbols"].index("x")
+          assert 0 <= value <= 0xffffffff
+          word = '"' + f'{value:08x}' + '"'
+          source = root / "Certificate.lean"
+          before = source.read_text()
+          signature = 'private def pointFieldWord : String := exportedSymbolWord "x"'
+          assert before.count(signature) == 1
+          after = before.replace(signature, (
+              "private def pointFieldWord : String := " + json.dumps(word) +
+              "\n\nset_option maxRecDepth 10000 in\n"
+              "private theorem pointFieldWord_matches_export : pointFieldWord = exportedSymbolWord \"x\" := by\n"
+              "  decide +kernel"
+          ))
+          source.write_text(after)
+          PY
+          test "$(git diff --name-only)" = "formal/Xsh/IR/Raw/Certificate.lean"
+          git diff --check
+          profile new_build 600 lake build "$module"
+          sha256sum "$LEAN_PATH/Xsh/IR/Raw/Certificate.olean"
+          profile new_warm 550 leanchecker-paranoid "$module"
+          profile new_fresh 650 leanchecker-paranoid --fresh "$module"
