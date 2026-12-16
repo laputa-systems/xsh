@@ -297,10 +297,10 @@ impl TimedChildIdentity {
         }
     }
 
-    fn waitpid(
+    fn poll_wait(
         &self,
         flags: rprocess::WaitOptions,
-    ) -> Result<Option<WaitEvent>, RunError> {
+    ) -> Result<ChildWait, RunError> {
         let pid = rprocess::Pid::from_raw(self.pid as i32)
             .ok_or_else(|| RunError::new("io", "child pid is out of range"))?;
         let mut authority = child_status_authority();
@@ -308,22 +308,22 @@ impl TimedChildIdentity {
             .refresh_status_retention()
             .map_err(map_wait_error)?;
         if !authority.is_valid(self) {
-            return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+            return Ok(ChildWait::OwnershipLost);
         }
         loop {
             match wait4(pid.as_raw_nonzero().get(), flags) {
-                Ok(None) => return Ok(None),
+                Ok(None) => return Ok(ChildWait::Running),
                 Ok(Some(event)) if event.pid == pid => {
                     if wifexited(event.status) || wifsignaled(event.status) {
                         authority.invalidate_identity(self);
                     }
-                    return Ok(Some(event));
+                    return Ok(ChildWait::Event(event));
                 }
                 Ok(Some(_)) => {}
                 Err(rustix::io::Errno::INTR) => {}
                 Err(rustix::io::Errno::CHILD) => {
                     authority.invalidate_identity(self);
-                    return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+                    return Ok(ChildWait::OwnershipLost);
                 }
                 Err(error) => return Err(map_wait_error(io::Error::from(error))),
             }
@@ -1443,8 +1443,12 @@ thread_local! {
     static PIPELINE_CLONE_FAILURE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static LOSE_AFTER_GROUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DIRECT_SIGNAL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
-    static FORCE_MISSED_STREAM_REAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static EXPIRE_STREAM_CANCEL_DEADLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_STREAM_REAPER_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+#[cfg(test)]
+static STREAM_REAPER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct StartingPipeline {
     children: Vec<StartedChild>,
@@ -2324,6 +2328,12 @@ enum ChildIdentityObservation {
     Lost,
 }
 
+enum ChildWait {
+    Running,
+    Event(WaitEvent),
+    OwnershipLost,
+}
+
 struct ProcessTimeoutWatch {
     control: Arc<Mutex<ProcessTimeoutControl>>,
     worker: Option<std::thread::JoinHandle<ProcessTimeoutOutcome>>,
@@ -2727,16 +2737,27 @@ fn terminate_stream_child(
         None
     } else {
         match reap_canceled_stream(identity) {
-            Ok(status) => {
+            Ok(StreamWaitOutcome::Reaped(status)) => {
                 *consumed = true;
                 Some(status)
             }
-            Err(error) => {
+            Ok(StreamWaitOutcome::HandedToReaper) => {
                 *consumed = true;
-                failure = Some(match failure.take() {
-                    Some(primary) => with_cleanup_error(primary, error),
-                    None => error,
-                });
+                let error = RunError::new(
+                    "io",
+                    "could not reap canceled process stream after SIGKILL",
+                );
+                record_stream_failure(&mut failure, error);
+                None
+            }
+            Ok(StreamWaitOutcome::OwnershipLost) => {
+                *consumed = true;
+                let error = map_wait_error(io::Error::from_raw_os_error(libc::ECHILD));
+                record_stream_failure(&mut failure, error);
+                None
+            }
+            Err(error) => {
+                record_stream_failure(&mut failure, error);
                 None
             }
         }
@@ -2756,32 +2777,55 @@ fn terminate_stream_child(
     }
 }
 
+fn record_stream_failure(failure: &mut Option<RunError>, error: RunError) {
+    *failure = Some(match failure.take() {
+        Some(primary) => with_cleanup_error(primary, error),
+        None => error,
+    });
+}
+
+enum StreamWaitOutcome {
+    Reaped((std::process::ExitStatus, Option<ChildUsage>)),
+    HandedToReaper,
+    OwnershipLost,
+}
+
 fn reap_canceled_stream(
     identity: &TimedChildIdentity,
-) -> Result<(std::process::ExitStatus, Option<ChildUsage>), RunError> {
-    wait_stream_exit(identity, Some(Instant::now() + CANCELLATION_GRACE))
+) -> Result<StreamWaitOutcome, RunError> {
+    #[cfg(test)]
+    let deadline = if EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.replace(false)) {
+        Instant::now()
+    } else {
+        Instant::now() + CANCELLATION_GRACE
+    };
+    #[cfg(not(test))]
+    let deadline = Instant::now() + CANCELLATION_GRACE;
+    wait_stream_exit(identity, Some(deadline))
 }
 
 fn wait_stream_exit(
     identity: &TimedChildIdentity,
     deadline: Option<Instant>,
-) -> Result<(std::process::ExitStatus, Option<ChildUsage>), RunError> {
+) -> Result<StreamWaitOutcome, RunError> {
     let mut exit_fd = None;
     loop {
-        #[cfg(test)]
-        if deadline.is_some() && FORCE_MISSED_STREAM_REAP.with(|hook| hook.replace(false)) {
-            release_stream_to_reaper(identity)?;
-            return Err(RunError::new("io", "could not reap canceled process stream after SIGKILL"));
-        }
-        if let Some(event) = identity.waitpid(rprocess::WaitOptions::NOHANG)?
-            && (wifexited(event.status) || wifsignaled(event.status))
-        {
-            return Ok((std::process::ExitStatus::from_raw(event.status), Some(event.usage)));
-        }
         let remaining = deadline.map_or(WAIT_POLL, |end| end.saturating_duration_since(Instant::now()));
-        if remaining.is_zero() {
+        if deadline.is_some() && remaining.is_zero() {
             release_stream_to_reaper(identity)?;
-            return Err(RunError::new("io", "could not reap canceled process stream after SIGKILL"));
+            return Ok(StreamWaitOutcome::HandedToReaper);
+        }
+        match identity.poll_wait(rprocess::WaitOptions::NOHANG)? {
+            ChildWait::Event(event)
+                if wifexited(event.status) || wifsignaled(event.status) =>
+            {
+                return Ok(StreamWaitOutcome::Reaped((
+                    std::process::ExitStatus::from_raw(event.status),
+                    Some(event.usage),
+                )));
+            }
+            ChildWait::OwnershipLost => return Ok(StreamWaitOutcome::OwnershipLost),
+            ChildWait::Running | ChildWait::Event(_) => {}
         }
         let fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(identity.pid));
         await_child_exit(fd.iter(), remaining.min(WAIT_POLL));
@@ -2994,7 +3038,18 @@ impl ProcessStream {
         if let Some(status) = &self.status {
             return Ok(status.clone());
         }
-        let (status, usage) = wait_stream_exit(&self.identity, None)?;
+        let (status, usage) = match wait_stream_exit(&self.identity, None)? {
+            StreamWaitOutcome::Reaped((status, usage)) => (status, usage),
+            StreamWaitOutcome::OwnershipLost => {
+                return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+            }
+            StreamWaitOutcome::HandedToReaper => {
+                return Err(RunError::new(
+                    "io",
+                    "could not reap timed out process stream",
+                ));
+            }
+        };
         self.child.consumed = true;
         let status = process_status(status, 0, &self.child.target, Some(self.child.pid), usage);
         self.status = Some(status.clone());
@@ -3115,6 +3170,9 @@ impl ProcessStream {
 impl Drop for ProcessStream {
     fn drop(&mut self) {
         let _ = self.cancel(None);
+        if !self.child.consumed {
+            let _ = wait_stream_exit(&self.identity, None);
+        }
     }
 }
 
@@ -3131,27 +3189,27 @@ fn poll_stream_child(
         return Ok(ChildWaitOutcome::StillRunning);
     }
     let flags = rprocess::WaitOptions::NOHANG | rprocess::WaitOptions::UNTRACED;
-    loop {
-        match identity.waitpid(flags)? {
-            None => return Ok(ChildWaitOutcome::StillRunning),
-            Some(event) if event.pid.as_raw_pid() as u32 == child.pid => {
-                let outcome = child_wait_outcome_from_raw(
-                    event.status,
-                    0,
-                    &child.target,
-                    Some(child.pid),
-                )
-                .charged(event.usage);
-                if matches!(
-                    outcome,
-                    ChildWaitOutcome::Exited(_) | ChildWaitOutcome::Signaled(_)
-                ) {
-                    child.consumed = true;
-                    child.input = None;
-                }
-                return Ok(outcome);
+    match identity.poll_wait(flags)? {
+        ChildWait::Running => Ok(ChildWaitOutcome::StillRunning),
+        ChildWait::OwnershipLost => {
+            Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)))
+        }
+        ChildWait::Event(event) => {
+            let outcome = child_wait_outcome_from_raw(
+                event.status,
+                0,
+                &child.target,
+                Some(child.pid),
+            )
+            .charged(event.usage);
+            if matches!(
+                outcome,
+                ChildWaitOutcome::Exited(_) | ChildWaitOutcome::Signaled(_)
+            ) {
+                child.consumed = true;
+                child.input = None;
             }
-            Some(_) => {}
+            Ok(outcome)
         }
     }
 }
@@ -3307,13 +3365,22 @@ fn release_stream_to_reaper(identity: &TimedChildIdentity) -> Result<(), RunErro
         if let Some(finished) = reaper.worker.take() {
             finished.join().expect("stream reaper panicked");
         }
+        #[cfg(test)]
+        if FAIL_STREAM_REAPER_START.with(|hook| hook.replace(false)) {
+            return Err(map_wait_error(io::Error::other(
+                "injected stream reaper worker start failure",
+            )));
+        }
         let worker = std::thread::Builder::new().spawn(|| loop {
             {
                 let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
-                reaper.pending.retain(|child| match child.waitpid(rprocess::WaitOptions::NOHANG) {
-                    Ok(None) => true,
-                    Ok(Some(event)) => !wifexited(event.status) && !wifsignaled(event.status),
-                    Err(_) => false,
+                reaper.pending.retain(|child| match child.poll_wait(rprocess::WaitOptions::NOHANG) {
+                    Ok(ChildWait::Running) => true,
+                    Ok(ChildWait::Event(event)) => {
+                        !wifexited(event.status) && !wifsignaled(event.status)
+                    }
+                    Ok(ChildWait::OwnershipLost) => false,
+                    Err(_) => true,
                 });
                 if reaper.pending.is_empty() {
                     return;
@@ -5026,9 +5093,10 @@ mod tests {
 
     #[test]
     fn stream_cancel_missed_deadline_transfers_reap_to_background() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let mut stream = ProcessStream::start(&sleep_invocation()).unwrap();
         let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
-        FORCE_MISSED_STREAM_REAP.with(|hook| hook.set(true));
+        EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
         let error = stream.cancel(None).unwrap_err();
         assert_eq!(error.kind, "io");
         assert!(stream.child.consumed);
@@ -5038,12 +5106,11 @@ mod tests {
 
     #[test]
     fn wait_stream_exit_reaps_after_late_exit() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let stream = ProcessStream::start(&sleep_invocation()).unwrap();
         let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
-        FORCE_MISSED_STREAM_REAP.with(|hook| hook.set(true));
-        let error = wait_stream_exit(&stream.identity, Some(Instant::now() + Duration::from_secs(30)))
-            .unwrap_err();
-        assert_eq!(error.kind, "io");
+        let outcome = wait_stream_exit(&stream.identity, Some(Instant::now())).unwrap();
+        assert!(matches!(outcome, StreamWaitOutcome::HandedToReaper));
         let still_running = rprocess::waitid(
             rprocess::WaitId::Pid(pid),
             rprocess::WaitIdOptions::NOHANG
@@ -5054,6 +5121,23 @@ mod tests {
         rprocess::kill_process(pid, rprocess::Signal::KILL).unwrap();
         wait_until_reaped(pid);
         drop(stream);
+    }
+
+    #[test]
+    fn failed_reaper_start_keeps_stream_ownership() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut stream = ProcessStream::start(&sleep_invocation()).unwrap();
+        let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+        EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
+        FAIL_STREAM_REAPER_START.with(|hook| hook.set(true));
+        let error = stream.cancel(None).unwrap_err();
+        assert_eq!(error.kind, "io");
+        assert!(
+            !stream.child.consumed,
+            "a failed reaper handoff must leave the child owned by the stream"
+        );
+        drop(stream);
+        wait_until_reaped(pid);
     }
 
     #[test]

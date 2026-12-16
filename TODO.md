@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 519
+Next: 521
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -286,6 +286,24 @@ match total() {
 - **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
 - **Problem:** Managed cancellation and ordinary escalation signal only the process group, so a regrouped child can stay alive and delay cleanup indefinitely. This precedes XSH-256 and is unproven in a live run.
 - **Recommendation:** Test regrouped children for both cancellation paths. Signal the verified direct child as well and bound synchronous cleanup without losing the wait.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-519 · P2 · SIGCHLD disposition changes can abandon a live stream producer
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `ChildStatusAuthority`, stream launch, `ProcessStream::cancel` and `terminate_stream_child`
+- **Problem:** An untimed stream launches even when child-status retention is disabled, so its identity starts invalid. Changing SIGCHLD to ignore during iteration also permanently invalidates an existing identity, even if the script immediately restores default. Cancellation then marks the child consumed and returns ECHILD without terminating it, and restoring status retention before its eventual exit can leave an unreaped zombie in a long-lived caller. Reproduced on the Linux verification binary with `for row in run.stream --text sh -c "echo ready; sleep 1; echo survived-break >&2" { process.set_signal_action("CHLD", "ignore")?; process.set_signal_action("CHLD", "default")?; break }`: XSH exited 3 with ECHILD and the producer subsequently printed survived-break. Setting CHLD to ignore before launch also left the producer running. The control without either disposition change exited 0. This was finding 1 of the XSH-256 round 2 review.
+- **Recommendation:** Reject stream launches without status retention and prevent incompatible disposition changes while stream ownership remains live, or provide equivalent identity-safe cancellation. Do not restore unchecked numeric signals.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-520 · P2 · Reaper backlog has no capacity or admission policy
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `StreamReaper`, `release_stream_to_reaper` and its worker loop
+- **Problem:** The singleton stream reaper worker bounds thread growth, but its pending vector has no corresponding bound or admission policy. Repeated cancellations of children that remain in kernel waits accumulate identities, and every 10 ms the worker scans the entire backlog while holding the queue mutex. This can increase memory use and delay subsequent handoffs. The final completed worker also remains unjoined until another handoff, although this retains at most one handle. This was finding 4 of the XSH-256 round 2 review.
+- **Recommendation:** Define a capacity and backpressure policy that preserves outstanding wait ownership, and retire completed worker state without waiting for another handoff.
 - **Fix with:** root-cause
 - **Effort:** M
 
