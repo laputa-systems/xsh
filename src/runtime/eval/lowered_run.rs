@@ -4041,6 +4041,12 @@ fn read_link_path(path: &Path) -> std::io::Result<PathBuf> {
         .map_err(std::io::Error::from)
 }
 
+fn directory_error(operation: &str, path: &Path, error: std::io::Error, span: Span) -> RuntimeError {
+    RuntimeError::new("fs-dir", format!("{operation} {}: {error}", path.display()))
+        .with_host_facet(&error)
+        .with_span(span)
+}
+
 fn root_path_from_dir(dir: &Root, span: Span) -> Result<PathValue, RuntimeError> {
     let fd = dir.as_fd().as_raw_fd();
     #[cfg(target_os = "macos")]
@@ -5134,9 +5140,9 @@ impl Evaluator {
             }
         };
         std::fs::create_dir_all(path)
-            .map_err(|error| RuntimeError::host("fs-dir", &error).with_span(span))?;
+            .map_err(|error| directory_error("create", path, error, span))?;
         let root = Root::open(path)
-            .map_err(|error| RuntimeError::host("fs-dir", &error).with_span(span))?;
+            .map_err(|error| directory_error("open", path, error, span))?;
         Ok(self.push_lowered_fs_root(FsRootHandle::Dir(root)))
     }
 
@@ -5167,7 +5173,7 @@ impl Evaluator {
             RuntimeError::new("fs-dir", "user directory is unavailable").with_span(span)
         })?;
         let root = Root::open(path)
-            .map_err(|error| RuntimeError::host("fs-dir", &error).with_span(span))?;
+            .map_err(|error| directory_error("open", path, error, span))?;
         Ok(self.push_lowered_fs_root(FsRootHandle::Dir(root)))
     }
 

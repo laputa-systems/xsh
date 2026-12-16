@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 502
+Next: 511
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -270,6 +270,60 @@ match total() {
 - **Recommendation:** Add a watcher API backed by inotify on Linux and FSEvents or kqueue on macOS. It should report events, cover subtrees recursively, surface errors instead of dropping them, and release watchers when the scope ends. Test event delivery, recursive coverage, error reporting and cleanup, including changes made while a child process runs. Then document it in the TypeScript porting guide's fs.watch row.
 - **Fix with:** architect
 - **Effort:** L
+
+### XSH-505 · P2 · Promotion runs privileged copy and removal tests without their isolation
+
+- **Area:** Linux qualification
+- **Where:** `tests/core_compat_extra/{cp,rm}.rs`, `docs/TESTING.md` Linux
+- **Problem:** All four Rust jobs in [run 49694489489](https://github.com/joshuarli/crabc/actions/runs/49694489489) failed eight guards covering private mounts, read-only root tracing, nodev scratch and QEMU identity.
+- **Recommendation:** Replay the exact linked tests with their documented fixtures, including a disposable QEMU guest for reflink. Retain each refusal outside isolation.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-506 · P2 · Promotion runs both infinite split inputs without their CPU quota
+
+- **Area:** Linux qualification
+- **Where:** `tests/core_compat_extra/split.rs::require_cpu_quota`
+- **Problem:** All four Rust jobs in run 49694489489 saw a nonnumeric quota in cpu.max and refused both infinite inputs.
+- **Recommendation:** Run both linked tests in the documented 0.01 CPU, 1 GiB container and verify the children are reaped.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-507 · P2 · Promotion cannot attach the loop fixture
+
+- **Area:** Linux qualification
+- **Where:** `tests/linux_priv.rs::linux_priv_loop_attach_list_and_detach_release_device`
+- **Problem:** In all four Rust jobs in run 49694489489 losetup returned ENOENT at attach. The missing resource is unconfirmed.
+- **Recommendation:** Check image visibility and loop devices in the privileged fixture, then verify attach, list, detach and cleanup on both architectures.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-508 · P2 · Promotion gets empty Cargo metadata for libc hygiene
+
+- **Area:** Rust qualification
+- **Where:** `tests/libc_hygiene.rs::to_crate_src_dir`
+- **Problem:** All four jobs in run 49694489489 failed decoding empty metadata. The process status and stderr were discarded.
+- **Recommendation:** Capture Cargo status and diagnostic, provide readable manifest, registry and toolchain inputs and verify the actual rustix source scan.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-509 · P2 · Repository lint exceeds the promotion wall budget
+
+- **Area:** XSHT performance
+- **Where:** `crates/xsht/tests/lint_performance.rs`
+- **Problem:** All four jobs in run 49694489489 timed out at 15 seconds. Host contention and lint cost have not been separated.
+- **Recommendation:** Run the release lint test on a quiet native host and profile any remaining excess. Preserve the 15 second gate.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-510 · P2 · Nested native suite lacks the standalone promotion fixtures
+
+- **Area:** native qualification
+- **Where:** `tests/runtime/coverage.rs::xsh_native_tests`
+- **Problem:** In run 49694489489 both x86 jobs had 225 nested failures and ARM had 76 or 77. Logs include missing perl, clang-23 and zip. Standalone jobs had at most one failure.
+- **Recommendation:** Match standalone tools, writable paths and privileges for nested runs. Compare failing IDs and isolate remaining differences including the ARM cache denial.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
