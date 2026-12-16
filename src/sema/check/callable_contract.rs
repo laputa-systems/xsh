@@ -244,9 +244,11 @@ impl Checker {
             // Only drop a nested report when the same span's refused outer
             // pair actually contains it and explains all its reasons.
             if refusals.iter().any(|(_, _, outer_span, outer_reasons, covered_pairs)| {
-                outer_span == span && covered_pairs.contains(&(*definition, *met))
-                    && reasons.iter().all(|(path, detail)| outer_reasons.iter().any(|(outer_path, outer_detail)|
-                        outer_path.len() > path.len() && outer_path.ends_with(path) && outer_detail == detail))
+                outer_span == span && covered_pairs.iter().any(|(outer_definition, outer_met, prefix)| {
+                    outer_definition == definition && outer_met == met
+                        && reasons.iter().all(|(path, detail)| outer_reasons.iter().any(|(outer_path, outer_detail)|
+                            outer_path.strip_prefix(prefix.as_slice()) == Some(path.as_slice()) && outer_detail == detail))
+                })
             }) { continue; }
             let (definition, met, span) = (*definition, *met, *span);
             let contract = program.arena.type_def(definition).name;
@@ -323,7 +325,7 @@ impl Checker {
         Some((contract, context, identities, requirements))
     }
 
-    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet)>)> {
+    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>)> {
         let Some((contract, context, identities, mut requirements)) = self.module_contract_requirements(program, definition) else { return None };
         let (actual, declarations) = match met {
             ContractMet::Static(key) => {
@@ -383,8 +385,7 @@ impl Checker {
         reasons.dedup();
         let mut covered_pairs = Vec::new();
         if !reasons.is_empty() {
-            static_module_contract_pairs(&contract, &actual, &mut covered_pairs);
-            covered_pairs.retain(|pair| *pair != (definition, met));
+            nested_module_contract_paths(&contract, &actual, &mut Vec::new(), &mut covered_pairs);
         }
         Some((reasons, covered_pairs))
     }
@@ -427,6 +428,28 @@ impl Checker {
 pub(super) enum ContractMet {
     Static(crate::symbol::Name),
     Contract(TypeDefId),
+}
+
+/// Descendant pairs reached through module value exports, with the exact path
+/// prefix an outer diagnostic must cover before it can replace the inner one.
+fn nested_module_contract_paths(expected: &Type, actual: &Type, path: &mut Vec<SchemaComponent>, pairs: &mut Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>) {
+    use crate::sema::types::{ModuleExportType, ModuleOrigin};
+    let (Type::Module(expected), Type::Module(actual)) = (expected, actual) else { return };
+    if !path.is_empty() && let ModuleOrigin::Contract(definition) = expected.origin {
+        let met = match actual.origin {
+            ModuleOrigin::Static(key) => Some(ContractMet::Static(key)),
+            ModuleOrigin::Contract(other) if definition != other => Some(ContractMet::Contract(other)),
+            _ => None,
+        };
+        if let Some(met) = met { pairs.push((definition, met, path.clone())); }
+    }
+    for (name, entry) in expected.iter() {
+        if let (ModuleExportType::Value { ty: expected, .. }, Some(ModuleExportType::Value { ty: actual, .. })) = (entry, actual.get(name)) {
+            path.push(SchemaComponent::Field(*name));
+            nested_module_contract_paths(expected, actual, path, pairs);
+            path.pop();
+        }
+    }
 }
 
 /// The module contracts below `expected` paired with what `actual` puts in
