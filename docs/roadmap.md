@@ -473,6 +473,14 @@ reject stale spans and overlapping edits and recheck the resulting source.
 No mutable AST; reparsing or rechecking alone does not prove semantic
 equivalence.
 
+[#504](https://github.com/laputa-systems/xsh/pull/504) moved the nine
+portable test-selection CLI cases into XSH and removed 267 lines of Rust
+tests. The [additive gate](https://github.com/laputa-systems/xsh/actions/runs/49803192378)
+proved all nine originals and replacements at the same revision. The
+[final Linux gate](https://github.com/laputa-systems/xsh/actions/runs/49812465797)
+passed all nine native cases and 17,323 total. Host and failure-injection
+tests stay in Rust. This does not change discovery or selection policy.
+
 **3. Native XSH test conversion PRs.** Audit Rust tests by what they prove,
 not by file count. Start with whole suites whose contract is visible from
 XSH: applet behavior, language/runtime results and errors, CLI behavior
