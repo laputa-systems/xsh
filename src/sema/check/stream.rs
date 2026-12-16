@@ -544,7 +544,7 @@ impl Checker {
                 // be prepared. Diagnose it at the seed, not during IR encoding.
                 if stage.kind == StreamStageKind::Fold
                     && stage.block.is_some()
-                    && matches!(&acc_ty, Type::List(element) if element.as_ref() == &Type::Any)
+                    && matches!(&acc_ty, Type::List(element) if matches!(element.as_ref(), Type::Unknown | Type::Any))
                     && matches!(&item_ty, Type::List(_))
                     && !item_ty.contains_any()
                     && !item_ty.contains_recovery()
@@ -556,7 +556,7 @@ impl Checker {
                     self.diagnostics.push(
                         Diagnostic::error("an empty list fold seed needs an element type")
                             .with_code(DiagnosticCode::CheckFoldSeed)
-                            .with_label(Label::primary(argument.span, "the seed has type List[Any]"))
+                            .with_label(Label::primary(argument.span, "this empty seed has no element type"))
                             .with_note("bind the seed with a list type, for example `let seed: List[Str] = []`, then use `fold(seed)`"),
                     );
                 }
