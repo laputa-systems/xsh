@@ -110,6 +110,30 @@ let counted = ["a", "b", "a"] |> fold(map.empty()) { |acc, it| acc.set(it, (acc.
   expect_rejected(ctx, "let x = [1, 2] |> map { |a, b| a }\n", ["check.stream-block-params"])
 }
 
+test test_checker_names_the_untyped_empty_list_fold_seed { |ctx|
+  let prefix = """let lists = [["a"], ["b"]]
+"""
+  for seed in ["[]", "init: []"] {
+    let invalid = prefix + f"let joined = lists |> fold({seed}) {{ |all, mine| all + mine }}\nprint (joined.join(\",\"))\n"
+    let checked = check(ctx, invalid)?
+    assert checked.status.exited_with(2), checked.stderr
+    assert "[check.fold-seed]" in checked.stderr
+    assert "an empty list fold seed needs an element type" in checked.stderr
+    assert "let seed: List[Str] = []" in checked.stderr
+    assert "[compact.indexed-build]" not in checked.stderr
+  }
+
+  let valid = prefix + r"""let seed: List[Str] = []
+let joined = lists |> fold(seed) { |all, mine| all + mine }
+let _unused = lists |> fold(seed) { |all, mine| all + mine }
+let prefixed = lists |> fold(["z"]) { |all, mine| all + mine }
+print (joined.join(","))
+print (prefixed.join(","))
+"""
+  expect_clean(ctx, valid)
+  test.expect(ctx, valid, status: 0, stdout: ["a,b", "z,a,b"])?
+}
+
 test test_checker_accepts_pipeline_collect_terminal { |ctx|
   expect_free_of(
     ctx,
