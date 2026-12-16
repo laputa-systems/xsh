@@ -330,6 +330,7 @@ diagnostic_codes! {
         CheckFieldAccess = "check.field-access", error, "Reject field access on a value that is not record-like";
         CheckFlatMap = "check.flat-map", error, "Reject a `flat-map` block that does not produce a `List` or `Stream`";
         CheckFmtDollarName = "check.fmt-dollar-name", error, "Reject `$name` in an f-string, which interpolates with `{name}`";
+        CheckFoldSeed = "check.fold-seed", error, "Require a concrete empty seed for a fold over typed list items";
         CheckForIterator = "check.for-iterator", error, "Reject a `for` loop over a value that is not a `List`, `Stream`, `Map`, `Str`, or `Bytes`";
         CheckGuardBinding = "check.guard-binding", error, "Reject a `guard let` binding that is neither a `Result` nor an optional value";
         CheckGuardFallthrough = "check.guard-fallthrough", error, "Reject a `guard` else block that can fall through to the enclosing code";
