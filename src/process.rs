@@ -11,12 +11,6 @@
 //! process-group handles retain or transfer child ownership according to their
 //! explicit release/reaper operations.
 
-#[cfg(target_os = "macos")]
-#[doc(hidden)]
-pub fn capture_inherited_descriptors() -> std::io::Result<()> {
-    crate::inherited_descriptors::capture_process_startup()
-}
-
 pub use crate::runtime::process::{
     AcceptedExitCodes, CAPTURE_LIMIT, Cancellation, CancellationDecision, CancellationPolicy,
     ChildWaitOutcome, FileRedirectionMode, ForegroundTerminal, InteractiveProcessGroupGuard,

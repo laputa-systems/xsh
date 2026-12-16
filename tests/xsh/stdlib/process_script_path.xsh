@@ -1,3 +1,20 @@
+test test_runtime_stats_preserves_deliberately_inherited_descriptors { |ctx|
+  let root = test.temp_dir(ctx, name: "runtime-stats-inherited")?.resolve()?
+  let script = fp"{root}/probe.xsh"
+  script.write(r"""let visible = run.text sh -c "test -e /dev/fd/117 && printf visible"
+assert visible == "visible", visible
+print "visible"
+""")
+  let source = unix.open_fd(p"/dev/null", write: true)?
+  defer unix.close_fd(source)
+  unix.dup_fd(source, 117)?
+  defer unix.close_fd(117)
+  let report = fp"{root}/report.json"
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let output = run.text $xsht runtime-stats --json $report $script
+  assert output == "visible\n", output
+}
+
 test test_script_path_is_the_script_as_invoked { |ctx|
   let root = test.temp_dir(ctx, name: "script-path")?.resolve()?
   let script = fp"{root}/probe.xsh"

@@ -238,10 +238,20 @@ fn close_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     // has no failure rustix would surface.
     rustix::io::fcntl_getfd(borrow(fd))
         .map_err(|error| host_error("unix-close-fd", error, span))?;
-    // SAFETY: the caller names a descriptor it owns, and it was just found open.
-    unsafe { rustix::io::close(fd) };
     #[cfg(target_os = "macos")]
-    crate::inherited_descriptors::forget(fd);
+    {
+        crate::inherited_descriptors::forget_and_close(fd, || {
+            // SAFETY: the caller names a descriptor it owns, and it was just found open.
+            unsafe { rustix::io::close(fd) };
+            Ok(())
+        })
+        .map_err(|error| host_error("unix-close-fd", error, span))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // SAFETY: the caller names a descriptor it owns, and it was just found open.
+        unsafe { rustix::io::close(fd) };
+    }
     ok(Value::Unit)
 }
 

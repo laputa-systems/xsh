@@ -1,35 +1,78 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Mutex, MutexGuard};
 
-static CAPTURED: AtomicBool = AtomicBool::new(false);
-static INHERITED: LazyLock<Mutex<BTreeSet<i32>>> =
-    LazyLock::new(|| Mutex::new(BTreeSet::new()));
+struct Registry {
+    captured: bool,
+    fds: BTreeSet<i32>,
+}
+
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
+    captured: false,
+    fds: BTreeSet::new(),
+});
+
+fn registry() -> MutexGuard<'static, Registry> {
+    REGISTRY.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+extern "C" fn capture_startup_descriptors() {
+    let _ = snapshot();
+}
+
+#[used]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static CAPTURE_STARTUP_DESCRIPTORS: extern "C" fn() = capture_startup_descriptors;
 
 pub(crate) fn mark(fd: i32) {
     if fd <= libc::STDERR_FILENO {
         return;
     }
-    let mut inherited = INHERITED.lock().unwrap_or_else(|error| error.into_inner());
-    inherited.insert(fd);
+    registry().fds.insert(fd);
 }
 
+#[cfg(test)]
 pub(crate) fn forget(fd: i32) {
-    let mut inherited = INHERITED.lock().unwrap_or_else(|error| error.into_inner());
-    inherited.remove(&fd);
+    registry().fds.remove(&fd);
 }
 
-pub(crate) fn snapshot() -> Vec<i32> {
-    let inherited = INHERITED.lock().unwrap_or_else(|error| error.into_inner());
-    inherited.iter().copied().collect()
+pub(crate) fn forget_and_close(fd: i32, close: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let mut registry = registry();
+    registry.fds.remove(&fd);
+    close()
 }
 
-pub(crate) fn capture_process_startup() -> io::Result<()> {
-    if CAPTURED.swap(true, Ordering::AcqRel) {
+pub(crate) struct Snapshot {
+    registry: MutexGuard<'static, Registry>,
+}
+
+impl Snapshot {
+    pub(crate) fn fds(&self) -> Vec<i32> {
+        self.registry.fds.iter().copied().collect()
+    }
+}
+
+fn capture_registry(
+    registry: &mut Registry,
+    scan: impl FnOnce() -> io::Result<Vec<i32>>,
+) -> io::Result<()> {
+    if registry.captured {
         return Ok(());
     }
+    let found = scan()?;
+    registry.fds.extend(found);
+    registry.captured = true;
+    Ok(())
+}
+
+pub(crate) fn snapshot() -> io::Result<Snapshot> {
+    let mut registry = registry();
+    capture_registry(&mut registry, scan_inherited_descriptors)?;
+    Ok(Snapshot { registry })
+}
+
+fn scan_inherited_descriptors() -> io::Result<Vec<i32>> {
     let directory_fd = rustix::fs::open(
         "/dev/fd",
         rustix::fs::OFlags::RDONLY
@@ -71,7 +114,36 @@ pub(crate) fn capture_process_startup() -> io::Result<()> {
             found.push(fd);
         }
     }
-    let mut inherited = INHERITED.lock().unwrap_or_else(|error| error.into_inner());
-    inherited.extend(found);
-    Ok(())
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeSet, Registry, capture_registry};
+    use std::io;
+
+    #[test]
+    fn failed_capture_does_not_retire_the_scan() {
+        let mut registry = Registry { captured: false, fds: BTreeSet::new() };
+        assert!(capture_registry(&mut registry, || {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        }).is_err());
+        assert!(!registry.captured);
+        assert!(registry.fds.is_empty());
+
+        let mut scans = 0;
+        capture_registry(&mut registry, || {
+            scans += 1;
+            Ok(vec![9])
+        }).unwrap();
+        assert!(registry.captured);
+        assert_eq!(registry.fds, BTreeSet::from([9]));
+
+        capture_registry(&mut registry, || {
+            scans += 1;
+            Ok(vec![10])
+        }).unwrap();
+        assert_eq!(scans, 1);
+        assert_eq!(registry.fds, BTreeSet::from([9]));
+    }
 }

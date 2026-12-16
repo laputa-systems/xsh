@@ -1,6 +1,8 @@
 use crate::runtime::process::{ChildUsage, timeval_ns};
-use std::ffi::{OsStr, OsString};
-use rustix::process::{self as rprocess, Pid, Signal, WaitOptions};
+use rustix::{fs as rfs, process as rprocess, stdio as rstdio, termios};
+use rustix::process::{Pid, Signal, WaitOptions};
+use std::collections::BTreeSet;
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -85,10 +87,21 @@ impl PlannedFd {
         }
     }
 
-    unsafe fn borrowed(&self) -> std::os::fd::BorrowedFd<'_> {
+    fn borrowed(&self) -> io::Result<std::os::fd::BorrowedFd<'_>> {
         match self {
-            Self::Raw(fd) => unsafe { std::os::fd::BorrowedFd::borrow_raw(*fd) },
-            Self::Owned(fd) => fd.as_fd(),
+            Self::Owned(fd) => Ok(fd.as_fd()),
+            Self::Raw(fd) => {
+                if *fd < 0 {
+                    return Err(io::Error::from_raw_os_error(libc::EBADF));
+                }
+                // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
+                if unsafe { libc::fcntl(*fd, libc::F_GETFD) } < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: F_GETFD established that the descriptor is open, and the
+                // command plan outlives the child hook that uses this borrow.
+                Ok(unsafe { std::os::fd::BorrowedFd::borrow_raw(*fd) })
+            }
         }
     }
 }
@@ -99,6 +112,7 @@ pub(crate) enum SpawnAction {
     Inherit(PlannedFd),
     IgnoreHup,
     NewSession,
+    ControllingTty(CString),
 }
 
 impl SpawnAction {
@@ -106,19 +120,17 @@ impl SpawnAction {
         match self {
             Self::Close(fd) => Box::new(move || {
                 // SAFETY: close is async-signal-safe and addresses only the child's descriptor.
-                unsafe {
-                    rustix::io::close(fd);
+                match unsafe { rustix::io::try_close(fd) } {
+                    Ok(()) | Err(rustix::io::Errno::BADF) => Ok(()),
+                    Err(error) => Err(io::Error::from(error)),
                 }
-                Ok(())
             }),
             Self::Dup2 { source, target } => Box::new(move || {
-                // SAFETY: the descriptor remains open for the child hook.
-                let source = unsafe { source.borrowed() };
+                let source = source.borrowed()?;
                 duplicate_child_stdio(source, target)
             }),
             Self::Inherit(fd) => Box::new(move || {
-                // SAFETY: the descriptor remains open for the child hook.
-                let fd = unsafe { fd.borrowed() };
+                let fd = fd.borrowed()?;
                 let flags = rustix::io::fcntl_getfd(fd)?;
                 rustix::io::fcntl_setfd(fd, flags & !rustix::io::FdFlags::CLOEXEC)?;
                 Ok(())
@@ -131,6 +143,7 @@ impl SpawnAction {
                 Ok(())
             }),
             Self::NewSession => Box::new(|| rprocess::setsid().map(drop).map_err(io::Error::from)),
+            Self::ControllingTty(tty) => Box::new(move || configure_controlling_tty(&tty)),
         }
     }
 }
@@ -138,10 +151,25 @@ impl SpawnAction {
 #[derive(Default)]
 pub(crate) struct SpawnPlan {
     actions: Vec<SpawnAction>,
+    closed: BTreeSet<i32>,
 }
 
 impl SpawnPlan {
     fn push(&mut self, action: SpawnAction) {
+        match &action {
+            SpawnAction::Close(fd) => {
+                if !self.closed.insert(*fd) {
+                    return;
+                }
+            }
+            SpawnAction::Dup2 { target, .. } => {
+                self.closed.remove(target);
+            }
+            SpawnAction::Inherit(_)
+            | SpawnAction::IgnoreHup
+            | SpawnAction::NewSession
+            | SpawnAction::ControllingTty(_) => {}
+        }
         self.actions.push(action);
     }
 
@@ -161,7 +189,20 @@ impl SpawnPlan {
     }
 
     #[cfg(target_os = "macos")]
-    fn referenced_fds(&self, fds: &mut std::collections::BTreeSet<i32>) {
+    fn has_controlling_tty(&self) -> bool {
+        self.actions.iter().any(|action| matches!(action, SpawnAction::ControllingTty(_)))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn controlling_tty(&self) -> Option<&CString> {
+        self.actions.iter().find_map(|action| match action {
+            SpawnAction::ControllingTty(tty) => Some(tty),
+            _ => None,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn referenced_fds(&self, fds: &mut BTreeSet<i32>) {
         for action in &self.actions {
             match action {
                 SpawnAction::Close(fd) => { fds.insert(*fd); }
@@ -170,7 +211,9 @@ impl SpawnPlan {
                     fds.insert(*target);
                 }
                 SpawnAction::Inherit(fd) => { fds.insert(fd.raw_fd()); }
-                SpawnAction::IgnoreHup | SpawnAction::NewSession => {}
+                SpawnAction::IgnoreHup
+                | SpawnAction::NewSession
+                | SpawnAction::ControllingTty(_) => {}
             }
         }
     }
@@ -205,6 +248,7 @@ pub(crate) struct Command {
     stdio: [Option<ChildStdio>; 3],
     group: Option<libc::pid_t>,
     reset: Option<SignalReset>,
+    signal_mask: Option<Vec<libc::c_int>>,
     plan: SpawnPlan,
     hooks: Vec<ChildHook>,
 }
@@ -221,6 +265,7 @@ impl Command {
             stdio: [None, None, None],
             group: None,
             reset: None,
+            signal_mask: None,
             plan: SpawnPlan::default(),
             hooks: Vec::new(),
         }
@@ -282,6 +327,12 @@ impl Command {
         self
     }
 
+    /// Starts the child with exactly `signals` blocked instead of the default mask.
+    pub(crate) fn signal_mask(&mut self, signals: &[libc::c_int]) -> &mut Self {
+        self.signal_mask = Some(signals.to_vec());
+        self
+    }
+
     pub(crate) fn close_fd(&mut self, fd: i32) -> &mut Self {
         self.plan.push(SpawnAction::Close(fd));
         self
@@ -301,9 +352,13 @@ impl Command {
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn inherit_fd(&mut self, fd: i32) -> &mut Self {
         self.plan.push(SpawnAction::Inherit(PlannedFd::Raw(fd)));
+        self
+    }
+
+    pub(crate) fn controlling_tty(&mut self, tty: CString) -> &mut Self {
+        self.plan.push(SpawnAction::ControllingTty(tty));
         self
     }
 
@@ -357,7 +412,7 @@ impl Command {
 
     #[cfg(not(target_os = "macos"))]
     fn spawn_standard(self) -> io::Result<Child> {
-        let Command { program, arg0, args, cwd, env, stdio, group, reset, plan, hooks } = self;
+        let Command { program, arg0, args, cwd, env, stdio, group, reset, signal_mask, plan, hooks } = self;
         let mut command = std::process::Command::new(&program);
         if let Some(arg0) = &arg0 {
             command.arg0(arg0);
@@ -387,6 +442,24 @@ impl Command {
                 command.pre_exec(move || {
                     reset_signal_dispositions(reset);
                     Ok(())
+                });
+            }
+        }
+        if let Some(signals) = signal_mask {
+            let set = signal_set(&signals);
+            // SAFETY: pthread_sigmask is async-signal-safe and set lives in the closure.
+            unsafe {
+                command.pre_exec(move || {
+                    let error = libc::pthread_sigmask(
+                        libc::SIG_SETMASK,
+                        &set,
+                        std::ptr::null_mut(),
+                    );
+                    if error == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::from_raw_os_error(error))
+                    }
                 });
             }
         }
@@ -446,6 +519,46 @@ fn reset_signal_dispositions(reset: SignalReset) {
     unsafe {
         libc::signal(libc::SIGPIPE, sigpipe);
     }
+}
+
+fn signal_set(signals: &[libc::c_int]) -> libc::sigset_t {
+    // SAFETY: sigemptyset initializes this storage before any use.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: set is live writable storage and signal numbers were validated.
+    unsafe {
+        libc::sigemptyset(&mut set);
+        for &signal in signals {
+            libc::sigaddset(&mut set, signal);
+        }
+    }
+    set
+}
+
+fn configure_controlling_tty(tty: &CStr) -> io::Result<()> {
+    if let Err(error) = rprocess::setsid() {
+        let error = io::Error::from(error);
+        if error.raw_os_error() != Some(libc::EPERM) {
+            return Err(error);
+        }
+    }
+    let fd = rfs::open(
+        tty,
+        rfs::OFlags::RDWR | rfs::OFlags::CLOEXEC,
+        rfs::Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    rstdio::dup2_stdin(&fd).map_err(io::Error::from)?;
+    rstdio::dup2_stdout(&fd).map_err(io::Error::from)?;
+    rstdio::dup2_stderr(&fd).map_err(io::Error::from)?;
+
+    let raw_fd = fd.as_raw_fd();
+    if termios::isatty(&fd) {
+        rprocess::ioctl_tiocsctty(&fd).map_err(io::Error::from)?;
+    }
+    if raw_fd <= libc::STDERR_FILENO {
+        std::mem::forget(fd);
+    }
+    Ok(())
 }
 
 /// One child event, with what the kernel had charged to that child.
@@ -560,11 +673,11 @@ impl Child {
 mod direct {
     use super::{
         Child, ChildStdio, Command, SignalReset, SpawnAction, SpawnPlan,
-        retry_busy_executable, wait4,
+        configure_controlling_tty, retry_busy_executable, signal_set, wait4,
     };
     use std::collections::BTreeSet;
     use std::ffi::{CStr, CString, OsStr};
-    use std::io::{self, Read};
+    use std::io;
     use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::process::{ChildStderr, ChildStdin, ChildStdout};
@@ -580,7 +693,8 @@ mod direct {
     }
 
     const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
-    const HELPER_MARKER_PREFIX: &[u8] = b"XSH-SPAWN-HELPER:1:";
+    const HELPER_MARKER_PREFIX: &[u8] = b"XSH-SPAWN-HELPER:2:";
+    const HELPER_TTY_MAX: usize = 1024;
 
     unsafe extern "C" {
         fn posix_spawn_file_actions_addinherit_np(
@@ -589,12 +703,27 @@ mod direct {
         ) -> libc::c_int;
     }
 
-    fn parse_helper_marker(arg0: &[u8]) -> Option<(bool, libc::c_int)> {
+    struct HelperMarker {
+        ignore_hup: bool,
+        error_fd: libc::c_int,
+        tty_len: usize,
+    }
+
+    fn hex_digit(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        }
+    }
+
+    fn parse_helper_marker(arg0: &[u8], tty: &mut [u8; HELPER_TTY_MAX]) -> Option<HelperMarker> {
         let rest = arg0.strip_prefix(HELPER_MARKER_PREFIX)?;
         let mut parts = rest.split(|&byte| byte == b':');
         let flags = parts.next()?;
         let fd = parts.next()?;
-        if parts.next().is_some() || flags.len() != 1 || fd.is_empty() {
+        let tty_hex = parts.next()?;
+        if parts.next().is_some() || flags.len() != 1 || fd.is_empty() || !tty_hex.len().is_multiple_of(2) {
             return None;
         }
         let ignore_hup = match flags[0] {
@@ -609,11 +738,46 @@ mod direct {
             }
             value = value.checked_mul(10)?.checked_add(i32::from(byte - b'0'))?;
         }
-        (value >= 3).then_some((ignore_hup, value))
+        if value < 3 {
+            return None;
+        }
+        let tty_len = tty_hex.len() / 2;
+        if tty_len >= HELPER_TTY_MAX {
+            return None;
+        }
+        for index in 0..tty_len {
+            let high = hex_digit(tty_hex[index * 2])?;
+            let low = hex_digit(tty_hex[index * 2 + 1])?;
+            let byte = (high << 4) | low;
+            if byte == 0 {
+                return None;
+            }
+            tty[index] = byte;
+        }
+        Some(HelperMarker {
+            ignore_hup,
+            error_fd: value,
+            tty_len,
+        })
+    }
+
+    fn hex_encode(bytes: &[u8]) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = String::with_capacity(bytes.len() * 2);
+        for &byte in bytes {
+            text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        }
+        text
     }
 
     extern "C" fn spawn_helper_init() {
+        let mut tty = [0u8; HELPER_TTY_MAX];
         let parsed = unsafe {
+            // SAFETY: Darwin returns process-lifetime pointers to the argument
+            // vector and count of this exec; argc >= 3 guarantees indices 0..=2
+            // exist, argv entries before argc are non-null NUL-terminated C
+            // strings, and the argument vector ends in a null pointer.
             let argc = *libc::_NSGetArgc();
             let argv = *libc::_NSGetArgv();
             if argc < 3 || argv.is_null() {
@@ -624,33 +788,64 @@ mod direct {
                 return;
             }
             let arg0 = CStr::from_ptr(arg0_ptr).to_bytes();
-            let Some((ignore_hup, error_fd)) = parse_helper_marker(arg0) else {
+            let Some(marker) = parse_helper_marker(arg0, &mut tty) else {
                 return;
             };
             let program = *argv.add(1);
             if program.is_null() {
                 return;
             }
+            let target_argv = argv.add(2) as *const *const libc::c_char;
             (
-                ignore_hup,
-                error_fd,
+                marker,
                 program as *const libc::c_char,
-                argv.add(2) as *const *const libc::c_char,
+                target_argv,
             )
         };
+        let (marker, program, target_argv) = parsed;
         unsafe {
-            if parsed.0 {
+            // SAFETY: this constructor runs in the fresh single-threaded helper
+            // image. signal is async-signal-safe; F_GETFD establishes that
+            // marker.error_fd is open before BorrowedFd::borrow_raw, and the
+            // descriptor stays open until the process execs or exits. The tty
+            // bytes are NUL-terminated inside this stack buffer. The environment
+            // and target argument pointers come from this process's exec and
+            // remain valid until execve or _exit, which never returns; write
+            // uses only the validated descriptor.
+            if marker.ignore_hup {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
             }
-            let error_fd = BorrowedFd::borrow_raw(parsed.1);
-            if let Ok(flags) = rustix::io::fcntl_getfd(error_fd) {
+            let error_fd = if libc::fcntl(marker.error_fd, libc::F_GETFD) >= 0 {
+                Some(BorrowedFd::borrow_raw(marker.error_fd))
+            } else {
+                None
+            };
+            if let Some(error_fd) = error_fd
+                && let Ok(flags) = rustix::io::fcntl_getfd(error_fd)
+            {
                 let _ = rustix::io::fcntl_setfd(error_fd, flags | rustix::io::FdFlags::CLOEXEC);
             }
+            if marker.tty_len > 0 {
+                tty[marker.tty_len] = 0;
+                let Ok(tty_c) = CStr::from_bytes_with_nul(&tty[..=marker.tty_len]) else {
+                    libc::_exit(127);
+                };
+                if let Err(error) = configure_controlling_tty(tty_c) {
+                    let code = error.raw_os_error().unwrap_or(libc::EIO);
+                    if let Some(error_fd) = error_fd {
+                        let bytes = code.to_ne_bytes();
+                        let _ = rustix::io::write(error_fd, &bytes);
+                    }
+                    libc::_exit(127);
+                }
+            }
             let envp = *libc::_NSGetEnviron() as *const *const libc::c_char;
-            libc::execve(parsed.2, parsed.3, envp);
+            libc::execve(program, target_argv, envp);
             let error = *libc::__error();
             let bytes = error.to_ne_bytes();
-            let _ = rustix::io::write(error_fd, &bytes);
+            if let Some(error_fd) = error_fd {
+                let _ = rustix::io::write(error_fd, &bytes);
+            }
             libc::_exit(127);
         }
     }
@@ -712,18 +907,6 @@ mod direct {
     fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
         let (read, write) = io::pipe()?;
         Ok((read.into(), write.into()))
-    }
-
-    fn signal_set(signals: &[libc::c_int]) -> libc::sigset_t {
-        // SAFETY: sigemptyset initializes the set before sigaddset reads it.
-        unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            for &signal in signals {
-                libc::sigaddset(&mut set, signal);
-            }
-            set
-        }
     }
 
     fn ensure_high_cloexec(fd: OwnedFd, referenced: &BTreeSet<i32>) -> io::Result<OwnedFd> {
@@ -790,21 +973,25 @@ mod direct {
         actions: &mut FileActions,
         plan: &SpawnPlan,
         use_helper: bool,
+        open_fds: &mut BTreeSet<i32>,
     ) -> io::Result<()> {
         for action in plan.actions() {
             match action {
                 SpawnAction::Close(fd) => {
-                    // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
-                    let flags = unsafe { libc::fcntl(*fd, libc::F_GETFD) };
-                    if flags < 0 {
-                        let error = io::Error::last_os_error();
-                        if error.raw_os_error() != Some(libc::EBADF) {
+                    let opened = open_fds.remove(fd);
+                    if !opened {
+                        // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
+                        let flags = unsafe { libc::fcntl(*fd, libc::F_GETFD) };
+                        if flags < 0 {
+                            let error = io::Error::last_os_error();
+                            if error.raw_os_error() == Some(libc::EBADF) {
+                                continue;
+                            }
                             return Err(error);
                         }
-                    } else {
-                        // SAFETY: the actions are initialized and fd is a descriptor number.
-                        check(unsafe { libc::posix_spawn_file_actions_addclose(&mut actions.0, *fd) })?;
                     }
+                    // SAFETY: the actions are initialized and fd is a descriptor number.
+                    check(unsafe { libc::posix_spawn_file_actions_addclose(&mut actions.0, *fd) })?;
                 }
                 SpawnAction::Dup2 { source, target } => {
                     if !(0..=2).contains(target) {
@@ -816,6 +1003,7 @@ mod direct {
                     }
                     // SAFETY: the actions are initialized and the source descriptor outlives the spawn.
                     check(unsafe { libc::posix_spawn_file_actions_adddup2(&mut actions.0, fd, *target) })?;
+                    open_fds.insert(*target);
                 }
                 SpawnAction::Inherit(fd) => {
                     let raw = fd.raw_fd();
@@ -838,20 +1026,29 @@ mod direct {
                     }
                 }
                 SpawnAction::NewSession => {}
+                SpawnAction::ControllingTty(_) => {
+                    if !use_helper {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "controlling tty needs the spawn helper",
+                        ));
+                    }
+                }
             }
         }
         Ok(())
     }
 
     fn spawn_modes(command: Command, use_helper: bool) -> io::Result<Child> {
-        let Command { program, arg0, args, cwd, env, stdio, group, reset, plan, hooks } = command;
+        let Command { program, arg0, args, cwd, env, stdio, group, reset, signal_mask, plan, hooks } = command;
         if !hooks.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "closure child hooks have no direct route",
             ));
         }
-        let inherited_fds = crate::inherited_descriptors::snapshot();
+        let inherited = crate::inherited_descriptors::snapshot()?;
+        let inherited_fds = inherited.fds();
         let target_argv_storage = {
             let mut argv_storage = vec![c_string(arg0.as_ref().unwrap_or(&program))?];
             for arg in &args {
@@ -873,10 +1070,21 @@ mod direct {
             let executable = std::env::current_exe()?;
             let launch_program = c_string(executable.as_os_str())?;
             let (error_read, error_write) = helper_pipe(&stdio, &plan, &inherited_fds)?;
+            let tty_hex = match plan.controlling_tty() {
+                Some(tty) if tty.as_bytes().len() >= HELPER_TTY_MAX => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "controlling tty path is too long for the spawn helper",
+                    ));
+                }
+                Some(tty) => hex_encode(tty.as_bytes()),
+                None => String::new(),
+            };
             let marker = format!(
-                "XSH-SPAWN-HELPER:1:{}:{}",
+                "XSH-SPAWN-HELPER:2:{}:{}:{}",
                 u8::from(plan.has_ignore_hup()),
-                error_write.as_raw_fd()
+                error_write.as_raw_fd(),
+                tty_hex
             );
             let mut argv_storage = Vec::with_capacity(target_argv_storage.len() + 2);
             argv_storage.push(c_string(OsStr::new(&marker))?);
@@ -903,7 +1111,9 @@ mod direct {
 
         let mut attributes = SpawnAttributes::new()?;
         let mut actions = FileActions::new()?;
-        let mut flags = libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+        let mut flags = libc::POSIX_SPAWN_SETSIGDEF
+            | libc::POSIX_SPAWN_SETSIGMASK
+            | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
         if plan.has_new_session() {
             flags |= POSIX_SPAWN_SETSID;
         }
@@ -915,6 +1125,9 @@ mod direct {
         let defaults = signal_set(&default_signals);
         // SAFETY: the attributes were initialized and the signal set is valid.
         check(unsafe { libc::posix_spawnattr_setsigdefault(&mut attributes.0, &defaults) })?;
+        let mask = signal_set(signal_mask.as_deref().unwrap_or(&[]));
+        // SAFETY: the attributes were initialized and the signal set is valid.
+        check(unsafe { libc::posix_spawnattr_setsigmask(&mut attributes.0, &mask) })?;
         if let Some(pgid) = group {
             flags |= libc::POSIX_SPAWN_SETPGROUP;
             // SAFETY: the attributes were initialized.
@@ -924,6 +1137,7 @@ mod direct {
         check(unsafe { libc::posix_spawnattr_setflags(&mut attributes.0, flags as _) })?;
 
         append_inherited_fds(&mut actions, &inherited_fds)?;
+        let mut open_targets: BTreeSet<i32> = BTreeSet::new();
         let mut child_ends: Vec<OwnedFd> = Vec::new();
         let mut parent_ends: [Option<OwnedFd>; 3] = [None, None, None];
         for (target, choice) in stdio.into_iter().enumerate() {
@@ -935,11 +1149,14 @@ mod direct {
                     if flags < 0 {
                         let error = io::Error::last_os_error();
                         if error.raw_os_error() != Some(libc::EBADF) { return Err(error); }
-                    } else if !rustix::io::FdFlags::from_bits_retain(flags as u32)
-                        .contains(rustix::io::FdFlags::CLOEXEC)
-                    {
-                        // SAFETY: the actions are initialized and target is a descriptor number.
-                        check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, target) })?;
+                    } else {
+                        open_targets.insert(target);
+                        if !rustix::io::FdFlags::from_bits_retain(flags as u32)
+                            .contains(rustix::io::FdFlags::CLOEXEC)
+                        {
+                            // SAFETY: the actions are initialized and target is a descriptor number.
+                            check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, target) })?;
+                        }
                     }
                 }
                 Some(ChildStdio::Null) => {
@@ -954,6 +1171,7 @@ mod direct {
                             0,
                         )
                     })?;
+                    open_targets.insert(target);
                 }
                 Some(ChildStdio::Piped) => {
                     let (read, write) = pipe()?;
@@ -962,6 +1180,7 @@ mod direct {
                     check(unsafe {
                         libc::posix_spawn_file_actions_adddup2(&mut actions.0, child_end.as_raw_fd(), target)
                     })?;
+                    open_targets.insert(target);
                     child_ends.push(child_end);
                     parent_ends[target as usize] = Some(parent_end);
                 }
@@ -970,11 +1189,12 @@ mod direct {
                     check(unsafe {
                         libc::posix_spawn_file_actions_adddup2(&mut actions.0, fd.as_raw_fd(), target)
                     })?;
+                    open_targets.insert(target);
                     child_ends.push(fd);
                 }
             }
         }
-        append_plan_actions(&mut actions, &plan, use_helper)?;
+        append_plan_actions(&mut actions, &plan, use_helper, &mut open_targets)?;
         if let Some(error_write) = &error_write {
             // SAFETY: the actions are initialized and error_write outlives the spawn.
             check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, error_write.as_raw_fd()) })?;
@@ -1000,12 +1220,21 @@ mod direct {
             };
             check(code)
         })?;
+        drop(inherited);
         drop(error_write);
         drop(child_ends);
 
         if let Some(error_read) = error_read {
             let mut error = Vec::new();
-            std::fs::File::from(error_read).read_to_end(&mut error)?;
+            let mut chunk = [0u8; 64];
+            loop {
+                match rustix::io::read(&error_read, &mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => error.extend_from_slice(&chunk[..count]),
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(error) => return Err(io::Error::from(error)),
+                }
+            }
             if !error.is_empty() {
                 loop {
                     match wait4(pid, WaitOptions::empty()) {
@@ -1035,7 +1264,7 @@ mod direct {
     }
 
     pub(super) fn spawn(command: Command) -> io::Result<Child> {
-        if command.plan.has_ignore_hup() {
+        if command.plan.has_ignore_hup() || command.plan.has_controlling_tty() {
             spawn_modes(command, true)
         } else {
             spawn_modes(command, false)
@@ -1049,7 +1278,7 @@ mod direct {
 
 #[cfg(all(target_os = "linux", target_env = "musl"))]
 mod direct {
-    use super::{Child, ChildStdio, Command, SignalReset};
+    use super::{Child, ChildStdio, Command, SignalReset, signal_set};
     use std::ffi::{CString, OsStr};
     use std::io;
     use std::os::fd::{AsRawFd, OwnedFd};
@@ -1132,20 +1361,8 @@ mod direct {
         }
     }
 
-    fn signal_set(signals: &[libc::c_int]) -> libc::sigset_t {
-        // SAFETY: sigemptyset initializes the set before sigaddset reads it.
-        unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            for &signal in signals {
-                libc::sigaddset(&mut set, signal);
-            }
-            set
-        }
-    }
-
     pub(super) fn spawn(command: Command) -> io::Result<Child> {
-        let Command { program, arg0, args, cwd, env, stdio, group, reset, plan: _, hooks: _ } = command;
+        let Command { program, arg0, args, cwd, env, stdio, group, reset, signal_mask, plan: _, hooks: _ } = command;
         let SignalReset { signals, sigpipe_ignored } = reset.expect("a direct spawn resets signals");
 
         let mut argv_storage = vec![c_string(arg0.as_ref().unwrap_or(&program))?];
@@ -1176,11 +1393,9 @@ mod direct {
 
         let mut attributes = SpawnAttributes::new()?;
         let mut actions = FileActions::new()?;
-        let mut flags = libc::POSIX_SPAWN_SETSIGDEF;
+        let mut flags = libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
         #[cfg(target_os = "macos")]
         { flags |= libc::POSIX_SPAWN_CLOEXEC_DEFAULT; }
-        #[cfg(not(target_os = "macos"))]
-        { flags |= libc::POSIX_SPAWN_SETSIGMASK; }
 
         let mut default_signals = signals.to_vec();
         if !sigpipe_ignored {
@@ -1189,12 +1404,9 @@ mod direct {
         let defaults = signal_set(&default_signals);
         // SAFETY: the attributes were initialized and the signal set is valid.
         check(unsafe { libc::posix_spawnattr_setsigdefault(&mut attributes.0, &defaults) })?;
-        #[cfg(not(target_os = "macos"))]
-        {
-            let empty_mask = signal_set(&[]);
-            // SAFETY: the attributes were initialized and the signal set is valid.
-            check(unsafe { libc::posix_spawnattr_setsigmask(&mut attributes.0, &empty_mask) })?;
-        }
+        let mask = signal_set(signal_mask.as_deref().unwrap_or(&[]));
+        // SAFETY: the attributes were initialized and the signal set is valid.
+        check(unsafe { libc::posix_spawnattr_setsigmask(&mut attributes.0, &mask) })?;
         if let Some(pgid) = group {
             flags |= libc::POSIX_SPAWN_SETPGROUP;
             // SAFETY: the attributes were initialized.
@@ -1316,6 +1528,7 @@ mod tests {
     use super::{ChildStdio, Command, SignalReset};
     use std::io::Read;
     use std::os::fd::AsRawFd;
+    use std::os::unix::process::ExitStatusExt;
 
     #[test]
     fn spawned_children_keep_stdio_without_inheriting_unselected_descriptors() {
@@ -1354,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_spawn_inherits_the_thread_signal_mask() {
+    fn direct_spawn_clears_the_thread_signal_mask() {
         struct RestoreMask(libc::sigset_t);
         impl Drop for RestoreMask {
             fn drop(&mut self) {
@@ -1381,8 +1594,107 @@ mod tests {
         let mut child = command.spawn().unwrap();
         let mut output = String::new();
         child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGUSR1));
+        assert_eq!(output, "");
+    }
+
+    #[test]
+    fn direct_spawn_respects_an_explicit_signal_mask() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "kill -USR1 $$; printf blocked"])
+            .stdout(ChildStdio::Piped);
+        command.signal_mask(&[libc::SIGUSR1]);
+        let mut child = command.spawn().unwrap();
+        let mut output = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(output, "blocked");
+    }
+
+    #[test]
+    fn duplicate_child_close_actions_spawn_once() {
+        let redirections = [
+            crate::runtime::process::ProcessRedirection::ChildClose {
+                stream: crate::runtime::process::RedirectionStream::Stdin,
+            },
+            crate::runtime::process::ProcessRedirection::ChildClose {
+                stream: crate::runtime::process::RedirectionStream::Stdin,
+            },
+        ];
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "if test -e /dev/fd/0; then printf open; else printf closed; fi"])
+            .stdout(ChildStdio::Piped);
+        crate::runtime::process::apply_redirections(&mut command, &redirections).unwrap();
+        let closes = command
+            .plan
+            .actions()
+            .iter()
+            .filter(|action| matches!(action, super::SpawnAction::Close(fd) if *fd == libc::STDIN_FILENO))
+            .count();
+        let mut child = command.spawn().expect("duplicate close must not fail posix_spawn");
+        let mut output = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
         assert!(child.wait().unwrap().success());
-        assert_eq!(output, "retained");
+        assert_eq!(closes, 1);
+        assert_eq!(output, "closed");
+    }
+
+    #[test]
+    fn startup_absent_stdin_with_explicit_child_close_spawns_once() {
+        const PROBE: &str = "XSH_SPAWN_ABSENT_STDIN_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            let executable = std::env::current_exe().unwrap();
+            let output = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "exec 0<&-; exec \"$@\"",
+                    "sh",
+                    executable.to_str().unwrap(),
+                    "--exact",
+                    "runtime::spawn::tests::startup_absent_stdin_with_explicit_child_close_spawns_once",
+                    "--nocapture",
+                ])
+                .env(PROBE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "probe status={:?}\nstdout={}\nstderr={}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("startup-absent-close-ok"));
+            return;
+        }
+        let redirections = [crate::runtime::process::ProcessRedirection::ChildClose {
+            stream: crate::runtime::process::RedirectionStream::Stdin,
+        }];
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "if test -e /dev/fd/0; then printf open; else printf closed; fi"])
+            .stdout(ChildStdio::Piped);
+        crate::runtime::process::inherit_standard_streams(&mut command, 0b111, &redirections);
+        crate::runtime::process::apply_redirections(&mut command, &redirections).unwrap();
+        let closes = command
+            .plan
+            .actions()
+            .iter()
+            .filter(|action| matches!(action, super::SpawnAction::Close(fd) if *fd == libc::STDIN_FILENO))
+            .count();
+        let mut child = command
+            .spawn()
+            .expect("startup-absent close plus explicit close must spawn");
+        let mut output = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(closes, 1);
+        assert_eq!(output, "closed");
+        println!("startup-absent-close-ok");
     }
 
     #[test]
