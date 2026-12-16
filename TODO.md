@@ -700,21 +700,6 @@ proc main() {
   print f"{out.stdout.len()} of {data.len()}"
 }
 ```
-### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
-
-- **Area:** checker, lint
-- **Where:** `try` blocks whose last expression is a `Result` value
-- **Problem:** `assert try { reference.headers("gzip", bad) } is Err(_)` failed although `headers` returned `Err`: without `?` the block's value is the `Result` itself, so `try` produces `Ok(Err(...))`. The checker accepts it silently; the test only showed the mistake because it failed. The compression tests write `try { f()? }`.
-- **Recommendation:** Warn when a `try` block's value is a `Result` that is never propagated with `?`, suggesting `try { f()? }` or dropping `try`.
-- **Fix with:** none
-- **Effort:** S
-
-```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
-proc main() {
-  print f"{try { fails() } is Err(_)}"
-}
-```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
