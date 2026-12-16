@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 512
+Next: 514
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -262,61 +262,34 @@ match total() {
 - **Fix with:** architect
 - **Effort:** L
 
-### XSH-505 · P2 · Promotion runs privileged copy and removal tests without their isolation
+### XSH-505 · P2 · Reflink qualification needs a native accelerated ARM guest
 
 - **Area:** Linux qualification
 - **Where:** `tests/core_compat_extra/{cp,rm}.rs`, `docs/TESTING.md` Linux
-- **Problem:** All four Rust jobs in [run 49694489489](https://github.com/joshuarli/crabc/actions/runs/49694489489) failed eight guards covering private mounts, read-only root tracing, nodev scratch and QEMU identity.
-- **Recommendation:** Replay the exact linked tests with their documented fixtures, including a disposable QEMU guest for reflink. Retain each refusal outside isolation.
+- **Problem:** In https://github.com/joshuarli/crabc/actions/runs/49725076608 all four providers and architecture combinations passed the 26 privileged cases and the non-guest refusal control. Both x86 providers passed reflink under diskless QEMU TCG. Both native ARM runners lacked /dev/kvm. The scored case failed at the QEMU firmware identity guard as expected outside the guest. The ARM guard has no positive guest evidence yet.
+- **Recommendation:** Run cp::privileged::test_cp_reflink_always_override on both linked ARM providers on a native AArch64 KVM host or sentry with HVF. Use the pinned virt guest with PL031, fw-cfg, guest root and matching fresh launch nonce. Retain the non-guest refusal and never fall back to ARM emulation.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-506 · P2 · Promotion runs both infinite split inputs without their CPU quota
-
-- **Area:** Linux qualification
-- **Where:** `tests/core_compat_extra/split.rs::require_cpu_quota`
-- **Problem:** All four Rust jobs in run 49694489489 saw a nonnumeric quota in cpu.max and refused both infinite inputs.
-- **Recommendation:** Run both linked tests in the documented 0.01 CPU, 1 GiB container and verify the children are reaped.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-507 · P2 · Promotion cannot attach the loop fixture
-
-- **Area:** Linux qualification
-- **Where:** `tests/linux_priv.rs::linux_priv_loop_attach_list_and_detach_release_device`
-- **Problem:** In all four Rust jobs in run 49694489489 losetup returned ENOENT at attach. The missing resource is unconfirmed.
-- **Recommendation:** Check image visibility and loop devices in the privileged fixture, then verify attach, list, detach and cleanup on both architectures.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-508 · P2 · Promotion gets empty Cargo metadata for libc hygiene
-
-- **Area:** Rust qualification
-- **Where:** `tests/libc_hygiene.rs::to_crate_src_dir`
-- **Problem:** All four jobs in run 49694489489 failed decoding empty metadata. The process status and stderr were discarded.
-- **Recommendation:** Capture Cargo status and diagnostic, provide readable manifest, registry and toolchain inputs and verify the actual rustix source scan.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-509 · P2 · Repository lint exceeds the promotion wall budget
+### XSH-509 · P2 · Repository lint takes 28 to 37 seconds against the 15 second budget
 
 - **Area:** XSHT performance
 - **Where:** `crates/xsht/tests/lint_performance.rs`
-- **Problem:** All four jobs in run 49694489489 timed out at 15 seconds. Host contention and lint cost have not been separated.
-- **Recommendation:** Run the release lint test on a quiet native host and profile any remaining excess. Preserve the 15 second gate.
+- **Problem:** All four isolated release cases timed out in https://github.com/joshuarli/crabc/actions/runs/49725076608. Each runner had four CPUs, no CPU quota and at least 398 idle ticks out of 399 in the preceding one-second control. The separate xsht lint diagnostic on 2219 files reported 31.87s Crabc and 28.05s musl on x86, 37.04s Crabc and 36.01s musl on ARM. Each returned zero. The lint stage accumulated 25.57 to 32.74 thread seconds and checking 13.26 to 15.30. Parallel test contention alone cannot explain the excess.
+- **Recommendation:** Profile lint_workspace and the per-root lint passes on the same release inputs. Compare the rust-ARCH-PROVIDER/lint-profile.txt stage totals and the lint diagnostic only CPU times in the job logs. Preserve findings, notes and the 15 second process deadline. Replay the exact isolated lint_performance::repository_lint_is_clean_within_wall_budget on both providers and architectures.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-510 · P2 · Nested native suite lacks the standalone promotion fixtures
+### XSH-512 · P2 · The x86 Crabc sleep signal case observed SIGKILL instead of SIGSEGV
 
-- **Area:** native qualification
-- **Where:** `tests/runtime/coverage.rs::xsh_native_tests`
-- **Problem:** In run 49694489489 both x86 jobs had 225 nested failures and ARM had 76 or 77. Logs include missing perl, clang-23 and zip. Standalone jobs had at most one failure.
-- **Recommendation:** Match standalone tools, writable paths and privileges for nested runs. Compare failing IDs and isolate remaining differences including the ARM cache denial.
+- **Area:** Linux qualification
+- **Where:** core/tests/test-uu-sleep.xsh::test_uu_sleep_sleep_stops_after_sigsegv
+- **Problem:** In https://github.com/joshuarli/crabc/actions/runs/49725076608/job/153184237384 the x86 Crabc shard observed signal 9 instead of 11. The three other scored jobs passed. Both x86 observation jobs returned 11 for all eight SIGSEGV attempts per provider. Ten alternating exact-ID replays per provider from matched-static-pair-x86_64 in the pinned XSH image passed on threadripper. Neither the signal sender nor the role of the 10-second timeout is established.
+- **Recommendation:** Replay native shard 1 with the matched products and retain timing, child wait status, core dump state and timeout actions for the exact case. Distinguish a harness deadline from a provider difference. Keep the signal assertion.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-511 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
+### XSH-513 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
 
 - **Area:** Runtime processes, macOS
 - **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
@@ -364,9 +337,9 @@ match total() {
 ### XSH-262 · P3 · `durability: .Barrier` fails where macOS refuses F_BARRIERFSYNC instead of issuing F_FULLFSYNC
 
 - **Area:** Standard library, filesystem, durability
-- **Where:** `Durability::sync_once` (macOS branch) in `src/modules/fs.rs`, reached from `fs.fsync`, `FsRoot.fsync`, `Path.write_atomic` and `FsRoot.write_atomic`; the durability paragraph of `docs/templates/SPEC.md`
-- **Problem:** On macOS `.Barrier` issues `fcntl(F_BARRIERFSYNC)` and returns its errno unchanged, and the SPEC says neither option falls back. A filesystem that does not implement the barrier would fail the write even though `F_FULLFSYNC` there gives a stronger guarantee than the caller asked for. Unmeasured: no filesystem has yet been seen to refuse `F_BARRIERFSYNC`, and which ones refuse `F_FULLFSYNC` as well is also unknown.
-- **Recommendation:** Record the errno each request returns on APFS, HFS+, exFAT, FAT32, SMB, NFS and one FUSE mount. If a filesystem refuses the barrier but accepts the full flush, retry with `F_FULLFSYNC` for that errno only, which strengthens and never weakens the guarantee; state it in the SPEC, and test it with the DYLD interposer in `tests/xsh/stdlib/fs_durability.xsh` returning that errno for `F_BARRIERFSYNC`.
+- **Where:** `Durability::sync_once` (macOS branch) in `src/modules/fs.rs`, reached from `fs.fsync`, `FsRoot.fsync`, `Path.write_atomic` and `FsRoot.write_atomic`; durability descriptions in `crates/xsh-registry/src/signature/docs.rs` and `crates/xsh-registry/src/enums.rs`
+- **Problem:** Measured 2026-12-15 on m1-max macOS arm64 with a standalone C probe calling `fcntl(F_BARRIERFSYNC)`, then `fcntl(F_FULLFSYNC)`, then `fsync` on a regular file in each mounted volume (64 MiB `hdiutil` images for non-APFS): APFS `F_BARRIERFSYNC=ok F_FULLFSYNC=ok`; HFS+ `F_BARRIERFSYNC=ok F_FULLFSYNC=ok`; exFAT `F_BARRIERFSYNC=ok F_FULLFSYNC=ok`; MS-DOS FAT32 `F_BARRIERFSYNC=ok F_FULLFSYNC=ok` (all `fsync=ok`). No measured filesystem refused `F_BARRIERFSYNC`, so no runtime fallback is warranted. Unmeasured: SMB, NFS and FUSE. No local SMB or NFS service is running (`127.0.0.1` ports 445, 111 and 2049 closed; `rpcinfo -p` and `showmount -e` fail), macOS `smbd`/`nfsd` need privileged system configuration, and no FUSE filesystem or mount helper is installed in `/Library/Filesystems`.
+- **Recommendation:** Measure only the unmeasured filesystems: SMB, NFS and one FUSE mount. If one refuses `F_BARRIERFSYNC` with an errno while `F_FULLFSYNC` succeeds on the same file, retry with `F_FULLFSYNC` for that errno only, which strengthens and never weakens the guarantee; state the rule in the durability descriptions in `crates/xsh-registry/src/signature/docs.rs` and `crates/xsh-registry/src/enums.rs`, and test it with the DYLD interposer in `tests/xsh/stdlib/fs_durability.xsh` returning that errno for `F_BARRIERFSYNC`. Close if none does.
 - **Fix with:** none
 - **Effort:** S
 
@@ -756,23 +729,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-444 · P3 · A debug `xsh` on macOS loses signals that arrive while they are blocked
-
-- **Area:** Runtime, signals
-- **Where:** `on_preparation_stack` in `src/runner.rs` and `SignalsRoutedToWorker` in `src/runtime/process.rs`; seen through `unix.signal_setup`
-- **Problem:** `tests/xsh/stdlib/unix_daemon.xsh::test_daemon_start_forwards_startup_signals_the_worker_receives_after_setup` fails on macOS arm64 with a debug `xsh` and passes with a verification one. A worker that sends HUP and TERM to itself while both are blocked (inherited from `daemon_start`) and then calls `unix.signal_setup` sees none of them with a debug build and both with a verification build (reproduction: `main.xsh` calling `unix.daemon_start` on a worker that does `process.kill(process.current_pid()?, signal: "HUP")`, sleeps, then drains `unix.take_signals()`). Debug builds run the script on a worker thread while the main thread blocks every signal; XNU keeps a signal pending on one thread when every thread blocks it, so it stays pending on the main thread and the worker's later unblock never receives it. Linux keeps a process-wide pending set, so it is not affected.
-- **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
-- **Fix with:** root-cause
-- **Effort:** M
-### XSH-445 · P3 · Core tests assume Linux file and atime behavior
-
-- **Area:** Tests, macOS
-- **Where:** `core/tests/test-ls.xsh::test_ls_sorts_names_bytewise_whatever_the_collating_locale`, `core/tests/test-touch.xsh::test_touch_relative_reference_preserves_each_time`, `core/tests/test-gnu-test.xsh::test_gnu_test_test_N_log`
-- **Problem:** On macOS arm64 (2026-12-13, debug build, after the resolved test temp root) three of these still fail at HEAD: `ls` lists `_x a b` without `B`, because the default APFS volume is case-insensitive and `B` and `b` are one file (open PR #271 renames the fixture); `touch` leaves `atime_ns` at the current time instead of the reference time; `test -N` returns 1 where GNU expects 0, an atime comparison as well. The fourth, the TUI terminal restore test's `PENDIN` assumption, was fixed in `1e2002f12` (PR #253).
-- **Recommendation:** Decide whether the applets are wrong on macOS (touch and `test -N` atime handling) or the tests assume Linux, then fix the applets or skip the cases on hosts without the property, naming it in the skip reason. Land PR #271 or an equivalent change for the `ls` case.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process
@@ -908,6 +864,15 @@ proc main() {
 - **Where:** `core/tests/test-tee.xsh`, `test_tee_exit_mode_reports_each_failed_output_in_the_current_chunk`
 - **Problem:** On 2026-12-15 the native Ubuntu job of [run 49659478823](https://github.com/laputa-systems/xsh/actions/runs/49659478823) (a docs-only PR) failed this test: stderr held only `tee: /dev/full: No space left on device`, without the expected `tee: 'standard output': Broken pipe`. The test expects both failures in the same chunk, so the closed-stdout reader has to be gone before tee writes; on a loaded runner the write can land before the reader closes.
 - **Recommendation:** Make the test close the reader deterministically before tee's first write (for example, wait for the reader to exit, or start tee with a stdout pipe whose read end is already closed). Do not drop the broken-pipe assertion. Acceptance: the test passes 200 times under parallel load.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
+
+- **Area:** Runtime qualification
+- **Where:** tests/runtime/collections.rs::list_append_forms_scale_linearly_in_allocation_and_time and top_level_list_append_forms_scale_linearly_in_allocation_and_time
+- **Problem:** At 57c2e10a0 on busy x86-64 threadripper, cargo dev gate tests/libc_hygiene.rs tests/core_compat_extra/cp.rs tests/linux_priv.rs tests/runtime/coverage.rs failed both push CPU ratios at 35.4× and 40.1× for 16× the input, above the 35× bound. The identical verification integration executable passed both with --test-threads=1, including a full serial runtime:: --skip runtime::coverage:: control (218/218). This does not isolate contention from a cost regression.
+- **Recommendation:** Interleave parallel and isolated controls on a quiet host. Inspect cpu_time_ns and allocation scaling for each form without changing either bound.
 - **Fix with:** root-cause
 - **Effort:** S
 

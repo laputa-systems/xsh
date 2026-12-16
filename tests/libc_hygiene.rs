@@ -131,9 +131,10 @@ fn to_crate_src_dir() -> PathBuf {
         .output()
         .expect("cargo metadata failed");
     assert!(
-        output.status.success(),
-        "cargo metadata failed ({}): {}",
+        output.status.success() && !output.stdout.is_empty(),
+        "cargo metadata failed ({} with {} stdout bytes): {}",
         output.status,
+        output.stdout.len(),
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -324,13 +325,6 @@ fn module_prefix(rel: &Path) -> String {
 }
 
 fn build_migratable(src_dir: &Path) -> Vec<(String, String)> {
-    if !src_dir.is_dir() {
-        eprintln!(
-            "libc_hygiene: WARNING — {TO_CRATE} src dir not found: {}",
-            src_dir.display()
-        );
-    }
-
     let mut migratable: Vec<(String, String)> = Vec::new();
     for file in rust_files_under(src_dir) {
         let rel = file.strip_prefix(src_dir).unwrap_or(&file);
@@ -339,6 +333,8 @@ fn build_migratable(src_dir: &Path) -> Vec<(String, String)> {
         }
         migratable.extend(collect_pub_fns(&file, &module_prefix(rel)));
     }
+
+    assert!(!migratable.is_empty(), "no public functions discovered under {}", src_dir.display());
 
     // Deduplicate by symbol name — keep first occurrence.
     let mut seen = FxHashSet::default();

@@ -62,6 +62,29 @@ assert unix.daemon_start(command, ["HUP", "TERM"])? == null
   assert result.stderr == ""
 }
 
+test test_daemon_start_worker_receives_self_signals_sent_while_blocked { |ctx|
+  let root = test.temp_dir(ctx)?
+  let worker = fp"{root}/worker.xsh"
+  worker.write(r"""process.kill(process.current_pid()?, signal: "HUP")?
+process.kill(process.current_pid()?, signal: "TERM")?
+time.sleep(200ms)?
+unix.signal_setup(["HUP", "TERM"])?
+var seen: List[Str] = []
+for _ in range(3000) {
+  seen = seen + unix.take_signals()?
+  break when seen.len() == 2
+  time.sleep(1ms)?
+}
+assert "HUP" in seen and "TERM" in seen, f"self signals sent while blocked: {seen.join(",")}"
+let fd = (e"NOTIFY_FD" ?? "").parse_int()?
+assert unix.write_fd(fd, b"x")? == 1
+""")
+  let result = test.expect(ctx, r"""let command = process.command_argv(applet.current_exe()?, ["xsh", args[0]])
+assert unix.daemon_start(command, ["HUP", "TERM"])? == null
+""", status: 0, args: [worker])?
+  assert result.stderr == ""
+}
+
 test test_signal_capture_retains_distinct_names_and_drains { |ctx|
   let result = test.expect(ctx, r"""unix.signal_setup(["SIGHUP", "term"])?
 process.kill(process.current_pid()?, signal: "HUP")?
