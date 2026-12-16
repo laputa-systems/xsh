@@ -48,9 +48,13 @@ jobs:
       - name: Check the exact trace fixture repeatedly
         run: |
           sudo chown -R "$(id -u):$(id -g)" .
+          echo "arch=$(uname -m)"
           test "$(uname -m)" = aarch64
+          echo "test source=$(git hash-object tests/runtime/linux.rs)"
           test "$(git hash-object tests/runtime/linux.rs)" = e29006618833da4bc505a37a8b9c7f677403fbc4
-          for candidate in $(find target/aarch64-unknown-linux-musl -type f -name 'runtime-*' -executable); do
+          echo 'Looking in integration test executables for the exact runtime members'
+          for candidate in $(find target/aarch64-unknown-linux-musl -type f -name 'integration-*' -executable); do
+            echo "listing $candidate"
             tests="$("$candidate" --list)"
             if grep -q 'xsht_syscall_trace_subprocess_spawn_reaches_exec: test' <<< "$tests"; then
               export BIN="$candidate"
@@ -59,7 +63,9 @@ jobs:
               break
             fi
           done
-          test -n "${BIN:-}"
+          if [ -z "${BIN:-}" ]; then echo "runtime member not found in integration executables" >&2; exit 1; fi
+          echo "selected $BIN; trace=$EXACT; stall=$stall"
+          test -n "$EXACT" && test -n "$stall"
           "$BIN" --exact "$stall" --nocapture
           export LOG_DIR="$(mktemp -d)"
           seq 1 80 | xargs -P 8 -I '{}' bash -euc '
