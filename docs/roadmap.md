@@ -396,7 +396,14 @@ statement spans, constructing and copying policy inputs, invoking the
 prepared policy, and evaluating it. Count projected blocks, tokens, and
 policy calls. The old bridge re-lexes whole candidate blocks, creates a
 dynamic record for each token, and copies source text; the wall-time
-result alone does not establish which cost dominates.
+result alone does not establish which cost dominates. Hold the input and
+prepared call fixed and compare the full evaluator with a stub that reads
+its input and emits no findings. Use no-finding fixtures for this pass so
+formatting does not confound it. Count suffix-window visits for each rule
+on a normal corpus slice and a larger candidate-heavy input. The Rust
+rules also repeat these scans. If evaluation still matters after the
+boundary work, index only the dominant scan in XSH; otherwise skip the
+index. Keep this instrumentation out of the acceptance timings.
 
 Try one narrow checked-source view: reuse the existing tokens and checked
 facts if their lifetimes permit it, pass compact tags, source spans and
