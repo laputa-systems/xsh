@@ -612,6 +612,7 @@ diagnostic_codes! {
         LintPreferStringConcat = "lint.prefer-string-concat", warning, "Use `+` instead of joining literal pieces with an empty separator";
         LintPreferTempdirScope = "lint.prefer-tempdir-scope", warning, "Use a `tempdir NAME { ... }` scope for a temporary directory used only through its path";
         LintPreferTempdir = "lint.prefer-tempdir", warning, "Use `tempdir NAME at PATH` for a directory that is cleared, created, and removed on exit";
+        LintTryResultAssertion = "lint.try-result-assertion", note, "Explain nested Result data when an assertion tests the outer try result";
         LintPreferTryCapture = "lint.prefer-try-capture", warning, "Replace a single-use closed helper with a local `try` block capture";
         LintPreferValuePipeline = "lint.prefer-value-pipeline", warning, "Use a value pipeline for nested calls or a single-use temporary";
         LintPreferWithin = "lint.prefer-within", note, "Note a block whose `run` forms all carry the same `--timeout`, which one `within` scope would state once";
