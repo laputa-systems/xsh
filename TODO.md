@@ -786,15 +786,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-498 · P3 · The prlimit test can change limits before exec finishes, so Linux restores the old stack limit
-
-- **Area:** core tests, process limits
-- **Where:** `core/tests/test-prlimit.xsh`, `test_prlimit_shows_the_requested_resources_in_command_line_order`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test read the inherited stack limits after it set 115/215. A [native ARM diagnostic](https://github.com/joshuarli/crabc/actions/runs/49655728830/job/152940445682) reproduced it 3 times in 300 when the test waits for `comm=sleep`, and 0 in 300 when it waits for the sleeping state. Linux's [finalize_exec](https://github.com/torvalds/linux/blob/v7.0/fs/exec.c#L1254-L1261) restores the saved stack limit, so a limit set between the `comm` change and the end of exec is lost. Both providers fail it the same way; it passed on replay.
-- **Recommendation:** Wait until the child has finished starting (for example, its sleeping state) before changing its limits. Acceptance: 300 runs on native AArch64 with no reversion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
 
 - **Area:** Runtime qualification
