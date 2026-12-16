@@ -4535,19 +4535,10 @@ fn configure_managed_child(command: &mut Command, options: SpawnManagedOptions) 
         reset_ignored_signals(command);
     }
     if options.spawn.ignore_hup {
-        // SAFETY: signal is async-signal-safe.
-        unsafe {
-            command.pre_exec(|| {
-                libc::signal(libc::SIGHUP, libc::SIG_IGN);
-                Ok(())
-            });
-        }
+        command.ignore_hup();
     }
     if options.spawn.new_session {
-        // SAFETY: setsid is async-signal-safe.
-        unsafe {
-            command.pre_exec(|| rprocess::setsid().map(drop).map_err(io::Error::from));
-        }
+        command.new_session();
         return;
     }
     place_in_process_group(
@@ -4825,17 +4816,7 @@ fn stream_fd(stream: RedirectionStream) -> i32 {
 }
 
 fn child_close(command: &mut Command, stream: RedirectionStream) {
-    let fd = stream_fd(stream);
-    // SAFETY: close is async-signal-safe and acts only on this child's standard descriptor.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::close(fd) == 0 {
-                return Ok(());
-            }
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EBADF) { Ok(()) } else { Err(error) }
-        });
-    }
+    command.close_fd(stream_fd(stream));
 }
 
 /// Registers a `dup2(fd, stream)` to run in the child once its standard streams
@@ -4847,46 +4828,14 @@ fn child_dup(command: &mut Command, stream: RedirectionStream, fd: i32) -> Resul
             "fd duplication target must be non-negative",
         ));
     }
-    // SAFETY: the closure only checks descriptor flags and duplicates stdio;
-    // both descriptor operations are async-signal-safe.
-    unsafe {
-        command.pre_exec(move || duplicate_child_stdio(BorrowedFd::borrow_raw(fd), stream));
-    }
+    command.dup_fd(fd, stream_fd(stream));
     Ok(())
 }
 
-/// Like `child_dup`, for a descriptor the parent opened: the closure owns it
+/// Like `child_dup`, for a descriptor the parent opened: the plan owns it
 /// until the command is dropped, so it stays open across the spawn.
 fn child_dup_owned(command: &mut Command, stream: RedirectionStream, source: rustix::fd::OwnedFd) {
-    use std::os::fd::AsRawFd;
-    let target = stream_fd(stream);
-    // SAFETY: the closure only calls dup2 and fcntl, both async-signal-safe.
-    unsafe {
-        command.pre_exec(move || {
-            let fd = source.as_raw_fd();
-            if fd == target {
-                // Already in place, but opened close-on-exec.
-                let mut flags = rio::fcntl_getfd(&source)?;
-                flags.remove(rio::FdFlags::CLOEXEC);
-                rio::fcntl_setfd(&source, flags)?;
-            } else {
-                duplicate_child_stdio(source.as_fd(), stream)?;
-            }
-            Ok(())
-        });
-    }
-}
-
-fn duplicate_child_stdio(source: BorrowedFd<'_>, stream: RedirectionStream) -> io::Result<()> {
-    // Validate even when source and target coincide: stdio's dup2 helpers
-    // skip the syscall in that case, but a closed source must still fail.
-    rio::fcntl_getfd(source)?;
-    match stream {
-        RedirectionStream::Stdin => stdio::dup2_stdin(source)?,
-        RedirectionStream::Stdout => stdio::dup2_stdout(source)?,
-        RedirectionStream::Stderr => stdio::dup2_stderr(source)?,
-    }
-    Ok(())
+    command.dup_owned_fd(source, stream_fd(stream));
 }
 
 fn stdout_stderr_pair(first: RedirectionStream, second: RedirectionStream) -> bool {

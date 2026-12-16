@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 513
+Next: 514
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -45,15 +45,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** A scalar helper call still costs far more than the inline expression; the 1.25x helper/inline target is unmet. Lane 90 (item 17, `perf/lane90-call-rows`, landed at `a8af81e72`) runs an assigned procedure call as a driver `Call` row in place instead of handing the statement to frames, but the call itself still goes through frames' call machinery. `perf stat -e instructions:u` on the "assign a procedure call" loop, verification profile, at the end of lane 90 round 2 (`3b4f49ced`): 11,078 to 10,716 instructions per iteration (-3.3%) against base `4b3a975b5`; not remeasured at `a8af81e72`. Earlier cycle counts (2026-11-24, master `e343441e1`): `inline-a` 1.595e9 instructions and 0.541e9 cycles, `inline-b` 5.530e9 and 1.907e9, so a helper call cost about 19.7k instructions over the inline loop body. The helper body `value * 2 + 1` lowers to the generic `ExprBinary` (scheduled, never in-place) while the inline assignment lowers to typed `IntBinary`: no expression tag carries a typed integer value, so a function's value or return position cannot use the typed operand path; a function-level "reads only slots" flag to skip caller publication never fires for that reason and was dropped. Boxing frame continuations (2026-11-24, `258b41f75` and follow-up) cut `inline-a` cycles 19.4% and `inline-b` 11.9% with memcpy from 15.6% to 2.5% of self cycles; the inline path gained more, so the helper/inline cycle ratio rose from 1.77x to 1.94x. A worker attempt at a typed value form (parked on `lane/typed-tail` at `c697e30c3`) fails `slot_past_the_owner_is_rejected` and `absent_driver_location_is_rejected` in `Certificate.lean` and 42 `runtime::eval` tests.
 - **Recommendation:** Add a typed integer and boolean value form for expression positions (a value or return statement, or an argument) so helper bodies over typed parameters lower to the typed in-place operands, updating the in-place proof and its formal model; then skip caller publication around calls whose bodies read only slots. Compare interleaved cycle counts on the abstraction suite and preserve call, pruning and traceback behavior.
 - **Fix with:** make-it-fast, lifecycle-concurrency
-- **Effort:** M
-
-### XSH-198 · P2 · macOS child hooks still need descriptor isolation
-
-- **Area:** Runtime processes, macOS
-- **Where:** `Command::spawn` in `src/runtime/spawn.rs` (the macOS `pre_exec` + `execve` path); descriptor creation through the standard library and `src/modules/net`
-- **Problem:** macOS has no atomic close-on-exec for `pipe` or `socket`, so a descriptor created on one thread is inheritable until its `FD_CLOEXEC` is set. A child forked on another thread in that window inherits it. Reproduced at `1f738519f` on macOS 27.2 arm64: running `core/tests/test-uu-sort-2.xsh::test_uu_sort_merge_batch_size_with_limit` (a `sort` under `ulimit -n 7`) beside the network tests with `xsht test --exact-ids-file` failed in one of three runs with `sort: cannot read: ...: Too many open files`, and in the full native suite in three of four runs; alone it passed 10 of 10, and beside 528 process tests without sockets 3 of 3. A diagnostic `ls -l /dev/fd` in that child showed an inherited socket at descriptor 12. Linux creates these descriptors with `O_CLOEXEC` and is unaffected.
-- **Recommendation:** Hook-free absolute launches already use POSIX_SPAWN_CLOEXEC_DEFAULT; the leak is only the std fork route taken when child hooks exist. Translate the serializable hooks (signal defaults and mask, ordered stdio dup2, explicitly passed descriptors via addinherit_np, cwd via addchdir_np, process group) into posix_spawn actions so hooked launches also take the CLOEXEC_DEFAULT route, and keep a closure hook only for Linux-only steps. For any residual fork route, exec a fresh image first and close unrelated descriptors there, where enumeration and allocation are legal, reporting errors through a close-on-exec pipe. The rejected `roadmap/xsh-198` experiment called proc_pidinfo and allocated after fork; do not reuse it. The plan abstraction and ordered-stdio translation can be regression-tested on Linux, but closing requires the original macOS reproducer (sort under ulimit -n 7 beside the network tests) on a macOS host, which this campaign did not have.
-- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-233 · P2 · Dynamic module loads prepare functions the caller never calls
@@ -271,14 +262,14 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-509 · P2 · Repository lint takes 28 to 37 seconds against the 15 second budget
+### XSH-513 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
 
-- **Area:** XSHT performance
-- **Where:** `crates/xsht/tests/lint_performance.rs`
-- **Problem:** All four isolated release cases timed out in https://github.com/joshuarli/crabc/actions/runs/49725076608. Each runner had four CPUs, no CPU quota and at least 398 idle ticks out of 399 in the preceding one-second control. The separate xsht lint diagnostic on 2219 files reported 31.87s Crabc and 28.05s musl on x86, 37.04s Crabc and 36.01s musl on ARM. Each returned zero. The lint stage accumulated 25.57 to 32.74 thread seconds and checking 13.26 to 15.30. Parallel test contention alone cannot explain the excess.
-- **Recommendation:** Profile lint_workspace and the per-root lint passes on the same release inputs. Compare the rust-ARCH-PROVIDER/lint-profile.txt stage totals and the lint diagnostic only CPU times in the job logs. Preserve findings, notes and the 15 second process deadline. Replay the exact isolated lint_performance::repository_lint_is_clean_within_wall_budget on both providers and architectures.
-- **Fix with:** root-cause
-- **Effort:** S
+- **Area:** Runtime processes, macOS
+- **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
+- **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
+- **Recommendation:** Route descriptor-owning stdlib closes through the registry if full atomicity is required; keep the identity check and `unix.close_fd`/spawn locking.
+- **Fix with:** lifecycle-concurrency
+- **Effort:** M
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 

@@ -206,6 +206,18 @@ fn original_offset(offset: usize, removed: &[(usize, usize)]) -> usize {
     })
 }
 
+pub(super) fn standalone_checks_without_layout_errors(
+    source_id: xsh::frontend::source::SourceId,
+    source: &str,
+) -> bool {
+    let parsed = xsh::frontend::syntax::parser::Parser::parse_source_arena_only(source_id, source);
+    parsed.diagnostics.is_empty()
+        && standalone_annotation_imports_available(&parsed.arena)
+        && checked_without_layout_diagnostics(&xsh::frontend::check::Checker::check_arena(
+            &parsed.arena, source,
+        ))
+}
+
 pub(super) fn checked_without_layout_diagnostics(
     checked: &xsh::frontend::check::CheckOutput,
 ) -> bool {

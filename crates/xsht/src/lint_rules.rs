@@ -2127,34 +2127,25 @@ impl<'a> Linter<'a> {
             candidate.replace_range(span.range(), &replacement);
             let (_, cst_errors) =
                 xsh::frontend::syntax::cst::SyntaxTree::parse(span.source_id, &candidate);
-            let snapshot = super::probes::LintProbeTransport::standalone(
-                span.source_id,
-                &candidate,
-                xsh::frontend::check::CheckOptions::default(),
-            );
-            if cst_errors.is_empty() && snapshot.parse_diagnostics.is_empty() {
-                let Some(checked) = snapshot.checked.as_ref() else {
-                    start = end;
-                    continue;
-                };
-                if super::probes::checked_without_layout_diagnostics(checked) {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            Severity::Warning,
-                            "adjacent match arms can share an alternative pattern",
-                        )
-                        .with_code(DiagnosticCode::LintIdenticalMatchArms)
-                        .with_label(Label::secondary(
-                            span,
-                            "unguarded arms share a checked body and capture contract",
-                        ))
-                        .with_fix_hint(FixHint::replacement(
-                            span,
-                            "combine the compatible alternatives",
-                            replacement,
-                        )),
-                    );
-                }
+            if cst_errors.is_empty()
+                && super::probes::standalone_checks_without_layout_errors(span.source_id, &candidate)
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        Severity::Warning,
+                        "adjacent match arms can share an alternative pattern",
+                    )
+                    .with_code(DiagnosticCode::LintIdenticalMatchArms)
+                    .with_label(Label::secondary(
+                        span,
+                        "unguarded arms share a checked body and capture contract",
+                    ))
+                    .with_fix_hint(FixHint::replacement(
+                        span,
+                        "combine the compatible alternatives",
+                        replacement,
+                    )),
+                );
             }
             start = end;
         }

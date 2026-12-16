@@ -1,12 +1,14 @@
-use super::{command_from_invocation, signal_info};
+use super::{signal_info, spawn_command_from_invocation};
 use crate::runtime::process::{ProcessInvocation, ProcessStatus};
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
 use rustix::{io as rio, process as rp};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+const MAX_SIGNAL: libc::c_int = if cfg!(target_os = "macos") { 31 } else { 64 };
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicU64 = AtomicU64::new(0);
@@ -162,7 +164,7 @@ pub(crate) fn daemon_start(
     }
     let _status_retention = crate::runtime::process::retain_child_status()
         .map_err(|error| host(error, span))?;
-    let mut command = command_from_invocation(invocation, span)?;
+    let mut command = spawn_command_from_invocation(invocation, span)?;
     let mut capture = SignalCapture::install(names, span)?;
     let (reader, writer) = rustix::pipe::pipe().map_err(|error| host(error.into(), span))?;
     for end in [&reader, &writer] {
@@ -171,18 +173,10 @@ pub(crate) fn daemon_start(
     }
     let writer_fd = writer.as_raw_fd();
     command.env("NOTIFY_FD", writer_fd.to_string());
+    command.inherit_fd(writer_fd);
     let mask = signal_mask(&capture.signals);
-    // SAFETY: pre_exec performs only async-signal-safe descriptor and signal operations on live inherited descriptors.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::sigprocmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let writer = std::os::fd::BorrowedFd::borrow_raw(writer_fd);
-            rio::fcntl_setfd(writer, rio::FdFlags::empty()).map_err(io::Error::from)
-        });
-    }
-    // SAFETY: both sigset_t pointers refer to valid storage. Blocking before fork prevents a pre-exec handler from consuming a child signal.
+    // SAFETY: both sigset_t pointers refer to valid storage. Blocking before
+    // spawning keeps a child signal from being consumed before forwarding.
     let mut previous = unsafe { std::mem::zeroed() };
     // SAFETY: mask is initialized and previous is writable.
     let error = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &mask, &mut previous) };
@@ -190,6 +184,19 @@ pub(crate) fn daemon_start(
         return Err(host(io::Error::from_raw_os_error(error), span));
     }
     capture.previous_mask = Some(previous);
+    let mut blocked = Vec::new();
+    for signal in 1..=MAX_SIGNAL {
+        // SAFETY: previous is an initialized signal set owned by this guard.
+        if unsafe { libc::sigismember(&previous, signal) } == 1 {
+            blocked.push(signal);
+        }
+    }
+    for &(number, _) in &capture.signals {
+        if !blocked.contains(&number) {
+            blocked.push(number);
+        }
+    }
+    command.signal_mask(&blocked);
     let spawned = command.spawn();
     let mask_restored = capture.restore_mask().map_err(|error| host(error, span));
     drop(writer);
@@ -331,6 +338,47 @@ mod tests {
         drop(writer);
         assert!(!notified_before_exit(&reader, false, span).unwrap());
         assert!(!notified_before_exit(&reader, true, span).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn daemon_start_closes_unlisted_descriptors() {
+        const PROBE: &str = "XSH_DAEMON_LEAK_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "modules::unix::daemon::tests::daemon_start_closes_unlisted_descriptors",
+                    "--nocapture",
+                ])
+                .env(PROBE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "probe status={:?}\nstdout={}\nstderr={}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("daemon-leak-probe-ok"));
+            return;
+        }
+        let descriptor = rustix::net::socket(
+            rustix::net::AddressFamily::INET,
+            rustix::net::SocketType::STREAM,
+            Some(rustix::net::ipproto::TCP),
+        )
+        .unwrap();
+        rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::empty()).unwrap();
+        let raw = descriptor.as_raw_fd();
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let script = format!("if test -e /dev/fd/{raw}; then exit 7; else exit 0; fi");
+        let status = daemon_start(&invocation(&script), &["HUP".to_owned()], span)
+            .unwrap()
+            .expect("the child exits before notifying");
+        assert_eq!(status.code, Some(0));
+        println!("daemon-leak-probe-ok");
     }
 
     #[test]
