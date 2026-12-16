@@ -155,10 +155,13 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     return
   }
 
+  let requested = current + adjustment
+  let priority = if requested < -20 { -20 } else if requested > 19 { 19 } else { requested }
+
   # A refused change is a warning when it is about privilege: the command
   # still runs, at the niceness it already had. If the warning cannot be
   # written, the command does not run.
-  if let Err(failure) = process.set_priority(0, current + adjustment) {
+  if let Err(failure) = process.set_priority(0, priority) {
     if (failure.errno ?? 0) == 1 or (failure.errno ?? 0) == 13 {
       gnu.error(f"cannot set niceness: {failure_text(failure)}")
       if io.flush_stderr() is Err(_) { exit 125 }
