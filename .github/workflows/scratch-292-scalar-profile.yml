@@ -1,0 +1,43 @@
+name: XSH 292 targeted route diagnostic
+on:
+  push:
+    branches: [dot/scratch-292-scalar-profile]
+permissions:
+  contents: read
+jobs:
+  exact-profile:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 43f3df301dadc99e6fec1f232ad4d396254a76ac
+          lfs: true
+          persist-credentials: false
+      - name: Build exact verification products only
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = 43f3df301dadc99e6fec1f232ad4d396254a76ac
+          rustup show
+          cargo build --locked --profile verification -p xsh -p xsht --bin xsh --bin xsht
+      - name: Verify two-arm scalar route and output
+        run: |
+          set -euo pipefail
+          for arm in a b; do
+            target/verification/xsht profile --quiet --json "$RUNNER_TEMP/profile-$arm.json" "dev/performance/abstraction/inline-$arm.xsh" > "$RUNNER_TEMP/output-$arm"
+            cmp "$RUNNER_TEMP/output-$arm" <(printf '40000000000\n')
+          done
+          cmp "$RUNNER_TEMP/output-a" "$RUNNER_TEMP/output-b"
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          profiles = [json.loads((root / ("profile-" + arm + ".json")).read_text()) for arm in "ab"]
+          for n, data in zip("ab", profiles):
+              assert data["complete"], (n, data.get("completeness"))
+              assert data["execution_status"] == 0, (n, data["execution_status"])
+              pure = [(s["name"], s["calls"], s.get("scalar_plan_calls")) for s in data["sites"] if s["kind"] == "pure"]
+              print(n, pure, flush=True)
+              step = [(calls, scalar) for name, calls, scalar in pure if name == "step" or name.endswith("/step")]
+              assert (not step if n == "a" else step == [(200000, 200000)]), (n, step)
+          PY
