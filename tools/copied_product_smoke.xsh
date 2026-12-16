@@ -112,8 +112,8 @@ type Step = {name: Str, argv: List[Str], workdir: Path}
 proc run_product(argv: List[Str], bundle: Path, workdir: Path, linux: Bool, platform: Str, expected_status: Int) [process, fs, env, error] -> Result[Run, Error] {
   let result = if linux {
     let inside = if workdir == bundle { "/bundle" } else { f"/bundle/{workdir.relative_to(bundle)}" }
-    let mount = f"{bundle}:/bundle:rw"
-    run.capture --bytes docker run --rm --platform $platform -v $mount -w $inside -e HOME=/bundle -e XSHI_ALLOW_NON_TTY_FOR_TESTS=1 xsh-test @argv
+    let mount = f"{bundle}:/bundle:ro"
+    run.capture --bytes docker run --rm --platform $platform -v $mount -w $inside -e HOME=/tmp -e XSHI_ALLOW_NON_TTY_FOR_TESTS=1 xsh-test @argv
   } else {
     let home = f"HOME={bundle}"
     let temporary = f"TMPDIR={bundle}"
