@@ -477,8 +477,8 @@ fn view_source_id(view: &CheckBundleView<'_>) -> Option<SourceId> {
 
 impl Default for LintOptions {
     fn default() -> Self {
-            lint_tokens: None,
         Self {
+            lint_tokens: None,
             prefer_inferred_pure_returns: false,
             prefer_inferred_private_effects: true,
             prefer_env_string: true,

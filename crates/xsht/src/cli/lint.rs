@@ -1892,6 +1892,7 @@ fn lint_config_for_file(
     });
     let command_signatures = resolve_command_signatures(&tool_config, config_cache)?;
     let lint_options = LintOptions {
+        lint_tokens: None,
         native_test_file,
         prefer_inferred_pure_returns: tool_config.config.lint.prefer_inferred_pure_returns,
         prefer_inferred_private_effects: tool_config.config.lint.prefer_inferred_private_effects,
