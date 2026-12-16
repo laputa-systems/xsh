@@ -7,6 +7,10 @@ use xsh::frontend::syntax::arena::{
 };
 use xsh::frontend::syntax::token::TokenTag;
 
+use std::{cell::Cell, time::Instant};
+thread_local! { static RELEX_NS: Cell<u128> = const { Cell::new(0) }; }
+static ATTRIBUTION: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+
 static POLICY: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
 
 fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
@@ -21,7 +25,9 @@ fn offset(n: usize) -> Value {
 // separately by the linter's block hook, and its range is not a parser API.
 fn tokens(source: &str, span: Span, origin: usize) -> Value {
     let Some(text) = source.get(span.range()) else { return Value::List(Vec::new()) };
+    let start = ATTRIBUTION.get().is_some_and(Option::is_some).then(Instant::now);
     let table = xsh::frontend::syntax::lexer::Lexer::new(span.source_id, text).lex_compact().token_table;
+    if let Some(start) = start { RELEX_NS.with(|n| n.set(n.get() + start.elapsed().as_nanos())); }
     let base = span.start() - origin;
     Value::List((0..table.len()).filter_map(|index| {
         let tag = match table.tag_at(index)? {
@@ -75,6 +81,13 @@ fn policy_findings(linter: &super::Linter<'_>, statements: &[StmtId]) -> Result<
     let last = rest.last().map_or(first, |last| linter.arena.stmt(*last).span);
     let Some(source) = linter.source.get(first.start()..last.end()) else { return Ok(Vec::new()) };
     if !source.contains("split") && !source.contains("starts_with") { return Ok(Vec::new()) }
+    let mode = *ATTRIBUTION.get_or_init(|| match std::env::var("XSH488_ATTRIBUTION").as_deref() {
+        Ok("full") => Some(false),
+        Ok("stub") => Some(true),
+        _ => None,
+    });
+    if mode.is_some() { RELEX_NS.with(|n| n.set(0)); }
+    let project = mode.map(|_| Instant::now());
     let rows = statements.iter().map(|&statement| {
         let span = linter.arena.stmt(statement).span;
         record([
@@ -84,12 +97,22 @@ fn policy_findings(linter: &super::Linter<'_>, statements: &[StmtId]) -> Result<
             ("split", split_binding(linter, statement, first.start()).unwrap_or(Value::Null)),
         ])
     }).collect();
+    let args = [Value::Str(source.into()), Value::List(rows)];
+    let project_ns = project.map(|time| time.elapsed().as_nanos());
     let policy = POLICY.get_or_init(|| PreparedPureToolPolicy::prepare(
-        "<xsht:positional-text>", include_str!("../../../dev/tooling/lint_text_pattern.xsh"), &["positional_text"],
+        "<xsht:positional-text>", include_str!("../../../dev/tooling/lint_text_pattern.xsh"), &["positional_text", "attribution_stub"],
     )).as_ref().map_err(Clone::clone)?;
-    let Value::List(advice) = policy.evaluate("positional_text", &[Value::Str(source.into()), Value::List(rows)])? else {
+    let eval = mode.map(|_| Instant::now());
+    let entry = if mode == Some(true) { "attribution_stub" } else { "positional_text" };
+    let result = policy.evaluate(entry, &args)?;
+    let eval_ns = eval.map(|time| time.elapsed().as_nanos());
+    let Value::List(advice) = result else {
         return Err("expected a list of notes".into());
     };
+    if let (Some(project_ns), Some(eval_ns)) = (project_ns, eval_ns) {
+        let relex_ns = RELEX_NS.with(Cell::get);
+        eprintln!("XSH488_ATTR {} {} {} {} {} {}", statements.len(), source.len(), relex_ns, project_ns, eval_ns, advice.len());
+    }
     advice.into_iter().map(|row| {
         let Value::Record(row) = row else { return Err("expected a note record".into()) };
         let field = |key: &str| row.iter().find_map(|(name, value)| (name == key).then_some(value));

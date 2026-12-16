@@ -1,0 +1,80 @@
+name: XSH-488 lint attribution (disposable)
+on:
+  push:
+    branches: [dot/xsh488-lint-attribution]
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - name: Build the instrumented optimized binaries through the pinned Linux harness
+        env:
+          XSH_CI_TARGET: x86_64-unknown-linux-musl
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          out="$RUNNER_TEMP/xsh488"
+          mkdir -p "$out/bin-a" "$out/bin-b" "$out/store"
+          export FORGE_STORE="$out/store"
+          image=$(sed -n '1p' dev/images.lock)
+          test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          printf 'paired image=%s\n' "$image"
+          build() (
+            cd "$1"
+            test "$(git rev-parse HEAD)" = "$2"
+            test "$(sed -n '1p' dev/images.lock)" = "$image"
+            test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+            dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
+            for tool in xsh xsht; do
+              cp "target/$XSH_CI_TARGET/release/$tool" "$3/$tool"
+              readelf -h "$3/$tool" | grep -E 'Machine:.*X86-64'
+              readelf -l "$3/$tool" > "$3/$tool.phdrs"
+              if grep -F INTERP "$3/$tool.phdrs"; then exit 1; fi
+              sha256sum "$3/$tool"
+            done
+            docker run --rm --platform linux/amd64 -v "$PWD/target:/owned-target" --entrypoint /bin/sh "$image" -ec 'rm -rf -- /owned-target/*'
+          )
+          build "$root" "$GITHUB_SHA" "$out/bin-b"
+      - name: Isolate projection, re-lexing and evaluation on no-finding inputs
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/xsh488"
+          mkdir "$out/fixture"
+          tool="$out/bin-b/xsht"
+          rule=lint.prefer-text-pattern
+          for n in 24 96; do
+            fixture="$out/fixture/scale-$n.xsh"
+            {
+              printf 'proc probe(line: Str) [io] {\n'
+              for ((i=0;i<n;i++)); do
+                printf '  let a%s = line.split("=")\n  print a%s[0]\n' "$i" "$i"
+              done
+              printf '  if line.starts_with("é") { print line.byte_slice(1, length: 1) }\n}\n'
+            } > "$fixture"
+            for mode in full stub stub full full stub; do
+              XSH488_ATTRIBUTION="$mode" "$tool" lint --only "$rule" "$fixture" > "$out/$mode.stdout" 2> "$out/$mode.stderr"
+              if grep -F 'note[lint.prefer-text-pattern]:' "$out/$mode.stdout" "$out/$mode.stderr"; then exit 1; fi
+              awk -v n="$n" -v mode="$mode" '
+                $1 == "XSH488_ATTR" { blocks++; statements+=$2; bytes+=$3; lex+=$4; projection+=$5; eval+=$6; findings+=$7 }
+                END {
+                  if (!blocks || findings || projection < lex) exit 1
+                  printf "scale=%d mode=%s blocks=%d statements=%d bytes=%d relex_ns=%.0f projection_ns=%.0f eval_ns=%.0f\n", n, mode, blocks, statements, bytes, lex, projection, eval
+                }' "$out/$mode.stderr" | tee -a "$out/samples"
+              awk '$1=="XSH488_ATTR" {print $2, $3}' "$out/$mode.stderr" | sort > "$out/$mode.shape"
+            done
+            diff -u "$out/full.shape" "$out/stub.shape"
+          done
