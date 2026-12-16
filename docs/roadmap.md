@@ -274,11 +274,12 @@ that result. Keep fixture skips explicit and the separate guest gate intact.
 **Latest matched run (2026-12-16):** still NO-GO. [Run 49725076608](https://github.com/joshuarli/crabc/actions/runs/49725076608)
 tested Crabc `550302eed`, XSH `57c2e10a0` and Forge `4aafc513`. The quota,
 loop, Cargo hygiene and nested fixtures now pass on both providers and
-architectures, and every nested-native inventory has zero failures. Three
-gaps remain. The ARM reflink case needs an accelerated guest (XSH-505).
-Repository lint exceeds its unchanged 15-second budget in isolation
-(XSH-509). An x86 Crabc sleep case received signal 9 instead of 11 once
-(XSH-512). Retain stock musl.
+architectures, and every nested-native inventory has zero failures. The
+ARM reflink case needed an accelerated guest (XSH-505). Repository lint
+exceeded its unchanged 15-second budget in isolation
+(XSH-509). A slow piped core dump reproduced the x86 sleep failure on both
+providers (XSH-512). The test now limits child core dumps and still checks
+for SIGSEGV. Matched CI replay is pending. Retain stock musl.
 
 Follow the [joint guest sequence](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#joint-guest-qualification)
 without changing the normal XSH build or allocator. XSH owns the

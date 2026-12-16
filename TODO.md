@@ -280,15 +280,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-512 · P2 · The x86 Crabc sleep signal case observed SIGKILL instead of SIGSEGV
-
-- **Area:** Linux qualification
-- **Where:** core/tests/test-uu-sleep.xsh::test_uu_sleep_sleep_stops_after_sigsegv
-- **Problem:** In https://github.com/joshuarli/crabc/actions/runs/49725076608/job/153184237384 the x86 Crabc shard observed signal 9 instead of 11. The three other scored jobs passed. Both x86 observation jobs returned 11 for all eight SIGSEGV attempts per provider. Ten alternating exact-ID replays per provider from matched-static-pair-x86_64 in the pinned XSH image passed on threadripper. Neither the signal sender nor the role of the 10-second timeout is established.
-- **Recommendation:** Replay native shard 1 with the matched products and retain timing, child wait status, core dump state and timeout actions for the exact case. Distinguish a harness deadline from a provider difference. Keep the signal assertion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
