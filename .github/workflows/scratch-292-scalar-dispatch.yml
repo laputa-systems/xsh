@@ -1,0 +1,113 @@
+name: XSH 292 scalar dispatch microprobe
+on:
+  push:
+    branches: [dot/scratch-292-scalar-dispatch]
+permissions:
+  contents: read
+jobs:
+  dispatch-probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 43f3df301dadc99e6fec1f232ad4d396254a76ac
+          lfs: true
+          persist-credentials: false
+      - name: Attach scratch test to exact source
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = 43f3df301dadc99e6fec1f232ad4d396254a76ac
+          cat >> src/runtime/eval/indexed/full/scalar_calls.rs <<'RUST'
+          #[cfg(all(test, target_os = "linux"))]
+          #[test]
+          fn scratch_292_scalar_dispatch_cost() {
+              use super::*;
+              use std::hint::black_box as bb;
+              use crate::runtime::eval::indexed::full::noncompletion_tests::checked_program;
+          
+              #[inline(never)]
+              fn stock(v: i64, ops: &[IntBoolOp]) -> Result<i64, RuntimeError> {
+                  let mut locals = [0i64; SMALL_LOCALS];
+                  locals[0] = v;
+                  eval_int_bool_ops(ops, &mut locals)
+              }
+              #[inline(never)]
+              fn direct(v: i64, delta: i64, mul: Span, add: Span) -> Result<i64, RuntimeError> {
+                  let intermediate = checked_int_binary(BinaryOp::Mul, v, 2, mul)?;
+                  checked_int_binary(BinaryOp::Add, intermediate, delta, add)
+              }
+              fn cpu_ns() -> u64 {
+                  let mut info = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                  assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut info) }, 0);
+                  info.tv_sec as u64 * 1_000_000_000 + info.tv_nsec as u64
+              }
+              let program = checked_program("scratch-292.xsh", "pure step(value: Int) -> Int { value * 2 + 1 }\n");
+              let mul = Span::at(program.store.source_id, 36);
+              let add = Span::at(program.store.source_id, 40);
+              let make_ops = |delta| [
+                  IntBoolOp::LoadLocal(0),
+                  IntBoolOp::Const(2),
+                  IntBoolOp::Binary { op: BinaryOp::Mul, span: mul },
+                  IntBoolOp::Const(delta),
+                  IntBoolOp::Binary { op: BinaryOp::Add, span: add },
+              ];
+              for (v, delta, failure) in [
+                  (0, 1, None), (3, 1, None), (-3, 1, None),
+                  (i64::MAX / 2, 1, None), (i64::MIN / 2, 1, None),
+                  (i64::MAX / 2 + 1, 1, Some(mul)), (i64::MIN / 2 - 1, 1, Some(mul)),
+                  (i64::MAX / 2, 3, Some(add)),
+              ] {
+                  let a = stock(v, &make_ops(delta));
+                  let b = direct(v, delta, mul, add);
+                  if let Some(span) = failure {
+                      let (a, b) = (a.unwrap_err(), b.unwrap_err());
+                      assert_eq!(a.span, Some(span));
+                      assert_eq!((a.kind, a.message, a.span), (b.kind, b.message, b.span));
+                  } else {
+                      assert_eq!(a.unwrap(), b.unwrap());
+                  }
+              }
+              const N: i64 = 3_000_000;
+              let ops = make_ops(1);
+              let sample = |which| {
+                  let start = cpu_ns();
+                  let mut sum = 0i64;
+                  for v in 0..N {
+                      let v = bb(v);
+                      let value = if which { stock(v, bb(&ops)) } else { direct(v, bb(1), bb(mul), bb(add)) };
+                      sum += bb(value.unwrap());
+                  }
+                  let elapsed = cpu_ns() - start;
+                  assert_eq!(sum, N * N);
+                  elapsed
+              };
+              bb(sample(true)); bb(sample(false));
+              let mut ratios = Vec::new();
+              for round in 0..11 {
+                  let (stock, direct) = if round % 2 == 0 {
+                      (sample(true), sample(false))
+                  } else {
+                      let d = sample(false);
+                      (sample(true), d)
+                  };
+                  let r = direct as f64 / stock as f64;
+                  println!("scalar_dispatch round={round} stock_cpu_ns={stock} direct_cpu_ns={direct} direct_over_stock={r:.4}");
+                  ratios.push(r);
+              }
+              ratios.sort_by(f64::total_cmp);
+              println!("scalar_dispatch median_direct_over_stock={:.4} samples={} output={}", ratios[5], ratios.len(), N*N);
+          }
+          RUST
+      - name: Check arithmetic and compare isolated process CPU
+        run: |
+          set -euo pipefail
+          cpu="$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')"
+          printf 'pinned CPU: %s\n' "$cpu"
+          cargo test --locked --profile verification -p xsh --lib --no-run --message-format=json > "$RUNNER_TEMP/cargo.jsonl"
+          test_binary="$(python3 -c 'import json,sys; rows=(json.loads(line) for line in open(sys.argv[1])); print(next(x["executable"] for x in rows if x.get("executable") and x["target"]["name"]=="xsh" and x["profile"]["test"]))' "$RUNNER_TEMP/cargo.jsonl")"
+          output="$(taskset -c "$cpu" "$test_binary" scratch_292_scalar_dispatch_cost --nocapture --test-threads=1)"
+          printf '%s\n' "$output"
+          grep -q '1 passed; 0 failed' <<< "$output"
+          grep -q 'scalar_dispatch median_direct_over_stock=' <<< "$output"
