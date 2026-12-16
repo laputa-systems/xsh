@@ -107,10 +107,11 @@ pure split_positions(source: Str, statements: List[Statement]) -> Map[Int] {
       if tokens[i].tag != "Ident" or tokens[i + 1].tag != "LBracket" or tokens[i + 2].tag != "Int" or tokens[i + 3].tag != "RBracket" { continue }
       let name = spelling(source, tokens[i])
       guard names.get(name) == Ok(true) else { continue }
-      guard let Ok(position) = decimal(spelling(source, tokens[i + 2])) else { continue }
-      guard position >= 0 else { continue }
-      let old = suffix.get(name) ?? {low: position, high: position}
-      suffix[name] = {low: if position < old.low { position } else { old.low }, high: if position > old.high { position } else { old.high }}
+      if let Ok(position) = decimal(spelling(source, tokens[i + 2])) {
+        guard position >= 0 else { continue }
+        let old = suffix.get(name) ?? {low: position, high: position}
+        suffix[name] = {low: if position < old.low { position } else { old.low }, high: if position > old.high { position } else { old.high }}
+      }
     }
   }
   matches
