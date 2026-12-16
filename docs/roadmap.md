@@ -387,10 +387,34 @@ XSH-488's [paired optimized x86-64 pilot](https://github.com/laputa-systems/xsh/
 preserved ordered lint results and spans on the fixed corpus and focused cases.
 With the suffix-copy fix, nine paired runs still put median enabled lint time
 at 21.13 s vs 17.33 s for Rust (22.1% paired overhead; median A/A change
-below 1%). Peak RSS changed by 0.8% paired. The 5% time budget failed.
-Keep the Rust rules and preserve `34194b3f` as an experiment. Revisit only
-with a smaller shared checked-token view that demonstrably cuts projection
-and boundary cost, without a second recognizer.
+below 1%). Peak RSS changed by 0.8% paired. Keep the Rust rules and
+preserve `34194b3f` as a correctness reference, not a promotion candidate.
+
+**Next XSH-488 experiment: no measurable overhead, 3% ceiling.** Attribute
+the regression first. In separate untimed runs, measure work in re-lexing
+statement spans, constructing and copying policy inputs, invoking the
+prepared policy, and evaluating it. Count projected blocks, tokens, and
+policy calls. The old bridge re-lexes whole candidate blocks, creates a
+dynamic record for each token, and copies source text; the wall-time
+result alone does not establish which cost dominates.
+
+Try one narrow checked-source view: reuse the existing tokens and checked
+facts if their lifetimes permit it, pass compact tags, source spans and
+interned names, and invoke XSH once per candidate source rather than once
+per block. Preserve block identity, statement order and exact byte spans.
+Any cheap host-side filter may only prove that a source cannot match; keep
+both recognizers in XSH. No second lexer, eager generic AST export, or
+Rust implementation of the same policy hidden in a prefilter.
+
+Compare unchanged Rust with the candidate under the same optimized Linux
+build, corpus and runner. Use alternating paired trials and an A/A control,
+report median paired wall time and peak RSS, and match exact ordered
+diagnostics, spans and suppression in enabled/disabled runs. Keep Unicode
+and escape fixtures. Require at most 3% enabled wall-time regression,
+no measurable cost when disabled, no material RSS increase, and actual
+deletion of both Rust recognizers. Treat results near the ceiling as
+inconclusive until repeated. At the historical 17.33 s baseline, 3% is
+about 0.52 s; the experiment must recover about 3.3 s of the prior loss.
 Return typed parse diagnostics, preserve the source's span convention, and
 bind node references to that source snapshot. Don't force a whole-tree
 dump, make Rust arena IDs public, or mirror the internal tree.
