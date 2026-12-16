@@ -418,3 +418,34 @@ test test_try_does_not_capture_runtime_failures { |ctx|
     assert item.kind in output.stderr, f"{item.kind}: {output.stderr}"
   }
 }
+
+# Xsh.Proofs.Core.Producers.Witness.consumer_failure_cleanup_witness.
+test test_consumer_failure_does_not_become_a_producer_error { |ctx|
+  test.expect(
+    ctx,
+    r"""var trace: List[Int] = []
+stream count(n: Int) -> Stream[Int] {
+  defer { trace += [7] }
+  errdefer { trace += [8] }
+  var i = 0
+  while i < n {
+    trace += [1]
+    yield i
+    i += 1
+  }
+}
+let caught: Result[Unit] = try {
+  for _ in count(8) {
+    trace += [2]
+    assert false, "consumer failed"
+  }
+}
+match caught {
+  Err(AssertionError.Failed {message}) => assert "consumer failed" in message
+  else => assert false
+}
+assert trace == [1, 2, 7]
+""",
+    status: 0,
+  )?
+}
