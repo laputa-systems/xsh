@@ -28,14 +28,20 @@ proc all_inputs(s: uu.Scene, args: List[Str], input: Bytes, expected: Bytes) [fs
   uu.stdout_only_bytes(piped, expected)
 }
 
-proc startup_limit_kib(s: uu.Scene) [fs, process, env, error] -> Result[Int, Error] {
-  var working = 0
+proc bounded_head(s: uu.Scene, option: Str, limit: Int) [fs, process, env, error] -> Result[uu.Ran, Error] {
+  wrapped(s, [option], f"ulimit -c 0; ulimit -v {limit} || exit; exec \"$@\" </dev/null")
+}
+
+proc tail_storage_limit_kib(s: uu.Scene) [fs, process, env, error] -> Result[Int, Error] {
+  let allowance = 8000
   for limit in [5000 * n for n in range(1, 11)].extend([50000 * n for n in range(2, 21)]) {
-    let r = wrapped(s, ["-c-1"], f"ulimit -c 0; ulimit -v {limit} || exit; exec \"$@\" </dev/null")?
-    if r.status == 0 { working = limit; break }
+    continue unless bounded_head(s, "-c-1", limit)?.status == 0
+    let control = bounded_head(s, "-c-1", limit + allowance)?
+    continue unless control.status == 0
+    uu.no_output(control)
+    return Ok(limit + allowance)
   }
-  assert working != 0, "head startup did not fit a one-gigabyte virtual-memory limit"
-  Ok(working)
+  fail "head startup and tiny control did not fit the bounded memory limits"
 }
 
 # origin: gnu head/head-c.log
@@ -50,10 +56,9 @@ test test_gnu_head_head_c_log { |ctx|
   uu.succeeds(positioned)
   uu.stdout_only_bytes(positioned, b"bc\n")
   if system.uname()?.sysname != "Linux" { test.skip("macOS shell cannot impose this virtual memory limit"); return }
-  let tail_storage_allowance_kib = 8000
-  let tail_storage_limit_kib = startup_limit_kib(s)? + tail_storage_allowance_kib
+  let ceiling = tail_storage_limit_kib(s)?
   for count in ["9223372036854775807", "18446744073709551616000"] {
-    let r = wrapped(s, [f"--bytes=-{count}"], f"ulimit -c 0; ulimit -v {tail_storage_limit_kib} || exit; exec \"$@\" </dev/null")?
+    let r = bounded_head(s, f"--bytes=-{count}", ceiling)?
     uu.succeeds(r)
     uu.no_output(r)
   }

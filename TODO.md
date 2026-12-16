@@ -271,15 +271,6 @@ match total() {
 - **Fix with:** architect
 - **Effort:** L
 
-### XSH-502 · P2 · GNU head can fail to start at its calibrated memory ceiling
-
-- **Area:** core tests
-- **Where:** `core/tests/test-gnu-head.xsh::test_gnu_head_head_c_log`
-- **Problem:** In [run 49699476763](https://github.com/joshuarli/crabc/actions/runs/49699476763) musl started at 50000 KiB and failed even for -c-1 at 58000 KiB, obscuring the negative-count result.
-- **Recommendation:** Validate the tiny control at the actual bounded ceiling before both large counts.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-503 · P2 · The sandbox RSS test can exhaust worker data before sampling
 
 - **Area:** fuzz tests
