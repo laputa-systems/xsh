@@ -165,3 +165,31 @@ print ${totalled() is Err(_)}
     )?
   }
 }
+
+# Xsh.Proofs.Core.ResultControl.question_binding_error_skips_remaining_statements:
+# a failed binding skips the procedure suffix and returns the same error.
+test test_question_in_binding_skips_procedure_suffix { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure refused() -> Result[Int] {
+  assert false, "input error"
+  Ok(0)
+}
+proc propagate(input: Result[Int]) [io, error] -> Result[Int] {
+  let value = input?
+  print "suffix"
+  Ok(value + 1)
+}
+let failed = propagate(refused())
+match failed {
+  Err(AssertionError.Failed {message}) => assert "input error" in message
+  else => assert false
+}
+print "captured"
+assert propagate(Ok(6)) == Ok(7)
+print "done"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "captured\nsuffix\ndone\n", output.stdout
+}
