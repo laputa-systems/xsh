@@ -257,7 +257,9 @@ parity!(
 
 parity!(
     external_commands_restore_terminal_signals_in_every_context,
-    Fixture::new(),
+    // Seed the exact Linux inherited mask used by the golden (signal 34
+    // ignored, terminal signals default), regardless of the test runner.
+    Fixture::new().launcher(r#"exec /usr/bin/env --default-signal --ignore-signal=34 "$1""#),
     |sh: &mut Live| {
         let status = "/bin/grep -E 'SigIgn:|SigCgt:' /proc/self/status";
         sh.line(status);
