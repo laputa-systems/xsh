@@ -1050,15 +1050,6 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-378 · P4 · SPEC 4.9 says a contract meets another only when every module it admits meets the other, but an `Any` parameter is an exception
-
-- **Area:** Docs, modules
-- **Where:** SPEC 4.9 in docs/templates/SPEC.md
-- **Problem:** Contract-to-contract binding (lane 95) lets an `Any` parameter in the first contract meet any parameter of the second, checked at the call as XSH-334 rules for modules. So `let g: Good = xb; let m: C = g` is accepted though `.require(C)` on `xb` refuses; a wrong value stops at the export's own parameter check. The SPEC states both the general rule and the `Any` rule without saying the second is an exception to the first.
-- **Recommendation:** State the `Any` parameter rule in 4.9 as an explicit exception to the 'every module it admits' sentence, with the run-time check it relies on, and run `make docs`.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
 
 - **Area:** Modules, prepared cache
