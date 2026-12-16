@@ -257,11 +257,26 @@ parity!(
 
 parity!(
     external_commands_restore_terminal_signals_in_every_context,
-    // Seed the exact Linux inherited mask used by the golden (signal 34
-    // ignored, terminal signals default), regardless of the test runner.
-    Fixture::new().launcher(r#"exec /usr/bin/env --default-signal --ignore-signal=34 "$1""#),
+    // Compare all four execution contexts with the shell's actual incoming
+    // dispositions. Ignore USR1 explicitly so a reset-to-default regression
+    // is still observable even when the outer test runner has a clean mask.
+    Fixture::new()
+        .launcher(r#"
+            trap '' USR1
+            ./bin/signal-dispositions > inherited-signals || exit 1
+            exec "$@"
+        "#)
+        .executable("bin/signal-dispositions", r#"#!/bin/sh
+/bin/cat /proc/self/status | awk '$1 == "SigIgn:" || $1 == "SigCgt:" { print $1, $2 }'
+"#)
+        .executable("bin/status", r#"#!/bin/sh
+set -e
+./bin/signal-dispositions > command-signals
+diff -u inherited-signals command-signals >&2
+printf 'SigIgn: matches launcher\nSigCgt: matches launcher\n'
+"#),
     |sh: &mut Live| {
-        let status = "/bin/grep -E 'SigIgn:|SigCgt:' /proc/self/status";
+        let status = "./bin/status";
         sh.line(status);
         sh.frame("direct");
         sh.line(&format!("{status} | /bin/cat"));
