@@ -568,15 +568,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-375 · P3 · A nested module contract mismatch reports two errors at one span and its note names no differing parameter
-
-- **Area:** Sema, diagnostics
-- **Where:** `check_static_module_contracts` and the schema note in `static_module_contract_reasons` (`src/sema/check/callable_contract.rs`)
-- **Problem:** With `Inner = module { export pure tune(s: settings.Settings) -> settings.Settings }`, `InnerC` the same over `settings.Bare`, `Good = module { export let sub: Inner }`, `C = module { export let sub: InnerC }`, the program `pure up(g: Good) -> C { g }` reports two `check.type-mismatch` errors at the same span (`expected InnerC, found Inner` and `expected C, found Good`). The verdict is right. Each note reads `the export does not satisfy the contract's schema declarations` without naming the first parameter or return whose schema differs (`s`: `settings.Settings` against `settings.Bare`). Reproduced on lane 95 head (review-scratch-95 `h/cc7.xsh`); base `505fa50b6` accepts the program.
-- **Recommendation:** Report one error per refused binding at its outermost pair (drop pending pairs whose span and root are covered by an enclosing pair), and make the note name the export path and the first differing parameter or return with both schema names. Failing test first in `tests/xsh/module-contract-types.xsh` asserting one error and the named parameter.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-377 · P3 · An unannotated value export built from a schema-typed binding through a list or a join skips the contract comparison
 
 - **Area:** Sema, modules
