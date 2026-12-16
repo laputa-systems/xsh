@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 514
+Next: 518
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -260,6 +260,42 @@ match total() {
 - **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
 - **Recommendation:** Route descriptor-owning stdlib closes through the registry if full atomicity is required; keep the identity check and `unix.close_fd`/spawn locking.
 - **Fix with:** lifecycle-concurrency
+- **Effort:** M
+
+### XSH-514 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `ProcessStream::next`, `ProcessStream::cancel` and `terminate_stream_child`
+- **Problem:** An untimed stream can collect its leader while a descendant still holds stdout open, then the descendant writes the row that triggers an early break. The consumed guard skips the direct PID signal, but cleanup still signals the saved process group. That reaches surviving members, yet if all members have left and the PGID is reused a later group signal can target an unrelated group. Misdelivery is unproven; this precedes XSH-256.
+- **Recommendation:** Keep the leader's wait status until stdout closes or cancellation finishes so its number stays reserved, and never target the producer's new group, which can include the consumer. Add a test where a descendant writes after leader exit and cleanup never signals a recycled group.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-515 · P2 · A stream timeout can wait forever for a regrouped stopped producer
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `process_timeout_watch_loop` and `ProcessStream::reap_timeout_child`
+- **Problem:** A producer can leave its launch group, emit one row and stop. When the loop asks for another row, the timeout watcher treats a missing group as successful termination and skips the direct kill, so timeout reaping polls indefinitely. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Exercise a regrouped stopped producer under an outer watchdog. Use checked direct signaling and bounded cleanup with late reaping on timeout.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-516 · P2 · Capture timeout can block forever waiting for a child outside its launch group
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `run_capture_stdio` timeout cleanup
+- **Problem:** Capture timeout termination signals only the launch group, so a child that changes groups can escape the signal while the following blocking wait defeats the timeout. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Test a stopped regrouped child with an outer watchdog and bound the synchronous wait while retaining reaping ownership.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-517 · P2 · Managed cancellation and escalation can miss regrouped children
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
+- **Problem:** Managed cancellation and ordinary escalation signal only the process group, so a regrouped child can stay alive and delay cleanup indefinitely. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Test regrouped children for both cancellation paths. Signal the verified direct child as well and bound synchronous cleanup without losing the wait.
+- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
