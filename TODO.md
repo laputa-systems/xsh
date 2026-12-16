@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 514
+Next: 515
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-514 · P3 · Move XSHT test inventory and selection CLI contracts to native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** `crates/xsht/tests/cli.rs` portable `xsht test` inventory, exact-ID selection and receipt tests
+- **Problem:** Deterministic black-box selection contracts still use Rust only to build fixture trees, invoke the CLI, and check reports.
+- **Recommendation:** Port the whole portable family in one PR: stable inventory order, exact-ID and newline-file inputs, equivalent list and execution receipts, error paths and selected invalid modules. Run old and new against the same Linux binary and prove native test discovery before deleting exclusive Rust tests and helpers. Keep Rust tests that need FIFO, process lifecycle, timeout, receipt-write failure, or ARG_MAX behavior. Do not change discovery or execution policy.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-225 · P1 · Binding publication copies whole values, so top-level collection growth can be quadratic
 
