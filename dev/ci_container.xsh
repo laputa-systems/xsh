@@ -171,7 +171,7 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
 export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[Str]] {
   let triple = target_settings(target).triple
   let release = f"target/{triple}/release"
-  let debug = [f"target/{triple}/debug/xsh", "dev/main.xsh", "--"]
+  let verification = f"target/{triple}/verification"
   let checks = match suite {
     Lint => [
       [FORGE, "build", "--release", "--target", triple, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
@@ -180,8 +180,9 @@ export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[
       [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
     ],
     Test => [
-      [FORGE, "build", "--quiet", "--target", triple, "-p", "xsh", "--bin", "xsh"],
-      [@debug, "internal", "test-linux-ci"],
+      [FORGE, "build", "--locked", "--profile", "verification", "--target", triple, "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi"],
+      ["sha256sum", f"{verification}/xsh", f"{verification}/xsht"],
+      ["env", f"PATH=/work/{verification}:/usr/local/bin:/usr/bin:/bin", f"{verification}/xsht", "test", "module-contract-types.xsh"],
     ],
   }
   [["cp", "-RP", FORGE_MOUNT, FORGE_ROOT], @checks]
