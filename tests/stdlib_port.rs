@@ -522,12 +522,46 @@ fn copied_binary_runs_migrated_apis_without_repository_files() {
         "proc main() [io, time] {\n  print shlex.quote(\"a b\")\n  print bytes.human(2048)\n  print time.duration_compact(3661)\n  let banner = tui.bold() + \"x\" + tui.reset()\n  print $banner\n}\n",
     );
 
-    let output = std::process::Command::new(&binary)
+    let mut command = std::process::Command::new(&binary);
+    command
         .arg(&script)
         .current_dir(&dir)
-        .env_remove("XSH_MODULE_PATH")
-        .output()
-        .expect("run the copied binary");
+        .env_remove("XSH_MODULE_PATH");
+    let output = {
+        // Linux rejects exec while any writer still holds the copied file open.
+        // A sibling test's child can transiently inherit that writer.
+        #[cfg(target_os = "linux")]
+        let release_writer = {
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&binary)
+                .expect("open a controlled writer");
+            assert_eq!(
+                command.output().expect_err("exec with a live writer").kind(),
+                std::io::ErrorKind::ExecutableFileBusy
+            );
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                drop(writer);
+            })
+        };
+        let mut attempts = 0;
+        let output = loop {
+            match command.output() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && attempts < 50 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => break result.expect("run the copied binary"),
+            }
+        };
+        #[cfg(target_os = "linux")]
+        release_writer.join().expect("release the controlled writer");
+        output
+    };
     assert_eq!(
         output.status.code(),
         Some(0),
