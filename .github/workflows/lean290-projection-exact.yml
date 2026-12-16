@@ -1,0 +1,64 @@
+name: "XSH 290 projection exact verification (scratch)"
+on:
+  push:
+    branches: [dot/lean290-projection-exact]
+permissions:
+  contents: read
+jobs:
+  lean:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install and verify sandbox prerequisites
+        run: |
+          if ! command -v bwrap >/dev/null || ! command -v zstd >/dev/null || ! test -x /usr/bin/time; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap zstd time
+          fi
+          bwrap --version
+          getconf _NPROCESSORS_ONLN
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
+      - name: Install pinned Lean
+        run: |
+          version=4.35.0
+          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$version"
+          name="lean-$version-linux"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/$name.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
+          tar --zstd -xf "$RUNNER_TEMP/$name.tar.zst" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: Build and independently recheck the exact Raw certificate
+        run: |
+          test "$(git rev-parse HEAD^)" = "c8e56799b49dd4715a7f873c2b1dc3ef819b2189"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lean290-projection-exact.yml"
+          export LEAN_PATH="$GITHUB_WORKSPACE/.work/formal-build/lib/lean"
+          cd formal
+          sandbox() {
+            bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc \
+              --bind "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" --tmpfs /tmp -- \
+              /usr/bin/time -f 'XSH290 elapsed_s=%e user_s=%U system_s=%S max_rss_kib=%M exit=%x' "$@"
+          }
+          sandbox timeout -k 10s 900s lake build Xsh.IR.Raw.Certificate
+          sha256sum "$LEAN_PATH/Xsh/IR/Raw/Certificate.olean"
+          sandbox timeout -k 10s 750s leanchecker-paranoid --fresh Xsh.IR.Raw.Certificate
+  rust:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          lfs: true
+          fetch-depth: 2
+      - name: Verify the exact canonical generator outputs
+        run: |
+          test "$(git rev-parse HEAD^)" = "c8e56799b49dd4715a7f873c2b1dc3ef819b2189"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lean290-projection-exact.yml"
+          rustc --version
+          cargo test --locked -p xsh --lib lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export -- --list | tee "$RUNNER_TEMP/selected"
+          test "$(grep -c ': test$' "$RUNNER_TEMP/selected")" = 1
+          cargo test --locked -p xsh --lib lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export
