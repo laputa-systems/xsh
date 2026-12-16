@@ -702,14 +702,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-444 · P3 · A debug `xsh` on macOS loses signals that arrive while they are blocked
-
-- **Area:** Runtime, signals
-- **Where:** `on_preparation_stack` in `src/runner.rs` and `SignalsRoutedToWorker` in `src/runtime/process.rs`; seen through `unix.signal_setup`
-- **Problem:** `tests/xsh/stdlib/unix_daemon.xsh::test_daemon_start_forwards_startup_signals_the_worker_receives_after_setup` fails on macOS arm64 with a debug `xsh` and passes with a verification one. A worker that sends HUP and TERM to itself while both are blocked (inherited from `daemon_start`) and then calls `unix.signal_setup` sees none of them with a debug build and both with a verification build (reproduction: `main.xsh` calling `unix.daemon_start` on a worker that does `process.kill(process.current_pid()?, signal: "HUP")`, sleeps, then drains `unix.take_signals()`). Debug builds run the script on a worker thread while the main thread blocks every signal; XNU keeps a signal pending on one thread when every thread blocks it, so it stays pending on the main thread and the worker's later unblock never receives it. Linux keeps a process-wide pending set, so it is not affected.
-- **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
-- **Fix with:** root-cause
-- **Effort:** M
 ### XSH-445 · P3 · Core tests assume Linux file and atime behavior
 
 - **Area:** Tests, macOS
