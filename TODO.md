@@ -804,33 +804,6 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-499 · P3 · The copied-executable stdlib test fails with ETXTBSY when a sibling inherits the write descriptor
-
-- **Area:** Rust integration tests
-- **Where:** `tests/stdlib_port.rs:515`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw this test fail to execute its copied binary with errno 26 (ETXTBSY). A controlled inherited writable descriptor reproduced it on both providers; both ran the binary once the inheriting child exited. It passed on replay.
-- **Recommendation:** Reuse XSH's bounded ETXTBSY handling from `d825c9cb7` for this exec. Acceptance: the controlled-inheritance reproduction passes.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-500 · P3 · The process-group stdlib test can read the PID marker before the shell writes it
-
-- **Area:** stdlib tests
-- **Where:** `tests/xsh/stdlib/unix.xsh:163`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test find the marker file before the shell had written its PID; parsing the empty marker exited 3. Both providers fail it the same way and pass with a complete marker. It passed on replay.
-- **Recommendation:** Publish the marker atomically (write then rename) or wait for a valid PID. Acceptance: the test passes with a delay injected between creating and writing the marker.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-501 · P3 · The tee exit-mode test can miss the broken-pipe message on a loaded runner
-
-- **Area:** core tests, tee
-- **Where:** `core/tests/test-tee.xsh`, `test_tee_exit_mode_reports_each_failed_output_in_the_current_chunk`
-- **Problem:** On 2026-12-15 the native Ubuntu job of [run 49659478823](https://github.com/laputa-systems/xsh/actions/runs/49659478823) (a docs-only PR) failed this test: stderr held only `tee: /dev/full: No space left on device`, without the expected `tee: 'standard output': Broken pipe`. The test expects both failures in the same chunk, so the closed-stdout reader has to be gone before tee writes; on a loaded runner the write can land before the reader closes.
-- **Recommendation:** Make the test close the reader deterministically before tee's first write (for example, wait for the reader to exit, or start tee with a stdout pipe whose read end is already closed). Do not drop the broken-pipe assertion. Acceptance: the test passes 200 times under parallel load.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
 
 - **Area:** Runtime qualification
