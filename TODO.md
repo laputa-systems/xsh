@@ -271,15 +271,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-509 · P2 · Repository lint takes 28 to 37 seconds against the 15 second budget
-
-- **Area:** XSHT performance
-- **Where:** `crates/xsht/tests/lint_performance.rs`
-- **Problem:** All four isolated release cases timed out in https://github.com/joshuarli/crabc/actions/runs/49725076608. Each runner had four CPUs, no CPU quota and at least 398 idle ticks out of 399 in the preceding one-second control. The separate xsht lint diagnostic on 2219 files reported 31.87s Crabc and 28.05s musl on x86, 37.04s Crabc and 36.01s musl on ARM. Each returned zero. The lint stage accumulated 25.57 to 32.74 thread seconds and checking 13.26 to 15.30. Parallel test contention alone cannot explain the excess.
-- **Recommendation:** Profile lint_workspace and the per-root lint passes on the same release inputs. Compare the rust-ARCH-PROVIDER/lint-profile.txt stage totals and the lint diagnostic only CPU times in the job logs. Preserve findings, notes and the 15 second process deadline. Replay the exact isolated lint_performance::repository_lint_is_clean_within_wall_budget on both providers and architectures.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-512 · P2 · The x86 Crabc sleep signal case observed SIGKILL instead of SIGSEGV
 
 - **Area:** Linux qualification

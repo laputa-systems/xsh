@@ -6505,6 +6505,37 @@ mod annotation_probe_tests {
     }
 
     #[test]
+    fn default_parameter_probes_require_a_possible_signature_match() {
+        for (declaration, expected) in [
+            ("value: Int? = null", 0),
+            ("value: List[Int] = []", 0),
+            ("value: Map[Str, Int] = {}", 0),
+            ("value: Record = {jobs: 4}", 0),
+            ("value: UInt = 4", 0),
+            ("value: UInt = 1KiB", 1),
+            ("value: Int = 4", 1),
+        ] {
+            let source = format!("pure choose({declaration}) -> Bool {{ true }}\n");
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+            assert!(parsed.diagnostics.is_empty(), "{declaration}");
+            let checked = Checker::check_arena(&parsed.arena, &source);
+            assert!(checked.diagnostics.is_empty(), "{declaration}: {:?}", checked.diagnostics);
+            PROBES.with(|probes| probes.set(0));
+            let output = Linter::lint(
+                &parsed.arena,
+                &source,
+                LintOptions {
+                    only: Some(vec![DiagnosticCode::LintDefaultParamType]),
+                    checked_output: Some(std::sync::Arc::new(checked)),
+                    ..LintOptions::default()
+                },
+            );
+            assert_eq!(output.diagnostics.len(), expected, "{declaration}");
+            assert_eq!(PROBES.with(Cell::get), 2 * expected, "{declaration}");
+        }
+    }
+
+    #[test]
     fn annotation_probes_stop_after_original_signature_cannot_be_checked() {
         let mut source = "use missing\n".to_owned();
         for index in 0..12 {
