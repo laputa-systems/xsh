@@ -7,6 +7,9 @@ use crate::runtime::process::{
     ProcessStatus, RedirectionStream, apply_redirections, resolve_executable, validate_input_sources,
     retain_child_status, set_sigchld_action, wait_any_child_nohang,
 };
+use crate::runtime::spawn::{
+    Child as SpawnChild, ChildStdio, Command as SpawnCommand, SignalReset,
+};
 use crate::runtime::value::{ErrorContext, LiveStream, RuntimeError, StreamValue, Value};
 use crate::source::Span;
 use rustix::fd::BorrowedFd;
@@ -19,7 +22,7 @@ use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -244,12 +247,12 @@ pub(crate) fn spawn_process_group_with_stdio_native(
     } else {
         None
     };
-    let mut command = command_from_invocation(invocation, span)?;
+    let mut command = spawn_command_from_invocation(invocation, span)?;
     let cgroup = invocation_cgroup(invocation, "xsh-unix", span)?;
     command
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr));
+        .stdin(ChildStdio::Null)
+        .stdout(ChildStdio::Fd(stdout.into()))
+        .stderr(ChildStdio::Fd(stderr.into()));
     let notify_pipe = begin_notify_pipe(&mut command, notify)
         .map_err(|error| RuntimeError::host("unix-notify", &error).with_span(span))?;
     let notify_write = notify_pipe.as_ref().map(|(_, write)| write.as_raw_fd());
@@ -281,8 +284,8 @@ pub(crate) fn spawn_logged_process_group_native(
 ) -> Result<LoggedSpawnedChild, RuntimeError> {
     let _status_retention = retain_child_status()
         .map_err(|error| RuntimeError::host("unix-spawn", &error).with_span(span))?;
-    let mut command = command_from_invocation(invocation, span)?;
-    let mut logger_command = command_from_invocation(logger, span)?;
+    let mut command = spawn_command_from_invocation(invocation, span)?;
+    let mut logger_command = spawn_command_from_invocation(logger, span)?;
     let cgroup = invocation_cgroup(invocation, "xsh-unix", span)?;
     let (reader, writer) = pipe_files()
         .map_err(|error| RuntimeError::host("unix-spawn-log-pipe", &error).with_span(span))?;
@@ -292,9 +295,10 @@ pub(crate) fn spawn_logged_process_group_native(
         .map_err(|error| RuntimeError::host("unix-spawn-log-pipe", &error).with_span(span))?;
     drop(writer);
 
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::from(stdout));
-    command.stderr(Stdio::from(stderr));
+    command
+        .stdin(ChildStdio::Null)
+        .stdout(ChildStdio::Fd(stdout.into()))
+        .stderr(ChildStdio::Fd(stderr.into()));
     configure_init_child(&mut command, ChildSession::Group, None);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -307,9 +311,10 @@ pub(crate) fn spawn_logged_process_group_native(
     if let Err(error) = assign_cgroup_pid(&cgroup, pid, span) {
         return Err(cleanup_spawn_failure(error, &mut [&mut child], span));
     }
-    logger_command.stdin(Stdio::from(reader));
-    logger_command.stdout(Stdio::null());
-    logger_command.stderr(Stdio::null());
+    logger_command
+        .stdin(ChildStdio::Fd(reader.into()))
+        .stdout(ChildStdio::Null)
+        .stderr(ChildStdio::Null);
     configure_logger_child(&mut logger_command, child.id() as libc::pid_t);
     let mut logger_child = match logger_command.spawn() {
         Ok(child) => child,
@@ -1103,14 +1108,14 @@ fn spawn_child(
     } else {
         None
     };
-    let mut command = command_from_invocation(invocation, span)?;
+    let mut command = spawn_command_from_invocation(invocation, span)?;
     let cgroup = invocation_cgroup(invocation, "xsh-unix", span)?;
     let new_session = !matches!(session, ChildSession::Group);
     if !matches!(session, ChildSession::ControllingTty(_)) {
         command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdin(ChildStdio::Null)
+            .stdout(ChildStdio::Null)
+            .stderr(ChildStdio::Null);
     }
     let notify_pipe = begin_notify_pipe(&mut command, notify)
         .map_err(|error| RuntimeError::host("unix-notify", &error).with_span(span))?;
@@ -1136,11 +1141,36 @@ fn spawn_child(
     })
 }
 
-fn command_from_invocation(
+fn spawn_command_from_invocation(
     invocation: &ProcessInvocation,
     span: Span,
-) -> Result<Command, RuntimeError> {
-    command_from_invocation_cwd(invocation, Some(&invocation.cwd), span)
+) -> Result<SpawnCommand, RuntimeError> {
+    spawn_command_from_invocation_cwd(invocation, Some(&invocation.cwd), span)
+}
+
+fn spawn_command_from_invocation_cwd(
+    invocation: &ProcessInvocation,
+    cwd: Option<&Path>,
+    span: Span,
+) -> Result<SpawnCommand, RuntimeError> {
+    let executable = resolve_executable(invocation)
+        .map_err(|error| {
+            let facets = error.facets();
+            let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
+            runtime.facets = facets;
+            runtime
+        })?;
+    let mut command = SpawnCommand::new(executable);
+    command
+        .arg0(OsStr::from_bytes(&invocation.argv0))
+        .args(invocation.argv.iter().map(|arg| OsStr::from_bytes(arg)));
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    for (name, value) in &invocation.env {
+        command.env(os_string_from_bytes(name), os_string_from_bytes(value));
+    }
+    Ok(command)
 }
 
 // An inherited directory is already held by the kernel. Re-entering its
@@ -1188,7 +1218,7 @@ fn assign_cgroup_pid(scope: &CgroupScope, pid: i64, span: Span) -> Result<(), Ru
 
 fn cleanup_spawn_failure(
     mut primary: RuntimeError,
-    children: &mut [&mut std::process::Child],
+    children: &mut [&mut SpawnChild],
     span: Span,
 ) -> RuntimeError {
     let group = rprocess::Pid::from_raw(children[0].id() as i32).expect("spawn returns a positive pid");
@@ -1236,74 +1266,50 @@ enum ChildSession {
 }
 
 fn configure_init_child(
-    command: &mut Command,
+    command: &mut SpawnCommand,
     session: ChildSession,
     notify_write_fd: Option<RawFd>,
 ) {
-    unsafe {
-        command.pre_exec(move || {
-            reset_child_signal_handlers();
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            // Clear CLOEXEC on the notify write end so it survives exec; the
-            // child finds its number in NOTIFY_FD. Async-signal-safe.
-            if let Some(fd) = notify_write_fd {
-                let fd = BorrowedFd::borrow_raw(fd);
-                let _ = rio::fcntl_setfd(fd, rio::FdFlags::empty());
-            }
-            match &session {
-                ChildSession::Group => create_process_group(),
-                ChildSession::Session => rprocess::setsid().map(drop).map_err(io::Error::from),
-                ChildSession::ControllingTty(tty) => configure_controlling_tty(tty),
-            }
-        });
+    command.reset_signals(SignalReset {
+        signals: &[
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGTERM,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+        ],
+        sigpipe_ignored: false,
+    });
+    command.ignore_hup();
+    if let Some(fd) = notify_write_fd {
+        command.inherit_fd(fd);
     }
-}
-
-fn configure_logger_child(command: &mut Command, service_pid: libc::pid_t) {
-    unsafe {
-        command.pre_exec(move || {
-            reset_child_signal_handlers();
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            rprocess::setpgid(None, rprocess::Pid::from_raw(service_pid)).map_err(io::Error::from)
-        });
-    }
-}
-
-fn reset_child_signal_handlers() {
-    unsafe {
-        libc::signal(libc::SIGHUP, libc::SIG_DFL);
-        libc::signal(libc::SIGINT, libc::SIG_DFL);
-        libc::signal(libc::SIGTERM, libc::SIG_DFL);
-        libc::signal(libc::SIGUSR1, libc::SIG_DFL);
-        libc::signal(libc::SIGUSR2, libc::SIG_DFL);
-    }
-}
-
-fn configure_controlling_tty(tty: &CString) -> io::Result<()> {
-    if let Err(error) = rprocess::setsid() {
-        let error = io::Error::from(error);
-        if error.raw_os_error() != Some(libc::EPERM) {
-            return Err(error);
+    match session {
+        ChildSession::Group => {
+            command.process_group(0);
+        }
+        ChildSession::Session => {
+            command.new_session();
+        }
+        ChildSession::ControllingTty(tty) => {
+            command.controlling_tty(tty);
         }
     }
-    let fd = rfs::open(
-        tty.as_c_str(),
-        rfs::OFlags::RDWR | rfs::OFlags::CLOEXEC,
-        rfs::Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    stdio::dup2_stdin(&fd).map_err(io::Error::from)?;
-    stdio::dup2_stdout(&fd).map_err(io::Error::from)?;
-    stdio::dup2_stderr(&fd).map_err(io::Error::from)?;
+}
 
-    let raw_fd = fd.as_raw_fd();
-    if termios::isatty(&fd) {
-        rprocess::ioctl_tiocsctty(&fd).map_err(io::Error::from)?;
-    }
-    if raw_fd <= libc::STDERR_FILENO {
-        std::mem::forget(fd);
-    }
-    Ok(())
+fn configure_logger_child(command: &mut SpawnCommand, service_pid: libc::pid_t) {
+    command.reset_signals(SignalReset {
+        signals: &[
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGTERM,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+        ],
+        sigpipe_ignored: false,
+    });
+    command.ignore_hup();
+    command.process_group(service_pid);
 }
 
 fn pipe_files() -> io::Result<(File, File)> {
@@ -1325,10 +1331,10 @@ fn set_nonblocking(fd: RawFd) {
 
 // Set up a readiness pipe for a child when `notify` is true. The write end's fd
 // number is published to the child as `NOTIFY_FD` (sd_notify convention); the
-// child's pre_exec hook clears its CLOEXEC so it survives exec. Returns the pipe
-// files; the caller passes the write fd to `configure_init_child` and finishes
-// with `finish_notify_pipe` after spawn.
-fn begin_notify_pipe(command: &mut Command, notify: bool) -> io::Result<Option<(File, File)>> {
+// child's inherit action clears its CLOEXEC so it survives exec. Returns the
+// pipe files; the caller passes the write fd to `configure_init_child` and
+// finishes with `finish_notify_pipe` after spawn.
+fn begin_notify_pipe(command: &mut SpawnCommand, notify: bool) -> io::Result<Option<(File, File)>> {
     if !notify {
         return Ok(None);
     }
@@ -1399,10 +1405,6 @@ fn duplicate_file(file: &File) -> io::Result<File> {
 fn signal_from_i32(signal: i32) -> Option<rprocess::Signal> {
     NonZeroI32::new(signal)
         .map(|signal| unsafe { rprocess::Signal::from_raw_nonzero_unchecked(signal) })
-}
-
-fn create_process_group() -> io::Result<()> {
-    rprocess::setpgid(None, None).map_err(io::Error::from)
 }
 
 fn tty_path(id: &str, invocation: &ProcessInvocation) -> PathBuf {
@@ -2045,8 +2047,17 @@ fn error_value(kind: &str, message: impl Into<String>, span: Span) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{Arc, Value, matching_targets, tty_path_for};
+    #[cfg(target_os = "macos")]
+    use super::{
+        spawn_logged_process_group_native, spawn_process_group_native,
+        spawn_with_tty_native,
+    };
     use crate::runtime::process::ProcessInvocation;
+    #[cfg(target_os = "macos")]
+    use crate::source::{SourceId, Span};
     use std::collections::BTreeMap;
+    #[cfg(target_os = "macos")]
+    use std::os::fd::AsRawFd;
     use std::path::PathBuf;
 
     fn process(pid: i64, command: &str, argv0: &str) -> Value {
@@ -2155,5 +2166,98 @@ mod tests {
             tty_path_for("tty-test", &seed, true),
             PathBuf::from("/fixture/seed/tty-test")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn invocation_with_script(script: &str) -> ProcessInvocation {
+        ProcessInvocation {
+            target: b"/bin/sh".to_vec(),
+            argv0: b"sh".to_vec(),
+            argv: vec![b"-c".to_vec(), script.as_bytes().to_vec()],
+            cwd: std::env::current_dir().unwrap(),
+            env: BTreeMap::new(),
+            env_overlay: BTreeMap::new(),
+            redirections: Vec::new(),
+            timeout: None,
+            cpu_max: None,
+            accepted_exit_codes: None,
+            namespaces: None,
+            confinement: None,
+            rooted_executable: None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn unlisted_descriptor() -> (rustix::fd::OwnedFd, i32) {
+        let descriptor = rustix::net::socket(
+            rustix::net::AddressFamily::INET,
+            rustix::net::SocketType::STREAM,
+            Some(rustix::net::ipproto::TCP),
+        )
+        .unwrap();
+        rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::empty()).unwrap();
+        let raw = descriptor.as_raw_fd();
+        (descriptor, raw)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_exit(pid: i64) -> Option<i32> {
+        let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
+        let (_, status) = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty())
+            .unwrap()
+            .unwrap();
+        status.exit_status()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn descriptor_check_script(raw: i32) -> String {
+        format!("if test -e /dev/fd/{raw}; then exit 7; else exit 0; fi")
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_process_group_spawn_closes_unlisted_descriptors() {
+        let (_descriptor, raw) = unlisted_descriptor();
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let child = spawn_process_group_native(
+            &invocation_with_script(&descriptor_check_script(raw)),
+            false,
+            false,
+            span,
+        )
+        .unwrap();
+        assert_eq!(wait_exit(child.pid), Some(0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_with_tty_spawn_closes_unlisted_descriptors() {
+        let (_descriptor, raw) = unlisted_descriptor();
+        let directory = tempfile::tempdir().unwrap();
+        let tty = directory.path().join("tty-test");
+        std::fs::write(&tty, "").unwrap();
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let child = spawn_with_tty_native(
+            &invocation_with_script(&descriptor_check_script(raw)),
+            tty.to_str().unwrap(),
+            span,
+        )
+        .unwrap();
+        assert_eq!(wait_exit(child.pid), Some(0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_logged_process_group_spawn_closes_unlisted_descriptors() {
+        let (_descriptor, raw) = unlisted_descriptor();
+        let span = Span::new(SourceId::new(0), 0, 0);
+        let child = spawn_logged_process_group_native(
+            &invocation_with_script(&descriptor_check_script(raw)),
+            &invocation_with_script("cat >/dev/null"),
+            span,
+        )
+        .unwrap();
+        assert_eq!(wait_exit(child.pid), Some(0));
+        assert_eq!(wait_exit(child.log_pid), Some(0));
     }
 }

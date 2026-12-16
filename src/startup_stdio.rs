@@ -30,14 +30,7 @@ pub(crate) fn replaced(fd: i32) {
 pub(crate) fn inherit(command: &mut crate::runtime::spawn::Command, inherited: u8) {
     let absent = ABSENT.load(Ordering::Acquire) & inherited;
     if absent == 0 { return; }
-    // SAFETY: close is async-signal-safe and only addresses inherited standard
-    // descriptors; no parent-owned descriptor is changed.
-    unsafe {
-        command.pre_exec(move || {
-            for fd in 0..3 {
-                if absent & (1 << fd) != 0 { rustix::io::close(fd); }
-            }
-            Ok(())
-        });
+    for fd in 0..3 {
+        if absent & (1 << fd) != 0 { command.close_fd(fd); }
     }
 }

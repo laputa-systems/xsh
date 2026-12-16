@@ -79,6 +79,8 @@ fn duplicate(source: libc::c_int, target: libc::c_int, kind: &str, span: Span) -
         let _ = duplicated.into_raw_fd();
     }
     crate::startup_stdio::replaced(target);
+    #[cfg(target_os = "macos")]
+    crate::inherited_descriptors::mark(target);
     Ok(())
 }
 
