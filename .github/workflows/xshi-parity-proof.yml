@@ -1,0 +1,75 @@
+name: XSHI parity reliability proof
+on:
+  push:
+    branches: [dot/xshi-parity-proof]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+jobs:
+  arm:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Compile exact parity fixture in pinned Linux toolchain
+        run: |
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD^)" = 2f606b4146a3729265acd2f1cde151256ab43bf6
+          git diff --exit-code 2f606b4146a3729265acd2f1cde151256ab43bf6 HEAD -- crates/xshi/tests/parity tests/fixtures/interactive-parity
+          target=aarch64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$target" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/arm64 "$image"
+          docker run --rm -i --init --platform linux/arm64 -v "$PWD:/work" -w /work "$image" bash -s <<'BUILD'
+          set -euo pipefail
+          export CARGO_INCREMENTAL=0
+          cargo test --locked --target aarch64-unknown-linux-musl --profile verification -p xshi --features laputa-asterinas --target-dir target/xshi-laputa-asterinas --test parity --no-run --message-format=json > /work/parity-build.jsonl
+          BUILD
+          sudo chown -R "$(id -u):$(id -g)" .
+          jq -e -rs 'map(select(.reason == "compiler-artifact" and .target.name == "parity" and .executable != null)) | if length == 1 then .[0].executable else error("expected one parity executable") end' parity-build.jsonl > parity-bin
+          cat parity-bin
+          if ! test -e /work; then sudo ln -s "$PWD" /work; fi
+          test "$(realpath /work)" = "$PWD"
+          test -x "$(cat parity-bin)"
+      - name: Verify parity with default and contrary inherited signal dispositions
+        run: |
+          export BIN="$(cat parity-bin)"
+          names=(
+            a_stopped_pipeline_continued_from_outside_waits_for_fg
+            fg_reports_a_stopped_pipeline_killed_from_outside
+            external_commands_restore_terminal_signals_in_every_context
+          )
+          exact=()
+          listed="$("$BIN" --list)"
+          for case_name in "${names[@]}"; do
+            exact+=("$(sed -n 's/: test$//p' <<< "$listed" | grep "::${case_name}$")")
+          done
+          export LOG_DIR="$(mktemp -d)"
+          trap 'rm -rf "$LOG_DIR"' EXIT
+          for mode in default contrary; do
+            for case_name in "${exact[@]}"; do
+              for repeat in $(seq 1 10); do
+                printf '%s %s %s\n' "$mode" "$repeat" "$case_name"
+              done
+            done
+          done | xargs -P 8 -n 3 bash -euc '
+            mode="$1"; repeat="$2"; case_name="$3"
+            if [ "$mode" = default ]; then
+              launcher=(env --default-signal)
+            else
+              launcher=(env --default-signal --ignore-signal=INT,PIPE,USR1)
+            fi
+            log="$LOG_DIR/$mode-$repeat-${case_name##*::}"
+            if ! "${launcher[@]}" "$BIN" --exact "$case_name" --nocapture > "$log" 2>&1; then
+              cat "$log" >&2
+              exit 1
+            fi
+            grep -F "1 passed; 0 failed; 0 ignored" "$log"
+            printf "%s %s %s PASS\n" "$mode" "$repeat" "$case_name"
+          ' bash | tee parity-receipt
+          test "$(grep -c ' PASS$' parity-receipt)" = 60
+          echo XSHI_PARITY_DEFAULT_CONTRARY_60_PASS
