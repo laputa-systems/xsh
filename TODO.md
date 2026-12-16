@@ -658,15 +658,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-434 · P3 · `fold([])` that concatenates lists fails to load
-
-- **Area:** Lowering
-- **Where:** compact indexed build of generic stage calls (`err[compact.indexed-build]`)
-- **Problem:** `let lists = [["a"], ["b"]]` then `lists |> fold([]) { |all, mine| all + mine }` fails `xsht check` and `xsh` with "indexed IR could not encode `full_ir_verification`: generic call substitution contains dynamic type List[Any]". The empty seed is inferred as `List[Any]`. Found on master (2026-12-13) by the code mode judge port (`bench/codemode/harness_xsh/rejudge.xsh`), which flattens with a `for` loop instead.
-- **Recommendation:** Infer the seed's element type from the block's result, or reject the program with a checker diagnostic that asks for an annotated seed, and add a native test for both forms.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
