@@ -459,7 +459,8 @@ impl SignalsRoutedToWorker {
     fn relay_pending_signals(&self) {
         // SAFETY: sigpending initializes the set before sigismember reads it,
         // sigwait consumes only a signal sigismember reported pending on this
-        // thread, and kill targets this process.
+        // thread and returns that valid signal number, and kill targets this
+        // process.
         unsafe {
             let mut pending: libc::sigset_t = std::mem::zeroed();
             if libc::sigpending(&mut pending) != 0 {
@@ -475,7 +476,10 @@ impl SignalsRoutedToWorker {
                 libc::sigaddset(&mut selected, signal);
                 let mut received = 0;
                 if libc::sigwait(&selected, &mut received) == 0 && received == signal {
-                    let _ = libc::kill(libc::getpid(), received);
+                    let _ = rustix::process::kill_process(
+                        rustix::process::getpid(),
+                        rustix::process::Signal::from_raw_unchecked(received),
+                    );
                 }
             }
         }
