@@ -1,0 +1,73 @@
+name: syscall spawn reliability proof
+on:
+  push:
+    branches: [dot/syscall-trace-proof]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+jobs:
+  arm:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - id: forge
+        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: aarch64-unknown-linux-musl
+
+      - name: Pull pinned Linux test image
+        run: |
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/arm64 "$image"
+
+      - name: Allow unprivileged user namespaces
+        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+
+      - name: Give the test user the checkout
+        run: |
+          mkdir -p .work/tmp
+          sudo chown -R 1000:1000 .
+
+      - name: Ensure Linux tests pass
+        env:
+          XSH_CI_TEST_PART: rust
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
+
+      - name: Check the exact trace fixture repeatedly
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" .
+          test "$(uname -m)" = aarch64
+          test "$(git hash-object tests/runtime/linux.rs)" = e29006618833da4bc505a37a8b9c7f677403fbc4
+          for candidate in $(find target/aarch64-unknown-linux-musl -type f -name 'runtime-*' -executable); do
+            tests="$("$candidate" --list)"
+            if grep -q 'xsht_syscall_trace_subprocess_spawn_reaches_exec: test' <<< "$tests"; then
+              export BIN="$candidate"
+              export EXACT="$(sed -n 's/: test$//p' <<< "$tests" | grep 'xsht_syscall_trace_subprocess_spawn_reaches_exec$')"
+              stall="$(sed -n 's/: test$//p' <<< "$tests" | grep 'trace_progress_wait_reaps_a_stalled_fixture_and_retains_diagnostics$')"
+              break
+            fi
+          done
+          test -n "${BIN:-}"
+          "$BIN" --exact "$stall" --nocapture
+          export LOG_DIR="$(mktemp -d)"
+          seq 1 80 | xargs -P 8 -I '{}' bash -euc '
+            if ! "$BIN" --exact "$EXACT" --nocapture >"$LOG_DIR/$1" 2>&1 || grep -qi "skipped:" "$LOG_DIR/$1"; then
+              cat "$LOG_DIR/$1" >&2
+              exit 1
+            fi
+            grep -q "1 passed; 0 failed" "$LOG_DIR/$1"
+            printf "%s PASS\n" "$1"
+          ' _ '{}'
+          echo '80/80 focused native AArch64 syscall trace tests passed'
