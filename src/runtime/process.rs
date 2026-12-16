@@ -2700,21 +2700,6 @@ fn signal_process_checked(pid: u32, signal: i32) -> Result<(), RunError> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn group_contains_only_exited_child(group: ProcessGroup, pid: u32) -> bool {
-    if group.pgid != pid as i32
-        || !matches!(process_exited_without_reaping(pid), Ok(ChildIdentityObservation::Exited))
-    {
-        return false;
-    }
-    let mut members = [0 as libc::c_int; 2];
-    // SAFETY: the buffer is valid for the byte length passed.
-    let count = unsafe {
-        libc::proc_listpgrppids(group.pgid, members.as_mut_ptr().cast(), std::mem::size_of_val(&members) as libc::c_int)
-    };
-    count == 1 && members[0] == group.pgid
-}
-
 fn terminate_stream_child(
     child: &mut Child,
     pid: u32,
@@ -2745,37 +2730,22 @@ fn terminate_stream_child(
             }
         }
     }
-    #[cfg(target_os = "macos")]
-    let group_only_zombie = !*consumed && group_contains_only_exited_child(group, pid);
-    #[cfg(not(target_os = "macos"))]
-    let group_only_zombie = false;
-    let group_signal = if group_only_zombie { Ok(true) } else { match identity {
+    let group_signal = match identity {
         Some(identity) => identity.signal_group_checked(group, libc::SIGKILL),
         None => signal_process_group_checked(group, libc::SIGKILL).map(|()| true),
-    }};
-    match group_signal {
-        Ok(true) => {}
-        Ok(false) => {
-            *identity_lost = true;
-            *consumed = true;
-            let error = map_wait_error(io::Error::from_raw_os_error(libc::ECHILD));
-            return Err(failure.map_or(error.clone(), |primary| {
-                with_cleanup_error(primary, error)
-            }));
-        }
-        Err(error) => {
-            failure = Some(match failure.take() {
-                Some(primary) => with_cleanup_error(primary, error),
-                None => error,
-            });
-        }
-    }
-    if failure.is_some() && !*consumed {
-        let direct_signal = match identity {
+    };
+    let direct_signal = if *consumed || matches!(group_signal, Ok(false)) {
+        Ok(true)
+    } else {
+        match identity {
             Some(identity) => identity.signal_process_checked(libc::SIGKILL),
             None => signal_process_checked(pid, libc::SIGKILL).map(|()| true),
-        };
-        match direct_signal {
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let only_group_failure = failure.is_none() && group_signal.is_err() && matches!(direct_signal, Ok(true));
+    for signal in [group_signal, direct_signal] {
+        match signal {
             Ok(true) => {}
             Ok(false) => {
                 *identity_lost = true;
@@ -2796,23 +2766,7 @@ fn terminate_stream_child(
     let status = if *consumed {
         None
     } else {
-        let waited = if let Some(identity) = identity {
-            loop {
-                match identity.waitpid(rprocess::WaitOptions::NOHANG) {
-                    Ok(Some(event))
-                        if wifexited(event.status) || wifsignaled(event.status) =>
-                    {
-                        let status = <std::process::ExitStatus as ExitStatusExt>::from_raw(event.status);
-                        break Ok((status, Some(event.usage)));
-                    }
-                    Ok(Some(_)) | Ok(None) => std::thread::sleep(WAIT_POLL),
-                    Err(error) => break Err(error),
-                }
-            }
-        } else {
-            child.wait().map_err(map_wait_error).map(|status| (status, child.usage()))
-        };
-        match waited {
+        match reap_canceled_stream(child, identity) {
             Ok(status) => {
                 *consumed = true;
                 Some(status)
@@ -2828,10 +2782,43 @@ fn terminate_stream_child(
             }
         }
     };
+    #[cfg(target_os = "macos")]
+    // Darwin can return EPERM for a group whose last member is exiting.
+    if only_group_failure && status.is_some()
+        && let Some(pgid) = rprocess::Pid::from_raw(group.pgid)
+        && rprocess::test_kill_process_group(pgid) == Err(rio::Errno::SRCH)
+    {
+        return Ok(status);
+    }
     if let Some(error) = failure {
         Err(error)
     } else {
         Ok(status)
+    }
+}
+
+fn reap_canceled_stream(
+    child: &mut Child,
+    identity: Option<&TimedChildIdentity>,
+) -> Result<(std::process::ExitStatus, Option<ChildUsage>), RunError> {
+    let deadline = Instant::now() + CANCELLATION_GRACE;
+    let mut exit_fd = None;
+    loop {
+        if let Some(identity) = identity {
+            if let Some(event) = identity.waitpid(rprocess::WaitOptions::NOHANG)?
+                && (wifexited(event.status) || wifsignaled(event.status))
+            {
+                return Ok((std::process::ExitStatus::from_raw(event.status), Some(event.usage)));
+            }
+        } else if let Some(status) = child.try_wait().map_err(map_wait_error)? {
+            return Ok((status, child.usage()));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(RunError::new("io", "could not reap canceled process stream after SIGKILL"));
+        }
+        let fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.id()));
+        await_child_exit(fd.iter(), remaining.min(WAIT_POLL));
     }
 }
 
@@ -3130,7 +3117,9 @@ impl ProcessStream {
                 }
             }
         }
-        if self.stdout.is_some() || !self.child.consumed {
+        self.child.input = None;
+        let had_stdout = self.stdout.take().is_some();
+        if had_stdout || !self.child.consumed {
             let group = self.child.process_group();
             match terminate_stream_child(
                 &mut self.child.child,
@@ -3158,8 +3147,6 @@ impl ProcessStream {
                 }
             }
         }
-        self.stdout = None;
-        self.child.input = None;
         if self.is_timed_out()
             && !reported_error.is_some_and(|error| error.kind == "timeout")
         {
