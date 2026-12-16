@@ -786,15 +786,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-497 · P3 · Move the XSHT profile comparison CLI contract to native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/cli.rs (profile_compare_* and its exclusive fixture helpers); crates/xsht/tests/fixtures/profile/compare-{base,new}.json
-- **Problem:** Four deterministic black-box tests for comparing profile documents still author fixtures, invoke the CLI, and assert text and JSON in Rust.
-- **Recommendation:** Move the full deterministic comparison family to native XSH: regression thresholds and clean self-compare, unusable collection metadata, unique shifted definitions, and ambiguous or materially unmatched work. Reuse the existing inputs and preserve exact statuses, meaningful human rows, and JSON outcome and reasons. Compare old and new on the same binary, then delete only the Rust fixtures and helpers made redundant. Leave collection, timing, trace, and runtime tests in Rust.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-498 · P3 · The prlimit test can change limits before exec finishes, so Linux restores the old stack limit
 
 - **Area:** core tests, process limits
