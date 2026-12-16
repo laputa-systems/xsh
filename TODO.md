@@ -675,6 +675,7 @@ match total() {
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
+
 ### XSH-395 · P3 · `set.from(collect { ... })` fails indexed IR lowering with no receiver contract for `to_set`
 
 - **Area:** Lowering, indexed IR
@@ -692,6 +693,7 @@ match total() {
 - **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
 - **Fix with:** make-it-fast
 - **Effort:** M
+
 ### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
 
 - **Area:** Runtime, stdlib JSON
@@ -709,14 +711,7 @@ match total() {
 - **Recommendation:** Give Float a total order for sorting (IEEE 754 `totalOrder`, as Rust's `f64::total_cmp`, which places NaN deterministically) and admit it as a `SortKey`. Add native tests for negative zero, NaN and infinities next to the existing sort tests. Then replace the merge sort in the port and the insertion sort in `core_bench.xsh`.
 - **Fix with:** none
 - **Effort:** S
-```xsh
-proc main() {
-  let data = bytes.from_text("payload")
-  # wanted: let out = run.capture --bytes cat <<< $data
-  let out = run.capture --bytes cat < p"/dev/null"
-  print f"{out.stdout.len()} of {data.len()}"
-}
-```
+
 ### XSH-433 · P3 · `require_exact` treats an optional field as required
 
 - **Area:** Stdlib, schema
@@ -726,12 +721,6 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
-proc main() {
-  print f"{try { fails() } is Err(_)}"
-}
-```
 ### XSH-434 · P3 · `fold([])` that concatenates lists fails to load
 
 - **Area:** Lowering
@@ -740,6 +729,7 @@ proc main() {
 - **Recommendation:** Infer the seed's element type from the block's result, or reject the program with a checker diagnostic that asks for an annotated seed, and add a native test for both forms.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
@@ -757,7 +747,6 @@ proc main() {
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
-
 ### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern
 
 - **Area:** Checker
@@ -775,7 +764,6 @@ proc main() {
 - **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
 - **Fix with:** root-cause
 - **Effort:** M
-
 ### XSH-445 · P3 · Core tests assume Linux file and atime behavior
 
 - **Area:** Tests, macOS
@@ -793,7 +781,14 @@ proc main() {
 - **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
-
+```xsh
+proc main() {
+  let data = bytes.from_text("payload")
+  # wanted: let out = run.capture --bytes cat <<< $data
+  let out = run.capture --bytes cat < p"/dev/null"
+  print f"{out.stdout.len()} of {data.len()}"
+}
+```
 ### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
 
 - **Area:** checker, lint
@@ -803,6 +798,12 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -811,7 +812,6 @@ proc main() {
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
-
 ### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
 
 - **Area:** stdlib · json codec
@@ -1136,13 +1136,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
-
 ### XSH-367 · P4 · A final top-level non-zero Int does not run errdefer while `exit N` does
 
 - **Area:** language, cleanup
@@ -1223,6 +1216,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
 - **Fix with:** none
 - **Effort:** S
+
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
 
 ### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
 
@@ -1430,4 +1430,3 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Decide whether XSH needs collation at all. Most fleet ports sort machine identifiers, where code-point order is the better contract. If it does, add an explicit collator (a locale argument and no dependence on ambient `LC_*`) backed by a vetted Unicode collation implementation, with tests for accents, the Danish `aa` rule and stability. Until then, the guide tells porters to pin code-point order and restrict the input alphabet.
 - **Fix with:** architect
 - **Effort:** M
-
