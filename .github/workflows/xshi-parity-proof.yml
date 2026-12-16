@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           lfs: true
-          fetch-depth: 2
+          fetch-depth: 8
           persist-credentials: false
       - name: Compile exact parity fixture in pinned Linux toolchain
         run: |
