@@ -425,7 +425,25 @@ rules also repeat these scans. If evaluation still matters after the
 boundary work, index only the dominant scan in XSH; otherwise skip the
 index. Keep this instrumentation out of the acceptance timings.
 
-Try one narrow checked-source view: reuse the existing tokens and checked
+The [native x86-64 attribution run](https://github.com/laputa-systems/xsh/actions/runs/49812439871)
+at `395678c6` held the projected input shape fixed between the policy
+and a prepared no-findings stub. On synthetic blocks with 24 and 96
+split candidates, median full evaluation grew from 28.2 ms to 384.1 ms;
+the stub took 0.33 ms and 1.01 ms, and full input projection took
+0.65 ms and 1.34 ms. Three samples per mode and size isolate the
+candidate-heavy case, not the corpus regression or the 3% gate. Try
+indexing the split suffix in XSH first: one reverse pass per block,
+query strictly later uses, then emit in the original forward order.
+Keep prefix recognition and the bridge fixed for that comparison.
+
+The [original-token parity witness](https://github.com/laputa-systems/xsh/actions/runs/49812484226)
+passed focused shapes but found one corpus span whose standalone re-lex
+produced six tokens while the retained table produced none. Do not switch
+to the retained table on this evidence; it still needs a category-exact
+witness. Reconsider the bridge only if the algorithmic fix leaves a
+measurable end-to-end gap.
+
+If still necessary, try one narrow checked-source view: reuse the existing tokens and checked
 facts if their lifetimes permit it, pass compact tags, source spans and
 interned names, and invoke XSH once per candidate source rather than once
 per block. Preserve block identity, statement order and exact byte spans.
