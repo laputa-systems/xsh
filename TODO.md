@@ -1101,15 +1101,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-393 · P4 · The checker holds a literal for a union of two bounded types to the first member's range
-
-- **Area:** checker
-- **Where:** src/sema (bounded-literal check for a parameter whose type is a Union of validated Int types)
-- **Problem:** With `type Small = Int range 1..=9`, `type Big = Int range 100..=200` and `describe(item: Union[Small, Big])`, `describe(150)` is rejected with 'outside the range of `Int range 1..=9`'; `describe(5)` prints `small 5`. The checker apparently compares the literal with only the first bounded member. Reproduction: the reviewer's `l99review/p6/two.xsh`.
-- **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
-- **Fix with:** none
-- **Effort:** S
-
 ```xsh
 const boundary = rx"\bfoo"
 const word = rx"^\w$"
