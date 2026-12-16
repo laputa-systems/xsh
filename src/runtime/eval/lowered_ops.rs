@@ -854,6 +854,7 @@ pub(super) fn lowered_contains_value(
 pub(super) fn lowered_sort_key_orderable(value: &LoweredValue) -> bool {
     match value {
         LoweredValue::Int(_)
+        | LoweredValue::Float(_)
         | LoweredValue::Bool(_)
         | LoweredValue::Str(_)
         | LoweredValue::StrView(_)
@@ -937,6 +938,7 @@ pub(super) fn compare_lowered_sort_keys(left: &LoweredValue, right: &LoweredValu
     }
     match (left, right) {
         (LoweredValue::Int(left), LoweredValue::Int(right)) => left.cmp(right),
+        (LoweredValue::Float(left), LoweredValue::Float(right)) => left.0.total_cmp(&right.0),
         (LoweredValue::Bool(left), LoweredValue::Bool(right)) => left.cmp(right),
         (LoweredValue::Path(left), LoweredValue::Path(right)) => left.bytes.cmp(&right.bytes),
         (

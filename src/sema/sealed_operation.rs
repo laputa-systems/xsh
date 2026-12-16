@@ -41,7 +41,7 @@ impl TypeDomain {
             (Self::CollectItem, ty) => !matches!(ty, Type::Stream(_) | Type::Inference(_)),
             (Self::OrderingOperand, ty) => ty.can_be_ordering_operand(),
             (Self::NegationOperand, ty) => matches!(ty, Type::Int | Type::Float),
-            (Self::SortKey, Type::Int | Type::Str | Type::Bool | Type::Path)
+            (Self::SortKey, Type::Int | Type::Float | Type::Str | Type::Bool | Type::Path)
             | (Self::CountKey, Type::Int | Type::UInt | Type::Str | Type::Bool)
             | (Self::MinMaxItem, Type::Bool | Type::Path) => true,
             (Self::SortKey | Self::MinMaxItem, Type::Record(fields)) => {
