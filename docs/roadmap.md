@@ -455,6 +455,19 @@ deselected showed no consistent slowdown. The enabled result exceeds the
 evaluation on the actual corpus before changing the bridge; the
 synthetic attribution cannot establish which cost explains this gap.
 
+The [instrumented corpus attribution](https://github.com/laputa-systems/xsh/actions/runs/49844509792)
+at `edb046ca` found 4,365 projected blocks and 30,410 statement re-lexes
+in each projected mode. In three rotated rounds, median wall time was
+20.68 s with no bridge, 21.60 s with identical projection and a prepared
+no-op, and 25.69 s with the full indexed policy. Median aggregate
+projection was about 0.58 s in full mode; invocation plus evaluation was
+7.25 s full versus 0.64 s with the no-op. The full instrumented reports
+matched the uninstrumented path. These are diagnostic timings, not the
+promotion benchmark. First test whether a cheap necessary-condition
+filter can skip enough impossible blocks or rule families without
+recognizing either rule in Rust. If not, keep the rules in Rust rather
+than redesigning the bridge for this port.
+
 The [original-token parity witness](https://github.com/laputa-systems/xsh/actions/runs/49812484226)
 passed focused shapes but found one corpus span whose standalone re-lex
 produced six tokens while the retained table produced none. Do not switch
