@@ -7,16 +7,16 @@ permissions:
 jobs:
   trace:
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 18
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify pinned base and Lean
         run: |
-          test "$(git rev-parse HEAD^)" = 81740165820ff2e7fc89851346436d8a59ce954e
-          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/scratch-521-stage-trace.yml
+          test "$(git rev-parse HEAD^^)" = 81740165820ff2e7fc89851346436d8a59ce954e
+          test "$(git diff --name-only HEAD^^ HEAD)" = .github/workflows/scratch-521-stage-trace.yml
           test "$(cat formal/lean-toolchain)" = leanprover/lean4:v4.35.0
           base=lean-4.35.0-linux_aarch64
           archive="$RUNNER_TEMP/$base.tar.zst"
@@ -24,6 +24,14 @@ jobs:
           echo "c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028  $archive" | sha256sum -c -
           tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$base/bin" >> "$GITHUB_PATH"
+      - name: Build unchanged witness dependencies
+        run: |
+          mkdir -p .work
+          log="$RUNNER_TEMP/base-521-lean.log"
+          if ! lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Proofs.Core.Exits > "$log" 2>&1; then
+            grep -E '(^|[[:space:]])error:' "$log" || true
+            exit 1
+          fi
       - name: Trace only the canonical delegated-failure witness
         run: |
           python3 - <<'PY'
@@ -73,16 +81,28 @@ jobs:
           replace("      | .defer kind action =>\n        .normal",
                   '      | .defer kind action =>\n        dbg_trace s!"PROBE521 REGISTER {probeTraceCell frame}"\n        .normal')
           p.write_text(s)
-          p=Path("formal/Xsh/Proofs/Core/Producers.lean")
-          s=p.read_text()
-          i=s.index("theorem delegated_failure_cleanup_witness")
-          j=s.index("theorem stream_value_witness",i)
-          p.write_text(s[:i]+'#eval "PROBE521 FINAL " ++ probeExit (runCanonical delegatedFailureScript)\n\n'+s[j:])
+          import re
+          original=Path("formal/Xsh/Proofs/Core/Producers.lean").read_text()
+          names=["traceVar","countFn","xItem","resultVar","outerFn","note"]
+          definitions=[]
+          for name in names:
+              m=re.search(r"(?m)^def "+name+r"\b.*$",original)
+              assert m, name
+              definitions.append(m.group(0))
+          a=original.index("def delegatedFailureScript")
+          b=original.index("theorem delegated_failure_cleanup_witness",a)
+          exact=original[a:b]
+          prefix=original[:original.index("section Root")]
+          opens="\n".join(x for x in original.splitlines() if x.startswith("open ") and ".Witness" in x)
+          Path(".work/Probe521.lean").write_text(prefix+opens+"\n\n"+"\n".join(definitions)+"\n\n"+exact+'#eval "PROBE521 FINAL " ++ probeExit (runCanonical delegatedFailureScript)\n')
           PY
-          mkdir -p .work
           log="$RUNNER_TEMP/scratch-521-lean.log"
+          export LEAN_PATH="$PWD/.work/formal-build/lib/lean"
           rc=0
-          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Proofs.Core.Producers > "$log" 2>&1 || rc=$?
+          lean -j 4 -M 8192 -s 65536 -o "$LEAN_PATH/Xsh/Semantics/CoreControl.olean" formal/Xsh/Semantics/CoreControl.lean > "$log" 2>&1 || rc=$?
+          if test "$rc" -eq 0; then
+            lean -j 4 -M 8192 -s 65536 .work/Probe521.lean >> "$log" 2>&1 || rc=$?
+          fi
           grep -E 'PROBE521 (REGISTER|AFTER_CHILD_CLEANUP|AFTER_KEEP|BEFORE_RUNBLOCK|AFTER_RUNBLOCK|FINAL)|(^|[[:space:]])error:' "$log" || true
           test "$rc" -eq 0
           grep -q 'PROBE521 REGISTER' "$log"
