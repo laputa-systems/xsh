@@ -685,6 +685,12 @@ mod direct {
 
     pub(super) const SUPPORTED: bool = true;
 
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static BEFORE_SPAWN: std::cell::Cell<Option<Box<dyn FnOnce() -> OwnedFd>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     pub(super) fn standard_descriptors_open() -> bool {
         (0..=libc::STDERR_FILENO).all(|fd| {
             // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
@@ -961,7 +967,7 @@ mod direct {
     fn helper_pipe(
         prepared_stdio: &[PreparedStdio],
         plan: &SpawnPlan,
-        inherited_fds: &[i32],
+        inherited_fds: &[(BorrowedFd<'_>, i32)],
     ) -> io::Result<(OwnedFd, OwnedFd)> {
         let mut referenced = BTreeSet::from([0, 1, 2]);
         for entry in prepared_stdio {
@@ -970,28 +976,17 @@ mod direct {
             }
         }
         plan.referenced_fds(&mut referenced);
-        referenced.extend(inherited_fds.iter().copied());
+        referenced.extend(inherited_fds.iter().map(|&(_, target)| target));
         let (read, write) = pipe()?;
         let read = ensure_high_cloexec(read, &referenced)?;
         let write = ensure_high_cloexec(write, &referenced)?;
         Ok((read, write))
     }
 
-    fn append_inherited_fds(actions: &mut FileActions, inherited_fds: &[i32]) -> io::Result<()> {
-        for &fd in inherited_fds {
-            if fd <= 2 {
-                continue;
-            }
-            // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
-            if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::EBADF) {
-                    continue;
-                }
-                return Err(error);
-            }
-            // SAFETY: the actions are initialized and fd is a descriptor number.
-            check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, fd) })?;
+    fn append_inherited_fds(actions: &mut FileActions, inherited_fds: &[(BorrowedFd<'_>, i32)]) -> io::Result<()> {
+        for &(source, target) in inherited_fds {
+            // SAFETY: actions are initialized and the snapshot owns source through posix_spawn.
+            check(unsafe { libc::posix_spawn_file_actions_adddup2(&mut actions.0, source.as_raw_fd(), target) })?;
         }
         Ok(())
     }
@@ -1258,6 +1253,8 @@ mod direct {
                 check(unsafe { libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
             }
 
+            #[cfg(test)]
+            let _replacement = BEFORE_SPAWN.take().map(|replace| replace());
             let mut pid: libc::pid_t = 0;
             // SAFETY: every pointer refers to storage that lives until the call returns,
             // and the argument and environment arrays are null-terminated.
@@ -1826,7 +1823,7 @@ mod tests {
         let fd = file.as_raw_fd();
         assert!(fd > 2);
         rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).unwrap();
-        crate::inherited_descriptors::mark(fd);
+        crate::inherited_descriptors::mark(&file);
         let marked = Marked(fd);
         let visible = format!("test -e /dev/fd/{fd} && printf visible");
         for ignore_hup in [false, true] {
@@ -1889,6 +1886,52 @@ mod tests {
     }
 
     #[test]
+    fn owner_drop_after_validation_cannot_redirect_inheritance() {
+        use std::io::{Seek, SeekFrom};
+        use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("same-inode");
+        std::fs::write(&path, b"unrelated-original").unwrap();
+        for (helper, after_validation) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut original = std::fs::File::open(&path).unwrap();
+            original.seek(SeekFrom::Start(10)).unwrap();
+            let owner = std::fs::File::from(fcntl_dupfd_cloexec(&original, 160).unwrap());
+            let raw = owner.as_raw_fd();
+            fcntl_setfd(&owner, FdFlags::empty()).unwrap();
+            crate::inherited_descriptors::mark(&owner);
+            let reopened = std::fs::File::open(&path).unwrap();
+            let replace = move || {
+                std::thread::spawn(move || {
+                    drop(owner);
+                    let replacement = fcntl_dupfd_cloexec(reopened, raw).unwrap();
+                    assert_eq!(replacement.as_raw_fd(), raw);
+                    fcntl_setfd(&replacement, FdFlags::empty()).unwrap();
+                    replacement
+                }).join().unwrap()
+            };
+            let _replacement = if after_validation {
+                super::direct::BEFORE_SPAWN.set(Some(Box::new(replace)));
+                None
+            } else {
+                Some(replace())
+            };
+            let mut command = Command::new("/bin/cat");
+            command.dup_fd(raw, 0).stdout(ChildStdio::Piped);
+            if helper {
+                command.ignore_hup();
+            }
+            let child = command.spawn();
+            crate::inherited_descriptors::forget(raw);
+            let mut child = child.unwrap();
+            let mut output = String::new();
+            child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+            assert!(child.wait().unwrap().success());
+            assert_eq!(output, "original");
+        }
+    }
+
+    #[test]
     fn stale_marked_descriptor_does_not_leak_a_reused_cloexec_descriptor() {
         struct Cleanup {
             raw: i32,
@@ -1912,7 +1955,7 @@ mod tests {
             let marked = rustix::io::fcntl_dupfd_cloexec(&marked_source, min).unwrap();
             let raw = marked.as_raw_fd();
             rustix::io::fcntl_setfd(&marked, rustix::io::FdFlags::empty()).unwrap();
-            crate::inherited_descriptors::mark(raw);
+            crate::inherited_descriptors::mark(&marked);
             drop(marked);
             match rustix::io::fcntl_dupfd_cloexec(&unrelated_source, raw) {
                 Ok(unrelated) if unrelated.as_raw_fd() == raw => {

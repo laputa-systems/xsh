@@ -262,15 +262,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-513 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
-
-- **Area:** Runtime processes, macOS
-- **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
-- **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
-- **Recommendation:** Route descriptor-owning stdlib closes through the registry if full atomicity is required; keep the identity check and `unix.close_fd`/spawn locking.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance

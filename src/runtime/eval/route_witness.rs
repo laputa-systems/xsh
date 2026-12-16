@@ -306,6 +306,8 @@ fn inherited_transport_descriptor(
         return Ok(None);
     }
 
+    #[cfg(target_os = "macos")]
+    crate::inherited_descriptors::forget(fd);
     // SAFETY: structure(none): reads no prepared IR; the marker nonce and descriptor header authenticate this fd as the one installed by the harness, and the caller now owns it and consumes it.
     Ok(Some((unsafe { OwnedFd::from_raw_fd(fd) }, nonce)))
 }

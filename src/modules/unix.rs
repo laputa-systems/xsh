@@ -1386,6 +1386,13 @@ pub(crate) fn notify_close_native(fd: i64, _span: Span) -> Result<(), RuntimeErr
     if fd < 0 {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    crate::inherited_descriptors::forget_and_close(fd as RawFd, || {
+        // SAFETY: finish_notify_pipe transferred ownership of the read end to the caller.
+        unsafe { rio::close(fd as RawFd) };
+        Ok(())
+    }).map_err(|error| RuntimeError::host("unix-notify-close", &error).with_span(_span))?;
+    #[cfg(not(target_os = "macos"))]
     unsafe { rio::close(fd as RawFd) };
     Ok(())
 }

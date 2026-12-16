@@ -54,7 +54,13 @@ fn checked_fd<'a>(fd: libc::c_int, kind: &str, span: Span) -> Result<BorrowedFd<
 /// Descriptor replacement must survive exec, including when open allocated
 /// the target descriptor itself or source and target were already equal.
 fn duplicate(source: libc::c_int, target: libc::c_int, kind: &str, span: Span) -> Result<(), RuntimeError> {
+    #[cfg(target_os = "macos")]
+    let inherited = crate::inherited_descriptors::snapshot()
+        .map_err(|error| host_error(kind, error, span))?;
     let source_fd = checked_fd(source, kind, span)?;
+    #[cfg(target_os = "macos")]
+    let replacement = inherited.prepare(source_fd, target)
+        .map_err(|error| host_error(kind, error, span))?;
     if source == target {
         let cleared = rio::fcntl_getfd(source_fd)
             .and_then(|flags| rio::fcntl_setfd(source_fd, flags - rio::FdFlags::CLOEXEC));
@@ -80,7 +86,7 @@ fn duplicate(source: libc::c_int, target: libc::c_int, kind: &str, span: Span) -
     }
     crate::startup_stdio::replaced(target);
     #[cfg(target_os = "macos")]
-    crate::inherited_descriptors::mark(target);
+    replacement.commit();
     Ok(())
 }
 
