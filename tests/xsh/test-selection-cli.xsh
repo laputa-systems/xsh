@@ -121,6 +121,7 @@ test test_selection_file_matches_repeated_ids_and_events_reconcile { |ctx|
   fp"{root}/ids.json".write(json.encode([beta, alpha])?)
   let repeated = invoke(ctx, root, ["--list", "--exact-id", beta, "--exact-id", alpha])?
   let file = invoke(ctx, root, ["--list", "--exact-ids-file", "ids.json"])?
+  assert repeated.status.exited_with(0), repeated.stderr
   assert file.status.exited_with(0), file.stderr
   assert file.stdout == repeated.stdout and file.stdout == f"{alpha}\n{beta}\n"
   let executed = invoke(ctx, root, ["--exact-ids-file", "ids.json", "--events-jsonl", "events.jsonl"])?
@@ -148,6 +149,7 @@ test test_selection_file_matches_repeated_ids_and_events_reconcile { |ctx|
       active += [case.case_id]
     } else {
       assert header.event == "case_finished"
+      assert "reason" in row.require(Record)?
       let case = row.require(CaseEnd)?
       assert case.case_id in active and case.case_id not in done and case.outcome == "passed" and case.duration_ns >= 0
       active = [id for id in active if id != case.case_id]
