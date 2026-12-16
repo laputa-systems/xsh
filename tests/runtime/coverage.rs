@@ -46,10 +46,10 @@ fn xsh_native_tests() {
         .output()
         .expect("run showcase tests");
 
-    assert!(
-        output.status.success(),
+    eprintln!(
         "xsh native tests\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(output.status.success(), "xsht test exited with {}", output.status);
 }

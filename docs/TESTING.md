@@ -1223,8 +1223,8 @@ A successful build can then run the wrong binary.
 
 The ignored Rust `date --set` cases and the ignored BTRFS reflink test change
 host-like kernel state.
-Run them only in a disposable QEMU TCG guest with no network or host devices.
-Use an emulated 2020 CMOS clock and pass a fresh 256-bit nonce in both the boot
+The isolated QEMU guest has no network or host devices. x86 uses a 2020 CMOS
+clock and ARM uses accelerated virt with PL031. A fresh 256-bit nonce links boot
 arguments and environment. The tests also check QEMU identity and guest root.
 Stage GNU parity tools inside that guest. The native `date --set` cases
 expect the refusal an unprivileged runner gets. The uutils harness launcher
