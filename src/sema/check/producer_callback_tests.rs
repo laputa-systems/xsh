@@ -29,7 +29,7 @@ fn production_matches_lean_producer_callback_effects() {
                 Some(DiagnosticCode::CheckEffectViolation),
                 "{name}: {diagnostic:?}"
             );
-            let effect = ["time", "error"]
+            let effect = ["time", "error", "io"]
                 .into_iter()
                 .find(|effect| diagnostic.message.contains(&format!("`{effect}`")))
                 .unwrap_or_else(|| panic!("{name}: unexpected effect in {diagnostic:?}"));

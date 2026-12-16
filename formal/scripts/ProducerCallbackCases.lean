@@ -111,6 +111,29 @@ private def streamCallbackCases : List Case :=
       "proc exercise() [] -> Result[Int] {\n  let items = forwarded(increment, 5)\n" ++
       "  for value in items { let _ = value }\n  Ok(0)\n}"⟩ ]
 
+private def typedDualCallbackCases : List Case :=
+  let observed : Xsh.Core.EffectSet := .ofList [.io]
+  let declarations :=
+    "type Clocked = proc(value: Int) [time] -> Int\n" ++
+    "type Announced = proc(value: Int) [io] -> Int\n" ++
+    "proc stamped(value: Int) [time] -> Int { value + 2 }\n" ++
+    "proc announced(value: Int) [io] -> Int {\n" ++
+    "  print f\"seen:{value}\"\n" ++
+    "  value * 3\n" ++
+    "}\n" ++
+    "proc apply_both(first: Clocked, second: Announced, value: Int) -> Int {\n" ++
+    "  let intermediate = first(value)\n" ++
+    "  second(intermediate)\n" ++
+    "}\n"
+  let site : Site := ⟨"apply_both(stamped, announced, 5)", specializePair quiet time observed, []⟩
+  let exercise := " -> Int { apply_both(stamped, announced, 5) }\nassert exercise() == 21"
+  [ ⟨"typed_dual_callbacks_covered", time.union observed, [site],
+      declarations ++ "proc exercise() [time, io]" ++ exercise⟩,
+    ⟨"typed_dual_callbacks_denies_missing_first", observed, [site],
+      declarations ++ "proc exercise() [io]" ++ exercise⟩,
+    ⟨"typed_dual_callbacks_denies_missing_second", time, [site],
+      declarations ++ "proc exercise() [time]" ++ exercise⟩ ]
+
 private def name : Effect → String
   | .time => "time"
   | .error => "error"
@@ -138,7 +161,7 @@ private def lazyStreamSource : String :=
 
 def main : IO Unit := do
   IO.println "# case, denied effect@expression"
-  for sample in directCases ++ opaqueCases ++ callbackCases ++ streamCallbackCases do
+  for sample in directCases ++ opaqueCases ++ callbackCases ++ streamCallbackCases ++ typedDualCallbackCases do
     let violations := sample.sites.flatMap (denied sample.clause)
     IO.println ""
     IO.println s!"{sample.name}\t{if violations.isEmpty then "-" else String.intercalate "|" violations}"
