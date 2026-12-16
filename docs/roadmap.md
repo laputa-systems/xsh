@@ -436,6 +436,15 @@ indexing the split suffix in XSH first: one reverse pass per block,
 query strictly later uses, then emit in the original forward order.
 Keep prefix recognition and the bridge fixed for that comparison.
 
+The [paired suffix-index run](https://github.com/laputa-systems/xsh/actions/runs/49824978039)
+at `325fd215` matched ordered output and exit status on the focused
+fixture and the repository corpus, excluding only the runtime summary.
+Across nine optimized x86-64 pairs, median wall time was 17.62 s indexed,
+18.28 s with the original XSH scan, and 18.21 s for the repeat control.
+The 96-candidate fixture dropped from 0.51 s to 0.03 s end to end.
+This compares two XSH implementations with the same bridge, not XSH
+against Rust. Keep the Rust rules while the direct paired gate runs.
+
 The [original-token parity witness](https://github.com/laputa-systems/xsh/actions/runs/49812484226)
 passed focused shapes but found one corpus span whose standalone re-lex
 produced six tokens while the retained table produced none. Do not switch
