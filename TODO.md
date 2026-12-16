@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 505
+Next: 511
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -286,6 +286,60 @@ match total() {
 - **Where:** `crates/xsh-fuzz/tests/soundness.rs::sandbox_kills_a_child_over_the_memory_limit`
 - **Problem:** In [run 49703635476](https://github.com/joshuarli/crabc/actions/runs/49703635476) 4/40 Crabc workers failed independently before the parent observed excess RSS.
 - **Recommendation:** Hold a bounded resident workload above the sampling threshold and require a parent kill. Distinguish worker allocation failure.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-505 · P2 · Promotion runs privileged copy and removal tests without their isolation
+
+- **Area:** Linux qualification
+- **Where:** `tests/core_compat_extra/{cp,rm}.rs`, `docs/TESTING.md` Linux
+- **Problem:** All four Rust jobs in [run 49694489489](https://github.com/joshuarli/crabc/actions/runs/49694489489) failed eight guards covering private mounts, read-only root tracing, nodev scratch and QEMU identity.
+- **Recommendation:** Replay the exact linked tests with their documented fixtures, including a disposable QEMU guest for reflink. Retain each refusal outside isolation.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-506 · P2 · Promotion runs both infinite split inputs without their CPU quota
+
+- **Area:** Linux qualification
+- **Where:** `tests/core_compat_extra/split.rs::require_cpu_quota`
+- **Problem:** All four Rust jobs in run 49694489489 saw a nonnumeric quota in cpu.max and refused both infinite inputs.
+- **Recommendation:** Run both linked tests in the documented 0.01 CPU, 1 GiB container and verify the children are reaped.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-507 · P2 · Promotion cannot attach the loop fixture
+
+- **Area:** Linux qualification
+- **Where:** `tests/linux_priv.rs::linux_priv_loop_attach_list_and_detach_release_device`
+- **Problem:** In all four Rust jobs in run 49694489489 losetup returned ENOENT at attach. The missing resource is unconfirmed.
+- **Recommendation:** Check image visibility and loop devices in the privileged fixture, then verify attach, list, detach and cleanup on both architectures.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-508 · P2 · Promotion gets empty Cargo metadata for libc hygiene
+
+- **Area:** Rust qualification
+- **Where:** `tests/libc_hygiene.rs::to_crate_src_dir`
+- **Problem:** All four jobs in run 49694489489 failed decoding empty metadata. The process status and stderr were discarded.
+- **Recommendation:** Capture Cargo status and diagnostic, provide readable manifest, registry and toolchain inputs and verify the actual rustix source scan.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-509 · P2 · Repository lint exceeds the promotion wall budget
+
+- **Area:** XSHT performance
+- **Where:** `crates/xsht/tests/lint_performance.rs`
+- **Problem:** All four jobs in run 49694489489 timed out at 15 seconds. Host contention and lint cost have not been separated.
+- **Recommendation:** Run the release lint test on a quiet native host and profile any remaining excess. Preserve the 15 second gate.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-510 · P2 · Nested native suite lacks the standalone promotion fixtures
+
+- **Area:** native qualification
+- **Where:** `tests/runtime/coverage.rs::xsh_native_tests`
+- **Problem:** In run 49694489489 both x86 jobs had 225 nested failures and ARM had 76 or 77. Logs include missing perl, clang-23 and zip. Standalone jobs had at most one failure.
+- **Recommendation:** Match standalone tools, writable paths and privileges for nested runs. Compare failing IDs and isolate remaining differences including the ARM cache denial.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -639,7 +693,6 @@ match total() {
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-
 ### XSH-395 · P3 · `set.from(collect { ... })` fails indexed IR lowering with no receiver contract for `to_set`
 
 - **Area:** Lowering, indexed IR
@@ -657,7 +710,6 @@ match total() {
 - **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
 ### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
 
 - **Area:** Runtime, stdlib JSON
@@ -675,7 +727,14 @@ match total() {
 - **Recommendation:** Give Float a total order for sorting (IEEE 754 `totalOrder`, as Rust's `f64::total_cmp`, which places NaN deterministically) and admit it as a `SortKey`. Add native tests for negative zero, NaN and infinities next to the existing sort tests. Then replace the merge sort in the port and the insertion sort in `core_bench.xsh`.
 - **Fix with:** none
 - **Effort:** S
-
+```xsh
+proc main() {
+  let data = bytes.from_text("payload")
+  # wanted: let out = run.capture --bytes cat <<< $data
+  let out = run.capture --bytes cat < p"/dev/null"
+  print f"{out.stdout.len()} of {data.len()}"
+}
+```
 ### XSH-433 · P3 · `require_exact` treats an optional field as required
 
 - **Area:** Stdlib, schema
@@ -685,6 +744,12 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
 ### XSH-434 · P3 · `fold([])` that concatenates lists fails to load
 
 - **Area:** Lowering
@@ -710,6 +775,7 @@ match total() {
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern
 
 - **Area:** Checker
@@ -727,14 +793,7 @@ match total() {
 - **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
 - **Fix with:** root-cause
 - **Effort:** M
-```xsh
-proc main() {
-  let data = bytes.from_text("payload")
-  # wanted: let out = run.capture --bytes cat <<< $data
-  let out = run.capture --bytes cat < p"/dev/null"
-  print f"{out.stdout.len()} of {data.len()}"
-}
-```
+
 ### XSH-445 · P3 · Core tests assume Linux file and atime behavior
 
 - **Area:** Tests, macOS
@@ -744,12 +803,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
-proc main() {
-  print f"{try { fails() } is Err(_)}"
-}
-```
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process
@@ -758,6 +811,7 @@ proc main() {
 - **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
+
 ### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
 
 - **Area:** checker, lint
@@ -1109,6 +1163,13 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-367 · P4 · A final top-level non-zero Int does not run errdefer while `exit N` does
 
 - **Area:** language, cleanup
@@ -1162,13 +1223,6 @@ proc main() {
 - **Recommendation:** Either derive and compare in both policies (measure the cache-off cost; lane 89 measured about 4M instructions, 0.13%, on the Laputa catalog) or keep the checker's contract in both and prove derivation equals it where the store needs it; add a test that forces a difference.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
 
