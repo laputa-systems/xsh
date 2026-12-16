@@ -1,0 +1,93 @@
+name: Scratch 521 captured cleanup trace
+on:
+  push:
+    branches: ['dot/scratch-521-stage-trace']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify pinned base and Lean
+        run: |
+          test "$(git rev-parse HEAD^)" = 81740165820ff2e7fc89851346436d8a59ce954e
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/scratch-521-stage-trace.yml
+          test "$(cat formal/lean-toolchain)" = leanprover/lean4:v4.35.0
+          base=lean-4.35.0-linux_aarch64
+          archive="$RUNNER_TEMP/$base.tar.zst"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.35.0/$base.tar.zst" -o "$archive"
+          echo "c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028  $archive" | sha256sum -c -
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$base/bin" >> "$GITHUB_PATH"
+      - name: Trace only the canonical delegated-failure witness
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("formal/Xsh/Semantics/CoreControl.lean")
+          s=p.read_text()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1,old
+              s=s.replace(old,new)
+          i=s.index("def returnTo {world")
+          s=s[:i]+'''def probeTraceCell {world : World Declaration Identity Source} (frame : Frame world) : String :=
+            let label := s!"activation={frame.activation}"
+            match NameId.decode? 270 with
+            | none => label ++ " missing raw name"
+            | some raw =>
+              match frame.environment.cellOf raw with
+              | .error _ => label ++ " unresolved"
+              | .ok cell =>
+                let owner := s!"{label} cell=({cell.activation},{cell.binder.value}) writable={frame.writable.contains cell} callerHasCell={(frame.callerStore.bind (fun caller => caller cell)).isSome}"
+                match frame.store cell with
+                | none => owner ++ " cell missing"
+                | some entry =>
+                  match entry.contents.value.eraseNominal with
+                  | .list xs =>
+                    let trace := xs.map fun v => match v.eraseNominal with
+                      | .scalar (.integer x) => x.val
+                      | _ => -99
+                    s!"{owner} trace={trace}"
+                  | _ => owner ++ " not a list"
+
+          def probeExit {world : World Declaration Identity Source} : Exec world → String
+            | .normal _ => "normal"
+            | .failed _ _ => "failed"
+            | .consumed _ _ => "consumed"
+            | .internal _ _ => "internal"
+            | .stuck => "stuck"
+            | .unsupported => "unsupported"
+            | .outOfFuel => "outOfFuel"
+            | _ => "other"
+
+          '''+s[i:]
+          replace("  | .failed (.raised error) callee =>\n    match kind with",
+                  '  | .failed (.raised error) callee =>\n    dbg_trace s!"PROBE521 AFTER_CHILD_CLEANUP {probeTraceCell callee}"\n    dbg_trace s!"PROBE521 AFTER_KEEP {probeTraceCell { caller with store := keep caller.store callee.store }}"\n    match kind with')
+          replace("            match runBlock machine fuel (entry.frame scope) entry.body with",
+                  '            dbg_trace s!"PROBE521 BEFORE_RUNBLOCK failure={probeExit status} {probeTraceCell (entry.frame scope)}"\n            let outcome := runBlock machine fuel (entry.frame scope) entry.body\n            dbg_trace s!"PROBE521 AFTER_RUNBLOCK result={probeExit outcome}"\n            match outcome with')
+          replace("      | .defer kind action =>\n        .normal",
+                  '      | .defer kind action =>\n        dbg_trace s!"PROBE521 REGISTER {probeTraceCell frame}"\n        .normal')
+          p.write_text(s)
+          p=Path("formal/Xsh/Proofs/Core/Producers.lean")
+          s=p.read_text()
+          i=s.index("theorem delegated_failure_cleanup_witness")
+          j=s.index("theorem stream_value_witness",i)
+          p.write_text(s[:i]+'#eval "PROBE521 FINAL " ++ probeExit (runCanonical delegatedFailureScript)\n\n'+s[j:])
+          PY
+          mkdir -p .work
+          log="$RUNNER_TEMP/scratch-521-lean.log"
+          rc=0
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Proofs.Core.Producers > "$log" 2>&1 || rc=$?
+          grep -E 'PROBE521 (REGISTER|AFTER_CHILD_CLEANUP|AFTER_KEEP|BEFORE_RUNBLOCK|AFTER_RUNBLOCK|FINAL)|(^|[[:space:]])error:' "$log" || true
+          test "$rc" -eq 0
+          grep -q 'PROBE521 REGISTER' "$log"
+          grep -q 'PROBE521 AFTER_CHILD_CLEANUP' "$log"
+          grep -q 'PROBE521 AFTER_KEEP' "$log"
+          grep -q 'PROBE521 BEFORE_RUNBLOCK' "$log"
+          grep -q 'PROBE521 AFTER_RUNBLOCK' "$log"
+          grep -q 'PROBE521 FINAL stuck' "$log"
