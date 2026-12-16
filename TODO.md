@@ -262,15 +262,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-494 · P2 · XSH has no filesystem change notifications, so Node dev-server scripts cannot be ported
-
-- **Area:** stdlib · fs
-- **Where:** fs module (no watch API); consumers: stuff crates/stuff-worker/scripts/dev.mjs, stats cloudflare/scripts/dev.ts, niceforge scripts/dev.mjs, tansu scripts/dev-hmr.mjs
-- **Problem:** The TypeScript-to-XSH campaign (stuff docs/roadmap.md, approved 2026-12-15) cannot port development servers that rebuild on change. Stuff's stuff-worker dev.mjs watches crate source and asset trees recursively and selected files in parent directories, debounces events, queues changes received during a build, closes its watchers on shutdown and reports watcher errors. XSH a9b1734f rejects `fs.watch(p".")` with `check.unknown-module-api: unknown module API fs.watch`, and no other watcher exists. Found by the stuff-worker pilot port (2026-12-15).
-- **Recommendation:** Add a watcher API backed by inotify on Linux and FSEvents or kqueue on macOS. It should report events, cover subtrees recursively, surface errors instead of dropping them, and release watchers when the scope ends. Test event delivery, recursive coverage, error reporting and cleanup, including changes made while a child process runs. Then document it in the TypeScript porting guide's fs.watch row.
-- **Fix with:** architect
-- **Effort:** L
-
 ### XSH-505 · P2 · Reflink qualification needs a native accelerated ARM guest
 
 - **Area:** Linux qualification

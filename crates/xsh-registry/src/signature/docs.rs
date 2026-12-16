@@ -432,6 +432,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Use rooted operations when a workflow must not escape its destination tree. Rooted path parameters of FsRoot methods and fs.root_install_file take RelPath, which excludes absolute paths and a .. that climbs above the starting point; a function that passes a path to a rooted operation should declare it RelPath. Resolution checks the actual path and rejects symbolic-link escapes.",
             &["filesystem", "rooted", "capability"],
         )),
+        ("fs", "watch") => Some((
+            "Watches recursive directories and individual filenames for changes.",
+            "Pass at least one tree or filename and a positive timeout. Each tree and each file's parent must exist. Selected files can appear, disappear or be replaced. Tree traversal skips symlinks. Registration arms directories before listing them and finishes before success: start the initial build after opening the stream. Each pull returns true for coalesced changes (including new subtrees covered before delivery) or false after a quiet timeout. Changes during a build stay queued. Setup returns Err on failure. Lost roots, queue overflow and other watch failures interrupt iteration with fs-watch. Leaving the owning scope releases the stream and its descriptors. On macOS allow a descriptor per watched vnode.",
+            &["filesystem", "streaming", "watch"],
+        )),
         ("fs", "files" | "walk") => Some((
             "Produces lazy structured filesystem entries.",
             "Honors .gitignore files even outside a Git checkout. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",

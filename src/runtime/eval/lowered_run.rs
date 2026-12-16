@@ -5497,6 +5497,19 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::FsWatch if values.len() == 3 => {
+                let timeout = lowered_duration_arg(values.pop(), "fs.watch", span)?;
+                let paths = |value| {
+                    lowered_path_list_arg(value, "fs.watch", span)
+                        .map(|items| items.iter().map(|item| self.host_path(item)).collect())
+                };
+                lowered_runtime_stream_result(fs_module::watch::open(
+                    paths(values.remove(0))?,
+                    paths(values.remove(0))?,
+                    std::time::Duration::from_millis(timeout.millis),
+                    span,
+                ), span)?
+            }
             callable; RuntimeOp::FsMounts if values.is_empty() => {
                 lowered_runtime_stream_result(fs_module::mounts(span), span)?
             }

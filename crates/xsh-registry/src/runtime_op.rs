@@ -782,4 +782,5 @@ pub enum RuntimeOp {
     TextRepeat,
     TextTrimEnd,
     ShlexSplit,
+    FsWatch,
 }

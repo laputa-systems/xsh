@@ -1,5 +1,7 @@
 #![allow(clippy::single_call_fn)]
 
+pub(crate) mod watch;
+
 use crate::runtime::process::path_bytes;
 use crate::runtime::value::{
     FsEntryValue, LiveStream, PathValue, RecordMap, RecordShape, RuntimeError, StreamItem,

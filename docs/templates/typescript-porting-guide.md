@@ -60,8 +60,51 @@ keep the wrapper.
 | `node:sqlite` | Scope the connection with `with db = sqlite.open(file)? { ... }`. Test open mode, foreign keys and rollback on the same database fixture. For an online backup, open the source with `mode: .ReadOnly`, run `VACUUM INTO` with the destination quoted as an SQL string literal, then open the copy read-only and check that `PRAGMA integrity_check` returns `ok`. `SqliteError.message` includes the engine detail when supplied; use the variant, `code` and `extended_code` for program logic. |
 | `node:test`, `node:assert/strict` | Move the script's fixtures into `test` blocks, use `assert` and run `xsht test`. |
 | `node:zlib` | Use `compression.transform(src, dst, "gzip")` and add `decode: true` for gunzip. Zlib-wrapped and raw DEFLATE are unavailable ([XSH-489](../TODO.md#xsh-489--p4--compression-cannot-read-zlib-wrapped-or-raw-deflate-streams)). |
-| `fs.watch`, `chokidar` | Unavailable: XSH has no filesystem change notifications ([XSH-494](../TODO.md#xsh-494--p2--xsh-has-no-filesystem-change-notifications-so-node-dev-server-scripts-cannot-be-ported)). Keep dev servers that rebuild on change in TypeScript until it lands. |
+| `fs.watch`, `chokidar` | Open `fs.watch(trees, files, timeout: 150ms)?` before building. In the [rebuild loop](#rebuild-on-change), a change sets a dirty flag and a quiet interval starts one build. Changes during the build queue up for the next pass. See `xsht api api:fs.watch` for errors and scope cleanup. |
 | `localeCompare`, `Intl.Collator` | Sorting compares code points; collation by locale is unavailable ([XSH-495](../TODO.md#xsh-495--p4--xsh-has-no-locale-aware-string-collation)). For machine identifiers, document code-point order as the contract and restrict the alphabet, for example to `^[a-z0-9][a-z0-9-]*$`, so the two orders agree. Compare the sorted output with Node's before cutover. |
+
+## Rebuild on change
+
+Open the watcher before the first build, so changes made during that build
+are queued. A change sets a dirty flag; the next quiet pull starts one
+rebuild. A failed build is reported and the loop keeps watching.
+
+```xsh
+proc rebuild() {
+  let status = run.status node scripts/build.mjs
+  if !status.ok {
+    eprint "build failed, keeping the previous build"
+  }
+}
+
+var trees: List[Path] = [p"scripts"]
+var files = [p"../../Cargo.toml", p"../../Cargo.lock", p"entry.ts", p"orange.jsonc", p"tsconfig.json"]
+for crate in fs.children(p"..")? {
+  continue unless crate.kind == "dir"
+  for name in ["src", "assets"] {
+    let dir = fp"{crate.path}/{name}"
+    if dir.exists() {
+      trees += [dir]
+    }
+  }
+  let manifest = fp"{crate.path}/Cargo.toml"
+  if manifest.exists() {
+    files += [manifest, fp"{crate.path}/build.rs"]
+  }
+}
+
+let changes = fs.watch(trees, files, timeout: 150ms)?
+rebuild()
+var dirty = false
+for changed in changes {
+  if changed {
+    dirty = true
+  } else if dirty {
+    dirty = false
+    rebuild()
+  }
+}
+```
 
 ## Run the next rebuild after a failure
 
@@ -99,7 +142,7 @@ The fixture prints its observations in order.
 - **Partial** — the trace compares the error message. The original test also
   checks the reported error object.
 - **Unsupported by this batch** — adding work while a build runs and returning
-  a promise to each caller. Keep the live watcher in TypeScript.
+  a promise to each caller. For filesystem triggers, see [Rebuild on change](#rebuild-on-change).
 
 ## Verify the port
 
