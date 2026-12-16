@@ -135,6 +135,17 @@ theorem captured_question_completion (machine : Machine world) (fuel : Nat)
       Xsh.Results.Propagation.deliverQuestion, Xsh.Results.Propagation.resolveQuestionError,
       Xsh.Results.Propagation.resolveQuestionError.scan]
 
+/-- A failed question-mark in a binding propagates out of the statement
+    sequence before binding the result or executing any remaining statement. -/
+theorem question_binding_error_skips_remaining_statements (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (target : BindingTarget) (operand : Expr) (problem : Datum)
+    (rest : List Statement)
+    (evaluated : runValue machine fuel start operand = .value (.err problem) next) :
+    runStatements machine (fuel + 3) start (.binding .letBinding target none (.tryExpr operand) :: rest) =
+      .failed (.raised problem) next := by
+  simp [runStatements, runStatement, expectTarget, runValue, evaluated, Outcome.bind, Outcome.toExec,
+    propagate, fromEval, resultThen, Value.eraseNominal, Exec.andThen]
+
 /-- A raised error from `?` becomes the Result function's Err with its
     payload intact. This is the identity-embedding instance of the abstract
     boundary model. It assumes the invocation already has Result return kind. -/
