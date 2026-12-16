@@ -30,6 +30,11 @@ fn help() -> String {
 }
 
 pub fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = xsh::process::capture_inherited_descriptors() {
+        eprintln!("xsh: failed to record inherited descriptors: {error}");
+        return ExitCode::from(2);
+    }
     clear_cancellation_request();
     let _signal_guard = match install_cancellation_signal_handlers() {
         // Restoring the old dispositions before process exit can let a late signal replace the exit status.

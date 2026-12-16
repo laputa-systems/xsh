@@ -42,6 +42,11 @@ fn run_on_interactive_evaluator_stack<R: Send>(work: impl FnOnce() -> R + Send) 
 }
 
 pub fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = xsh::process::capture_inherited_descriptors() {
+        eprintln!("xshi: failed to record inherited descriptors: {error}");
+        return ExitCode::from(2);
+    }
     let login_shell = login_shell_argv0();
     let args: Vec<String> = match std::env::args_os()
         .skip(1)

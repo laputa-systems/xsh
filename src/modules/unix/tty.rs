@@ -240,6 +240,8 @@ fn close_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
         .map_err(|error| host_error("unix-close-fd", error, span))?;
     // SAFETY: the caller names a descriptor it owns, and it was just found open.
     unsafe { rustix::io::close(fd) };
+    #[cfg(target_os = "macos")]
+    crate::inherited_descriptors::forget(fd);
     ok(Value::Unit)
 }
 

@@ -25,6 +25,11 @@ pub fn main_with_stats() -> ExitCode {
 }
 
 pub fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = xsh::process::capture_inherited_descriptors() {
+        eprintln!("xsht: failed to record inherited descriptors: {error}");
+        return ExitCode::from(2);
+    }
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
         .enumerate()
