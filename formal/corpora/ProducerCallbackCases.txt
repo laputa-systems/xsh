@@ -142,6 +142,51 @@ proc exercise() [] -> Result[Int] {
   Ok(0)
 }
 
+typed_dual_callbacks_covered	-
+type Clocked = proc(value: Int) [time] -> Int
+type Announced = proc(value: Int) [io] -> Int
+proc stamped(value: Int) [time] -> Int { value + 2 }
+proc announced(value: Int) [io] -> Int {
+  print f"seen:{value}"
+  value * 3
+}
+proc apply_both(first: Clocked, second: Announced, value: Int) -> Int {
+  let intermediate = first(value)
+  second(intermediate)
+}
+proc exercise() [time, io] -> Int { apply_both(stamped, announced, 5) }
+assert exercise() == 21
+
+typed_dual_callbacks_denies_missing_first	time@apply_both(stamped, announced, 5)
+type Clocked = proc(value: Int) [time] -> Int
+type Announced = proc(value: Int) [io] -> Int
+proc stamped(value: Int) [time] -> Int { value + 2 }
+proc announced(value: Int) [io] -> Int {
+  print f"seen:{value}"
+  value * 3
+}
+proc apply_both(first: Clocked, second: Announced, value: Int) -> Int {
+  let intermediate = first(value)
+  second(intermediate)
+}
+proc exercise() [io] -> Int { apply_both(stamped, announced, 5) }
+assert exercise() == 21
+
+typed_dual_callbacks_denies_missing_second	io@apply_both(stamped, announced, 5)
+type Clocked = proc(value: Int) [time] -> Int
+type Announced = proc(value: Int) [io] -> Int
+proc stamped(value: Int) [time] -> Int { value + 2 }
+proc announced(value: Int) [io] -> Int {
+  print f"seen:{value}"
+  value * 3
+}
+proc apply_both(first: Clocked, second: Announced, value: Int) -> Int {
+  let intermediate = first(value)
+  second(intermediate)
+}
+proc exercise() [time] -> Int { apply_both(stamped, announced, 5) }
+assert exercise() == 21
+
 stream_callback_is_deferred_and_exactly_once	-	created|callback:5|yield:7|done
 proc stamped(value: Int) [io] -> Int { print f"callback:{value}"; value + 2 }
 stream forwarded(action, value) { yield action(value) }

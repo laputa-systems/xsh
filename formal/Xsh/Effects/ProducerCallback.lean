@@ -67,6 +67,25 @@ theorem unary_callback_specializes_to_union (direct callback : Xsh.Core.EffectSe
   rw [EffectSet.contains_union, Bool.or_eq_true]
   simpa [specialize, EffectExpression.finite, EffectExpression.parameter, EffectExpression.union] using origin
 
+/-- Two known finite callable parameter bounds contribute independently.
+    This does not reconstruct inference of the parameter contracts. -/
+def specializePair (direct first second : Xsh.Core.EffectSet) : Xsh.Core.EffectSet :=
+  let body : EffectExpression 2 := ((EffectExpression.finite direct).union (.parameter 0)).union (.parameter 1)
+  (Specialization.applyArguments ⟨body, none⟩
+    (fun index => (.known (.finite (if index = 0 then first else second)) : SymbolicContract 0))
+    "two callbacks").known.direct
+
+theorem both_finite_callback_slots_required :
+    let time : Xsh.Core.EffectSet := .ofList [.time]
+    let io : Xsh.Core.EffectSet := .ofList [.io]
+    let required := specializePair .empty time io
+    permitsAt (time.union io) [] required = true ∧
+    permitsAt time [] required = false ∧
+    permitsAt io [] required = false ∧
+    permitsAt time [] (specialize .empty time) = true ∧
+    permitsAt io [] (specialize .empty io) = true := by
+  decide +kernel
+
 /-- Trace of a finite producer with one deferred observable callback. Creating
 and dropping a producer never invokes the callback. When consumed, callback
 execution precedes the observations made by the consumer of each yield. -/
