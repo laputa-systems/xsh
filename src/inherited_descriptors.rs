@@ -1,16 +1,51 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::sync::{Mutex, MutexGuard};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DescriptorIdentity {
+    device: u64,
+    inode: u64,
+    kind: u32,
+    generation: u32,
+}
+
+fn live_descriptor(fd: i32) -> io::Result<Option<(DescriptorIdentity, bool)>> {
+    if fd <= libc::STDERR_FILENO {
+        return Ok(None);
+    }
+    // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EBADF) {
+            return Ok(None);
+        }
+        return Err(error);
+    }
+    // SAFETY: F_GETFD established that the descriptor is open.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    let stat = rustix::fs::fstat(borrowed).map_err(io::Error::from)?;
+    let identity = DescriptorIdentity {
+        device: stat.st_dev as u64,
+        inode: stat.st_ino as u64,
+        kind: (stat.st_mode as u32) & (libc::S_IFMT as u32),
+        generation: stat.st_gen,
+    };
+    let cloexec = rustix::io::FdFlags::from_bits_retain(flags as u32)
+        .contains(rustix::io::FdFlags::CLOEXEC);
+    Ok(Some((identity, cloexec)))
+}
+
 struct Registry {
     captured: bool,
-    fds: BTreeSet<i32>,
+    fds: BTreeMap<i32, DescriptorIdentity>,
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     captured: false,
-    fds: BTreeSet::new(),
+    fds: BTreeMap::new(),
 });
 
 fn registry() -> MutexGuard<'static, Registry> {
@@ -29,7 +64,15 @@ pub(crate) fn mark(fd: i32) {
     if fd <= libc::STDERR_FILENO {
         return;
     }
-    registry().fds.insert(fd);
+    let mut registry = registry();
+    match live_descriptor(fd) {
+        Ok(Some((identity, _))) => {
+            registry.fds.insert(fd, identity);
+        }
+        _ => {
+            registry.fds.remove(&fd);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -48,20 +91,29 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn fds(&self) -> Vec<i32> {
-        self.registry.fds.iter().copied().collect()
+    pub(crate) fn fds(&mut self) -> Vec<i32> {
+        let registry = &mut *self.registry;
+        registry.fds.retain(|&fd, identity| {
+            matches!(
+                live_descriptor(fd),
+                Ok(Some((current, false))) if current == *identity
+            )
+        });
+        registry.fds.keys().copied().collect()
     }
 }
 
 fn capture_registry(
     registry: &mut Registry,
-    scan: impl FnOnce() -> io::Result<Vec<i32>>,
+    scan: impl FnOnce() -> io::Result<Vec<(i32, DescriptorIdentity)>>,
 ) -> io::Result<()> {
     if registry.captured {
         return Ok(());
     }
     let found = scan()?;
-    registry.fds.extend(found);
+    for (fd, identity) in found {
+        registry.fds.insert(fd, identity);
+    }
     registry.captured = true;
     Ok(())
 }
@@ -72,7 +124,7 @@ pub(crate) fn snapshot() -> io::Result<Snapshot> {
     Ok(Snapshot { registry })
 }
 
-fn scan_inherited_descriptors() -> io::Result<Vec<i32>> {
+fn scan_inherited_descriptors() -> io::Result<Vec<(i32, DescriptorIdentity)>> {
     let directory_fd = rustix::fs::open(
         "/dev/fd",
         rustix::fs::OFlags::RDONLY
@@ -99,19 +151,8 @@ fn scan_inherited_descriptors() -> io::Result<Vec<i32>> {
         if fd <= libc::STDERR_FILENO || fd == own_fd {
             continue;
         }
-        // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
-        if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EBADF) {
-                continue;
-            }
-            return Err(error);
-        }
-        // SAFETY: F_GETFD established that the descriptor is open.
-        let flags = rustix::io::fcntl_getfd(unsafe { BorrowedFd::borrow_raw(fd) })
-            .map_err(io::Error::from)?;
-        if !flags.contains(rustix::io::FdFlags::CLOEXEC) {
-            found.push(fd);
+        if let Some((identity, false)) = live_descriptor(fd)? {
+            found.push((fd, identity));
         }
     }
     Ok(found)
@@ -119,12 +160,16 @@ fn scan_inherited_descriptors() -> io::Result<Vec<i32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeSet, Registry, capture_registry};
+    use super::{BTreeMap, DescriptorIdentity, Registry, capture_registry};
     use std::io;
+
+    fn identity(inode: u64) -> DescriptorIdentity {
+        DescriptorIdentity { device: 1, inode, kind: 0, generation: 0 }
+    }
 
     #[test]
     fn failed_capture_does_not_retire_the_scan() {
-        let mut registry = Registry { captured: false, fds: BTreeSet::new() };
+        let mut registry = Registry { captured: false, fds: BTreeMap::new() };
         assert!(capture_registry(&mut registry, || {
             Err(io::Error::from_raw_os_error(libc::EIO))
         }).is_err());
@@ -134,16 +179,16 @@ mod tests {
         let mut scans = 0;
         capture_registry(&mut registry, || {
             scans += 1;
-            Ok(vec![9])
+            Ok(vec![(9, identity(90))])
         }).unwrap();
         assert!(registry.captured);
-        assert_eq!(registry.fds, BTreeSet::from([9]));
+        assert_eq!(registry.fds, BTreeMap::from([(9, identity(90))]));
 
         capture_registry(&mut registry, || {
             scans += 1;
-            Ok(vec![10])
+            Ok(vec![(10, identity(100))])
         }).unwrap();
         assert_eq!(scans, 1);
-        assert_eq!(registry.fds, BTreeSet::from([9]));
+        assert_eq!(registry.fds, BTreeMap::from([(9, identity(90))]));
     }
 }

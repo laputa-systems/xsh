@@ -316,12 +316,12 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-511 · P2 · macOS inherited-descriptor registry keeps stale raw-fd entries when descriptors close outside `unix.close_fd`
+### XSH-511 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
 
 - **Area:** Runtime processes, macOS
 - **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
-- **Problem:** `unix.close_fd` now holds the registry lock across removing the entry and closing the descriptor, and spawn holds the snapshot guard across action construction and `posix_spawn`, so script closes and spawns cannot race. The registry still stores only raw descriptor numbers: a descriptor closed by a path that does not call `unix.close_fd` (for example an owning `File` or stream value dropped by the runtime) leaves its number in the registry. If the kernel later reuses that number for an unrelated CLOEXEC descriptor, `append_inherited_fds` sees the stale entry, observes an open descriptor, and adds it with `addinherit_np`, leaking an internal descriptor into the child. Without intercepting every descriptor close or storing descriptor identity, that reuse window is unavoidable.
-- **Recommendation:** Give registry entries an identity captured at mark/capture time (or route every stdlib descriptor close through the registry) and verify it before `addinherit_np`; keep `unix.close_fd` and spawn serialized through the registry lock. Acceptance: closing a registered descriptor without `unix.close_fd` and reusing its number never makes the new descriptor inheritable.
+- **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
+- **Recommendation:** Route descriptor-owning stdlib closes through the registry if full atomicity is required; keep the identity check and `unix.close_fd`/spawn locking.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 

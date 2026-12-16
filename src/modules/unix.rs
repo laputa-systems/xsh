@@ -2046,13 +2046,17 @@ fn error_value(kind: &str, message: impl Into<String>, span: Span) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::{Arc, Value, matching_targets, tty_path_for};
+    #[cfg(target_os = "macos")]
     use super::{
-        Arc, Value, matching_targets, spawn_logged_process_group_native,
-        spawn_process_group_native, spawn_with_tty_native, tty_path_for,
+        spawn_logged_process_group_native, spawn_process_group_native,
+        spawn_with_tty_native,
     };
     use crate::runtime::process::ProcessInvocation;
+    #[cfg(target_os = "macos")]
     use crate::source::{SourceId, Span};
     use std::collections::BTreeMap;
+    #[cfg(target_os = "macos")]
     use std::os::fd::AsRawFd;
     use std::path::PathBuf;
 

@@ -811,7 +811,8 @@ mod direct {
             // bytes are NUL-terminated inside this stack buffer. The environment
             // and target argument pointers come from this process's exec and
             // remain valid until execve or _exit, which never returns; write
-            // uses only the validated descriptor.
+            // uses only the validated descriptor. The test-only busy marker is
+            // a NUL-terminated environment string.
             if marker.ignore_hup {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
             }
@@ -834,6 +835,26 @@ mod direct {
                     let code = error.raw_os_error().unwrap_or(libc::EIO);
                     if let Some(error_fd) = error_fd {
                         let bytes = code.to_ne_bytes();
+                        let _ = rustix::io::write(error_fd, &bytes);
+                    }
+                    libc::_exit(127);
+                }
+            }
+            #[cfg(test)]
+            {
+                // macOS does not return ETXTBSY when execve targets a file held
+                // open for writing; this test-only marker injects that error.
+                let key = c"XSH_TEST_HELPER_EXEC_BUSY_MARKER";
+                let marker = libc::getenv(key.as_ptr());
+                if !marker.is_null()
+                    && rustix::fs::access(
+                        CStr::from_ptr(marker),
+                        rustix::fs::Access::EXISTS,
+                    )
+                    .is_ok()
+                {
+                    let bytes = libc::ETXTBSY.to_ne_bytes();
+                    if let Some(error_fd) = error_fd {
                         let _ = rustix::io::write(error_fd, &bytes);
                     }
                     libc::_exit(127);
@@ -931,15 +952,21 @@ mod direct {
         }
     }
 
+    enum PreparedStdio {
+        Inherit(i32),
+        Null(i32),
+        Dup2 { source: i32, target: i32 },
+    }
+
     fn helper_pipe(
-        stdio: &[Option<ChildStdio>; 3],
+        prepared_stdio: &[PreparedStdio],
         plan: &SpawnPlan,
         inherited_fds: &[i32],
     ) -> io::Result<(OwnedFd, OwnedFd)> {
         let mut referenced = BTreeSet::from([0, 1, 2]);
-        for slot in stdio {
-            if let Some(ChildStdio::Fd(fd)) = slot {
-                referenced.insert(fd.as_raw_fd());
+        for entry in prepared_stdio {
+            if let PreparedStdio::Dup2 { source, .. } = entry {
+                referenced.insert(*source);
             }
         }
         plan.referenced_fds(&mut referenced);
@@ -1047,8 +1074,6 @@ mod direct {
                 "closure child hooks have no direct route",
             ));
         }
-        let inherited = crate::inherited_descriptors::snapshot()?;
-        let inherited_fds = inherited.fds();
         let target_argv_storage = {
             let mut argv_storage = vec![c_string(arg0.as_ref().unwrap_or(&program))?];
             for arg in &args {
@@ -1065,12 +1090,19 @@ mod direct {
                 io::Error::new(io::ErrorKind::InvalidInput, "nul byte found in provided data")
             })?);
         }
+        let envp: Vec<*mut libc::c_char> = env_storage
+            .iter()
+            .map(|entry| entry.as_ptr().cast_mut())
+            .chain(std::iter::once(std::ptr::null_mut()))
+            .collect();
         let cwd = cwd.as_deref().map(|cwd| c_string(cwd.as_os_str())).transpose()?;
-        let (launch_program, argv_storage, error_pipe) = if use_helper {
-            let executable = std::env::current_exe()?;
-            let launch_program = c_string(executable.as_os_str())?;
-            let (error_read, error_write) = helper_pipe(&stdio, &plan, &inherited_fds)?;
-            let tty_hex = match plan.controlling_tty() {
+        let launch_program = if use_helper {
+            c_string(std::env::current_exe()?.as_os_str())?
+        } else {
+            c_string(&program)?
+        };
+        let tty_hex = if use_helper {
+            match plan.controlling_tty() {
                 Some(tty) if tty.as_bytes().len() >= HELPER_TTY_MAX => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -1079,38 +1111,43 @@ mod direct {
                 }
                 Some(tty) => hex_encode(tty.as_bytes()),
                 None => String::new(),
-            };
-            let marker = format!(
-                "XSH-SPAWN-HELPER:2:{}:{}:{}",
-                u8::from(plan.has_ignore_hup()),
-                error_write.as_raw_fd(),
-                tty_hex
-            );
-            let mut argv_storage = Vec::with_capacity(target_argv_storage.len() + 2);
-            argv_storage.push(c_string(OsStr::new(&marker))?);
-            argv_storage.push(c_string(&program)?);
-            argv_storage.extend(target_argv_storage);
-            (launch_program, argv_storage, Some((error_read, error_write)))
+            }
         } else {
-            (c_string(&program)?, target_argv_storage, None)
+            String::new()
         };
-        let (error_read, error_write) = match error_pipe {
-            Some((read, write)) => (Some(read), Some(write)),
-            None => (None, None),
-        };
-        let argv: Vec<*mut libc::c_char> = argv_storage
-            .iter()
-            .map(|arg| arg.as_ptr().cast_mut())
-            .chain(std::iter::once(std::ptr::null_mut()))
-            .collect();
-        let envp: Vec<*mut libc::c_char> = env_storage
-            .iter()
-            .map(|entry| entry.as_ptr().cast_mut())
-            .chain(std::iter::once(std::ptr::null_mut()))
-            .collect();
+        let mut prepared_stdio = Vec::with_capacity(3);
+        let mut child_ends: Vec<OwnedFd> = Vec::new();
+        let mut parent_ends: [Option<OwnedFd>; 3] = [None, None, None];
+        for (target, choice) in stdio.into_iter().enumerate() {
+            let target = target as libc::c_int;
+            match choice {
+                None | Some(ChildStdio::Inherit) => {
+                    prepared_stdio.push(PreparedStdio::Inherit(target));
+                }
+                Some(ChildStdio::Null) => {
+                    prepared_stdio.push(PreparedStdio::Null(target));
+                }
+                Some(ChildStdio::Piped) => {
+                    let (read, write) = pipe()?;
+                    let (child_end, parent_end) = if target == 0 { (read, write) } else { (write, read) };
+                    prepared_stdio.push(PreparedStdio::Dup2 {
+                        source: child_end.as_raw_fd(),
+                        target,
+                    });
+                    child_ends.push(child_end);
+                    parent_ends[target as usize] = Some(parent_end);
+                }
+                Some(ChildStdio::Fd(fd)) => {
+                    prepared_stdio.push(PreparedStdio::Dup2 {
+                        source: fd.as_raw_fd(),
+                        target,
+                    });
+                    child_ends.push(fd);
+                }
+            }
+        }
 
         let mut attributes = SpawnAttributes::new()?;
-        let mut actions = FileActions::new()?;
         let mut flags = libc::POSIX_SPAWN_SETSIGDEF
             | libc::POSIX_SPAWN_SETSIGMASK
             | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
@@ -1136,76 +1173,92 @@ mod direct {
         // SAFETY: the attributes were initialized.
         check(unsafe { libc::posix_spawnattr_setflags(&mut attributes.0, flags as _) })?;
 
-        append_inherited_fds(&mut actions, &inherited_fds)?;
-        let mut open_targets: BTreeSet<i32> = BTreeSet::new();
-        let mut child_ends: Vec<OwnedFd> = Vec::new();
-        let mut parent_ends: [Option<OwnedFd>; 3] = [None, None, None];
-        for (target, choice) in stdio.into_iter().enumerate() {
-            let target = target as libc::c_int;
-            match choice {
-                None | Some(ChildStdio::Inherit) => {
-                    // SAFETY: F_GETFD reads flags for a descriptor number without dereferencing pointers.
-                    let flags = unsafe { libc::fcntl(target, libc::F_GETFD) };
-                    if flags < 0 {
-                        let error = io::Error::last_os_error();
-                        if error.raw_os_error() != Some(libc::EBADF) { return Err(error); }
-                    } else {
-                        open_targets.insert(target);
-                        if !rustix::io::FdFlags::from_bits_retain(flags as u32)
-                            .contains(rustix::io::FdFlags::CLOEXEC)
-                        {
-                            // SAFETY: the actions are initialized and target is a descriptor number.
-                            check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, target) })?;
+        let pid = retry_busy_executable(|| -> io::Result<libc::pid_t> {
+            let mut inherited = crate::inherited_descriptors::snapshot()?;
+            let inherited_fds = inherited.fds();
+            let helper = if use_helper {
+                let (error_read, error_write) = helper_pipe(&prepared_stdio, &plan, &inherited_fds)?;
+                let marker = format!(
+                    "XSH-SPAWN-HELPER:2:{}:{}:{}",
+                    u8::from(plan.has_ignore_hup()),
+                    error_write.as_raw_fd(),
+                    tty_hex
+                );
+                let mut argv_storage = Vec::with_capacity(target_argv_storage.len() + 2);
+                argv_storage.push(c_string(OsStr::new(&marker))?);
+                argv_storage.push(c_string(&program)?);
+                argv_storage.extend(target_argv_storage.iter().cloned());
+                Some((argv_storage, (error_read, error_write)))
+            } else {
+                None
+            };
+            let (argv_storage, error_pipe) = match helper {
+                Some((argv_storage, pipe)) => (argv_storage, Some(pipe)),
+                None => (target_argv_storage.clone(), None),
+            };
+            let argv: Vec<*mut libc::c_char> = argv_storage
+                .iter()
+                .map(|arg| arg.as_ptr().cast_mut())
+                .chain(std::iter::once(std::ptr::null_mut()))
+                .collect();
+
+            let mut actions = FileActions::new()?;
+            append_inherited_fds(&mut actions, &inherited_fds)?;
+            let mut open_targets: BTreeSet<i32> = BTreeSet::new();
+            for entry in &prepared_stdio {
+                match *entry {
+                    PreparedStdio::Inherit(target) => {
+                        // SAFETY: F_GETFD reads flags for a descriptor number without dereferencing pointers.
+                        let flags = unsafe { libc::fcntl(target, libc::F_GETFD) };
+                        if flags < 0 {
+                            let error = io::Error::last_os_error();
+                            if error.raw_os_error() != Some(libc::EBADF) { return Err(error); }
+                        } else {
+                            open_targets.insert(target);
+                            if !rustix::io::FdFlags::from_bits_retain(flags as u32)
+                                .contains(rustix::io::FdFlags::CLOEXEC)
+                            {
+                                // SAFETY: the actions are initialized and target is a descriptor number.
+                                check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, target) })?;
+                            }
                         }
                     }
-                }
-                Some(ChildStdio::Null) => {
-                    let access = if target == 0 { libc::O_RDONLY } else { libc::O_WRONLY };
-                    // SAFETY: the actions were initialized and the path is a C string literal.
-                    check(unsafe {
-                        libc::posix_spawn_file_actions_addopen(
-                            &mut actions.0,
-                            target,
-                            c"/dev/null".as_ptr(),
-                            access,
-                            0,
-                        )
-                    })?;
-                    open_targets.insert(target);
-                }
-                Some(ChildStdio::Piped) => {
-                    let (read, write) = pipe()?;
-                    let (child_end, parent_end) = if target == 0 { (read, write) } else { (write, read) };
-                    // SAFETY: the actions were initialized and the descriptor outlives the spawn.
-                    check(unsafe {
-                        libc::posix_spawn_file_actions_adddup2(&mut actions.0, child_end.as_raw_fd(), target)
-                    })?;
-                    open_targets.insert(target);
-                    child_ends.push(child_end);
-                    parent_ends[target as usize] = Some(parent_end);
-                }
-                Some(ChildStdio::Fd(fd)) => {
-                    // SAFETY: the actions were initialized and the descriptor outlives the spawn.
-                    check(unsafe {
-                        libc::posix_spawn_file_actions_adddup2(&mut actions.0, fd.as_raw_fd(), target)
-                    })?;
-                    open_targets.insert(target);
-                    child_ends.push(fd);
+                    PreparedStdio::Null(target) => {
+                        let access = if target == 0 { libc::O_RDONLY } else { libc::O_WRONLY };
+                        // SAFETY: the actions were initialized and the path is a C string literal.
+                        check(unsafe {
+                            libc::posix_spawn_file_actions_addopen(
+                                &mut actions.0,
+                                target,
+                                c"/dev/null".as_ptr(),
+                                access,
+                                0,
+                            )
+                        })?;
+                        open_targets.insert(target);
+                    }
+                    PreparedStdio::Dup2 { source, target } => {
+                        // SAFETY: the actions were initialized and the source descriptor outlives the spawn.
+                        check(unsafe {
+                            libc::posix_spawn_file_actions_adddup2(&mut actions.0, source, target)
+                        })?;
+                        open_targets.insert(target);
+                    }
                 }
             }
-        }
-        append_plan_actions(&mut actions, &plan, use_helper, &mut open_targets)?;
-        if let Some(error_write) = &error_write {
-            // SAFETY: the actions are initialized and error_write outlives the spawn.
-            check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, error_write.as_raw_fd()) })?;
-        }
-        if let Some(cwd) = &cwd {
-            // SAFETY: the actions were initialized and the path outlives the spawn.
-            check(unsafe { libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
-        }
+            append_plan_actions(&mut actions, &plan, use_helper, &mut open_targets)?;
+            if let Some((_, error_write)) = &error_pipe {
+                // SAFETY: the actions are initialized and error_write outlives the spawn.
+                check(unsafe {
+                    posix_spawn_file_actions_addinherit_np(&mut actions.0, error_write.as_raw_fd())
+                })?;
+            }
+            if let Some(cwd) = &cwd {
+                // SAFETY: the actions were initialized and the path outlives the spawn.
+                check(unsafe { libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
+            }
 
-        let mut pid: libc::pid_t = 0;
-        retry_busy_executable(|| {
+            let mut pid: libc::pid_t = 0;
             // SAFETY: every pointer refers to storage that lives until the call returns,
             // and the argument and environment arrays are null-terminated.
             let code = unsafe {
@@ -1218,39 +1271,40 @@ mod direct {
                     envp.as_ptr(),
                 )
             };
-            check(code)
-        })?;
-        drop(inherited);
-        drop(error_write);
-        drop(child_ends);
+            check(code)?;
+            drop(inherited);
 
-        if let Some(error_read) = error_read {
-            let mut error = Vec::new();
-            let mut chunk = [0u8; 64];
-            loop {
-                match rustix::io::read(&error_read, &mut chunk) {
-                    Ok(0) => break,
-                    Ok(count) => error.extend_from_slice(&chunk[..count]),
-                    Err(rustix::io::Errno::INTR) => continue,
-                    Err(error) => return Err(io::Error::from(error)),
-                }
-            }
-            if !error.is_empty() {
+            if let Some((error_read, error_write)) = error_pipe {
+                drop(error_write);
+                let mut error = Vec::new();
+                let mut chunk = [0u8; 64];
                 loop {
-                    match wait4(pid, WaitOptions::empty()) {
-                        Ok(_) => break,
+                    match rustix::io::read(&error_read, &mut chunk) {
+                        Ok(0) => break,
+                        Ok(count) => error.extend_from_slice(&chunk[..count]),
                         Err(rustix::io::Errno::INTR) => continue,
-                        Err(_) => break,
+                        Err(error) => return Err(io::Error::from(error)),
                     }
                 }
-                let code = if error.len() == 4 {
-                    i32::from_ne_bytes([error[0], error[1], error[2], error[3]])
-                } else {
-                    libc::EIO
-                };
-                return Err(io::Error::from_raw_os_error(code));
+                if !error.is_empty() {
+                    loop {
+                        match wait4(pid, WaitOptions::empty()) {
+                            Ok(_) => break,
+                            Err(rustix::io::Errno::INTR) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    let code = if error.len() == 4 {
+                        i32::from_ne_bytes([error[0], error[1], error[2], error[3]])
+                    } else {
+                        libc::EIO
+                    };
+                    return Err(io::Error::from_raw_os_error(code));
+                }
             }
-        }
+            Ok(pid)
+        })?;
+        drop(child_ends);
 
         let [stdin, stdout, stderr] = parent_ends;
         Ok(Child {
@@ -1528,6 +1582,7 @@ mod tests {
     use super::{ChildStdio, Command, SignalReset};
     use std::io::Read;
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
 
     #[test]
@@ -1803,6 +1858,85 @@ mod tests {
         command.ignore_hup();
         let error = command.spawn().err().expect("spawn must fail");
         assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
+    }
+
+    #[test]
+    fn helper_route_retries_a_busy_target_executable() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("script");
+        let marker = directory.path().join("busy");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif test -e \"$XSH_TEST_HELPER_EXEC_BUSY_MARKER\"; then exit 7; fi\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&marker, b"").unwrap();
+        let writer = std::fs::OpenOptions::new().append(true).open(&script).unwrap();
+        let release_marker = marker.clone();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(writer);
+            std::fs::remove_file(release_marker).unwrap();
+        });
+        let mut command = Command::new(&script);
+        command
+            .env("XSH_TEST_HELPER_EXEC_BUSY_MARKER", marker.as_os_str())
+            .ignore_hup();
+        let mut child = command.spawn().expect("helper exec waits for the writer to close");
+        assert!(child.wait().unwrap().success());
+        release.join().unwrap();
+    }
+
+    #[test]
+    fn stale_marked_descriptor_does_not_leak_a_reused_cloexec_descriptor() {
+        struct Cleanup {
+            raw: i32,
+            _unrelated: rustix::fd::OwnedFd,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::inherited_descriptors::forget(self.raw);
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let marked_path = directory.path().join("marked");
+        let unrelated_path = directory.path().join("unrelated");
+        std::fs::write(&marked_path, b"").unwrap();
+        std::fs::write(&unrelated_path, b"").unwrap();
+        let marked_source = std::fs::File::open(&marked_path).unwrap();
+        let unrelated_source = std::fs::File::open(&unrelated_path).unwrap();
+        let mut min = 300;
+        let cleanup = loop {
+            let marked = rustix::io::fcntl_dupfd_cloexec(&marked_source, min).unwrap();
+            let raw = marked.as_raw_fd();
+            rustix::io::fcntl_setfd(&marked, rustix::io::FdFlags::empty()).unwrap();
+            crate::inherited_descriptors::mark(raw);
+            drop(marked);
+            match rustix::io::fcntl_dupfd_cloexec(&unrelated_source, raw) {
+                Ok(unrelated) if unrelated.as_raw_fd() == raw => {
+                    break Cleanup { raw, _unrelated: unrelated };
+                }
+                Ok(unrelated) => {
+                    crate::inherited_descriptors::forget(raw);
+                    drop(unrelated);
+                    min = raw + 1;
+                }
+                Err(_) => {
+                    crate::inherited_descriptors::forget(raw);
+                    min = raw + 1;
+                }
+            }
+        };
+        let script = format!("test ! -e /dev/fd/{} && printf closed", cleanup.raw);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script]).stdout(ChildStdio::Piped);
+        let mut child = command.spawn().unwrap();
+        let mut output = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(output, "closed");
     }
 
 }
