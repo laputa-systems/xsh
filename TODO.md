@@ -911,15 +911,6 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-504 · P3 · Directory errors omit the operation and path
-
-- **Area:** filesystem diagnostics
-- **Where:** `src/runtime/eval/lowered_run.rs` in lowered_user_root and lowered_project_root
-- **Problem:** [Run 49694489489](https://github.com/joshuarli/crabc/actions/runs/49694489489) reported only fs-dir and permission denied, leaving the inaccessible directory unknown.
-- **Recommendation:** Include the operation and path for directory creation and open errors while preserving errno and span.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 
 - **Area:** Docs, signal hooks

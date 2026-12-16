@@ -327,6 +327,17 @@ print \$entry.size
   test.error_kind(fs.project_root("bogus", "dev", "LaputaSystems", "xsh-test"), "fs-dir")
 }
 
+test test_directory_errors_name_operation_and_path { |ctx|
+  let file = test.temp_path(ctx, name: "not-a-directory")
+  file.write("blocked")
+  test.expect(ctx, "let _ = fs.user_root(\"home\")?\n",
+    env: {HOME: file}, status: 3, stderr: [f"fs-dir: open {file}:"])?
+  if system.uname()?.sysname == "Linux" {
+    test.expect(ctx, "let _ = fs.project_root(\"cache\", \"dev\", \"LaputaSystems\", \"xsh-test\")?\n",
+      env: {XDG_CACHE_HOME: file}, status: 3, stderr: [f"fs-dir: create {file}/xsh-test:"])?
+  }
+}
+
 test test_fs_root_operations_reject_traversal { |ctx|
   let root_dir = test.temp_dir(ctx, name: "fs-root")?
   let outside = test.temp_dir(ctx, name: "fs-root-outside")?
