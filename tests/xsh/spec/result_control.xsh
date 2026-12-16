@@ -95,16 +95,24 @@ let case_question_returns_err = {
     }
     preserved
 }
+pure handler_refuses() -> Result[Int] {
+    assert false, "handler error"
+    Ok(0)
+}
 let case_handler_question_escapes = {
+    var trace = 0
     let caught: Result[Int] = try {
-        refused() ?? { |_| forwards()? }
+        { trace = trace * 10 + 1; refused() } ?? { |_|
+            trace = trace * 10 + 2
+            handler_refuses()?
+        }
     }
     let preserved = match caught {
-        Err(AssertionError.Failed {message}) => "original error" in message
+        Err(AssertionError.Failed {message}) => "handler error" in message and !("original error" in message)
         Ok(_) => false
         else => false
     }
-    preserved
+    {order: trace, preserved}
 }
 
 test test_case_assert_success_trace {
@@ -166,5 +174,5 @@ test test_case_question_returns_err {
 }
 
 test test_case_handler_question_escapes {
-  assert case_handler_question_escapes == true
+  assert case_handler_question_escapes == {order: 12, preserved: true}
 }
