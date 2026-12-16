@@ -447,6 +447,25 @@ pure up(g: Good) -> C { g }
   }
   let matching = "type InnerC = module { export pure tune(s: settings.Same) -> settings.Same }"
   test.expect(ctx, prefix + matching + "\n" + outer + "print \"kept\"\n", status: 0, stdout: ["kept"], env: vars)?
+
+  let two = """use settings
+type Inner = module { export pure tune(s: settings.Settings) -> settings.Settings }
+type Left = module { export pure tune(s: settings.Bare) -> settings.Bare }
+type Right = module { export pure tune(s: settings.Settings) -> settings.Bare }
+type Good = module {
+  export let left: Inner
+  export let right: Inner
+}
+type C = module {
+  export let left: Left
+  export let right: Right
+}
+pure up(g: Good) -> C { g }
+"""
+  let both = test.expect(ctx, two, status: 2, stderr: ["expected C, found Good"], env: vars)?
+  assert both.stderr.split("[check.type-mismatch]").len() == 2, both.stderr
+  assert "mismatched export `left.tune`" in both.stderr
+  assert "mismatched export `right.tune`" in both.stderr
 }
 
 const BARE_TUNER = """##! Bare tuner.
