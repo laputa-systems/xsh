@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 519
+Next: 525
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -72,15 +72,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** The gate excludes deadlines, retained process handles, live process streams and network jobs, as well as observers and pending cancellation. The registered-signal-hook exclusion is gone since `6cb41a7d6`: a hook reads the bindings captured when it was armed (SPEC 12.2), so an idle hook never needed live publication, and hooked rows now cost what unhooked rows cost. Operational scripts such as Laputa's concurrent executor keep computing while they own children, so the measured abstraction gains may not reach them. The size of the gap is unmeasured. Measured 2026-12-05 (`.work/evidence/lane49r/`): with the exclusions lifted, a helper loop costs 39% to 40% fewer instructions under a deadline or with an owned child, and an integer pipeline 91% fewer under a hook, a deadline or an owned child. Lifting them safely needed one work budget on every route, which cost +0.9% to +2.3% with no live context and +0.68% on the Laputa world plan, so the exclusions stay until the statement-driver rewrite (roadmap item 17, slice (a)); the parked branch `perf/lane49-live-contexts` holds the trial (`53a7ce328`, `25d15b2cf`) and the measurement harness is on master (`dev/performance/abstraction.xsh` contexts). XSH-274 holds the liveness gaps found on the way.
 - **Recommendation:** Run one existing direct/helper pair and one loop/map-filter-fold pair with no context, under an unfired signal hook, under a nonexpiring deadline, and while owning an idle ready child; compare absolute times and exact results, with route evidence that does not itself force a route (XSH-234). Add untimed witnesses that deliver the signal, expire the deadline and cancel the child during computation. If the gap is material, prefer shared typed execution with safe polling; never drop a liveness guard.
 - **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-256 · P2 · Breaking out of a `run.stream` loop intermittently hangs on Linux arm64
-
-- **Area:** Runtime, process streams, cancellation
-- **Where:** `impl Drop for ProcessStream` in `src/runtime/process.rs`, which runs when a `for` loop over `run.stream` leaves early
-- **Problem:** A `for` loop over `run.stream` that `break`s on its first row sometimes never exits on Linux arm64. The reproduction at the end of this entry exits in about 0.2 s when it works. In 40-run batches with each run under `timeout 20`, the release `xsh` (`--release`, features `xsh/net xsh/ssh xsh/tools`) hung at both revisions in the pinned test image (`--platform linux/arm64`) on a macOS host at load 65 to 77. `40151e2be` hung 16, 0, 0, 0 and 0 times out of 40 (16/200), and `4c98de932` hung 0, 6, 0 and 0 times (6/160). Hangs came in bursts, so the rate depends on host load. The same `40151e2be` build hung 0 times out of 40 on Linux x86-64 (Alpine, 8 CPUs, load about 25) and 0 out of 40 on macOS arm64. Separately, on macOS, `40151e2be` hung about 4 times in 14 under load, while its parent hung 0 times in 30. A loop that stopped at the first run still alive after 15 s and dumped `/proc` state ran 300 times on arm64 without a hang, so no stack, wait channel or fd state has been captured, and the cause is unproven. usr sync and buildlib's XSH library do not use `run.stream`, but any script that stops reading a producer early can hang. Reproduction: save `proc main() [process, error] -> Result[Unit, Error] { for row in run.stream --text sh -c "while :; do echo row; sleep 0.01; done" { break } }` as `repro.xsh` and run `i=0; hang=0; while [ $i -lt 40 ]; do i=$((i+1)); timeout 20 xsh repro.xsh >/dev/null 2>&1; [ $? -eq 124 ] && hang=$((hang+1)); done; echo "hang=$hang/40"`.
-- **Recommendation:** Capture a hung run before changing code: on the arm64 host, loop the reproduction under load and, when a run passes 15 s, record every thread's `/proc/<pid>/task/*/{wchan,syscall,stack}`, the child's state and both processes' open fds (on macOS, `sample <pid>`). Then make the early drop of a process stream bounded: close the read end, signal the producer and reap it without any wait that depends on the producer making progress, and add a native test that loops the early `break` against a producer that never stops.
-- **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
 ### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
@@ -260,6 +251,60 @@ match total() {
 - **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
 - **Recommendation:** Coordinate owner closes with the registry: descriptor-owning stdlib values whose number is registered must close under the registry lock, and the identity check stays. Do not keep a registry-owned duplicate. Branch `fix/xsh-513-inherit-ownership` at `3d97a5341` tried that and was parked after review: a dropped pipe writer stays open until the next spawn, so a reader never sees EOF; registration can pin one description and dup2 another; and the private duplicate numbers are reachable through `unix.duplicate_fd`, explicit redirection and route-witness markers. Its regression test (`owner_drop_after_validation_cannot_redirect_inheritance`, which fails on master) is reusable. Retry when owner closes can be routed through the registry.
 - **Fix with:** lifecycle-concurrency
+- **Effort:** M
+
+### XSH-519 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `ProcessStream::next`, `ProcessStream::cancel` and `terminate_stream_child`
+- **Problem:** An untimed stream can collect its leader while a descendant still holds stdout open, then the descendant writes the row that triggers an early break. The consumed guard skips the direct PID signal, but cleanup still signals the saved process group. That reaches surviving members, yet if all members have left and the PGID is reused a later group signal can target an unrelated group. Misdelivery is unproven; this precedes XSH-256.
+- **Recommendation:** Keep the leader's wait status until stdout closes or cancellation finishes so its number stays reserved, and never target the producer's new group, which can include the consumer. Add a test where a descendant writes after leader exit and cleanup never signals a recycled group.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-520 · P2 · A stream timeout can wait forever for a regrouped stopped producer
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `process_timeout_watch_loop` and `ProcessStream::reap_timeout_child`
+- **Problem:** A producer can leave its launch group, emit one row and stop. When the loop asks for another row, the timeout watcher treats a missing group as successful termination and skips the direct kill, so timeout reaping polls indefinitely. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Exercise a regrouped stopped producer under an outer watchdog. Use checked direct signaling and bounded cleanup with late reaping on timeout.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-521 · P2 · Capture timeout can block forever waiting for a child outside its launch group
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `run_capture_stdio` timeout cleanup
+- **Problem:** Capture timeout termination signals only the launch group, so a child that changes groups can escape the signal while the following blocking wait defeats the timeout. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Test a stopped regrouped child with an outer watchdog and bound the synchronous wait while retaining reaping ownership.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-522 · P2 · Managed cancellation and escalation can miss regrouped children
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
+- **Problem:** Managed cancellation and ordinary escalation signal only the process group, so a regrouped child can stay alive and delay cleanup indefinitely. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Test regrouped children for both cancellation paths. Signal the verified direct child as well and bound synchronous cleanup without losing the wait.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-523 · P2 · SIGCHLD disposition changes can abandon a live stream producer
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `ChildStatusAuthority`, stream launch, `ProcessStream::cancel` and `terminate_stream_child`
+- **Problem:** An untimed stream launches even when child-status retention is disabled, so its identity starts invalid. Changing SIGCHLD to ignore during iteration also permanently invalidates an existing identity, even if the script immediately restores default. Cancellation then marks the child consumed and returns ECHILD without terminating it, and restoring status retention before its eventual exit can leave an unreaped zombie in a long-lived caller. Reproduced on the Linux verification binary with `for row in run.stream --text sh -c "echo ready; sleep 1; echo survived-break >&2" { process.set_signal_action("CHLD", "ignore")?; process.set_signal_action("CHLD", "default")?; break }`: XSH exited 3 with ECHILD and the producer subsequently printed survived-break. Setting CHLD to ignore before launch also left the producer running. The control without either disposition change exited 0. This was finding 1 of the XSH-256 round 2 review.
+- **Recommendation:** Reject stream launches without status retention and prevent incompatible disposition changes while stream ownership remains live, or provide equivalent identity-safe cancellation. Do not restore unchecked numeric signals.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-524 · P2 · Reaper backlog has no capacity or admission policy
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `StreamReaper`, `release_stream_to_reaper` and its worker loop
+- **Problem:** The singleton stream reaper worker bounds thread growth, but its pending vector has no corresponding bound or admission policy. Repeated cancellations of children that remain in kernel waits accumulate identities, and every 10 ms the worker scans the entire backlog while holding the queue mutex. This can increase memory use and delay subsequent handoffs. The final completed worker also remains unjoined until another handoff, although this retains at most one handle. This was finding 4 of the XSH-256 round 2 review.
+- **Recommendation:** Define a capacity and backpressure policy that preserves outstanding wait ownership, and retire completed worker state without waiting for another handoff.
+- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
