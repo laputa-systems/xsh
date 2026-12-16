@@ -13,12 +13,24 @@ pub(super) fn require_disposable_qemu_guest() {
     // Match a fresh marker supplied by the QEMU launch to the one exposed by
     // the guest init process, so an arbitrary environment variable cannot arm
     // a clock-setting test on the machine that runs the test binary.
-    let vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor")
-        .expect("BLOCKED: privileged boundary requires a disposable QEMU guest");
-    assert_eq!(vendor.trim(), "QEMU", "BLOCKED: boundary tests must run in QEMU");
-    let rtc = std::fs::read_to_string("/sys/class/rtc/rtc0/name")
-        .expect("BLOCKED: disposable QEMU guest must expose its emulated RTC");
-    assert!(rtc.trim().starts_with("rtc_cmos"), "BLOCKED: boundary tests require QEMU's emulated CMOS RTC");
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor")
+            .expect("BLOCKED: privileged boundary requires a disposable QEMU guest");
+        assert_eq!(vendor.trim(), "QEMU", "BLOCKED: boundary tests must run in QEMU");
+        let rtc = std::fs::read_to_string("/sys/class/rtc/rtc0/name")
+            .expect("BLOCKED: disposable QEMU guest must expose its emulated RTC");
+        assert!(rtc.trim().starts_with("rtc_cmos"), "BLOCKED: boundary tests require QEMU's emulated CMOS RTC");
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let firmware = std::fs::read("/proc/device-tree/fw-cfg@9020000/compatible")
+            .expect("BLOCKED: disposable QEMU virt guest requires its firmware interface");
+        assert_eq!(firmware, b"qemu,fw-cfg-mmio\0", "BLOCKED: boundary tests require QEMU virt");
+        let rtc = std::fs::read("/sys/class/rtc/rtc0/device/of_node/compatible")
+            .expect("BLOCKED: disposable QEMU virt guest must expose its RTC");
+        assert!(rtc.starts_with(b"arm,pl031\0"), "BLOCKED: boundary tests require QEMU virt PL031");
+    }
     assert_eq!(unsafe { libc::geteuid() }, 0, "BLOCKED: boundary tests require guest root");
     let command_line = std::fs::read_to_string("/proc/cmdline")
         .expect("BLOCKED: disposable guest boot marker is unavailable");

@@ -97,6 +97,9 @@ fn with_loop_image<F: FnOnce(&Path, &Path)>(size_mb: u64, f: F) {
             .expect("loop device path is utf8")
             .trim(),
     );
+    assert!(image.is_file(), "missing backing image: {}", image.display());
+    assert!(device.exists(), "missing free loop device: {}", device.display());
+    eprintln!("loop fixture: {} backed by {}", device.display(), image.display());
     let out = Command::new("losetup")
         .arg(&device)
         .arg(&image)
