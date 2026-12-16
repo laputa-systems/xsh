@@ -111,7 +111,7 @@ export pure positional_text(source: Str, statements: List[Statement]) -> List[Ad
   }
 }
 
-# Diagnostic-only: touch the same typed inputs without walking token windows.
+## Diagnostic-only: touch the same typed inputs without walking token windows.
 export pure attribution_stub(source: Str, statements: List[Statement]) -> List[Advice] {
   return [] when source.byte_len() == 0 and statements.len() == 0
   []
