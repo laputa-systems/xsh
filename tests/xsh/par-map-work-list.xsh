@@ -3,7 +3,7 @@
 # body may push more items into the queue. Tests that start children give them
 # a sleep length no other process uses and look for it afterwards.
 
-error WorkListError = Zero : InvalidData
+error WorkListError = Zero : InvalidData | Body : InvalidData
 
 proc survivors(marker: Str) [process, error] -> Result[Int] {
   process.list()? |> where { |row| marker in row.argv } |> count()
@@ -253,10 +253,22 @@ test test_a_break_from_a_work_list_stops_the_items_still_running {
   assert survivors(marker)? == 0
 }
 
-proc first_finished(marker: Str) [process, error] -> Result[Str] {
+# Hold the fast callback until the slow child is visible in the process table.
+# The deadline identifies a broken handshake; elapsed time is not the oracle.
+proc await_work_list_child(marker: Str) [process, time, error] {
+  let deadline = time.monotonic()? + 10000000000
+  while survivors(marker)? == 0 {
+    assert time.monotonic()? < deadline, "slow child did not start"
+    time.sleep(10ms)
+  }
+}
+
+proc first_finished(marker: Str) [process, time, error] -> Result[Str] {
   for name in ["slow", "fast"].to_queue() |> par-map(jobs: 2) { |name|
     if name == "slow" {
       run sleep $marker
+    } else {
+      await_work_list_child(marker)?
     }
     name
   } {
@@ -265,25 +277,33 @@ proc first_finished(marker: Str) [process, error] -> Result[Str] {
   Ok("none")
 }
 
-proc fail_in_body(marker: Str) [fs, process, error] -> Result[Str] {
+proc body_failure() [error] -> Result[Str] {
+  Err(WorkListError.Body("body failed after the slow child started"))
+}
+
+proc fail_in_body(marker: Str) [process, time, error] -> Result[Str] {
   for name in ["slow", "fast"].to_queue() |> par-map(jobs: 2) { |name|
     if name == "slow" {
       run sleep $marker
+    } else {
+      await_work_list_child(marker)?
     }
     name
   } {
-    let _ = fp"/xsh-work-list-missing/{name}".read_text()?
+    let _ = body_failure()?
   }
   Ok("none")
 }
 
 test test_leaving_a_work_list_early_stops_the_items_still_running {
-  let returned = "311.0707"
-  let failed = "311.0808"
-  let started = time.now()
+  let stamp = time.monotonic()?
+  let returned = f"311.1{stamp}"
+  let failed = f"311.2{stamp}"
   assert first_finished(returned)? == "fast"
-  assert fail_in_body(failed) is Err(_)
-  assert time.now() - started < 10000
+  match fail_in_body(failed) {
+    Ok(_) => assert false, "expected the loop body to fail"
+    Err(failure) => assert failure is WorkListError.Body, failure.message
+  }
   assert survivors(returned)? == 0
   assert survivors(failed)? == 0
 }
