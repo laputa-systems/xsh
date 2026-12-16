@@ -1087,11 +1087,7 @@ mod platform {
             while !supervisor.tracees.is_empty() {
                 let pids: Vec<_> = supervisor.tracees.keys().copied().collect();
                 let (pid, status) = wait_tracked(&pids, Instant::now() + WAIT_TIMEOUT)?;
-                if !supervisor.record_terminal_status(pid, status) {
-                    return Err(format!(
-                        "unexpected non-terminal status for pid {pid}: {status:?}"
-                    ));
-                }
+                supervisor.handle_wait_status(pid, status)?;
             }
             Ok(())
         }
@@ -1215,46 +1211,6 @@ mod platform {
             (supervisor, root, worker, helper)
         }
 
-        fn resume_tracee_with_timeout(
-            supervisor: &mut Supervisor,
-            pid: libc::pid_t,
-        ) -> Result<Result<(), String>, String> {
-            let unblock_pids: Vec<_> = supervisor
-                .tracees
-                .keys()
-                .copied()
-                .filter(|tracee| *tracee != pid)
-                .collect();
-            let (sender, receiver) = std::sync::mpsc::channel();
-            let deadline = Instant::now() + WAIT_TIMEOUT;
-            let mut timed_out = false;
-            let mut outcome = None;
-            std::thread::scope(|scope| {
-                let supervisor = &mut *supervisor;
-                scope.spawn(move || {
-                    let _ = sender.send(supervisor.resume_tracee(pid, 0));
-                });
-                match receiver.recv_timeout(WAIT_TIMEOUT) {
-                    Ok(result) => outcome = Some(result),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        timed_out = true;
-                        for unblock_pid in unblock_pids {
-                            let _ = wait_for_pid_bounded(
-                                unblock_pid,
-                                deadline + CLEANUP_TIMEOUT,
-                            );
-                        }
-                        let _ = receiver.recv_timeout(CLEANUP_TIMEOUT);
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
-                }
-            });
-            if timed_out {
-                return Err(format!("timed out waiting for resume of pid {pid}"));
-            }
-            outcome.ok_or_else(|| "resume thread did not report a result".to_string())
-        }
-
         #[test]
         fn resume_worker_after_group_exit_preserves_leader_status() {
             if maybe_run_exit_race_helper() {
@@ -1269,6 +1225,12 @@ mod platform {
 
             let resumed = supervisor.resume_tracee(worker, 0);
             assert!(resumed.is_ok(), "{resumed:?}");
+            let expected = format!("PTRACE_SYSCALL failed for pid {worker}: No such process (os error 3)");
+            let pending = supervisor
+                .tracees
+                .get(&worker)
+                .and_then(|tracee| tracee.pending_esrch.as_deref());
+            assert_eq!(pending, Some(expected.as_str()));
             drain_tracees(&mut supervisor).unwrap();
             assert_eq!(supervisor.root_status, Some(37));
         }
@@ -1287,6 +1249,16 @@ mod platform {
 
             let handled = supervisor.handle_syscall_stop(worker);
             assert!(handled.is_ok(), "{handled:?}");
+            let pending = supervisor
+                .tracees
+                .get(&worker)
+                .and_then(|tracee| tracee.pending_esrch.as_deref());
+            assert!(
+                pending.is_some_and(|error| error.contains(&format!(
+                    "failed for pid {worker}: No such process (os error 3)"
+                ))),
+                "{pending:?}"
+            );
             drain_tracees(&mut supervisor).unwrap();
             assert_eq!(supervisor.root_status, Some(37));
         }
@@ -1296,15 +1268,55 @@ mod platform {
             if maybe_run_leader_exit_race_helper() {
                 return;
             }
-            let (mut supervisor, root, _worker, _helper) = spawn_leader_killed_fixture(
-                "xsht::cli::trace::syscall_trace::platform::tests::resume_leader_esrch_with_unreaped_worker_preserves_leader_status",
-            );
+            let test_name = "xsht::cli::trace::syscall_trace::platform::tests::resume_leader_esrch_with_unreaped_worker_preserves_leader_status";
+            let (pid_sender, pid_receiver) = std::sync::mpsc::channel();
+            let (result_sender, result_receiver) = std::sync::mpsc::channel();
+            let tracer = thread::spawn(move || {
+                let (mut supervisor, root, worker, _helper) = spawn_leader_killed_fixture(test_name);
+                let _ = pid_sender.send((root, worker));
+                let resumed = supervisor.resume_tracee(root, 0);
+                let pending = supervisor
+                    .tracees
+                    .get(&root)
+                    .and_then(|tracee| tracee.pending_esrch.clone());
+                let drained = if resumed.is_ok() {
+                    drain_tracees(&mut supervisor)
+                } else {
+                    Ok(())
+                };
+                let _ = result_sender.send((resumed, pending, drained, supervisor.root_status));
+            });
 
-            let resumed = resume_tracee_with_timeout(&mut supervisor, root)
-                .unwrap_or_else(|error| panic!("{error}"));
-            assert!(resumed.is_ok(), "{resumed:?}");
-            drain_tracees(&mut supervisor).unwrap();
-            assert_eq!(supervisor.root_status, Some(128 + libc::SIGKILL as u8));
+            let (root, worker) = match pid_receiver.recv_timeout(WAIT_TIMEOUT) {
+                Ok(pids) => pids,
+                Err(error) => {
+                    let _ = tracer.join();
+                    panic!("leader fixture setup failed: {error}");
+                }
+            };
+
+            match result_receiver.recv_timeout(WAIT_TIMEOUT) {
+                Ok((resumed, pending, drained, root_status)) => {
+                    tracer.join().expect("leader tracer thread");
+                    assert!(resumed.is_ok(), "{resumed:?}");
+                    let expected = format!("PTRACE_SYSCALL failed for pid {root}: No such process (os error 3)");
+                    assert_eq!(pending.as_deref(), Some(expected.as_str()));
+                    drained.unwrap();
+                    assert_eq!(root_status, Some(128 + libc::SIGKILL as u8));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let deadline = Instant::now() + CLEANUP_TIMEOUT;
+                    let _ = wait_for_pid_bounded(worker, deadline);
+                    if result_receiver.recv_timeout(CLEANUP_TIMEOUT).is_ok() {
+                        let _ = tracer.join();
+                    }
+                    panic!("timed out waiting for resume of pid {root}");
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = tracer.join();
+                    panic!("leader tracer thread did not report a result");
+                }
+            }
         }
 
         #[test]
@@ -1316,8 +1328,14 @@ mod platform {
                 "xsht::cli::trace::syscall_trace::platform::tests::pending_esrch_rejects_nonterminal_stop",
             );
             let root = supervisor.root_pid;
+            let resumed = supervisor.resume_tracee(root, 0);
+            assert!(resumed.is_ok(), "{resumed:?}");
             let pending = format!("PTRACE_SYSCALL failed for pid {root}: No such process (os error 3)");
-            supervisor.tracees.get_mut(&root).unwrap().pending_esrch = Some(pending.clone());
+            let marked = supervisor
+                .tracees
+                .get(&root)
+                .and_then(|tracee| tracee.pending_esrch.as_deref());
+            assert_eq!(marked, Some(pending.as_str()));
 
             // SAFETY: root is a live traced process; SIGSTOP only stops it.
             assert_eq!(unsafe { libc::kill(root, libc::SIGSTOP) }, 0);
