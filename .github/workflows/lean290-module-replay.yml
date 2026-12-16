@@ -1,0 +1,80 @@
+name: "XSH 290 module attribution (scratch)"
+on:
+  push:
+    branches: [dot/lean290-module-replay]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 58
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install and verify sandbox prerequisites
+        run: |
+          if ! command -v bwrap >/dev/null || ! command -v zstd >/dev/null || ! test -x /usr/bin/time; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap zstd time
+          fi
+          bwrap --version
+          getconf _NPROCESSORS_ONLN
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
+      - name: Install pinned Lean
+        run: |
+          version=4.35.0
+          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$version"
+          name="lean-$version-linux"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/$name.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
+          tar --zstd -xf "$RUNNER_TEMP/$name.tar.zst" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: Attribute build and paranoid module replay
+        shell: bash
+        run: |
+          base=$(git rev-parse HEAD^)
+          git show -s --format='XSH_290 baseline_sha=%H' "$base"
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/lean290-module-replay.yml"
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core):'
+          test ! -r /sys/fs/cgroup/cpu.max || cat /sys/fs/cgroup/cpu.max
+          lean --version
+          scoped=Xsh.Conformance.Connected.ScopedCertificate
+          raw=Xsh.IR.Raw.Certificate
+          cd formal
+          export LEAN_PATH="$PWD/../.work/formal-build/lib/lean"
+          profile() {
+            local label=$1 seconds=$2
+            shift 2
+            printf 'XSH_290 start phase=%s command=' "$label"
+            printf '%q ' "$@"
+            printf '\n'
+            set +e
+            /usr/bin/time -o "$RUNNER_TEMP/lean290-$label.time" -f 'elapsed_s=%e user_s=%U system_s=%S max_rss_kib=%M exit=%x' \
+              timeout -k 10s "$seconds" bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc \
+                --bind "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" --tmpfs /tmp -- "$@"
+            local rc=$?
+            set -e
+            sed "s/^/XSH_290 phase=$label command_status=$rc /" "$RUNNER_TEMP/lean290-$label.time"
+            return "$rc"
+          }
+          profile build 1350 lake build "$scoped" "$raw"
+          for module in "$scoped" "$raw"; do
+            object="$LEAN_PATH/${module//./\/}.olean"
+            test -s "$object"
+            sha256sum "$object"
+          done
+          s=0
+          r=0
+          profile scoped_warm 600 leanchecker-paranoid "$scoped" || s=$?
+          profile raw_warm 600 leanchecker-paranoid "$raw" || r=$?
+          if test "$s" -ne 0 || test "$r" -ne 0; then
+            printf 'XSH_290 warm_inconclusive scoped=%s raw=%s\n' "$s" "$r"
+            exit 1
+          fi
+          scoped_s=$(sed -n 's/.*elapsed_s=\([0-9.]*\).*/\1/p' "$RUNNER_TEMP/lean290-scoped_warm.time")
+          raw_s=$(sed -n 's/.*elapsed_s=\([0-9.]*\).*/\1/p' "$RUNNER_TEMP/lean290-raw_warm.time")
+          hotter=$scoped
+          if awk -v a="$raw_s" -v b="$scoped_s" 'BEGIN { exit !(a>b) }'; then hotter=$raw; fi
+          profile hotter_fresh 600 leanchecker-paranoid --fresh "$hotter"
