@@ -807,20 +807,11 @@ proc main() {
 ### XSH-515 · P3 · Native skip conditions still branch on provider-dependent error and stderr text
 
 - **Area:** Tests, provider independence
-- **Where:** `core/tests/test-syslog-libc.xsh` (`run_scene`), `core/tests/test-fdu-scan.xsh` (mount-namespace skip), `core/tests/test-unshare.xsh` (`--mount-proc` skip checks), `core/tests/support/dhcp_scenario.xsh` (`run_scenario`), `core/tests/test-ping.xsh`, `core/tests/test-ping6.xsh`, `core/tests/test-tracepath.xsh`
+- **Where:** `core/tests/test-syslog-libc.xsh` (`run_scene`), `core/tests/test-fdu-scan.xsh` (mount-namespace and root user-namespace skips), `core/tests/test-unshare.xsh` (`-T` and `--mount-proc` skip checks), `core/tests/support/dhcp_scenario.xsh` (`run_scenario`), `core/tests/test-lsns.xsh` (bind-mount skip), `core/tests/test-ping.xsh`, `core/tests/test-ping6.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-traceroute.xsh` (ICMP socket skip), `tests/xsh/stdlib/linux_confined.xsh` (`landlock_available`)
 - **Problem:** The matched promotion fixture work removed temp paths and raw messages from skip reason text and made the dd preconditions order-independent, but many skip decisions still match exact error or stderr wording (`failure.message == ...`, `"unshare failed" in ran.stderr`, `"mount /proc failed" in ran.stderr`, `"Operation not permitted" in ran.stderr`, and similar checks). A provider or wrapper that reports the same host condition with different wording can fail instead of skipping or select a different branch, so skip outcomes still depend on provider text. The fixture brief limited this change to reason text and precondition order.
 - **Recommendation:** Give the relevant host boundaries structured error kinds or errno values and branch on those, keeping exact-text assertions only where the text is the tested CLI contract. Add a fixture that changes the wrapper wording and pin both stock-musl and Crabc-provider agreement for these skip outcomes.
 - **Fix with:** typed-values
 - **Effort:** M
-
-### XSH-518 · P3 · Lifecycle cancellation fixtures time out waiting for child XSH startup under parallel native load
-
-- **Area:** Tests, native runner
-- **Where:** `dev/tests/test-lifecycle.xsh` (`test_a_cancelled_gate_gives_its_adapters_the_time_their_cleanup_needs`, `test_a_cancelled_gate_removes_a_container_only_after_its_children_had_their_grace`), `ready.exists()` polling loops
-- **Problem:** Both fixtures wait only 100 iterations of 100 ms for the spawned child script to create `ready`. A debug `xsh` startup that loads `dev/context`, `gates` and `targets` is near 5-6 s alone; when 323 changed-file tests ran in parallel, one fixture passed at 10.0 s and the other failed `ready.exists()?` at 10.3 s with no child output. The assertion is sound, but the fixed startup wait is load-sensitive and flakes the regression that runs these fixtures under numeric temp paths.
-- **Recommendation:** Wait for readiness with a longer bound or a condition-driven wait whose timeout names the child and captures its output, or make the child fixture cheaper to start; keep the cancellation assertions and the timeout meaningful for real hangs. Verify under a loaded native run.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 

@@ -1012,7 +1012,7 @@ proc main() [fs, process, env, time, error, io] {{
   env ({PATH: search_path, XSH_MODULE_PATH: module_path}) {
     let child = spawn run $xsh $script ?
     var waited = 0
-    while ! ready.exists() and waited < 100 {
+    while ! ready.exists() and waited < 600 {
       time.sleep(100ms)
       waited += 1
     }
@@ -1060,7 +1060,7 @@ proc main() [fs, process, env, time, error, io] {{
   env ({PATH: search_path, XSH_MODULE_PATH: module_path}) {
     let child = spawn run $xsh $script ?
     var waited = 0
-    while ! ready.exists() and waited < 100 {
+    while ! ready.exists() and waited < 600 {
       time.sleep(100ms)
       waited += 1
     }
@@ -1192,7 +1192,7 @@ proc main() [fs, process, env, time, error, io] {{
   env ({PATH: search_path, XSH_MODULE_PATH: module_path, HOST_UID: "1000", HOST_GID: "1000"}) {
     let child = spawn run $xsh $script ?
     var waited = 0
-    while ! ready.exists() and waited < 100 {
+    while ! ready.exists() and waited < 600 {
       time.sleep(100ms)
       waited += 1
     }
