@@ -338,11 +338,10 @@ test test_uu_support_applets_cannot_set_the_system_clock_as_namespace_root { |ct
   let err = uu.at(s, ".probe-stderr")
   let argv = uu.argv(s, "clock-probe", [])?
   let plan = process.command_argv(s.ctx.xsh_bin, argv, s.root, {}, b"", out, err, timeout: 60s)
-  match linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true) {
-    Ok(status) => {
-      assert status.shell_code()? == 0, err.read_text()?
-      assert out.read_text()? == CLOCK_DENIED, out.read_text()?
-    }
-    Err(failure) => test.skip(f"the kernel refuses a private user namespace: {failure.message}")
+  if let Ok(status) = linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true) {
+    assert status.shell_code()? == 0, err.read_text()?
+    assert out.read_text()? == CLOCK_DENIED, out.read_text()?
+  } else {
+    test.skip("the kernel refuses a private user namespace")
   }
 }

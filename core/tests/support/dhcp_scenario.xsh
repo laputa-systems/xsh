@@ -80,16 +80,15 @@ export proc execute_as_real_root(ctx: TestContext, name: Str, steps: List[types.
 
 proc run_scenario(ctx: TestContext, name: Str, steps: List[types.Step], mapped: Bool) [fs, process, error] -> Result[Run, Error] {
   let launch = launch_driver(ctx, name, steps, mapped)?
-  match launch.outcome {
-    Ok(status) => {
-      return Ok(.Ran(launch.dir)) when status.exited_with(0)
-      let text = launch.log.read_text()?
-      if "cannot" in text or "Operation not permitted" in text {
-        return Ok(.Unavailable(f"cannot build the namespaces: {text.trim().lines()[0]}"))
-      }
-      Err(error.failure(f"scenario {name} failed ({status.shell_code()?}): {text}"))
+  if let Ok(status) = launch.outcome {
+    return Ok(.Ran(launch.dir)) when status.exited_with(0)
+    let text = launch.log.read_text()?
+    if "cannot" in text or "Operation not permitted" in text {
+      return Ok(.Unavailable("cannot build the namespaces"))
     }
-    Err(failure) => Ok(.Unavailable(f"the kernel refuses user, mount and network namespaces: {failure.message}"))
+    Err(error.failure(f"scenario {name} failed ({status.shell_code()?}): {text}"))
+  } else {
+    Ok(.Unavailable("the kernel refuses user, mount and network namespaces"))
   }
 }
 
@@ -119,15 +118,12 @@ proc launch_driver(ctx: TestContext, name: Str, steps: List[types.Step], mapped:
 ## must die by SIGKILL. Returns the scenario directory, or null after skipping.
 export proc execute_aborted(ctx: TestContext, name: Str, steps: List[types.Step]) [fs, process, error] -> Result[Path?, Error] {
   let launch = launch_driver(ctx, name, steps, true)?
-  match launch.outcome {
-    Ok(status) => {
-      return Ok(launch.dir) when status.shell_code()? == 137
-      Err(error.failure(f"scenario {name} was not killed ({status.shell_code()?}): {launch.log.read_text()?}"))
-    }
-    Err(failure) => {
-      test.skip(f"the kernel refuses user, mount and network namespaces: {failure.message}")
-      Ok(null)
-    }
+  if let Ok(status) = launch.outcome {
+    return Ok(launch.dir) when status.shell_code()? == 137
+    Err(error.failure(f"scenario {name} was not killed ({status.shell_code()?}): {launch.log.read_text()?}"))
+  } else {
+    test.skip("the kernel refuses user, mount and network namespaces")
+    Ok(null)
   }
 }
 

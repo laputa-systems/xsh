@@ -113,13 +113,13 @@ test test_ls_long_marks_default_acl { |ctx|
   let access = acl.parse("u::rw-,u:12345:r--,g::r--,m::r--,o::r--")?
   let installed_access = fs.xattr_set(file, "system.posix_acl_access", acl.encode(access)?)
   if let Err(failure) = installed_access {
-    if (failure.errno ?? -1) in [1, 95, 93] { test.skip(f"access ACL fixture unavailable: {failure.message}"); return }
+    if (failure.errno ?? -1) in [1, 95, 93] { test.skip("access ACL fixture unavailable"); return }
     test.fail(failure.message)
   }
   let entries = acl.parse("u::rwx,u:12345:r-x,g::r-x,m::r-x,o::r-x", defaults: true)?
   let installed = fs.xattr_set(with_acl, "system.posix_acl_default", acl.encode(entries)?)
   if let Err(failure) = installed {
-    if (failure.errno ?? -1) in [1, 95, 93] { test.skip(f"default ACL fixture unavailable: {failure.message}"); return }
+    if (failure.errno ?? -1) in [1, 95, 93] { test.skip("default ACL fixture unavailable"); return }
     test.fail(failure.message)
   }
 
@@ -148,7 +148,7 @@ test test_ls_long_keeps_columns_aligned_when_an_entry_has_an_acl { |ctx|
   without_acl.mkdir()
   let entries = acl.parse("u::rwx,u:12345:r-x,g::r-x,m::r-x,o::r-x", defaults: true)?
   if let Err(failure) = fs.xattr_set(with_acl, "system.posix_acl_default", acl.encode(entries)?) {
-    if (failure.errno ?? -1) in [1, 95, 93] { test.skip(f"default ACL fixture unavailable: {failure.message}"); return }
+    if (failure.errno ?? -1) in [1, 95, 93] { test.skip("default ACL fixture unavailable"); return }
     test.fail(failure.message)
   }
 
@@ -890,7 +890,7 @@ test test_ls_capability_colors_precede_executables_and_suffixes { |ctx|
   let payload = capability.encode(capability.parse("cap_net_bind_service=ep")?)?
   let installed = fs.xattr_set(file, "security.capability", payload)
   if let Err(failure) = installed {
-    if (failure.errno ?? -1) in [1, 13, 93, 95] { test.skip(f"file capability fixture unavailable: {failure.message}"); return }
+    if (failure.errno ?? -1) in [1, 13, 93, 95] { test.skip("file capability fixture unavailable"); return }
     test.fail(failure.message)
   }
   fp"{work}/plain.txt".write("", mode: 0o644)

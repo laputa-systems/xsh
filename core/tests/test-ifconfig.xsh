@@ -148,18 +148,15 @@ proc main(...argv: List[Str]) [fs, process, net, io, error] {{
   let err = fp"{root}/stderr"
   let child_env = {LC_ALL: "C", XSH_EXECUTION_PHRASE: "", XSH_MODULE_PATH: ctx.core_dir.display()}
   let plan = process.command_argv(ctx.xsh_bin, argv, root, child_env, b"", out, err, timeout: 60s)
-  match linux.run_in_namespaces(plan, unshare: ["user", "net"], map_root_user: true) {
-    Ok(status) => {
-      guard status.shell_code()? == 0 else {
-        test.skip(f"cannot build the interface fixture in a private network namespace: {err.read_text()?.trim()}")
-        return ""
-      }
-      Ok(out.read_text()?)
+  if let Ok(status) = linux.run_in_namespaces(plan, unshare: ["user", "net"], map_root_user: true) {
+    guard status.shell_code()? == 0 else {
+      test.skip("cannot build the interface fixture in a private network namespace")
+      return ""
     }
-    Err(failure) => {
-      test.skip(f"the kernel refuses a private user and network namespace: {failure.message}")
-      Ok("")
-    }
+    Ok(out.read_text()?)
+  } else {
+    test.skip("the kernel refuses a private user and network namespace")
+    Ok("")
   }
 }
 

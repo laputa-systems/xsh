@@ -184,3 +184,33 @@ test test_signature_cli_literal_schema_fix_keeps_bindings_and_converges { |ctx|
   assert_checked(file)
   assert findings(file, "lint.prefer-signature-cli")? == 0
 }
+
+test test_try_result_assertion_advice_leaves_result_as_data { |ctx|
+  let code = "lint.try-result-assertion"
+  let setup = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+"""
+  let suspicious = setup + """assert try { failing() } is Err(_)
+"""
+  let candidate = script(ctx, suspicious)?
+  let checked = lint(candidate, ["--only", code])?
+  assert checked.status.exited_with(0), checked.stderr
+  assert "this assertion checks the outer Result, not the call's returned Result" in checked.stderr
+  assert "a returned Err is kept inside Ok" in checked.stderr
+  assert fixed(candidate, code)? == suspicious
+
+  let intentional = setup + """assert try { failing() } is Ok(Err(_))
+assert try { failing()? } is Err(_)
+assert failing() is Err(_)
+"""
+  let controls = script(ctx, intentional)?
+  assert findings(controls, code)? == 0
+  let ran = run.capture --text "xsh" $controls
+  assert ran.status.exited_with(0), ran.stderr
+
+  let earlier = setup + """assert try {
+  let _ = failing()?
+  failing()
+} is Err(_)
+"""
+  assert findings(script(ctx, earlier)?, code)? == 0
+}

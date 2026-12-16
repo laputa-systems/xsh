@@ -91,7 +91,7 @@ test test_traceroute_icmp_echo_reaches_loopback { |ctx|
 
   if ran.status != 0 {
     assert ran.stderr.find("socket:") != null, ran.stderr
-    test.skip(f"no ICMP socket is permitted here: {ran.stderr.trim()}")
+    test.skip("no ICMP socket is permitted here")
     return
   }
 
@@ -130,8 +130,8 @@ test test_traceroute_icmp_socket_choice_is_honored { |ctx|
 
 test test_traceroute_ipv6_loopback { |ctx|
   match open_udp("inet6", "::1", 0) {
-    Err(failure) => {
-      test.skip(f"IPv6 loopback is unavailable: {failure.message}")
+    Err(_) => {
+      test.skip("IPv6 loopback is unavailable")
       return
     }
     Ok(probe) => {
@@ -231,8 +231,8 @@ test test_traceroute_udp_port_advances_per_probe_unless_fixed { |ctx|
   let port = local_port(first)?
 
   match open_udp("inet", "127.0.0.1", port + 1) {
-    Err(failure) => {
-      test.skip(f"the next port is not free: {failure.message}")
+    Err(_) => {
+      test.skip("the next port is not free")
       return
     }
     Ok(second) => {

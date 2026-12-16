@@ -128,8 +128,8 @@ test test_prlimit_lists_every_limit_of_a_process_in_a_table { |ctx|
   let child = handle.pid
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
 
-  if let Err(failure) = fix_limits(child) {
-    test.skip(f"cannot lower this process's limits: {failure.message}")
+  if let Err(_) = fix_limits(child) {
+    test.skip("cannot lower this process's limits")
   }
 
   let result = prlimit_run(ctx, ["-p", f"{child}"])?
@@ -182,8 +182,8 @@ test test_prlimit_shows_the_requested_resources_in_command_line_order { |ctx|
   let child = handle.pid
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
 
-  if let Err(failure) = fix_limits(child) {
-    test.skip(f"cannot lower this process's limits: {failure.message}")
+  if let Err(_) = fix_limits(child) {
+    test.skip("cannot lower this process's limits")
   }
 
   let listing = prlimit_run(ctx, ["--nofile", "--core", "-s", f"--pid={child}"])?
@@ -208,8 +208,8 @@ test test_prlimit_output_columns_headings_and_raw_form { |ctx|
   let child = handle.pid
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
 
-  if let Err(failure) = fix_limits(child) {
-    test.skip(f"cannot lower this process's limits: {failure.message}")
+  if let Err(_) = fix_limits(child) {
+    test.skip("cannot lower this process's limits")
   }
 
   let pid = f"{child}"

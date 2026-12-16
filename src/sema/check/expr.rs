@@ -915,8 +915,7 @@ impl Checker {
                 // Where a bounded integer is wanted the literal's value is
                 // judged against the bounds, and the literal has that type.
                 let bounded = literal.value().and_then(|value| {
-                    let wanted = self.validated_int_expectation(expected?)?;
-                    self.validated_int_literal(&wanted, value, expr.span)
+                    self.validated_int_in_context(expected?, value, expr.span)
                 });
                 bounded.unwrap_or(ty)
             }
@@ -1301,8 +1300,7 @@ impl Checker {
                     })
                     .flatten();
                 let bounded = negated.and_then(|value| {
-                    let wanted = self.validated_int_expectation(expected?)?;
-                    self.validated_int_literal(&wanted, value, expr.span)
+                    self.validated_int_in_context(expected?, value, expr.span)
                 });
                 bounded.unwrap_or(operand)
             }

@@ -450,7 +450,7 @@ test test_frozen_view_adapter { |ctx|
   let corpus = env.get_or("XSH_LAPUTA_CORPUS", "")?
   if corpus == "" { test.skip("set XSH_LAPUTA_CORPUS to a Laputa checkout before running this test") }
   let laputa = fp"{corpus}".resolve()?
-  if !laputa.is_dir() { test.skip(f"XSH_LAPUTA_CORPUS is not a directory: {laputa}") }
+  if !laputa.is_dir() { test.skip("XSH_LAPUTA_CORPUS is not a directory") }
   if system.uname()?.sysname != "Linux" { test.skip("the accepted view digests were recorded on Linux and do not hold for the symlink modes of this host") }
   let repo = ctx.file.resolve()?.parent().parent().parent()
   fp"{repo}/.work/tmp".mkdir()

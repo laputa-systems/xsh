@@ -425,7 +425,57 @@ rules also repeat these scans. If evaluation still matters after the
 boundary work, index only the dominant scan in XSH; otherwise skip the
 index. Keep this instrumentation out of the acceptance timings.
 
-Try one narrow checked-source view: reuse the existing tokens and checked
+The [native x86-64 attribution run](https://github.com/laputa-systems/xsh/actions/runs/49812439871)
+at `395678c6` held the projected input shape fixed between the policy
+and a prepared no-findings stub. On synthetic blocks with 24 and 96
+split candidates, median full evaluation grew from 28.2 ms to 384.1 ms;
+the stub took 0.33 ms and 1.01 ms, and full input projection took
+0.65 ms and 1.34 ms. Three samples per mode and size isolate the
+candidate-heavy case, not the corpus regression or the 3% gate. Try
+indexing the split suffix in XSH first: one reverse pass per block,
+query strictly later uses, then emit in the original forward order.
+Keep prefix recognition and the bridge fixed for that comparison.
+
+The [paired suffix-index run](https://github.com/laputa-systems/xsh/actions/runs/49824978039)
+at `325fd215` matched ordered output and exit status on the focused
+fixture and the repository corpus, excluding only the runtime summary.
+Across nine optimized x86-64 pairs, median wall time was 17.62 s indexed,
+18.28 s with the original XSH scan, and 18.21 s for the repeat control.
+The 96-candidate fixture dropped from 0.51 s to 0.03 s end to end.
+This compares two XSH implementations with the same bridge, not XSH
+against Rust.
+
+The [direct Rust comparison](https://github.com/laputa-systems/xsh/actions/runs/49831819993)
+compared the indexed policy with unchanged Rust at `b8667321`, on one
+optimized x86-64 musl runner and its shared baseline corpus. Ordered
+diagnostics and exit status matched. The median of nine paired changes
+was **+17.00% wall time** and **+0.53% peak RSS**. Five runs with the rule
+deselected showed no consistent slowdown. The enabled result exceeds the
+3% ceiling: retain the Rust rules. Measure projection, invocation and
+evaluation on the actual corpus before changing the bridge; the
+synthetic attribution cannot establish which cost explains this gap.
+
+The [instrumented corpus attribution](https://github.com/laputa-systems/xsh/actions/runs/49844509792)
+at `edb046ca` found 4,365 projected blocks and 30,410 statement re-lexes
+in each projected mode. In three rotated rounds, median wall time was
+20.68 s with no bridge, 21.60 s with identical projection and a prepared
+no-op, and 25.69 s with the full indexed policy. Median aggregate
+projection was about 0.58 s in full mode; invocation plus evaluation was
+7.25 s full versus 0.64 s with the no-op. The full instrumented reports
+matched the uninstrumented path. These are diagnostic timings, not the
+promotion benchmark. First test whether a cheap necessary-condition
+filter can skip enough impossible blocks or rule families without
+recognizing either rule in Rust. If not, keep the rules in Rust rather
+than redesigning the bridge for this port.
+
+The [original-token parity witness](https://github.com/laputa-systems/xsh/actions/runs/49812484226)
+passed focused shapes but found one corpus span whose standalone re-lex
+produced six tokens while the retained table produced none. Do not switch
+to the retained table on this evidence; it still needs a category-exact
+witness. Reconsider the bridge only if the algorithmic fix leaves a
+measurable end-to-end gap.
+
+If still necessary, try one narrow checked-source view: reuse the existing tokens and checked
 facts if their lifetimes permit it, pass compact tags, source spans and
 interned names, and invoke XSH once per candidate source rather than once
 per block. Preserve block identity, statement order and exact byte spans.
@@ -454,6 +504,14 @@ typed semantic facts become necessary. Keep edit application centralized:
 reject stale spans and overlapping edits and recheck the resulting source.
 No mutable AST; reparsing or rechecking alone does not prove semantic
 equivalence.
+
+[#504](https://github.com/laputa-systems/xsh/pull/504) moved the nine
+portable test-selection CLI cases into XSH and removed 267 lines of Rust
+tests. The [additive gate](https://github.com/laputa-systems/xsh/actions/runs/49803192378)
+proved all nine originals and replacements at the same revision. The
+[final Linux gate](https://github.com/laputa-systems/xsh/actions/runs/49812465797)
+passed all nine native cases and 17,323 total. Host and failure-injection
+tests stay in Rust. This does not change discovery or selection policy.
 
 **3. Native XSH test conversion PRs.** Audit Rust tests by what they prove,
 not by file count. Start with whole suites whose contract is visible from

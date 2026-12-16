@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 521
+Next: 525
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -72,6 +72,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** The gate excludes deadlines, retained process handles, live process streams and network jobs, as well as observers and pending cancellation. The registered-signal-hook exclusion is gone since `6cb41a7d6`: a hook reads the bindings captured when it was armed (SPEC 12.2), so an idle hook never needed live publication, and hooked rows now cost what unhooked rows cost. Operational scripts such as Laputa's concurrent executor keep computing while they own children, so the measured abstraction gains may not reach them. The size of the gap is unmeasured. Measured 2026-12-05 (`.work/evidence/lane49r/`): with the exclusions lifted, a helper loop costs 39% to 40% fewer instructions under a deadline or with an owned child, and an integer pipeline 91% fewer under a hook, a deadline or an owned child. Lifting them safely needed one work budget on every route, which cost +0.9% to +2.3% with no live context and +0.68% on the Laputa world plan, so the exclusions stay until the statement-driver rewrite (roadmap item 17, slice (a)); the parked branch `perf/lane49-live-contexts` holds the trial (`53a7ce328`, `25d15b2cf`) and the measurement harness is on master (`dev/performance/abstraction.xsh` contexts). XSH-274 holds the liveness gaps found on the way.
 - **Recommendation:** Run one existing direct/helper pair and one loop/map-filter-fold pair with no context, under an unfired signal hook, under a nonexpiring deadline, and while owning an idle ready child; compare absolute times and exact results, with route evidence that does not itself force a route (XSH-234). Add untimed witnesses that deliver the signal, expire the deadline and cancel the child during computation. If the gap is material, prefer shared typed execution with safe polling; never drop a liveness guard.
 - **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-256 · P2 · Breaking out of a `run.stream` loop intermittently hangs on Linux arm64
+
+- **Area:** Runtime, process streams, cancellation
+- **Where:** `impl Drop for ProcessStream` in `src/runtime/process.rs`, which runs when a `for` loop over `run.stream` leaves early
+- **Problem:** A `for` loop over `run.stream` that `break`s on its first row sometimes never exits on Linux arm64. The reproduction at the end of this entry exits in about 0.2 s when it works. In 40-run batches with each run under `timeout 20`, the release `xsh` (`--release`, features `xsh/net xsh/ssh xsh/tools`) hung at both revisions in the pinned test image (`--platform linux/arm64`) on a macOS host at load 65 to 77. `40151e2be` hung 16, 0, 0, 0 and 0 times out of 40 (16/200), and `4c98de932` hung 0, 6, 0 and 0 times (6/160). Hangs came in bursts, so the rate depends on host load. The same `40151e2be` build hung 0 times out of 40 on Linux x86-64 (Alpine, 8 CPUs, load about 25) and 0 out of 40 on macOS arm64. Separately, on macOS, `40151e2be` hung about 4 times in 14 under load, while its parent hung 0 times in 30. A loop that stopped at the first run still alive after 15 s and dumped `/proc` state ran 300 times on arm64 without a hang, so no stack, wait channel or fd state has been captured, and the cause is unproven. usr sync and buildlib's XSH library do not use `run.stream`, but any script that stops reading a producer early can hang. Reproduction: save `proc main() [process, error] -> Result[Unit, Error] { for row in run.stream --text sh -c "while :; do echo row; sleep 0.01; done" { break } }` as `repro.xsh` and run `i=0; hang=0; while [ $i -lt 40 ]; do i=$((i+1)); timeout 20 xsh repro.xsh >/dev/null 2>&1; [ $? -eq 124 ] && hang=$((hang+1)); done; echo "hang=$hang/40"`.
+- **Recommendation:** Capture a hung run before changing code: on the arm64 host, loop the reproduction under load and, when a run passes 15 s, record every thread's `/proc/<pid>/task/*/{wchan,syscall,stack}`, the child's state and both processes' open fds (on macOS, `sample <pid>`). Then make the early drop of a process stream bounded: close the read end, signal the producer and reap it without any wait that depends on the producer making progress, and add a native test that loops the early `break` against a producer that never stops.
+- **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
 ### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
@@ -253,7 +262,7 @@ match total() {
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-515 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
+### XSH-519 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `ProcessStream::next`, `ProcessStream::cancel` and `terminate_stream_child`
@@ -262,7 +271,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-516 · P2 · A stream timeout can wait forever for a regrouped stopped producer
+### XSH-520 · P2 · A stream timeout can wait forever for a regrouped stopped producer
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `process_timeout_watch_loop` and `ProcessStream::reap_timeout_child`
@@ -271,7 +280,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-517 · P2 · Capture timeout can block forever waiting for a child outside its launch group
+### XSH-521 · P2 · Capture timeout can block forever waiting for a child outside its launch group
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `run_capture_stdio` timeout cleanup
@@ -280,7 +289,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-518 · P2 · Managed cancellation and escalation can miss regrouped children
+### XSH-522 · P2 · Managed cancellation and escalation can miss regrouped children
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
@@ -289,7 +298,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-519 · P2 · SIGCHLD disposition changes can abandon a live stream producer
+### XSH-523 · P2 · SIGCHLD disposition changes can abandon a live stream producer
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `ChildStatusAuthority`, stream launch, `ProcessStream::cancel` and `terminate_stream_child`
@@ -298,7 +307,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-520 · P2 · Reaper backlog has no capacity or admission policy
+### XSH-524 · P2 · Reaper backlog has no capacity or admission policy
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `StreamReaper`, `release_stream_to_reaper` and its worker loop
@@ -729,15 +738,6 @@ match total() {
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern
-
-- **Area:** Checker
-- **Where:** constructor patterns in `src/sema/check/pattern.rs` (`check.pattern-type`, lines 536 and 895)
-- **Problem:** `facts.xsh` exports `enum Facts { Found(Str), Missing(Str) }` and `pure lookup() -> Facts`. In another file, `use facts` then `match facts.lookup() { Found(text) => print $text  Missing(why) => print $why }` fails `xsh` with `check.pattern-type: constructor patterns require a Result value` on each arm and `check.unresolved-name` for `text` and `why`. The same match over a local enum runs, and `facts.Found(text)` works. The scrutinee's type is known to be `facts.Facts`, but the message names Result and gives no hint to qualify the variant. `if let Found(text) = facts.lookup()` fails the same way. Found on 2026-12-13 by the code mode harness port (`bench/codemode/harness_xsh/qualify.xsh`), which writes `prompts.Found(_)`.
-- **Recommendation:** Resolve an unqualified constructor pattern against the scrutinee's enum when its type is known, as for a local enum. Otherwise name the qualified variant (`facts.Found`) in the diagnostic. Add the imported-enum match and `if let` to a checker test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process
@@ -752,21 +752,6 @@ proc main() {
   # wanted: let out = run.capture --bytes cat <<< $data
   let out = run.capture --bytes cat < p"/dev/null"
   print f"{out.stdout.len()} of {data.len()}"
-}
-```
-### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
-
-- **Area:** checker, lint
-- **Where:** `try` blocks whose last expression is a `Result` value
-- **Problem:** `assert try { reference.headers("gzip", bad) } is Err(_)` failed although `headers` returned `Err`: without `?` the block's value is the `Result` itself, so `try` produces `Ok(Err(...))`. The checker accepts it silently; the test only showed the mistake because it failed. The compression tests write `try { f()? }`.
-- **Recommendation:** Warn when a `try` block's value is a `Result` that is never propagated with `?`, suggesting `try { f()? }` or dropping `try`.
-- **Fix with:** none
-- **Effort:** S
-
-```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
-proc main() {
-  print f"{try { fails() } is Err(_)}"
 }
 ```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
@@ -840,13 +825,13 @@ proc main() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-514 · P3 · Move XSHT test inventory and selection CLI contracts to native XSH
+### XSH-515 · P3 · Native skip conditions still branch on provider-dependent error and stderr text
 
-- **Area:** Agent-first XSHT
-- **Where:** `crates/xsht/tests/cli.rs` portable `xsht test` inventory, exact-ID selection and receipt tests
-- **Problem:** Deterministic black-box selection contracts still use Rust only to build fixture trees, invoke the CLI, and check reports.
-- **Recommendation:** Port the whole portable family in one PR: stable inventory order, exact-ID and newline-file inputs, equivalent list and execution receipts, error paths and selected invalid modules. Run old and new against the same Linux binary and prove native test discovery before deleting exclusive Rust tests and helpers. Keep Rust tests that need FIFO, process lifecycle, timeout, receipt-write failure, or ARG_MAX behavior. Do not change discovery or execution policy.
-- **Fix with:** none
+- **Area:** Tests, provider independence
+- **Where:** `core/tests/test-syslog-libc.xsh` (`run_scene`), `core/tests/test-fdu-scan.xsh` (mount-namespace and root user-namespace skips), `core/tests/test-unshare.xsh` (`-T` and `--mount-proc` skip checks), `core/tests/support/dhcp_scenario.xsh` (`run_scenario`), `core/tests/test-lsns.xsh` (bind-mount skip), `core/tests/test-ping.xsh`, `core/tests/test-ping6.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-traceroute.xsh` (ICMP socket skip), `tests/xsh/stdlib/linux_confined.xsh` (`landlock_available`)
+- **Problem:** The matched promotion fixture work removed temp paths and raw messages from skip reason text and made the dd preconditions order-independent, but many skip decisions still match exact error or stderr wording (`failure.message == ...`, `"unshare failed" in ran.stderr`, `"mount /proc failed" in ran.stderr`, `"Operation not permitted" in ran.stderr`, and similar checks). A provider or wrapper that reports the same host condition with different wording can fail instead of skipping or select a different branch, so skip outcomes still depend on provider text. The fixture brief limited this change to reason text and precondition order.
+- **Recommendation:** Give the relevant host boundaries structured error kinds or errno values and branch on those, keeping exact-text assertions only where the text is the tested CLI contract. Add a fixture that changes the wrapper wording and pin both stock-musl and Crabc-provider agreement for these skip outcomes.
+- **Fix with:** typed-values
 - **Effort:** M
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
@@ -1146,15 +1131,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-393 · P4 · The checker holds a literal for a union of two bounded types to the first member's range
-
-- **Area:** checker
-- **Where:** src/sema (bounded-literal check for a parameter whose type is a Union of validated Int types)
-- **Problem:** With `type Small = Int range 1..=9`, `type Big = Int range 100..=200` and `describe(item: Union[Small, Big])`, `describe(150)` is rejected with 'outside the range of `Int range 1..=9`'; `describe(5)` prints `small 5`. The checker apparently compares the literal with only the first bounded member. Reproduction: the reviewer's `l99review/p6/two.xsh`.
-- **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
-- **Fix with:** none
-- **Effort:** S
-
 ```xsh
 const boundary = rx"\bfoo"
 const word = rx"^\w$"
@@ -1368,3 +1344,21 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Decide whether XSH needs collation at all. Most fleet ports sort machine identifiers, where code-point order is the better contract. If it does, add an explicit collator (a locale argument and no dependence on ambient `LC_*`) backed by a vetted Unicode collation implementation, with tests for accents, the Danish `aa` rule and stability. Until then, the guide tells porters to pin code-point order and restrict the input alphabet.
 - **Fix with:** architect
 - **Effort:** M
+
+### XSH-516 · P4 · Some native skip reasons still interpolate host configuration values
+
+- **Area:** Tests, provider independence
+- **Where:** `core/tests/test-gnu-chown.xsh` (group name), `core/tests/test-dhcp-reference.xsh` (missing tool name), `core/tests/test-ping.xsh` and `core/tests/test-tracepath.xsh` (address/family), `core/tests/test-uu-rm.xsh` (nesting depth), `core/tests/support/util_linux.xsh` (command name), `tests/xsh/stdlib/fs_write_mode.xsh` (requested and stored mode)
+- **Problem:** The provider-facing skip reasons no longer embed temp paths, PIDs, or raw error text, but these remaining reasons still include host configuration, tool names, loopback addresses, or filesystem limits. They are stable across the two promotion providers on one host but can still differ across images, filesystems, or hardware even when the skip condition is the same kind of missing capability. They were left unchanged because the fixture brief targeted temp paths, PIDs, and provider-dependent error text.
+- **Recommendation:** Decide whether skip reasons must be canonical per condition; if so replace these interpolations with fixed reason text and keep host details in captured diagnostics, then verify the reasons remain equal across the providers and host fixtures.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-517 · P4 · Unquoted absolute path command words fail when a component starts with 0o, 0x or 0b
+
+- **Area:** Syntax, lexer, tests
+- **Where:** `lex_number` in `src/syntax/lexer.rs`; `formal/Xsh/Syntax/Grammar/Lexer.lean`; repro `run /tmp/0otmp/true` reports `lex.invalid-octal`
+- **Problem:** The matched promotion run's lifecycle fixtures failed because an interpolated temp path with a `0o` component was written unquoted into generated XSH. Quoting generated paths fixes the fixtures, but the language still rejects an unquoted absolute path command word whenever any path component starts with `0o`, `0x`, or `0b`; `xsht check` reports `lex.invalid-octal` for `run /tmp/0otmp/true`. This also affects user scripts and other generated command lines.
+- **Recommendation:** Decide whether command-word and path lexing should keep these components as path text or require quoting. If accepted, update the lexer, grammar, and conformance tests and add a regression; if quoting is required, state it in the syntax rule and give a diagnostic that points to quoting the path.
+- **Fix with:** architect
+- **Effort:** S

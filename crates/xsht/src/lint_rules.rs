@@ -27,7 +27,7 @@ enum FixPolicy { ProducerProof, NoFix, Migration }
 enum SequenceSite { Root, Block }
 type SequenceHook = for<'source> fn(&mut Linter<'source>, &[StmtId], Option<BlockId>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum StatementSite { PropagationContext, TempdirScopeCandidate, BindingInitializerType, Propagation, RedundantDiscard, CoreAssert, NeedlessAnnotation, MissingEffects, InferredPureReturn, AtomicallyNeverReplaces, RecordConstructor, EmptyMapInitializer, ListCompoundAssignment, ListPattern, IfAsGuard, LexicalBlock, AdjacentPatternArms, PatternConditional, StringlyMatch, InteractiveCommand, StreamProducerCandidates, FailCandidates, SetLikeBindings, ListAnyBindings, TypedCallableParameters, SizeProductInitializer, RedundantOkReturn, ReturnPathParse, ReturnRequire, WholeValuePipeline, DeferBlockHelperCall }
+pub(super) enum StatementSite { PropagationContext, TempdirScopeCandidate, BindingInitializerType, Propagation, RedundantDiscard, CoreAssert, NeedlessAnnotation, MissingEffects, InferredPureReturn, AtomicallyNeverReplaces, RecordConstructor, EmptyMapInitializer, ListCompoundAssignment, ListPattern, IfAsGuard, LexicalBlock, AdjacentPatternArms, PatternConditional, StringlyMatch, InteractiveCommand, StreamProducerCandidates, FailCandidates, SetLikeBindings, ListAnyBindings, TypedCallableParameters, SizeProductInitializer, RedundantOkReturn, ReturnPathParse, ReturnRequire, TryResultAssertion, WholeValuePipeline, DeferBlockHelperCall }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StatementSequenceSite { ContextScopeScaffolds, RecordDestructuring, FreshMapInitializations, ListElementReconstruction, NegativeIfGuard, OptionalBinding, WriteMode, TestExpect, EmptySentinel }
 type StatementSequenceHook = for<'source> fn(&mut Linter<'source>, &[StmtId]);
@@ -255,6 +255,7 @@ lint_rules! {
     LintStreamOptions: (RuleSetting::Migration, [], FixPolicy::Migration, []);
     LintStringlyTypedMatch: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::StringlyMatch, lint_statement_stringly_match)]);
     LintUnsortedImports: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Root(RootStage::ImportBlock, run_import_block_hook)]);
+    LintTryResultAssertion: (RuleSetting::Always, [ExpressionTypes], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::TryResultAssertion, lint_try_result_assertion)]);
     LintUnusedCallable: (RuleSetting::DeadCode, [], FixPolicy::NoFix, [RuleHook::Root(RootStage::DeclarationReachability, run_unused_callable_hook)]);
     LintUnusedConst: (RuleSetting::Always, [ResolvedBindings], FixPolicy::NoFix, [RuleHook::Root(RootStage::UnusedTypes, run_unused_const_hook)]);
     LintUnusedExport: (RuleSetting::DeadCode, [], FixPolicy::NoFix, []);
@@ -417,6 +418,58 @@ fn run_signature_cli_hook(
         linter.checked_output.clone(),
     );
     linter.diagnostics.extend(diagnostics);
+}
+
+// A lint-only, conservative shape check. The call can still raise a genuine
+// outer error; this advice is about an Err returned as the call's value.
+fn lint_try_result_assertion(linter: &mut Linter<'_>, statement: StmtId, _: bool) {
+    let arena = linter.arena;
+    let ArenaStmtKind::Assert { condition, .. } = arena.stmt(statement).kind else { return };
+    let ArenaExprKind::PatternTest { value, arms } = arena.expr(condition).kind else { return };
+    let Some(arm) = arena.match_expr_arms(arms).first() else { return };
+    let ArenaPatternKind::Constructor { name, arg: Some(arg) } = arena.pattern(arm.pattern).kind
+    else { return };
+    if name != "Err" || !matches!(arena.pattern(arg).kind, ArenaPatternKind::Wildcard) {
+        return;
+    }
+    let ArenaExprKind::Capture(block) = arena.expr(value).kind else { return };
+    let mut statements = arena.stmt_ids(arena.block(block).statements);
+    let Some(tail) = statements.next() else { return };
+    if statements.next().is_some() {
+        return;
+    }
+    let ArenaStmtKind::Expr(call) = arena.stmt(tail).kind else { return };
+    let call = arena.expr(call);
+    let ArenaExprKind::Call { callee, args } = call.kind else { return };
+    let simple_callee = match arena.expr(callee).kind {
+        ArenaExprKind::Ident(_) => true,
+        ArenaExprKind::Field { base, .. } => matches!(arena.expr(base).kind, ArenaExprKind::Ident(_)),
+        _ => false,
+    };
+    if !simple_callee
+        || !matches!(linter.expr_types.get(&call.span), Some(Type::Result(..)))
+        || !matches!(linter.expr_types.get(&arena.expr(value).span), Some(Type::Result(ok, _)) if matches!(ok.as_ref(), Type::Result(..)))
+        || arena.call_args(args).iter().any(|arg| {
+            let value = match arg.kind {
+                ArenaCallArgKind::Positional(value) | ArenaCallArgKind::Named { value, .. } => value,
+                _ => return true,
+            };
+            !matches!(
+                arena.expr(value).kind,
+                ArenaExprKind::Ident(_) | ArenaExprKind::Str(_) | ArenaExprKind::Bytes(_)
+                    | ArenaExprKind::Bool(_) | ArenaExprKind::Null | ArenaExprKind::Int(_)
+                    | ArenaExprKind::Float(_) | ArenaExprKind::Duration(_) | ArenaExprKind::PathStr(_)
+            )
+        })
+    {
+        return;
+    }
+    linter.diagnostics.push(
+        Diagnostic::note("this assertion checks the outer Result, not the call's returned Result")
+            .with_code(DiagnosticCode::LintTryResultAssertion)
+            .with_label(Label::primary(call.span, "a returned Err is kept inside Ok"))
+            .with_note("to assert on the call's returned Result, test it directly; to capture its propagation, add `?` inside `try`"),
+    );
 }
 
 fn run_try_capture_hook(

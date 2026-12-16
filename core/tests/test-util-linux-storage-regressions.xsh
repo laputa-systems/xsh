@@ -61,7 +61,7 @@ proc run_applet(ctx: TestContext, name: Str, args: List[Str]) [fs, process, erro
 proc require_user_namespaces(ctx: TestContext) [fs, process, error] -> Result[Bool] {
   let probe = run_applet(ctx, "unshare", ["-r", "true"])?
   if probe.status != 0 {
-    test.skip(f"the kernel refuses unprivileged user namespaces: {probe.stderr.trim()}")
+    test.skip("the kernel refuses unprivileged user namespaces")
     return false
   }
   true

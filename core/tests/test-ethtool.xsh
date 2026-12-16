@@ -76,7 +76,7 @@ proc session(ctx: TestContext, commands: List[Str]) [fs, process, error] -> Resu
     let reason = if fp"{root}/unavailable".exists() { fp"{root}/unavailable".read_text()? } else { fp"{root}/setup.err".read_text()? }
     # A helper that does not compile is a bug in this test, not a host limit.
     assert "err[" not in reason, reason
-    test.skip(f"cannot build a network namespace with dummy and veth devices: {reason.trim()}")
+    test.skip("cannot build a network namespace with dummy and veth devices")
     return []
   }
   assert status.exited_with(0), fp"{root}/setup.err".read_text()?

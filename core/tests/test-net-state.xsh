@@ -231,15 +231,12 @@ use lib.net_state
   let err = fp"{root}/stderr"
   let child_env = {LC_ALL: "C", XSH_EXECUTION_PHRASE: "", XSH_MODULE_PATH: ctx.core_dir.display()}
   let plan = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, child], root, child_env, b"", out, err, timeout: 60s)
-  match linux.run_in_namespaces(plan, unshare: ["user", "net"], map_root_user: true) {
-    Ok(status) => {
-      assert status.shell_code()? == 0, f"{out.read_text()?}{err.read_text()?}"
-      Ok(out.read_text()?)
-    }
-    Err(failure) => {
-      test.skip(f"the kernel refuses a private user and network namespace: {failure.message}")
-      Ok(null)
-    }
+  if let Ok(status) = linux.run_in_namespaces(plan, unshare: ["user", "net"], map_root_user: true) {
+    assert status.shell_code()? == 0, f"{out.read_text()?}{err.read_text()?}"
+    Ok(out.read_text()?)
+  } else {
+    test.skip("the kernel refuses a private user and network namespace")
+    Ok(null)
   }
 }
 

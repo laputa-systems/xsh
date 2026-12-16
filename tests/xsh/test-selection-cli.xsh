@@ -1,0 +1,229 @@
+type Captured = {status: Status, stdout: Str, stderr: Str}
+
+proc project(ctx: TestContext, files: Map[Str, Str]) -> Result[Path] {
+  let root = test.temp_dir(ctx)?.resolve()?
+  fp"{root}/tests".mkdir()
+  for name in files.keys() {
+    fp"{root}/tests/{name}".write(files[name])
+  }
+  Ok(root)
+}
+
+proc invoke(ctx: TestContext, root: Path, args: List[Str]) -> Result[Captured] {
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let command = process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+  let status = process.run(command)?
+  Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
+}
+
+test test_selection_lists_tests_and_invalid_files_in_sorted_order { |ctx|
+  let root = project(ctx, {
+    "z.xsh": "test zeta { |_| }\n",
+    "a.xsh": "test alpha { |_| }\n",
+    "m.xsh": "test mu { |_| }\n",
+    "bad.xsh": "test broken { |ctx| let value: Int = \"wrong\" }\n",
+  })?
+  let output = invoke(ctx, root, ["--list"])?
+  assert output.status.exited_with(0), output.stderr
+  assert output.stdout == "tests/a.xsh::alpha\ntests/bad.xsh\ntests/m.xsh::mu\ntests/z.xsh::zeta\n"
+  assert output.stderr.is_empty()
+}
+
+test test_selection_rejects_unmatched_exact_filters { |ctx|
+  let root = project(ctx, {"present.xsh": "test present { |_| }\n"})?
+  for mode in [[], ["--list"]] {
+    let output = invoke(ctx, root, [@mode, "--exact", "tests/present.xsh::missing"])?
+    assert output.status.exited_with(2)
+    assert output.stdout.is_empty()
+    assert output.stderr == "xsht: no native tests matched exact filter: tests/present.xsh::missing\n"
+  }
+}
+
+test test_selection_unions_matching_filters { |ctx|
+  let root = project(ctx, {
+    "a.xsh": "test alpha { |_| }\n",
+    "b.xsh": "test beta { |_| }\n",
+    "c.xsh": "test gamma { |_| }\ntest delta { |_| }\n",
+  })?
+  let listed = invoke(ctx, root, ["--list", "tests/c.xsh", "alpha", "tests/c.xsh::gamma"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert listed.stdout == "tests/a.xsh::alpha\ntests/c.xsh::delta\ntests/c.xsh::gamma\n"
+  let exact = invoke(ctx, root, ["--list", "--exact", "tests/c.xsh::gamma", "tests/a.xsh::alpha"])?
+  assert exact.status.exited_with(0), exact.stderr
+  assert exact.stdout == "tests/a.xsh::alpha\ntests/c.xsh::gamma\n"
+  let missing = invoke(ctx, root, ["--list", "--exact", "tests/a.xsh::alpha", "tests/b.xsh::missing"])?
+  assert missing.status.exited_with(2)
+  assert missing.stdout.is_empty()
+  assert missing.stderr == "xsht: no native tests matched exact filter: tests/b.xsh::missing\n"
+}
+
+test test_selection_validates_same_exact_inventory_for_listing_and_execution { |ctx|
+  let root = project(ctx, {
+    "a.xsh": "test alpha { |_| }\ntest excluded { |_| assert false }\n",
+    "b.xsh": "test beta { |_| }\n",
+  })?
+  let args = ["--jobs", "1", "--exact-id", "tests/b.xsh::beta", "--exact-id", "tests/a.xsh::alpha"]
+  let listed = invoke(ctx, root, [@args, "--list"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert listed.stdout == "tests/a.xsh::alpha\ntests/b.xsh::beta\n"
+  let executed = invoke(ctx, root, args)?
+  assert executed.status.exited_with(0), executed.stderr
+  assert "running 2 tests" in executed.stdout
+  assert "tests/a.xsh::alpha" in executed.stdout and "tests/b.xsh::beta" in executed.stdout
+  assert "excluded" not in executed.stdout
+  for mode in [[], ["--list"]] {
+    for pair in [["tests/a.xsh::alpha", "duplicate exact test ID"], ["tests/b.xsh::missing", "missing exact test ID"]] {
+      let output = invoke(ctx, root, ["--exact-id", "tests/a.xsh::alpha", "--exact-id", pair[0], @mode])?
+      assert output.status.exited_with(2)
+      assert output.stdout.is_empty(), output.stdout
+      assert pair[1] in output.stderr, output.stderr
+    }
+  }
+
+  for conflict in ["alpha", "--exact"] {
+    let output = invoke(ctx, root, ["--exact-id", "tests/a.xsh::alpha", conflict])?
+    assert output.status.exited_with(2)
+    assert "cannot combine" in output.stderr, output.stderr
+  }
+}
+
+test test_selection_round_trips_newline_ids_via_json { |ctx|
+  let root = project(ctx, {"with\nnewline.xsh": "test chosen { |_| }\ntest excluded { |_| assert false }\n"})?
+  let listed = invoke(ctx, root, ["--list-json", "chosen"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert json.decode(listed.stdout)?.require(List[Str])? == ["tests/with\nnewline.xsh::chosen"]
+  fp"{root}/ids.json".write(listed.stdout)
+  let selected = invoke(ctx, root, ["--list-json", "--exact-ids-file", "ids.json"])?
+  assert selected.status.exited_with(0), selected.stderr
+  assert selected.stdout == listed.stdout
+  let executed = invoke(ctx, root, ["--exact-ids-file", "ids.json"])?
+  assert executed.status.exited_with(0), executed.stderr
+  for extra in [["--list"], ["--events-jsonl", "events.jsonl"]] {
+    let output = invoke(ctx, root, ["--list-json", @extra])?
+    assert output.status.exited_with(2)
+    assert "cannot combine" in output.stderr, output.stderr
+  }
+}
+
+type Header = {event: Str, schema: Int, run_id: Str}
+type Started = {selected: List[Str], workers: Int}
+type CaseStart = {case_id: Str, worker: Int, start_offset_ns: Int}
+type CaseEnd = {case_id: Str, outcome: Str, duration_ns: Int, reason: Str?}
+type Counts = {passed: Int, failed: Int, skipped: Int, timed_out: Int, cancelled: Int, not_executed: Int}
+type Finished = {status: Int, selected: Int, completed: Int, counts: Counts, duration_ns: Int}
+
+test test_selection_file_matches_repeated_ids_and_events_reconcile { |ctx|
+  let root = project(ctx, {"cases.xsh": "test alpha { |_| }\ntest beta { |_| }\ntest excluded { |_| assert false }\n"})?
+  let alpha = "tests/cases.xsh::alpha"
+  let beta = "tests/cases.xsh::beta"
+  fp"{root}/ids.json".write(json.encode([beta, alpha])?)
+  let repeated = invoke(ctx, root, ["--list", "--exact-id", beta, "--exact-id", alpha])?
+  let file = invoke(ctx, root, ["--list", "--exact-ids-file", "ids.json"])?
+  assert repeated.status.exited_with(0), repeated.stderr
+  assert file.status.exited_with(0), file.stderr
+  assert file.stdout == repeated.stdout and file.stdout == f"{alpha}\n{beta}\n"
+  let executed = invoke(ctx, root, ["--exact-ids-file", "ids.json", "--events-jsonl", "events.jsonl"])?
+  assert executed.status.exited_with(0), executed.stderr
+  let ledger = fp"{root}/events.jsonl".read_text()?
+  assert ledger.ends_with("\n")
+  let rows = ledger.split("\n")
+  assert rows.len() == 7
+  let first = json.decode(rows[0])?
+  let run_header = first.require(Header)?
+  let started = first.require(Started)?
+  assert run_header.event == "run_started"
+  assert started.workers > 0
+  assert started.selected.len() == 2 and alpha in started.selected and beta in started.selected
+  var active = []
+  var done = []
+  for line in rows[1..5] {
+    let row = json.decode(line)?
+    let header = row.require(Header)?
+    assert header.schema == 1 and header.run_id == run_header.run_id
+    if header.event == "case_started" {
+      let case = row.require(CaseStart)?
+      assert case.case_id in started.selected and case.case_id not in active and case.case_id not in done
+      assert case.worker >= 0 and case.worker < started.workers and case.start_offset_ns >= 0
+      active += [case.case_id]
+    } else {
+      assert header.event == "case_finished"
+      assert "reason" in row.require(Record)?
+      let case = row.require(CaseEnd)?
+      assert case.case_id in active and case.case_id not in done and case.outcome == "passed" and case.duration_ns >= 0
+      active = [id for id in active if id != case.case_id]
+      done += [case.case_id]
+    }
+  }
+
+  let last = json.decode(rows[5])?
+  let header = last.require(Header)?
+  let end = last.require(Finished)?
+  assert run_header.schema == 1 and header.event == "run_finished" and header.schema == 1 and header.run_id == run_header.run_id
+  assert active.is_empty() and done.len() == 2 and alpha in done and beta in done
+  assert end.status == 0 and end.selected == 2 and end.completed == 2 and end.duration_ns >= 0
+  assert end.counts == {passed: 2, failed: 0, skipped: 0, timed_out: 0, cancelled: 0, not_executed: 0}
+}
+
+test test_selection_rejects_invalid_exact_id_files_and_conflicting_options { |ctx|
+  let root = project(ctx, {})?
+  let ids = fp"{root}/ids.json"
+  for case in [
+    ["[", "invalid exact IDs JSON"],
+    ["{}", "nonempty JSON array of strings"],
+    ["[]", "nonempty JSON array of strings"],
+    ["[1]", "nonempty JSON array of strings"],
+    ["[\"\"]", "exact test ID must not be empty"],
+    ["[\"a\",\"a\"]", "duplicate exact test ID"],
+    ["[\"tests/missing.xsh::case\"]", "missing exact test ID"],
+  ] {
+    ids.write(case[0])
+    let output = invoke(ctx, root, ["--exact-ids-file", "ids.json"])?
+    assert output.status.exited_with(2), case[0]
+    assert case[1] in output.stderr, output.stderr
+  }
+
+  ids.write("[\"a\"]")
+  for extra in [["filter"], ["--exact"], ["--exact-id", "a"]] {
+    let output = invoke(ctx, root, ["--exact-ids-file", "ids.json", @extra])?
+    assert output.status.exited_with(2)
+    assert "cannot combine" in output.stderr, output.stderr
+  }
+
+  let unreadable = invoke(ctx, root, ["--exact-ids-file", "missing.json"])?
+  assert unreadable.status.exited_with(2)
+  assert "cannot read exact IDs file" in unreadable.stderr, unreadable.stderr
+}
+
+test test_selection_preserves_selected_module_diagnostics { |ctx|
+  let root = project(ctx, {
+    "good.xsh": "test good { |_| }\n",
+    "malformed.xsh": "pure",
+    "bad.xsh": "test bad { |_| let value: Int = \"wrong\"; assert value == 1 }",
+  })?
+  for mode in [[], ["--list"]] {
+    for case in [["tests/bad.xsh::bad", "wrong"], ["tests/malformed.xsh::requested", "pure"]] {
+      let output = invoke(ctx, root, ["--exact-id", case[0], @mode])?
+      assert output.status.exited_with(2)
+      assert case[1] in output.stderr and "missing exact test ID" not in output.stderr, output.stderr
+    }
+
+    let good = invoke(ctx, root, ["--exact-id", "tests/good.xsh::good", @mode])?
+    assert good.status.exited_with(0), good.stderr
+    let missing = invoke(ctx, root, ["--exact-id", "tests/good.xsh::missing", @mode])?
+    assert missing.status.exited_with(2)
+    assert "missing exact test ID" in missing.stderr, missing.stderr
+  }
+}
+
+test test_selection_exact_requires_filter_for_listing_and_execution { |ctx|
+  let root = project(ctx, {})?
+  let empty = invoke(ctx, root, ["--exact"])?
+  assert empty.status.exited_with(2) and empty.stdout.is_empty()
+  assert empty.stderr == "xsht: `--exact` requires FILTER\n"
+  fp"{root}/tests/present.xsh".write("test present { |_| }\n")
+  let populated = invoke(ctx, root, ["--list", "--exact"])?
+  assert populated.status.exited_with(2) and populated.stdout.is_empty()
+  assert populated.stderr == "xsht: `--exact` requires FILTER\n"
+}

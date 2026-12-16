@@ -451,3 +451,35 @@ test test_a_negative_literal_in_range_passes_where_the_bounded_type_is_expected 
   assert maybe_place(-3) == "offset -3"
   assert maybe_place(null) == "none"
 }
+
+type FirstRange = Int range 1..=9
+type SecondRange = Int range 100..=200
+type NegativeRange = Int range -200..=-100
+
+pure which_range(item: Union[FirstRange, SecondRange, NegativeRange]) -> Str {
+  match item {
+    n is FirstRange => f"first {n}"
+    n is SecondRange => f"second {n}"
+    n is NegativeRange => f"negative {n}"
+  }
+}
+
+test test_literals_select_any_matching_bounded_union_member {
+  assert which_range(5) == "first 5"
+  assert which_range(150) == "second 150"
+  assert which_range(-150) == "negative -150"
+}
+
+test test_outside_all_union_ranges_reports_every_alternative { |ctx|
+  let stderr = check_errors(
+    ctx,
+    r"""type Small = Int range 1..=9
+type Big = Int range 100..=200
+pure accept(_item: Union[Small, Big]) -> Unit {}
+accept(50)
+""",
+  )?
+  assert "err[check.validated-literal]" in stderr, stderr
+  assert "50 is outside all ranges" in stderr, stderr
+  assert "1 to 9" in stderr and "100 to 200" in stderr, stderr
+}
