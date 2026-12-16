@@ -113,6 +113,6 @@ export pure positional_text(source: Str, statements: List[Statement]) -> List[Ad
 
 ## Diagnostic-only: touch the same typed inputs without walking token windows.
 export pure attribution_stub(source: Str, statements: List[Statement]) -> List[Advice] {
-  return [] when source.byte_len() == 0 and statements.len() == 0
+  return [] when source.is_empty() and statements.is_empty()
   []
 }
