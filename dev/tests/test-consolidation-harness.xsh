@@ -396,11 +396,15 @@ test test_a_missing_memory_report_is_unresolved_cleanup_and_a_failed_launch_remo
 
 test test_an_exited_parent_with_a_descendant_holding_the_pipes_hits_the_deadline { |ctx|
   let room = arena(ctx, "descendant")?
-  let row = launch(room, "sleep 30 & echo ready", 100000000)?
-  assert row["timed_out"] == true
-  assert row["status"] == 0
-  assert output_of(row, "stdout_base64")? == b"ready\n"
-  assert ! harness.equivalent(row, b"ready\n")?
+  test.expect(ctx, r"""
+use performance.consolidation_harness as harness
+
+let row = harness.invoke(["/bin/sh", "-c", "sleep 30 & echo ready"], Path(args[0]), Path(args[1]), {}, 100000000)?
+assert row["timed_out"] == true
+assert row["status"] == 0
+assert row["stdout_base64"].require(Str)?.base64_decode()? == b"ready\n"
+assert ! harness.equivalent(row, b"ready\n")?
+""", status: 0, args: [room.work, room.capture], env: {XSH_MODULE_PATH: fp"{repository(ctx)?}/dev"})?
 }
 
 test test_resource_fields_are_null_without_the_time_wrapper { |ctx|
@@ -492,16 +496,21 @@ test test_an_escaped_descendant_holding_the_pipes_rejects_unresolved_cleanup { |
   let room = arena(ctx, "escaped")?
   let pids = fp"{room.base}/escaped.pid"
   let script = f"setsid sh -c 'echo $$ > {pids}; exec sleep 30' & sleep 0.2; exit 1"
-  var seen = null
-  if let Err(harness.HarnessError.CleanupUnresolved {message, child_status}) = launch(room, script, 500000000) {
-    assert child_status == 1
-    assert "cleanup unresolved" in message
-  } else {
-    assert false, "an escaped holder of the pipes must fail the cleanup"
-  }
+  let outcome = test.expect(ctx, r"""
+use performance.consolidation_harness as harness
 
-  if pids.exists() { seen = pids.read_text()?.trim() as Int }
-  if let pid = seen { let _ = try { process.kill(pid, "KILL") } }
+if let Err(harness.HarnessError.CleanupUnresolved {message, child_status}) = harness.invoke(["/bin/sh", "-c", args[2]], Path(args[0]), Path(args[1]), {}, 500000000) {
+  assert child_status == 1
+  assert "cleanup unresolved" in message
+} else {
+  assert false, "an escaped holder of the pipes must fail the cleanup"
+}
+""", status: 0, args: [room.work, room.capture, script], env: {XSH_MODULE_PATH: fp"{repository(ctx)?}/dev"})
+  if pids.exists() {
+    let pid = pids.read_text()?.trim() as Int
+    let _ = try { process.kill(pid, "KILL") }
+  }
+  let _ = outcome?
 }
 
 test test_a_command_line_reads_as_the_python_runner_read_it { |_|
