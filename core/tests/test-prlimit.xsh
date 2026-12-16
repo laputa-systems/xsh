@@ -82,18 +82,20 @@ proc reporter(ctx: TestContext, names: List[Str]) [fs, process, error] -> Result
   Ok([ctx.xsh_bin.display(), script.display()].extend(names))
 }
 
-# The tests run `sleep` itself rather than a shell that execs it: these limits
-# can be lower than a starting shell needs. The spawn can return while the
-# child is still executing the program, and a limit set then would fail the
-# exec, so the name the kernel reports tells when `sleep` is really running.
+# The tests run `sleep` directly because these limits can be lower than a
+# starting shell needs. Linux can publish comm before exec restores the saved
+# stack limit. Wait until sleep actually blocks, with name and state from the
+# same stat snapshot, before changing limits.
 proc wait_for_sleep(pid: Int) [fs, time, error] {
   for _ in range(500) {
-    if let Ok(name) = fp"/proc/{pid}/comm".read_text() {
-      return when name.trim() == "sleep"
+    if let Ok(stat) = fp"/proc/{pid}/stat".read_text() {
+      return when stat.starts_with(f"{pid} (sleep) S ")
     }
 
     time.sleep(10ms)
   }
+
+  assert false, f"sleep process {pid} did not finish starting"
 }
 
 # Gives a process limits that are the same on every host, using only values
