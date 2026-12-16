@@ -44,3 +44,39 @@ b""",
   ) == """'a
 b' c"""
 }
+
+test test_shlex_split_preserves_literal_syntax_and_quote_fragments {
+  let no_words: List[Str] = []
+  assert shlex.split(" \t\r\n")? == no_words
+  assert shlex.split("a #note && b &&c")? == ["a", "#note", "&&", "b", "&&c"]
+  assert shlex.split("a&&b echo $X")? == ["a&&b", "echo", "$X"]
+  assert shlex.split("'a'b\"c\" \"\" ''")? == ["abc", "", ""]
+  assert shlex.split("'a b'c escaped\\ space quote\\'inside")? == ["a bc", "escaped space", "quote'inside"]
+  assert shlex.split("α\u{2003}β γ")? == ["α\u{2003}β", "γ"]
+  assert shlex.split("a\\\nb")? == ["a\nb"]
+}
+
+test test_shlex_split_keeps_non_escaping_backslashes_inside_double_quotes {
+  assert shlex.split("\"a\\q\" \"\\$X\" \"$X\"")? == ["a\\q", "\\$X", "$X"]
+  assert shlex.split("\"a\\\"b\" \"a\\\\b\"")? == ["a\"b", "a\\b"]
+  assert shlex.split("'a\\b'")? == ["a\\b"]
+  assert process.argv_words("\"\\$HOME\"")? == ["$HOME"]
+  test.error_kind(process.argv_words("a && b"), "argv-words")
+}
+
+test test_shlex_split_rejects_unfinished_quotes_or_escapes {
+  for text in ["trailing\\", "\"trailing\\", "unterminated '", "unterminated \"", "a 'cross\""] {
+    test.error_kind(shlex.split(text), "shlex-split")
+  }
+}
+
+test test_shlex_split_inverts_join_for_ordinary_and_literal_words {
+  let groups = [
+    [],
+    [""],
+    ["A=B", "install", "two words", "can't", "", "#tag", "a&&b", "$X", "héllo", "a\nb", "a\\b"],
+  ]
+  for words in groups {
+    assert shlex.split(shlex.join(words))? == words
+  }
+}

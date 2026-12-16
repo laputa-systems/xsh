@@ -1718,6 +1718,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The result is text for an external shell boundary; rendering never invokes a shell or performs expansion.",
             &["shlex", "quoting", "text"],
         )),
+        ("shlex", "split") => Some((
+            "Splits shell-like text into words without executing it.",
+            "Matches Python shlex.split with POSIX quoting and comments disabled. Space, tab, CR and LF separate unquoted words; adjacent quote fragments join and empty quotes form an empty word. Operators, # and $ stay literal. In double quotes a backslash only escapes another backslash or a double quote. A trailing escape or unclosed quote returns an error.",
+            &["shlex", "quoting", "argv", "split"],
+        )),
         ("shlex", "join") => Some((
             "Renders argv values as a shell-safe command string.",
             "Each input remains one word in the rendered representation and the result is not executed implicitly.",

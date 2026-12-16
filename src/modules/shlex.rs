@@ -35,6 +35,54 @@ pub(crate) fn join(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// Split text like Python's default POSIX-mode shlex.split: quotes and escapes,
+/// but no comments, expansion, operator recognition, or command execution.
+pub(crate) fn split(text: &str) -> Result<Vec<String>, &'static str> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = None;
+    let mut active = false;
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        match (quoted, ch) {
+            (Some(mark), ch) if mark == ch => quoted = None,
+            (Some('"'), '\\') => {
+                let following = chars.next().ok_or("trailing escape")?;
+                if !matches!(following, '"' | '\\') {
+                    word.push('\\');
+                }
+                word.push(following);
+            }
+            (Some(_), ch) => word.push(ch),
+            (None, '\'' | '"') => {
+                quoted = Some(ch);
+                active = true;
+            }
+            (None, '\\') => {
+                word.push(chars.next().ok_or("trailing escape")?);
+                active = true;
+            }
+            (None, ' ' | '\t' | '\r' | '\n') => {
+                if active {
+                    words.push(std::mem::take(&mut word));
+                    active = false;
+                }
+            }
+            (None, ch) => {
+                word.push(ch);
+                active = true;
+            }
+        }
+    }
+    if quoted.is_some() {
+        return Err("unterminated quote");
+    }
+    if active {
+        words.push(word);
+    }
+    Ok(words)
+}
+
 fn is_safe_shell_word_byte(byte: u8) -> bool {
     matches!(
         byte,

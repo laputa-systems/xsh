@@ -781,4 +781,5 @@ pub enum RuntimeOp {
     TextOrd,
     TextRepeat,
     TextTrimEnd,
+    ShlexSplit,
 }

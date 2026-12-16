@@ -1120,6 +1120,15 @@ fn shlex_module() -> ModuleSig {
                 RuntimeOp::ShlexJoin,
             ),
         ),
+        (
+            "split",
+            sig(
+                vec![param("text", Type::Str)],
+                result(Type::List(Box::new(Type::Str))),
+                true,
+                RuntimeOp::ShlexSplit,
+            ),
+        ),
     ])
 }
 
