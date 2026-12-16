@@ -468,6 +468,20 @@ impl Checker {
         }
     }
 
+    /// Find a constructor spelling already visible in this scope for the exact enum.
+    fn qualified_tag_pattern_spelling(&self, value_ty: &Type, name: Name) -> Option<Name> {
+        let Type::Tag(type_name) = value_ty else { return None };
+        let name = name.as_str();
+        self.tag_variants
+            .iter()
+            .filter(|(spelling, info)| {
+                &info.type_name == type_name
+                    && spelling.as_str().rsplit_once('.').is_some_and(|(_, variant)| variant == name.as_str())
+            })
+            .map(|(spelling, _)| *spelling)
+            .min_by_key(|spelling| spelling.as_str().to_string())
+    }
+
     /// `check.pattern-type`: an `Ok` or `Err` pattern on a value of type
     /// `value_ty`, which is not a Result. `payload` is the span of the
     /// pattern inside the constructor's parentheses. A type left by an
@@ -966,7 +980,16 @@ impl Checker {
                 let Some((ok_ty, err_ty)) = result_types(value_ty) else {
                     if !matches!(value_ty, Type::Any | Type::Unknown) {
                         let payload = arg.map(|arg| arena.arena.span(arena.arena.pattern(arg).span));
-                        self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, payload);
+                        if let Some(qualified) = self.qualified_tag_pattern_spelling(value_ty, *name) {
+                            let message = format!("enum constructor pattern `{name}` needs qualification");
+                            self.diagnostics.push(
+                                Diagnostic::error(message)
+                                    .with_code(DiagnosticCode::CheckPatternType)
+                                    .with_label(Label::primary(span, format!("use `{qualified}(...)` to match this variant"))),
+                            );
+                        } else {
+                            self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, payload);
+                        }
                         // The payload's names stay defined, untyped, so they
                         // report nothing further; a type left by an earlier
                         // error binds nothing, as before.
