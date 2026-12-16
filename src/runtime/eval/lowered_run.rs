@@ -7352,6 +7352,17 @@ impl Evaluator {
                 let text = lowered_str_arg_owned(values.pop(), "", "shlex.quote", span)?;
                 LoweredValue::Str(shlex::quote(&text).into())
             }
+            callable; RuntimeOp::ShlexSplit if values.len() == 1 => {
+                let text = lowered_str_arg_owned(values.pop(), "", "shlex.split", span)?;
+                match shlex::split(&text) {
+                    Ok(words) => lowered_result_ok(LoweredValue::List(
+                        words.into_iter().map(|word| LoweredValue::Str(word.into())).collect(),
+                    )),
+                    Err(message) => lowered_result_err_value(
+                        RuntimeError::new("shlex-split", message).with_span(span),
+                    ),
+                }
+            }
             callable; RuntimeOp::ShlexJoin if values.len() == 1 => {
                 let argv = lowered_str_list_arg(values.pop(), "shlex.join", span)?;
                 LoweredValue::Str(shlex::join(&argv).into())

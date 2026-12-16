@@ -2473,7 +2473,8 @@
         "BytesRepeat",
         "TextOrd",
         "TextRepeat",
-        "TextTrimEnd"
+        "TextTrimEnd",
+        "ShlexSplit"
       ]
     },
     "types.callable_contract": {
