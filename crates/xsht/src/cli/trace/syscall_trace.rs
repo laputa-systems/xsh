@@ -163,67 +163,83 @@ mod platform {
             );
             if let Err(error) = set_options(self.root_pid) {
                 self.reconcile_ptrace_error(self.root_pid, error)?;
-                return Ok(());
-            }
-            if let Err(error) = resume_syscall(self.root_pid, 0) {
+            } else if let Err(error) = resume_syscall(self.root_pid, 0) {
                 self.reconcile_ptrace_error(self.root_pid, error)?;
-                return Ok(());
             }
 
             while !self.tracees.is_empty() {
-                let (pid, status) = wait_any()?;
+                let (pid, status) = match wait_any() {
+                    Ok(event) => event,
+                    Err(error) => return Err(self.pending_esrch_error().unwrap_or(error)),
+                };
                 if pid <= 0 {
                     continue;
                 }
-
-                if self.record_terminal_status(pid, status) {
-                    continue;
-                }
-
-                if !status.stopped() {
-                    continue;
-                }
-
-                if self.resume_mode(pid) == ResumeMode::Detach {
-                    if let Err(error) = detach(pid, 0) {
-                        self.reconcile_ptrace_error(pid, error)?;
-                    } else {
-                        self.tracees.remove(&pid);
-                    }
-                    continue;
-                }
-
-                let signal = status.stopping_signal().unwrap_or(0);
-                let event = ptrace_event(status.as_raw());
-                if signal == (libc::SIGTRAP | PTRACE_SYSCALL_STOP) {
-                    self.handle_syscall_stop(pid)?;
-                    continue;
-                }
-
-                if signal == libc::SIGTRAP && event != 0 {
-                    self.handle_ptrace_event(pid, event)?;
-                    continue;
-                }
-
-                if signal == libc::SIGSTOP {
-                    if let Some(tracee) = self.tracees.get_mut(&pid)
-                        && !tracee.options_set
-                    {
-                        if let Err(error) = set_options(pid) {
-                            self.reconcile_ptrace_error(pid, error)?;
-                            continue;
-                        }
-                        tracee.options_set = true;
-                    }
-                    self.resume_tracee(pid, 0)?;
-                    continue;
-                }
-
-                let delivered = if signal == libc::SIGTRAP { 0 } else { signal };
-                self.resume_tracee(pid, delivered)?;
+                self.handle_wait_status(pid, status)?;
             }
 
+            if let Some(error) = self.pending_esrch_error() {
+                return Err(error);
+            }
             Ok(())
+        }
+
+        fn handle_wait_status(
+            &mut self,
+            pid: libc::pid_t,
+            status: WaitStatus,
+        ) -> Result<(), String> {
+            if self.record_terminal_status(pid, status) {
+                return Ok(());
+            }
+
+            if let Some(error) = self
+                .tracees
+                .get(&pid)
+                .and_then(|tracee| tracee.pending_esrch.as_ref())
+            {
+                return Err(format!(
+                    "{error}; pid {pid} reported non-terminal status {status:?}"
+                ));
+            }
+
+            if !status.stopped() {
+                return Ok(());
+            }
+
+            if self.resume_mode(pid) == ResumeMode::Detach {
+                if let Err(error) = detach(pid, 0) {
+                    self.reconcile_ptrace_error(pid, error)?;
+                } else {
+                    self.tracees.remove(&pid);
+                }
+                return Ok(());
+            }
+
+            let signal = status.stopping_signal().unwrap_or(0);
+            let event = ptrace_event(status.as_raw());
+            if signal == (libc::SIGTRAP | PTRACE_SYSCALL_STOP) {
+                return self.handle_syscall_stop(pid);
+            }
+
+            if signal == libc::SIGTRAP && event != 0 {
+                return self.handle_ptrace_event(pid, event);
+            }
+
+            if signal == libc::SIGSTOP {
+                if let Some(tracee) = self.tracees.get_mut(&pid)
+                    && !tracee.options_set
+                {
+                    if let Err(error) = set_options(pid) {
+                        return self.reconcile_ptrace_error(pid, error);
+                    }
+                    tracee.options_set = true;
+                }
+                return self.resume_tracee(pid, 0);
+            }
+
+            let delivered = if signal == libc::SIGTRAP { 0 } else { signal };
+            self.resume_tracee(pid, delivered)
         }
 
         fn record_terminal_status(&mut self, pid: libc::pid_t, status: WaitStatus) -> bool {
@@ -245,6 +261,12 @@ mod platform {
             }
         }
 
+        fn pending_esrch_error(&self) -> Option<String> {
+            self.tracees
+                .values()
+                .find_map(|tracee| tracee.pending_esrch.clone())
+        }
+
         fn reconcile_ptrace_error(
             &mut self,
             pid: libc::pid_t,
@@ -253,10 +275,13 @@ mod platform {
             if !error.is_esrch() {
                 return Err(error.into_message());
             }
-            match wait_for_tracee(pid) {
-                Ok(status) if self.record_terminal_status(pid, status) => Ok(()),
-                Ok(_) | Err(_) => Err(error.into_message()),
+            let Some(tracee) = self.tracees.get_mut(&pid) else {
+                return Err(error.into_message());
+            };
+            if tracee.pending_esrch.is_none() {
+                tracee.pending_esrch = Some(error.into_message());
             }
+            Ok(())
         }
 
         fn handle_syscall_stop(&mut self, pid: libc::pid_t) -> Result<(), String> {
@@ -384,6 +409,7 @@ mod platform {
         active: Option<ActiveSyscall>,
         options_set: bool,
         mode: ResumeMode,
+        pending_esrch: Option<String>,
     }
 
     impl Tracee {
@@ -393,6 +419,7 @@ mod platform {
                 active: None,
                 options_set,
                 mode,
+                pending_esrch: None,
             }
         }
     }
@@ -529,21 +556,6 @@ mod platform {
 
         fn into_message(self) -> String {
             format!("{} failed for pid {}: {}", self.request, self.pid, self.error)
-        }
-    }
-
-    fn wait_for_tracee(pid: libc::pid_t) -> Result<WaitStatus, Errno> {
-        let target = Pid::from_raw(pid).ok_or(Errno::INVAL)?;
-        // `__WALL` is not exposed by rustix's `WaitOptions`; it has no rustix
-        // equivalent, so we keep the libc constant and pass its bits through.
-        let options = WaitOptions::from_bits_retain(libc::__WALL as _);
-        loop {
-            match waitpid(Some(target), options) {
-                Ok(Some((_, status))) => return Ok(status),
-                Ok(None) => continue,
-                Err(error) if error == Errno::INTR => continue,
-                Err(error) => return Err(error),
-            }
         }
     }
 
@@ -721,6 +733,7 @@ mod platform {
         use std::time::Duration;
 
         const HELPER_ENV: &str = "XSHT_TRACE_EXIT_RACE_HELPER";
+        const LEADER_HELPER_ENV: &str = "XSHT_TRACE_LEADER_EXIT_RACE_HELPER";
         const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
         const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -1070,27 +1083,176 @@ mod platform {
             }
         }
 
-        fn record_terminal_status_for_test(
+        fn drain_tracees(supervisor: &mut Supervisor) -> Result<(), String> {
+            while !supervisor.tracees.is_empty() {
+                let pids: Vec<_> = supervisor.tracees.keys().copied().collect();
+                let (pid, status) = wait_tracked(&pids, Instant::now() + WAIT_TIMEOUT)?;
+                if !supervisor.record_terminal_status(pid, status) {
+                    return Err(format!(
+                        "unexpected non-terminal status for pid {pid}: {status:?}"
+                    ));
+                }
+            }
+            Ok(())
+        }
+
+        fn maybe_run_leader_exit_race_helper() -> bool {
+            if std::env::var_os(LEADER_HELPER_ENV).is_none() {
+                return false;
+            }
+            let _worker = std::thread::spawn(|| {
+                loop {
+                    // SAFETY: getpid has no pointer arguments.
+                    unsafe { libc::syscall(libc::SYS_getpid) };
+                }
+            });
+            // SAFETY: getpid has no pointer arguments; the thread-group leader has tid == pid.
+            let leader = unsafe { libc::getpid() };
+            // SAFETY: tgkill stops only the traced thread-group leader.
+            unsafe {
+                libc::syscall(libc::SYS_tgkill, leader, leader, libc::SIGSTOP);
+            }
+            loop {
+                // SAFETY: pause has no pointer arguments.
+                unsafe { libc::pause() };
+            }
+        }
+
+        fn spawn_leader_killed_fixture(
+            test_name: &str,
+        ) -> (Supervisor, libc::pid_t, libc::pid_t, HelperChild) {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+                .env(LEADER_HELPER_ENV, "1")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // SAFETY: pre_exec only enables PTRACE_TRACEME.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::ptrace(
+                        libc::PTRACE_TRACEME,
+                        0,
+                        std::ptr::null_mut::<libc::c_void>(),
+                        std::ptr::null_mut::<libc::c_void>(),
+                    ) == -1
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let child = command.spawn().unwrap();
+            let root = child.id() as libc::pid_t;
+            let mut helper = HelperChild::new(child);
+            let mut supervisor = Supervisor::new(test_options());
+            supervisor.root_pid = root;
+            supervisor
+                .tracees
+                .insert(root, Tracee::new("root".to_string(), true, ResumeMode::Syscall));
+
+            let deadline = Instant::now() + WAIT_TIMEOUT;
+            assert!(wait_for_pid_bounded(root, deadline).unwrap().stopped());
+            set_options(root).unwrap();
+            ptrace(
+                libc::PTRACE_CONT as _,
+                root,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+            .unwrap();
+
+            let mut clones = Vec::new();
+            let mut root_ready = false;
+            while !root_ready {
+                let (pid, status) = wait_tracked(&helper.tracked, deadline).unwrap();
+                if status.exited() || status.signaled() {
+                    panic!("leader fixture pid {pid} exited early: {status:?}");
+                }
+                if !status.stopped() {
+                    continue;
+                }
+                let signal = status.stopping_signal().unwrap_or(0);
+                let event = ptrace_event(status.as_raw());
+                if signal == libc::SIGTRAP && event == libc::PTRACE_EVENT_CLONE {
+                    let child_pid = event_pid(pid).unwrap();
+                    helper.track(child_pid);
+                    clones.push(child_pid);
+                    supervisor.tracees.entry(child_pid).or_insert_with(|| {
+                        Tracee::new("worker".to_string(), false, ResumeMode::Syscall)
+                    });
+                    ptrace(
+                        libc::PTRACE_CONT as _,
+                        pid,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                    .unwrap();
+                    continue;
+                }
+                if pid == root && signal == libc::SIGSTOP {
+                    root_ready = true;
+                    continue;
+                }
+                let tracee = supervisor.tracees.get_mut(&pid).unwrap();
+                if !tracee.options_set {
+                    set_options(pid).unwrap();
+                    tracee.options_set = true;
+                }
+                ptrace(
+                    libc::PTRACE_CONT as _,
+                    pid,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+                .unwrap();
+            }
+            let worker = *clones.last().expect("helper worker clone");
+            assert!(clones.len() >= 2, "expected test thread and worker clones");
+            // SAFETY: root is the live traced thread-group leader just observed stopped.
+            assert_eq!(unsafe { libc::kill(root, libc::SIGKILL) }, 0);
+            wait_worker_terminal_bounded(worker, Instant::now() + WAIT_TIMEOUT).unwrap();
+            (supervisor, root, worker, helper)
+        }
+
+        fn resume_tracee_with_timeout(
             supervisor: &mut Supervisor,
             pid: libc::pid_t,
-            status: WaitStatus,
-        ) -> bool {
-            if status.exited() {
-                if pid == supervisor.root_pid {
-                    supervisor.root_status = Some(status.exit_status().unwrap_or(0) as u8);
+        ) -> Result<Result<(), String>, String> {
+            let unblock_pids: Vec<_> = supervisor
+                .tracees
+                .keys()
+                .copied()
+                .filter(|tracee| *tracee != pid)
+                .collect();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let deadline = Instant::now() + WAIT_TIMEOUT;
+            let mut timed_out = false;
+            let mut outcome = None;
+            std::thread::scope(|scope| {
+                let supervisor = &mut *supervisor;
+                scope.spawn(move || {
+                    let _ = sender.send(supervisor.resume_tracee(pid, 0));
+                });
+                match receiver.recv_timeout(WAIT_TIMEOUT) {
+                    Ok(result) => outcome = Some(result),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        timed_out = true;
+                        for unblock_pid in unblock_pids {
+                            let _ = wait_for_pid_bounded(
+                                unblock_pid,
+                                deadline + CLEANUP_TIMEOUT,
+                            );
+                        }
+                        let _ = receiver.recv_timeout(CLEANUP_TIMEOUT);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
                 }
-                supervisor.tracees.remove(&pid);
-                true
-            } else if status.signaled() {
-                if pid == supervisor.root_pid {
-                    let signal = status.terminating_signal().unwrap_or(0);
-                    supervisor.root_status = Some((128 + signal).min(255) as u8);
-                }
-                supervisor.tracees.remove(&pid);
-                true
-            } else {
-                false
+            });
+            if timed_out {
+                return Err(format!("timed out waiting for resume of pid {pid}"));
             }
+            outcome.ok_or_else(|| "resume thread did not report a result".to_string())
         }
 
         #[test]
@@ -1107,17 +1269,7 @@ mod platform {
 
             let resumed = supervisor.resume_tracee(worker, 0);
             assert!(resumed.is_ok(), "{resumed:?}");
-            assert!(!supervisor.tracees.contains_key(&worker));
-
-            while !supervisor.tracees.is_empty() {
-                let pids: Vec<_> = supervisor.tracees.keys().copied().collect();
-                let (pid, status) =
-                    wait_tracked(&pids, Instant::now() + WAIT_TIMEOUT).unwrap();
-                assert!(
-                    record_terminal_status_for_test(&mut supervisor, pid, status),
-                    "unexpected status for pid {pid}: {status:?}"
-                );
-            }
+            drain_tracees(&mut supervisor).unwrap();
             assert_eq!(supervisor.root_status, Some(37));
         }
 
@@ -1135,18 +1287,45 @@ mod platform {
 
             let handled = supervisor.handle_syscall_stop(worker);
             assert!(handled.is_ok(), "{handled:?}");
-            assert!(!supervisor.tracees.contains_key(&worker));
-
-            while !supervisor.tracees.is_empty() {
-                let pids: Vec<_> = supervisor.tracees.keys().copied().collect();
-                let (pid, status) =
-                    wait_tracked(&pids, Instant::now() + WAIT_TIMEOUT).unwrap();
-                assert!(
-                    record_terminal_status_for_test(&mut supervisor, pid, status),
-                    "unexpected status for pid {pid}: {status:?}"
-                );
-            }
+            drain_tracees(&mut supervisor).unwrap();
             assert_eq!(supervisor.root_status, Some(37));
+        }
+
+        #[test]
+        fn resume_leader_esrch_with_unreaped_worker_preserves_leader_status() {
+            if maybe_run_leader_exit_race_helper() {
+                return;
+            }
+            let (mut supervisor, root, _worker, _helper) = spawn_leader_killed_fixture(
+                "xsht::cli::trace::syscall_trace::platform::tests::resume_leader_esrch_with_unreaped_worker_preserves_leader_status",
+            );
+
+            let resumed = resume_tracee_with_timeout(&mut supervisor, root)
+                .unwrap_or_else(|error| panic!("{error}"));
+            assert!(resumed.is_ok(), "{resumed:?}");
+            drain_tracees(&mut supervisor).unwrap();
+            assert_eq!(supervisor.root_status, Some(128 + libc::SIGKILL as u8));
+        }
+
+        #[test]
+        fn pending_esrch_rejects_nonterminal_stop() {
+            if maybe_run_exit_race_helper() {
+                return;
+            }
+            let (mut supervisor, _worker, _go_write, _helper) = spawn_stopped_worker_fixture(
+                "xsht::cli::trace::syscall_trace::platform::tests::pending_esrch_rejects_nonterminal_stop",
+            );
+            let root = supervisor.root_pid;
+            let pending = format!("PTRACE_SYSCALL failed for pid {root}: No such process (os error 3)");
+            supervisor.tracees.get_mut(&root).unwrap().pending_esrch = Some(pending.clone());
+
+            // SAFETY: root is a live traced process; SIGSTOP only stops it.
+            assert_eq!(unsafe { libc::kill(root, libc::SIGSTOP) }, 0);
+            let (pid, status) =
+                wait_tracked(&[root], Instant::now() + WAIT_TIMEOUT).unwrap();
+            assert_eq!(pid, root);
+            let error = supervisor.handle_wait_status(pid, status).unwrap_err();
+            assert!(error.contains(&pending), "{error}");
         }
 
         #[test]
