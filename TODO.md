@@ -262,15 +262,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-494 · P2 · XSH has no filesystem change notifications, so Node dev-server scripts cannot be ported
-
-- **Area:** stdlib · fs
-- **Where:** fs module (no watch API); consumers: stuff crates/stuff-worker/scripts/dev.mjs, stats cloudflare/scripts/dev.ts, niceforge scripts/dev.mjs, tansu scripts/dev-hmr.mjs
-- **Problem:** The TypeScript-to-XSH campaign (stuff docs/roadmap.md, approved 2026-12-15) cannot port development servers that rebuild on change. Stuff's stuff-worker dev.mjs watches crate source and asset trees recursively and selected files in parent directories, debounces events, queues changes received during a build, closes its watchers on shutdown and reports watcher errors. XSH a9b1734f rejects `fs.watch(p".")` with `check.unknown-module-api: unknown module API fs.watch`, and no other watcher exists. Found by the stuff-worker pilot port (2026-12-15).
-- **Recommendation:** Proposed API. Effectful `fs.watch(trees: List[Path], files: List[Path], timeout: Duration) -> Result[Stream[Bool]]`. Watch existing trees recursively and selected filenames in existing parents (including absent files and atomic saves). Arm each directory before listing it and finish registration before returning, then take the initial build. Each pull yields true for one or more changes, including topology changes after refreshing coverage, or false on timeout. XSH chooses the quiet interval and rebuild policy. Setup errors return Err. Lost roots, access failures and inotify queue overflow fail the stream. Its scope owns the kernel queue and descriptors, including across child runs, with no worker thread. Use inotify on Linux and kqueue vnode filters on macOS for synchronous pulls without a callback run loop. Native macOS qualification pending.
-- **Fix with:** architect
-- **Effort:** L
-
 ### XSH-505 · P2 · Reflink qualification needs a native accelerated ARM guest
 
 - **Area:** Linux qualification
