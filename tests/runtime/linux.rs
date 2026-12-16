@@ -168,13 +168,17 @@ fn wait_for_trace_progress(
         let elapsed = now.duration_since(start);
         let inactive = now.duration_since(last_progress);
         if elapsed >= hard || inactive >= idle {
-            // Both fixtures start in a private group; kill any tracee along with the tracer.
+            // Both fixtures start in a private group; kill the tracer and any members still in that group.
             unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
             let _ = child.kill();
             let status = child.wait().expect("reap timed-out fixture child");
             let excerpt = |path: &Path| {
                 let mut bytes = Vec::new();
-                if let Ok(file) = std::fs::File::open(path) {
+                use std::io::{Seek, SeekFrom};
+                if let Ok(mut file) = std::fs::File::open(path)
+                    && let Ok(length) = file.metadata().map(|metadata| metadata.len())
+                    && file.seek(SeekFrom::Start(length.saturating_sub(4096))).is_ok()
+                {
                     let _ = file.take(4096).read_to_end(&mut bytes);
                 }
                 String::from_utf8_lossy(&bytes).into_owned()
@@ -197,12 +201,12 @@ fn trace_progress_wait_reaps_a_stalled_fixture_and_retains_diagnostics() {
         ["stdout", "stderr", "started", "spawned"].map(|name| dir.path().join(name));
     use std::os::unix::process::CommandExt as _;
 
-    let mut child = Command::new("sleep")
-        .arg("30")
+    let mut child = Command::new("sh")
+        .args(["-c", "printf '%s\\n' 'last known diagnostic' >&2; exec sleep 30"])
         .process_group(0)
+        .stderr(std::fs::File::create(&stderr).expect("create stderr capture"))
         .spawn()
         .expect("start stalled child");
-    std::fs::write(&stderr, "last known diagnostic").expect("write diagnostic");
     let error = wait_for_trace_progress(
         &mut child,
         [&stdout, &stderr, &started, &spawned],
