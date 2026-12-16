@@ -63,22 +63,35 @@ print "unreachable"
 }
 
 test test_a_hooks_writes_stay_in_its_snapshot { |ctx|
+  let fixture = fp"{ctx.core_dir.parent()}/formal/Xsh/Host/SignalBindingFixture.lean".read_text()?
+  let opening = fixture.split("r#\"")
+  assert opening.len() == 2
+  let closing = opening[1].split("\"#")
+  assert closing.len() == 2
+  let binding_rows = closing[0].split("\n")
+  assert binding_rows.len() == 4 and binding_rows[3] == ""
+  let expected = f"{binding_rows[0]}\n{binding_rows[1]}\nhook 42 41 -2 -3\n{binding_rows[2]}\ndefer 51 51 50\n"
   compare_routes(ctx, r"""let me = process.current_pid()?
 var xs: List[Int] = []
 var table: Map[Str, Int] = {}
 var n = 0
-defer { print f"defer {xs.len()} {table.len()} {n} {xs[xs.len() - 1]}" }
+defer {
+  print f"defer live {n}"
+  print f"defer {xs.len()} {table.len()} {xs[xs.len() - 1]}"
+}
 while n < 40 {
   xs += [n]
   table[f"k{n}"] = n
   n += 1
 }
 on USR1 [io] {
+  print f"hook before {n}"
   n = 1000
+  print f"hook after {n}"
   xs = xs.push(-1)
   xs += [-2]
   table["hook"] = -3
-  print f"hook {xs.len()} {table.len()} {n} {xs[xs.len() - 1]} {table["hook"]}"
+  print f"hook {xs.len()} {table.len()} {xs[xs.len() - 1]} {table["hook"]}"
 }
 while n < 60 {
   xs += [n]
@@ -87,7 +100,7 @@ while n < 60 {
   n += 1
 }
 print "unreachable"
-""", usr1_status()?, "hook 42 41 1000 -2 -3\ndefer 51 51 50 50\n")
+""", usr1_status()?, expected)
 }
 
 test test_a_later_hook_captures_the_bindings_at_its_own_arming { |ctx|

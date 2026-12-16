@@ -798,15 +798,6 @@ proc main() {
 - **Fix with:** typed-values
 - **Effort:** M
 
-### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
-
-- **Area:** Docs, signal hooks
-- **Where:** `docs/templates/SPEC.md` section 12.2; `execute_signal_hook` in `src/runtime/eval.rs`; `tests/xsh/signal-hook-publication.xsh`
-- **Problem:** SPEC 12.2 says a hook sees top-level values captured when it is armed. It does not say what happens to a top-level binding the hook assigns. The implementation runs the hook against its captured copy, so the write is visible to the rest of the hook and its helper calls and never reaches the script's own bindings or its `defer` actions. That behaviour is pinned by a test since `9dc9d3456` but is not a stated contract.
-- **Recommendation:** State the rule in SPEC 12.2 (edit the template, then `make docs`), or decide that such an assignment should be a check error and say that instead.
-- **Fix with:** technical-writing
-- **Effort:** S
-
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules

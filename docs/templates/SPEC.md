@@ -4871,9 +4871,10 @@ An entry script may declare one hook per signal at its top level:
   imported or loaded modules, cannot be exported, and are unsupported in
   `xshi`.
 - A hook is armed when its statement executes. It sees procs, pure functions,
-  and top-level values evaluated before it, with binding values captured when
-  it is armed. Helper calls share that snapshot. A signal that arrived before
-  arming is treated as having no hook.
+  and top-level values evaluated before it. The [lexical binding model](../formal/Xsh/Host/SignalShutdown.lean)
+  specifies what the hook reads when it starts, which of its own assignments it
+  can observe, and what outer cleanup sees. Helper calls share the hook's
+  snapshot. A signal that arrived before arming is treated as having no hook.
 - The first handled signal starts shutdown and runs its hook at most once,
   with its own defers. A second handled signal escalates: no hook re-entry,
   immediate `SIGKILL` of owned process groups, and remaining cleanup may be
