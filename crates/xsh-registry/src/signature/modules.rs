@@ -1532,6 +1532,19 @@ fn fs_scan_entry_type() -> Type {
 fn fs_module() -> ModuleSig {
     module_sig(vec![
         (
+            "watch",
+            sig(
+                vec![
+                    param("trees", Type::List(Box::new(Type::Path))),
+                    param("files", Type::List(Box::new(Type::Path))),
+                    param("timeout", Type::Duration),
+                ],
+                result(Type::Stream(Box::new(Type::Bool))),
+                false,
+                RuntimeOp::FsWatch,
+            ),
+        ),
+        (
             "walk",
             sig(
                 vec![

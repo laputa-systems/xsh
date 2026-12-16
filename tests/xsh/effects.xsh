@@ -13,6 +13,14 @@ proc run_lint(src: Path) [fs, process, error] -> Result[Str] {
   err.read_text()
 }
 
+test test_watch_requires_fs_effect { |ctx|
+  let src = test.temp_file(ctx, name: "t.xsh", contents: b"proc bad() [error] {\n  let _ = fs.watch([p\".\"], [], 1s)?\n}\n")?
+  let result = run_check(src)?
+  assert !result.ok
+  assert "check.effect-violation" in result.out
+  assert "fs" in result.out
+}
+
 test test_module_call_blocked_by_annotation { |ctx|
   let src = test.temp_file(ctx, name: "t.xsh", contents: b"proc bad() [fs] {\n  dns.lookup(\"g.com\")\n}\n")?
   let result = run_check(src)?
