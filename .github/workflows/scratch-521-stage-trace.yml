@@ -11,12 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify pinned base and Lean
         run: |
-          test "$(git rev-parse HEAD^^)" = 81740165820ff2e7fc89851346436d8a59ce954e
-          test "$(git diff --name-only HEAD^^ HEAD)" = .github/workflows/scratch-521-stage-trace.yml
+          test "$(git rev-parse HEAD^^^)" = 81740165820ff2e7fc89851346436d8a59ce954e
+          test "$(git diff --name-only HEAD^^^ HEAD)" = .github/workflows/scratch-521-stage-trace.yml
           test "$(cat formal/lean-toolchain)" = leanprover/lean4:v4.35.0
           base=lean-4.35.0-linux_aarch64
           archive="$RUNNER_TEMP/$base.tar.zst"
@@ -94,12 +94,16 @@ jobs:
           exact=original[a:b]
           prefix=original[:original.index("section Root")]
           opens="\n".join(x for x in original.splitlines() if x.startswith("open ") and ".Witness" in x)
-          Path(".work/Probe521.lean").write_text(prefix+opens+"\n\n"+"\n".join(definitions)+"\n\n"+exact+'#eval "PROBE521 FINAL " ++ probeExit (runCanonical delegatedFailureScript)\n')
+          scripts=Path("formal/Xsh/Proofs/Core/Scripts.lean").read_text()
+          canonical="def runCanonical (script : List Xsh.Syntax.Statement) : Exec witnessWorld :=\n  runScript scriptMachine 90 fullStart script"
+          assert scripts.count(canonical)==1
+          direct=canonical.replace("def runCanonical","def localCanonical")
+          Path(".work/Probe521.lean").write_text(prefix+opens+"\n\n"+"\n".join(definitions)+"\n\n"+exact+direct+'\n#eval "PROBE521 FINAL " ++ probeExit (localCanonical delegatedFailureScript)\n\nend Xsh.Proofs.Core.Producers\n')
           PY
           log="$RUNNER_TEMP/scratch-521-lean.log"
           export LEAN_PATH="$PWD/.work/formal-build/lib/lean"
           rc=0
-          lean -j 4 -M 8192 -s 65536 -o "$LEAN_PATH/Xsh/Semantics/CoreControl.olean" formal/Xsh/Semantics/CoreControl.lean > "$log" 2>&1 || rc=$?
+          lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build Xsh.Semantics.CoreControl > "$log" 2>&1 || rc=$?
           if test "$rc" -eq 0; then
             lean -j 4 -M 8192 -s 65536 .work/Probe521.lean >> "$log" 2>&1 || rc=$?
           fi
