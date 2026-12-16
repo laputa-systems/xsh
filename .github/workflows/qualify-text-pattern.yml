@@ -54,17 +54,18 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/xsh488"
           tool="$out/bin-b/xsht"
-          mkdir "$out/fixture"
-          cat > "$out/fixture/edge.xsh" <<'XSH'
-          proc probe(line: Str) [io, process] {
+          fixture=$(mktemp -d "$PWD/xsh488-fixture.XXXXXXXX")
+          trap 'rm -rf -- "$fixture"' EXIT
+          cat > "$fixture/edge.xsh" <<'XSH'
+          proc probe(line: Str) [io] {
             let parts = line.split("=")
             print parts[0] + parts[1]
             if line.starts_with("é") { print line.byte_slice(2, length: 1) }
             let escaped = line.split("\\t")
             print escaped[0] + escaped[1]
             print f"prefix {line}"
-            run printf '%s' "${line}"
           }
+          run make -j${cpu.count()} ?
           XSH
           compare() {
             local name="$1"; shift
@@ -74,11 +75,16 @@ jobs:
             XSH488_TOKEN_PARITY=1 "$tool" lint --only lint.prefer-text-pattern "$@" > "$out/$name-parity" 2>&1
             local test_status=$?
             set -e
-            test "$old" = "$test_status"
-            grep -Fx XSH488_TOKEN_WITNESS "$out/$name-parity"
+            if test "$old" -ne "$test_status" || ! grep -Fx XSH488_TOKEN_WITNESS "$out/$name-parity"; then
+              printf 'missing witness or status differs: %s old=%s parity=%s\n' "$name" "$old" "$test_status"
+              head -n 40 "$out/$name-old" "$out/$name-parity"
+              return 1
+            fi
             grep -F XSH488_TOKEN_MISMATCH "$out/$name-parity" || true
             diff -u <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d' "$out/$name-old") <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d; /^XSH488_TOKEN_/d' "$out/$name-parity")
           }
-          compare focused "$out/fixture/edge.xsh"
+          compare focused "$fixture/edge.xsh"
+          rm -rf -- "$fixture"
+          trap - EXIT
           compare corpus
           ! grep -F XSH488_TOKEN_MISMATCH "$out/focused-parity" "$out/corpus-parity"
