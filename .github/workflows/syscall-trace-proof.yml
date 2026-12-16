@@ -52,8 +52,19 @@ jobs:
           test "$(uname -m)" = aarch64
           echo "test source=$(git hash-object tests/runtime/linux.rs)"
           test "$(git hash-object tests/runtime/linux.rs)" = e29006618833da4bc505a37a8b9c7f677403fbc4
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker run --rm --init --privileged --platform linux/arm64 \
+            --user 1000:1000 -v "$PWD:/work" -w /work "$image" \
+            bash -s <<'TRACE_PROOF'
+          set -euo pipefail
+          test "$(pwd)" = /work
+          profile=/work/target/aarch64-unknown-linux-musl/verification
+          for product in xsh xshi xsht; do
+            echo "checking $profile/$product"
+            test -x "$profile/$product"
+          done
           echo 'Looking in integration test executables for the exact runtime members'
-          for candidate in $(find target/aarch64-unknown-linux-musl -type f -name 'integration-*' -executable); do
+          for candidate in $(find "$profile" -type f -name 'integration-*' -executable); do
             echo "listing $candidate"
             tests="$("$candidate" --list)"
             if grep -q 'xsht_syscall_trace_subprocess_spawn_reaches_exec: test' <<< "$tests"; then
@@ -77,3 +88,4 @@ jobs:
             printf "%s PASS\n" "$1"
           ' _ '{}'
           echo '80/80 focused native AArch64 syscall trace tests passed'
+          TRACE_PROOF
