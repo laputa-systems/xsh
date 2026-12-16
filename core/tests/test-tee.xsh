@@ -196,11 +196,11 @@ test test_tee_exit_mode_reports_each_failed_output_in_the_current_chunk { |ctx|
   let script = fp"{ctx.core_dir}/tee.xsh"
   let out = fp"{root}/copied"
   let err = fp"{root}/error"
-  let code = fp"{root}/status"
-  let status = run.status sh -c "(\"$0\" \"$1\" --output-error=exit \"$2\" /dev/full < \"$3\" 2> \"$5\"; printf '%s' \"$?\" > \"$4\") | head -c 0" ${ctx.xsh_bin} $script $out $input $code $err
+  let pipe = fp"{root}/stdout"
+  # Open both ends, then wait for the only reader to close before starting tee.
+  let status = run.status sh -c "mkfifo \"$5\" || exit 2; (: < \"$5\") & reader=$!; exec 3> \"$5\"; wait \"\$reader\" || exit 2; exec \"$0\" \"$1\" --output-error=exit \"$2\" /dev/full < \"$3\" >&3 3>&- 2> \"$4\"" ${ctx.xsh_bin} $script $out $input $err $pipe
 
-  assert status.exited_with(0)
-  assert code.read_text()? == "1"
+  assert status.exited_with(1)
   assert err.read_text()? == "tee: 'standard output': Broken pipe\ntee: /dev/full: No space left on device\n", err.read_text()?
   assert out.read_bytes()?.len() > 0
   assert out.read_bytes()?.len() < input.read_bytes()?.len()
