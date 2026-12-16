@@ -146,39 +146,117 @@ fn xsht_syscall_trace_includes_summary_when_ptrace_available() {
 }
 
 #[cfg(target_os = "linux")]
+fn wait_for_trace_progress(
+    child: &mut Child,
+    watched: [&Path; 4],
+    idle: Duration,
+    hard: Duration,
+) -> Result<std::process::ExitStatus, String> {
+    let start = Instant::now();
+    let mut last_progress = start;
+    let mut lengths = [0; 4];
+    loop {
+        if let Some(status) = child.try_wait().expect("poll fixture child") {
+            return Ok(status);
+        }
+        let current = watched.map(|path| std::fs::metadata(path).map_or(0, |m| m.len()));
+        let now = Instant::now();
+        if current != lengths {
+            lengths = current;
+            last_progress = now;
+        }
+        let elapsed = now.duration_since(start);
+        let inactive = now.duration_since(last_progress);
+        if elapsed >= hard || inactive >= idle {
+            // Both fixtures start in a private group; kill the tracer and any members still in that group.
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+            let _ = child.kill();
+            let status = child.wait().expect("reap timed-out fixture child");
+            let excerpt = |path: &Path| {
+                let mut bytes = Vec::new();
+                use std::io::{Seek, SeekFrom};
+                if let Ok(mut file) = std::fs::File::open(path)
+                    && let Ok(length) = file.metadata().map(|metadata| metadata.len())
+                    && file.seek(SeekFrom::Start(length.saturating_sub(4096))).is_ok()
+                {
+                    let _ = file.take(4096).read_to_end(&mut bytes);
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            return Err(format!(
+                "trace fixture timed out after {elapsed:?} (idle {inactive:?}, status {status}, progress {lengths:?})\nstdout: {}\nstderr: {}",
+                excerpt(watched[0]),
+                excerpt(watched[1]),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn trace_progress_wait_reaps_a_stalled_fixture_and_retains_diagnostics() {
+    let dir = tempfile::tempdir().expect("create fixture directory");
+    let [stdout, stderr, started, spawned] =
+        ["stdout", "stderr", "started", "spawned"].map(|name| dir.path().join(name));
+    use std::os::unix::process::CommandExt as _;
+
+    let mut child = Command::new("sh")
+        .args(["-c", "printf '%s\\n' 'last known diagnostic' >&2; exec sleep 30"])
+        .process_group(0)
+        .stderr(std::fs::File::create(&stderr).expect("create stderr capture"))
+        .spawn()
+        .expect("start stalled child");
+    let error = wait_for_trace_progress(
+        &mut child,
+        [&stdout, &stderr, &started, &spawned],
+        Duration::from_millis(100),
+        Duration::from_secs(5),
+    )
+    .expect_err("stalled child must time out");
+    assert!(error.contains("timed out after"), "{error}");
+    assert!(error.contains("last known diagnostic"), "{error}");
+    assert!(child.try_wait().expect("poll reaped child").is_some());
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn xsht_syscall_trace_subprocess_spawn_reaches_exec() {
-    let script = write_temp_script(
-        "syscall-trace-subprocess-spawn",
+    let dir = tempfile::tempdir().expect("create trace fixture directory");
+    let [script, stdout, stderr, started, spawned] =
+        ["fixture.xsh", "stdout", "stderr", "started", "spawned"].map(|name| dir.path().join(name));
+    std::fs::write(
+        &script,
         r#"
+p"started".write("1")
 let out = run.text printf "%s\n" "hi" ?
+p"spawned".write("1")
 print ${out.trim()}
 "#,
-    );
+    )
+    .expect("write trace fixture");
+    // A trace can exceed a pipe buffer before the parent finishes waiting.
+    use std::os::unix::process::CommandExt as _;
+
     let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
         .args(["trace", "--syscalls", "--trace-top-syscalls", "3"])
         .arg(&script)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .current_dir(dir.path())
+        .process_group(0)
+        .stdout(std::fs::File::create(&stdout).expect("create stdout capture"))
+        .stderr(std::fs::File::create(&stderr).expect("create stderr capture"))
         .spawn()
         .expect("run xsht");
 
-    let status = wait_child_status(&mut child, Duration::from_secs(10));
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    child
-        .stdout
-        .take()
-        .expect("child stdout")
-        .read_to_end(&mut stdout)
-        .expect("read child stdout");
-    child
-        .stderr
-        .take()
-        .expect("child stderr")
-        .read_to_end(&mut stderr)
-        .expect("read child stderr");
-    let _ = std::fs::remove_file(script);
+    let status = wait_for_trace_progress(
+        &mut child,
+        [&stdout, &stderr, &started, &spawned],
+        Duration::from_secs(30),
+        Duration::from_secs(120),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let stdout = std::fs::read(stdout).expect("read fixture stdout");
+    let stderr = std::fs::read(stderr).expect("read fixture stderr");
 
     let stderr = String::from_utf8(stderr).unwrap();
     if !status.success() && stderr.contains("syscall tracing setup failed") {

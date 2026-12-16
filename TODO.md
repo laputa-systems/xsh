@@ -460,15 +460,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-336 · P3 · The syscall trace spawn test's fixed 10 s bound fails on a busy host
-
-- **Area:** Tests
-- **Where:** `xsht_syscall_trace_subprocess_spawn_reaches_exec` in `tests/runtime/linux.rs`, which waits with `wait_child_status(&mut child, Duration::from_secs(10))` (`tests/runtime/common.rs`)
-- **Problem:** The test runs `xsht trace --syscalls` on a script that spawns a subprocess, so every system call of the traced tree stops under ptrace. In gate batch 18 (2026-12-07, head `aaa03ed2d`, host at load 40 with five lanes building) it failed with `timed out waiting for canceled xsh process: signal: 9 (SIGKILL)` and stopped `test-runtime` and the rest of its chunk; the same eight cases passed when rerun alone minutes later. The bound cannot tell a hung trace from a slow one, as in XSH-255. It recurred on 2026-12-15 in Crabc's matched AArch64 qualification ([job](https://github.com/joshuarli/crabc/actions/runs/49653171210/job/152931237565)) on the stock-musl side: the helper killed the subprocess after 10 s although the identical executable passed the previous run, and the timeout discarded the child's diagnostics.
-- **Recommendation:** Give the wait the progress-based liveness XSH-255 gives the signal storm (new trace output or a marker file counts as progress, with a generous hard cap), or share one helper between the two. Report the elapsed time in the failure detail.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-347 · P3 · net.download stages as NAME.tmp.PID.COUNT, not the .NAME.RANDOM.tmp form of the filesystem writers
 
 - **Area:** Standard library, network, filesystem
