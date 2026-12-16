@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 502
+Next: 505
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -270,6 +270,24 @@ match total() {
 - **Recommendation:** Add a watcher API backed by inotify on Linux and FSEvents or kqueue on macOS. It should report events, cover subtrees recursively, surface errors instead of dropping them, and release watchers when the scope ends. Test event delivery, recursive coverage, error reporting and cleanup, including changes made while a child process runs. Then document it in the TypeScript porting guide's fs.watch row.
 - **Fix with:** architect
 - **Effort:** L
+
+### XSH-502 · P2 · GNU head can fail to start at its calibrated memory ceiling
+
+- **Area:** core tests
+- **Where:** `core/tests/test-gnu-head.xsh::test_gnu_head_head_c_log`
+- **Problem:** In [run 49699476763](https://github.com/joshuarli/crabc/actions/runs/49699476763) musl started at 50000 KiB and failed even for -c-1 at 58000 KiB, obscuring the negative-count result.
+- **Recommendation:** Validate the tiny control at the actual bounded ceiling before both large counts.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-503 · P2 · The sandbox RSS test can exhaust worker data before sampling
+
+- **Area:** fuzz tests
+- **Where:** `crates/xsh-fuzz/tests/soundness.rs::sandbox_kills_a_child_over_the_memory_limit`
+- **Problem:** In [run 49703635476](https://github.com/joshuarli/crabc/actions/runs/49703635476) 4/40 Crabc workers failed independently before the parent observed excess RSS.
+- **Recommendation:** Hold a bounded resident workload above the sampling threshold and require a parent kill. Distinguish worker allocation failure.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -675,7 +693,6 @@ match total() {
 - **Recommendation:** Infer the seed's element type from the block's result, or reject the program with a checker diagnostic that asks for an annotated seed, and add a native test for both forms.
 - **Fix with:** root-cause
 - **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
@@ -710,6 +727,14 @@ match total() {
 - **Recommendation:** When the preparation thread is in use, have the main thread hand pending process-directed signals over (for example, re-raise to the process each signal `sigpending` reports once the worker has unblocked it), or keep the main thread's mask equal to the worker's for signals the script captures. Then run the daemon tests with a debug build on macOS.
 - **Fix with:** root-cause
 - **Effort:** M
+```xsh
+proc main() {
+  let data = bytes.from_text("payload")
+  # wanted: let out = run.capture --bytes cat <<< $data
+  let out = run.capture --bytes cat < p"/dev/null"
+  print f"{out.stdout.len()} of {data.len()}"
+}
+```
 ### XSH-445 · P3 · Core tests assume Linux file and atime behavior
 
 - **Area:** Tests, macOS
@@ -719,6 +744,12 @@ match total() {
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process
@@ -727,14 +758,6 @@ match total() {
 - **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
-```xsh
-proc main() {
-  let data = bytes.from_text("payload")
-  # wanted: let out = run.capture --bytes cat <<< $data
-  let out = run.capture --bytes cat < p"/dev/null"
-  print f"{out.stdout.len()} of {data.len()}"
-}
-```
 ### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
 
 - **Area:** checker, lint
@@ -744,12 +767,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
-proc main() {
-  print f"{try { fails() } is Err(_)}"
-}
-```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -758,6 +775,7 @@ proc main() {
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
 
 - **Area:** stdlib · json codec
@@ -854,6 +872,15 @@ proc main() {
 - **Where:** `core/tests/test-tee.xsh`, `test_tee_exit_mode_reports_each_failed_output_in_the_current_chunk`
 - **Problem:** On 2026-12-15 the native Ubuntu job of [run 49659478823](https://github.com/laputa-systems/xsh/actions/runs/49659478823) (a docs-only PR) failed this test: stderr held only `tee: /dev/full: No space left on device`, without the expected `tee: 'standard output': Broken pipe`. The test expects both failures in the same chunk, so the closed-stdout reader has to be gone before tee writes; on a loaded runner the write can land before the reader closes.
 - **Recommendation:** Make the test close the reader deterministically before tee's first write (for example, wait for the reader to exit, or start tee with a stdout pipe whose read end is already closed). Do not drop the broken-pipe assertion. Acceptance: the test passes 200 times under parallel load.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-504 · P3 · Directory errors omit the operation and path
+
+- **Area:** filesystem diagnostics
+- **Where:** `src/runtime/eval/lowered_run.rs` in lowered_user_root and lowered_project_root
+- **Problem:** [Run 49694489489](https://github.com/joshuarli/crabc/actions/runs/49694489489) reported only fs-dir and permission denied, leaving the inaccessible directory unknown.
+- **Recommendation:** Include the operation and path for directory creation and open errors while preserving errno and span.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -1136,6 +1163,13 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
 
 - **Area:** Modules, prepared cache
@@ -1162,13 +1196,6 @@ proc main() {
 - **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
 
@@ -1376,3 +1403,4 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Decide whether XSH needs collation at all. Most fleet ports sort machine identifiers, where code-point order is the better contract. If it does, add an explicit collator (a locale argument and no dependence on ambient `LC_*`) backed by a vetted Unicode collation implementation, with tests for accents, the Danish `aa` rule and stability. Until then, the guide tells porters to pin code-point order and restrict the input alphabet.
 - **Fix with:** architect
 - **Effort:** M
+
