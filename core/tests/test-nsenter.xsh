@@ -24,7 +24,7 @@ proc nsenter(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[R
 proc require_user_namespaces(ctx: TestContext) [fs, process, error] -> Result[Bool] {
   let probe = run_applet(ctx, "unshare", ["-r", "true"])?
   if probe.status != 0 {
-    test.skip(f"the kernel refuses unprivileged user namespaces: {probe.stderr.trim()}")
+    test.skip("the kernel refuses unprivileged user namespaces")
     return false
   }
   true
@@ -146,7 +146,7 @@ test test_nsenter_forks_to_enter_a_time_namespace_unless_told_not_to { |ctx|
   guard require_user_namespaces(ctx) else { return }
   let probe = run_applet(ctx, "unshare", ["-r", "-T", "true"])?
   if probe.status != 0 {
-    test.skip(f"the kernel has no time namespaces: {probe.stderr.trim()}")
+    test.skip("the kernel has no time namespaces")
     return
   }
   let holder = hold(ctx, ["-U", "-r", "-T"])?

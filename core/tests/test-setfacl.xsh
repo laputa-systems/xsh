@@ -33,7 +33,7 @@ test test_setfacl_kernel_masks_defaults_and_invalid_records_preserve_files { |ct
   let root = test.temp_dir(ctx, name: "acl-kernel")?
   let file = fp"{root}/file"; file.write("keep", mode: 0o640);  let probe = fs.xattr_set(file, "system.posix_acl_access", acl.encode(acl.calculate_mask(acl.parse("u::rw-,u:12345:r--,g::r--,o::---")?))?)
   if let Err(failure) = probe {
-    if (failure.errno ?? -1) in [95, 45, 1] { test.skip(f"ACL fixture unavailable: {failure.message}"); return }
+    if (failure.errno ?? -1) in [95, 45, 1] { test.skip("ACL fixture unavailable"); return }
     test.fail(failure.message)
   }
   let before = fs.xattr_get(file, "system.posix_acl_access")?

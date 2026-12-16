@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 515
+Next: 519
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,15 +10,6 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
-
-### XSH-514 · P3 · Move XSHT test inventory and selection CLI contracts to native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** `crates/xsht/tests/cli.rs` portable `xsht test` inventory, exact-ID selection and receipt tests
-- **Problem:** Deterministic black-box selection contracts still use Rust only to build fixture trees, invoke the CLI, and check reports.
-- **Recommendation:** Port the whole portable family in one PR: stable inventory order, exact-ID and newline-file inputs, equivalent list and execution receipts, error paths and selected invalid modules. Run old and new against the same Linux binary and prove native test discovery before deleting exclusive Rust tests and helpers. Keep Rust tests that need FIFO, process lifecycle, timeout, receipt-write failure, or ARG_MAX behavior. Do not change discovery or execution policy.
-- **Fix with:** none
-- **Effort:** M
 
 ### XSH-225 · P1 · Binding publication copies whole values, so top-level collection growth can be quadratic
 
@@ -191,6 +182,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
+### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
+
+- **Area:** Tooling, test runner
+- **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
+- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts.
+- **Recommendation:** Run each test file in a child `xsht` process (the runner already re-executes itself for some cases) and report a child that dies on a signal as a failure of the tests it was running, or at least record the running test IDs so a crash names them. Measure the per-file process cost against the shared prepared program first.
+- **Fix with:** none
+- **Effort:** L
+
 ```xsh
 error Narrow = Bad
 
@@ -207,15 +207,6 @@ match total() {
   Err(Narrow.Bad) => print "narrow"
 }
 ```
-
-### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
-
-- **Area:** Tooling, test runner
-- **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
-- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts.
-- **Recommendation:** Run each test file in a child `xsht` process (the runner already re-executes itself for some cases) and report a child that dies on a signal as a failure of the tests it was running, or at least record the running test IDs so a crash names them. Measure the per-file process cost against the shared prepared program first.
-- **Fix with:** none
-- **Effort:** L
 
 ### XSH-446 · P2 · A reassigned top-level or block-local `var` passed to a generic function fails to load
 
@@ -693,6 +684,7 @@ match total() {
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern
 
 - **Area:** Checker
@@ -701,7 +693,6 @@ match total() {
 - **Recommendation:** Resolve an unqualified constructor pattern against the scrutinee's enum when its type is known, as for a local enum. Otherwise name the qualified variant (`facts.Found`) in the diagnostic. Add the imported-enum match and `if let` to a checker test.
 - **Fix with:** root-cause
 - **Effort:** S
-
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process
@@ -710,14 +701,7 @@ match total() {
 - **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
-```xsh
-proc main() {
-  let data = bytes.from_text("payload")
-  # wanted: let out = run.capture --bytes cat <<< $data
-  let out = run.capture --bytes cat < p"/dev/null"
-  print f"{out.stdout.len()} of {data.len()}"
-}
-```
+
 ### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
 
 - **Area:** checker, lint
@@ -726,11 +710,12 @@ proc main() {
 - **Recommendation:** Warn when a `try` block's value is a `Result` that is never propagated with `?`, suggesting `try { f()? }` or dropping `try`.
 - **Fix with:** none
 - **Effort:** S
-
 ```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
 proc main() {
-  print f"{try { fails() } is Err(_)}"
+  let data = bytes.from_text("payload")
+  # wanted: let out = run.capture --bytes cat <<< $data
+  let out = run.capture --bytes cat < p"/dev/null"
+  print f"{out.stdout.len()} of {data.len()}"
 }
 ```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
@@ -741,6 +726,13 @@ proc main() {
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
+
+```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
+proc main() {
+  print f"{try { fails() } is Err(_)}"
+}
+```
 ### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
 
 - **Area:** stdlib · json codec
@@ -749,7 +741,6 @@ proc main() {
 - **Recommendation:** Decide how the codec reports a big integer beyond i64 (a bounded big-integer error, or decode as Float) and whether repeated-key detection belongs in it or stays in the private decoder; then delete `decode_json` where the native codec suffices. Acceptance: a native test pins the big-integer behavior and any remaining private decoder use is documented.
 - **Fix with:** architect
 - **Effort:** M
-
 ### XSH-472 · P3 · Three argparse-style option parsers live in dev/performance
 
 - **Area:** dev tooling · performance harnesses
@@ -801,6 +792,33 @@ proc main() {
 - **Where:** tests/runtime/collections.rs::list_append_forms_scale_linearly_in_allocation_and_time and top_level_list_append_forms_scale_linearly_in_allocation_and_time
 - **Problem:** At 57c2e10a0 on busy x86-64 threadripper, cargo dev gate tests/libc_hygiene.rs tests/core_compat_extra/cp.rs tests/linux_priv.rs tests/runtime/coverage.rs failed both push CPU ratios at 35.4× and 40.1× for 16× the input, above the 35× bound. The identical verification integration executable passed both with --test-threads=1, including a full serial runtime:: --skip runtime::coverage:: control (218/218). This does not isolate contention from a cost regression.
 - **Recommendation:** Interleave parallel and isolated controls on a quiet host. Inspect cpu_time_ns and allocation scaling for each form without changing either bound.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-514 · P3 · Move XSHT test inventory and selection CLI contracts to native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** `crates/xsht/tests/cli.rs` portable `xsht test` inventory, exact-ID selection and receipt tests
+- **Problem:** Deterministic black-box selection contracts still use Rust only to build fixture trees, invoke the CLI, and check reports.
+- **Recommendation:** Port the whole portable family in one PR: stable inventory order, exact-ID and newline-file inputs, equivalent list and execution receipts, error paths and selected invalid modules. Run old and new against the same Linux binary and prove native test discovery before deleting exclusive Rust tests and helpers. Keep Rust tests that need FIFO, process lifecycle, timeout, receipt-write failure, or ARG_MAX behavior. Do not change discovery or execution policy.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-515 · P3 · Native skip conditions still branch on provider-dependent error and stderr text
+
+- **Area:** Tests, provider independence
+- **Where:** `core/tests/test-syslog-libc.xsh` (`run_scene`), `core/tests/test-fdu-scan.xsh` (mount-namespace skip), `core/tests/test-unshare.xsh` (`--mount-proc` skip checks), `core/tests/support/dhcp_scenario.xsh` (`run_scenario`), `core/tests/test-ping.xsh`, `core/tests/test-ping6.xsh`, `core/tests/test-tracepath.xsh`
+- **Problem:** The matched promotion fixture work removed temp paths and raw messages from skip reason text and made the dd preconditions order-independent, but many skip decisions still match exact error or stderr wording (`failure.message == ...`, `"unshare failed" in ran.stderr`, `"mount /proc failed" in ran.stderr`, `"Operation not permitted" in ran.stderr`, and similar checks). A provider or wrapper that reports the same host condition with different wording can fail instead of skipping or select a different branch, so skip outcomes still depend on provider text. The fixture brief limited this change to reason text and precondition order.
+- **Recommendation:** Give the relevant host boundaries structured error kinds or errno values and branch on those, keeping exact-text assertions only where the text is the tested CLI contract. Add a fixture that changes the wrapper wording and pin both stock-musl and Crabc-provider agreement for these skip outcomes.
+- **Fix with:** typed-values
+- **Effort:** M
+
+### XSH-518 · P3 · Lifecycle cancellation fixtures time out waiting for child XSH startup under parallel native load
+
+- **Area:** Tests, native runner
+- **Where:** `dev/tests/test-lifecycle.xsh` (`test_a_cancelled_gate_gives_its_adapters_the_time_their_cleanup_needs`, `test_a_cancelled_gate_removes_a_container_only_after_its_children_had_their_grace`), `ready.exists()` polling loops
+- **Problem:** Both fixtures wait only 100 iterations of 100 ms for the spawned child script to create `ready`. A debug `xsh` startup that loads `dev/context`, `gates` and `targets` is near 5-6 s alone; when 323 changed-file tests ran in parallel, one fixture passed at 10.0 s and the other failed `ready.exists()?` at 10.3 s with no child output. The assertion is sound, but the fixed startup wait is load-sensitive and flakes the regression that runs these fixtures under numeric temp paths.
+- **Recommendation:** Wait for readiness with a longer bound or a condition-driven wait whose timeout names the child and captures its output, or make the child fixture cheaper to start; keep the cancellation assertions and the timeout meaningful for real hangs. Verify under a loaded native run.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -1092,6 +1110,13 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-389 · P4 · list-argument-growth.xsh fails its wall-clock linearity check under host load
 
 - **Area:** Tests
@@ -1109,13 +1134,6 @@ proc main() {
 - **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
 
@@ -1323,3 +1341,21 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Decide whether XSH needs collation at all. Most fleet ports sort machine identifiers, where code-point order is the better contract. If it does, add an explicit collator (a locale argument and no dependence on ambient `LC_*`) backed by a vetted Unicode collation implementation, with tests for accents, the Danish `aa` rule and stability. Until then, the guide tells porters to pin code-point order and restrict the input alphabet.
 - **Fix with:** architect
 - **Effort:** M
+
+### XSH-516 · P4 · Some native skip reasons still interpolate host configuration values
+
+- **Area:** Tests, provider independence
+- **Where:** `core/tests/test-gnu-chown.xsh` (group name), `core/tests/test-dhcp-reference.xsh` (missing tool name), `core/tests/test-ping.xsh` and `core/tests/test-tracepath.xsh` (address/family), `core/tests/test-uu-rm.xsh` (nesting depth), `core/tests/support/util_linux.xsh` (command name), `tests/xsh/stdlib/fs_write_mode.xsh` (requested and stored mode)
+- **Problem:** The provider-facing skip reasons no longer embed temp paths, PIDs, or raw error text, but these remaining reasons still include host configuration, tool names, loopback addresses, or filesystem limits. They are stable across the two promotion providers on one host but can still differ across images, filesystems, or hardware even when the skip condition is the same kind of missing capability. They were left unchanged because the fixture brief targeted temp paths, PIDs, and provider-dependent error text.
+- **Recommendation:** Decide whether skip reasons must be canonical per condition; if so replace these interpolations with fixed reason text and keep host details in captured diagnostics, then verify the reasons remain equal across the providers and host fixtures.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-517 · P4 · Unquoted absolute path command words fail when a component starts with 0o, 0x or 0b
+
+- **Area:** Syntax, lexer, tests
+- **Where:** `lex_number` in `src/syntax/lexer.rs`; `formal/Xsh/Syntax/Grammar/Lexer.lean`; repro `run /tmp/0otmp/true` reports `lex.invalid-octal`
+- **Problem:** The matched promotion run's lifecycle fixtures failed because an interpolated temp path with a `0o` component was written unquoted into generated XSH. Quoting generated paths fixes the fixtures, but the language still rejects an unquoted absolute path command word whenever any path component starts with `0o`, `0x`, or `0b`; `xsht check` reports `lex.invalid-octal` for `run /tmp/0otmp/true`. This also affects user scripts and other generated command lines.
+- **Recommendation:** Decide whether command-word and path lexing should keep these components as path text or require quoting. If accepted, update the lexer, grammar, and conformance tests and add a regression; if quoting is required, state it in the syntax rule and give a diagnostic that points to quoting the path.
+- **Fix with:** architect
+- **Effort:** S

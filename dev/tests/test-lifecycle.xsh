@@ -1051,7 +1051,7 @@ on TERM --pre-cancel=20s [fs, process, env, time, error, io] {{
 }}
 
 proc main() [fs, process, env, time, error, io] {{
-  run {adapter}
+  run p"{adapter}"
 }}
 """)
   let search_path = env.get_or("PATH", "")?
@@ -1183,7 +1183,7 @@ proc main() [fs, process, env, time, error, io] {{
   let registry = docker.owned_container_dir(ctx)?
   registry.mkdir(parents: true)?
   fp"{{registry}}/gate-lane-1.cid".write("{id}")?
-  run {adapter}
+  run p"{adapter}"
 }}
 """)
   let search_path = f"{tools}:{env.get_or("PATH", "")?}"
@@ -1215,6 +1215,43 @@ proc main() [fs, process, env, time, error, io] {{
     position += 1
   }
   assert chown_at >= 0 and rm_at > chown_at
+}
+
+test test_cancelled_gate_fixtures_accept_temp_directory_names_that_start_like_numbers { |ctx|
+  test.timeout(ctx, 180s)
+  let repository = fs.cwd()?
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  for prefix in ["0o", "0x", "0b"] {
+    let tmp = fp"{ctx.temp_root}/{prefix}tmp"
+    tmp.mkdir()
+    let out = fp"{tmp}/stdout"
+    let err = fp"{tmp}/stderr"
+    let plan = process.command_argv(
+      xsht,
+      [
+        xsht,
+        "test",
+        "--jobs",
+        "1",
+        "--exact-id",
+        "dev/tests/test-lifecycle.xsh::test_a_cancelled_gate_gives_its_adapters_the_time_their_cleanup_needs",
+        "--exact-id",
+        "dev/tests/test-lifecycle.xsh::test_a_cancelled_gate_removes_a_container_only_after_its_children_had_their_grace",
+      ],
+      cwd: repository,
+      env: {
+        TMPDIR: tmp,
+        PATH: env.get_or("PATH", "")?,
+        XSH_MODULE_PATH: fp"{repository}/dev",
+        CARGO_BIN_EXE_xsh: ctx.xsh_bin,
+      },
+      stdout: out,
+      stderr: err,
+      timeout: 120s,
+    )
+    let status = process.run(plan)?
+    assert status.exited_with(0), f"TMPDIR {prefix}:\n{out.read_text()?}{err.read_text()?}"
+  }
 }
 
 test test_an_unverifiable_removal_is_reported_with_the_id_and_the_manual_command { |ctx|

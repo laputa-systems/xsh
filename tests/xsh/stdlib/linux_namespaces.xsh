@@ -28,18 +28,15 @@ proc require_user_namespaces() [process, env, error] -> Result[Bool] {
     return false
   }
   let plan = process.command_argv("true", ["true"])
-  match linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true) {
-    Ok(status) => {
-      guard status.shell_code()? == 0 else {
-        test.skip("the kernel refuses unprivileged user namespaces")
-        return false
-      }
-      true
+  if let Ok(status) = linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true) {
+    guard status.shell_code()? == 0 else {
+      test.skip("the kernel refuses unprivileged user namespaces")
+      return false
     }
-    Err(failure) => {
-      test.skip(f"the kernel refuses unprivileged user namespaces: {failure.message}")
-      false
-    }
+    true
+  } else {
+    test.skip("the kernel refuses unprivileged user namespaces")
+    false
   }
 }
 

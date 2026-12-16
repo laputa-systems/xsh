@@ -18,7 +18,7 @@ proc invoke(ctx: TestContext, args: List[Str], stdin = b"") [fs, process, error]
 proc require_user_namespaces(ctx: TestContext) [fs, process, error] -> Result[Bool] {
   let probe = invoke(ctx, ["-r", "true"])?
   if probe.status != 0 {
-    test.skip(f"the kernel refuses unprivileged user namespaces: {probe.stderr.trim()}")
+    test.skip("the kernel refuses unprivileged user namespaces")
     return false
   }
   true
@@ -175,7 +175,7 @@ test test_unshare_mount_proc_shows_the_new_pid_namespace { |ctx|
   let probe = program(ctx, "proc.xsh", "print fp\"/proc/self/stat\".read_text()?.fields()[0]\n")
   let ran = invoke(ctx, ["-r", "-p", "-f", "--mount-proc", ctx.xsh_bin.display(), probe.display()])?
   if ran.status != 0 and ran.stderr.find("mount /proc failed") != null {
-    test.skip(f"procfs cannot be mounted in this environment: {ran.stderr.trim()}")
+    test.skip("procfs cannot be mounted in this environment")
     return
   }
   assert ran.status == 0, ran.stderr
@@ -191,7 +191,7 @@ test test_unshare_mount_proc_accepts_a_directory { |ctx|
   assert missing.stderr == f"unshare: mount {dir}/absent failed: No such file or directory\n"
   let ran = invoke(ctx, ["-r", "-p", "-f", f"--mount-proc={dir}", ctx.xsh_bin.display(), probe.display()])?
   if ran.status != 0 and ran.stderr.find("failed: Operation not permitted") != null {
-    test.skip(f"procfs cannot be mounted in this environment: {ran.stderr.trim()}")
+    test.skip("procfs cannot be mounted in this environment")
     return
   }
   assert ran.status == 0, ran.stderr

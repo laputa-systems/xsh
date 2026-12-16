@@ -32,19 +32,16 @@ proc need_icmp(family: Str) [process, net, error] {
   let c = linux.net_constants()
   let domain = if family == "inet6" { c.AF_INET6 } else { c.AF_INET }
   let protocol = if family == "inet6" { c.IPPROTO_ICMPV6 } else { c.IPPROTO_ICMP }
-  match linux.socket(domain, c.SOCK_DGRAM, protocol) {
-    Err(failure) => {
-      test.skip(f"ICMP datagram sockets are not permitted for this group ({failure.message})")
-    }
-    Ok(fd) => {
-      unix.close_fd(fd)
-    }
+  if let Ok(fd) = linux.socket(domain, c.SOCK_DGRAM, protocol) {
+    unix.close_fd(fd)
+  } else {
+    test.skip("ICMP datagram sockets are not permitted for this group")
   }
   let address = if family == "inet6" { "::1" } else { "127.0.0.1" }
   let probe = linux.socket(domain, c.SOCK_DGRAM)?
   defer unix.close_fd(probe)
-  if let Err(failure) = linux.bind(probe, {family: family, address: address, port: 0}) {
-    test.skip(f"{address} is not configured here ({failure.message})")
+  if let Err(_) = linux.bind(probe, {family: family, address: address, port: 0}) {
+    test.skip(f"{address} is not configured here")
   }
   Ok()
 }

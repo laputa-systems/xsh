@@ -28,7 +28,7 @@ proc run_scene(ctx: TestContext, name: Str, mode: Str, args: List[Str]) [fs, pro
   match linux.run_in_namespaces(plan, unshare: ["user", "mnt"], map_root_user: true) {
     Err(failure) => {
       if failure.message == "write failed /proc/self/setgroups: Permission denied" {
-        test.skip(failure.message)
+        test.skip("the kernel refuses unprivileged user and mount namespaces")
       }
       return Ok(null) when "unshare failed" in failure.message
       Err(failure)
