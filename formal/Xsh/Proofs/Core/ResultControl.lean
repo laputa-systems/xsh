@@ -39,6 +39,15 @@ theorem assert_false_evaluates_message (machine : Machine world) (fuel : Nat)
       .failed (.raised (machine.assertion (some text))) last := by
   simp [runStatement, test, written, Outcome.toExec, Value.eraseNominal]
 
+/-- If the false assertion's message transfers control or fails, the
+    evaluator preserves that outcome instead of constructing an assertion. -/
+theorem assert_false_preserves_message_outcome (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (condition message : Expr) (outcome : Exec world)
+    (test : evalExpr machine fuel start condition = .value (.scalar (.boolean false)) next)
+    (written : evalExpr machine fuel next message = .exec outcome) :
+    runStatement machine (fuel + 1) start (.assert condition (some message)) = outcome := by
+  simp [runStatement, test, written, Outcome.toExec, Value.eraseNominal]
+
 /-- The projection covers successful values and raised language errors.
     Runtime faults and control transfers stay outside it. -/
 def completion (outcome : Valued world) : Option (Xsh.Results.Fallback.Completion Datum Datum) :=

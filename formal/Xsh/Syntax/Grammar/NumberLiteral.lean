@@ -57,7 +57,7 @@ open Xsh.Values
 
 /-- The BLAKE3 digest of the Rust text that implements this module. -/
 def numberLiteralRustDigest : String :=
-  "6995f96313bddf0c7bd14b4cb231a6d5a33ca5b16cfe7dd9ab5120dfbb9c10ee"
+  "e7fa1a7393496df41b606f1f42f112cda1732766a3924aa472d9b0d5be5dfef4"
 
 /-! ## Units -/
 

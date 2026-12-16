@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 514
+Next: 515
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-514 · P3 · Move XSHT test inventory and selection CLI contracts to native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** `crates/xsht/tests/cli.rs` portable `xsht test` inventory, exact-ID selection and receipt tests
+- **Problem:** Deterministic black-box selection contracts still use Rust only to build fixture trees, invoke the CLI, and check reports.
+- **Recommendation:** Port the whole portable family in one PR: stable inventory order, exact-ID and newline-file inputs, equivalent list and execution receipts, error paths and selected invalid modules. Run old and new against the same Linux binary and prove native test discovery before deleting exclusive Rust tests and helpers. Keep Rust tests that need FIFO, process lifecycle, timeout, receipt-write failure, or ARG_MAX behavior. Do not change discovery or execution policy.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-225 · P1 · Binding publication copies whole values, so top-level collection growth can be quadratic
 
@@ -258,7 +267,7 @@ match total() {
 - **Area:** Runtime processes, macOS
 - **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
 - **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
-- **Recommendation:** Route descriptor-owning stdlib closes through the registry if full atomicity is required; keep the identity check and `unix.close_fd`/spawn locking.
+- **Recommendation:** Coordinate owner closes with the registry: descriptor-owning stdlib values whose number is registered must close under the registry lock, and the identity check stays. Do not keep a registry-owned duplicate. Branch `fix/xsh-513-inherit-ownership` at `3d97a5341` tried that and was parked after review: a dropped pipe writer stays open until the next spawn, so a reader never sees EOF; registration can pin one description and dup2 another; and the private duplicate numbers are reachable through `unix.duplicate_fd`, explicit redirection and route-witness markers. Its regression test (`owner_drop_after_validation_cannot_redirect_inheritance`, which fails on master) is reusable. Retry when owner closes can be routed through the registry.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
@@ -785,15 +794,6 @@ proc main() {
 - **Recommendation:** Use only a narrow internal trusted lexer/checker projection, never a public AST expansion or second parser. Prove exact enabled/disabled diagnostic, span, suppression, escaping and Unicode parity before deleting both Rust recognizers. Stop without meaningful net Rust deletion or if enabled corpus wall time or peak RSS regresses materially.
 - **Fix with:** none
 - **Effort:** M
-
-### XSH-498 · P3 · The prlimit test can change limits before exec finishes, so Linux restores the old stack limit
-
-- **Area:** core tests, process limits
-- **Where:** `core/tests/test-prlimit.xsh`, `test_prlimit_shows_the_requested_resources_in_command_line_order`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test read the inherited stack limits after it set 115/215. A [native ARM diagnostic](https://github.com/joshuarli/crabc/actions/runs/49655728830/job/152940445682) reproduced it 3 times in 300 when the test waits for `comm=sleep`, and 0 in 300 when it waits for the sleeping state. Linux's [finalize_exec](https://github.com/torvalds/linux/blob/v7.0/fs/exec.c#L1254-L1261) restores the saved stack limit, so a limit set between the `comm` change and the end of exec is lost. Both providers fail it the same way; it passed on replay.
-- **Recommendation:** Wait until the child has finished starting (for example, its sleeping state) before changing its limits. Acceptance: 300 runs on native AArch64 with no reversion.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
 

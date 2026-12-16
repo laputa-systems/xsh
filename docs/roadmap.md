@@ -4,6 +4,8 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Owner priority, 2026-12-16: Forge is on the critical path.** Qualify the owned Forge backend on native Linux XSH builds, with exact Buildlib toolchain provenance, no target fallback, existing release correctness gates and a pinned reference/rollback artifact. Fix backend defects in Forge; promote only the reviewed, qualified candidate. Do not block unrelated correctness work or waive gates to switch the compiler.
+
 **Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every normative rule moves into Lean or into a table in code that a test ties to the implementation, and the prose that stated it is deleted. [`formal/SPEC-PLAN.md`](../formal/SPEC-PLAN.md) orders the work, records what is done and lists the documents that may stay prose. It runs in parallel lanes and does not wait on the performance order in **Sequence**. The Lint job's prose guard (`dev/prose.xsh`) keeps new normative prose out.
 
 **Python to XSH (planned 2026-12-12).** Next: run P0, the dead-code pass, then P1, following [the campaign](#campaign-python-to-xsh). Parked branch: `port/dev-python-1`.
