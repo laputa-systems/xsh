@@ -2,6 +2,7 @@
 
 use super::{Checker, Diagnostic, Label, Span, Type};
 use crate::diagnostic::DiagnosticCode;
+use crate::sema::types::first_accepting_union_member;
 use crate::sema::validated::{ValidatedType, Validation, rel_path_failure};
 use crate::syntax::arena::{ArenaFmtPart, ArenaListElementRange, ArenaProgram, ArenaRange};
 
@@ -88,27 +89,51 @@ impl Checker {
         ty
     }
 
-    /// The bounded integer type `expected` asks for. An integer literal
-    /// written there is judged against the bounds.
-    pub(super) fn validated_int_expectation(&self, expected: &Type) -> Option<ValidatedType> {
+    /// Judge an integer literal against each bounded alternative in order.
+    pub(super) fn validated_int_in_context(
+        &mut self,
+        expected: &Type,
+        value: i64,
+        span: Span,
+    ) -> Option<Type> {
         match expected {
-            Type::Validated(validated)
-                if matches!(validated.validation(), Validation::Range(_)) =>
-            {
-                Some(validated.as_ref().clone())
+            Type::Validated(validated) => self.validated_int_literal(validated, value, span),
+            Type::Optional(inner) => self.validated_int_in_context(inner, value, span),
+            Type::Union(members) => {
+                if let Some(ty) = first_accepting_union_member(members, |ty| {
+                    ty.int_range().is_some_and(|range| range.contains(value))
+                }) {
+                    return Some(ty.clone());
+                }
+                let mut alternatives = members
+                    .iter()
+                    .filter_map(|ty| ty.int_range().map(|range| (ty, range)));
+                let (first, first_range) = alternatives.next()?;
+                if alternatives.clone().next().is_none() {
+                    return self.validated_int_literal(first.validated()?, value, span);
+                }
+                let ranges = std::iter::once(first_range)
+                    .chain(alternatives.map(|(_, range)| range))
+                    .map(|range| format!("{} to {}", range.low(), range.high()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.diagnostics.push(
+                    Diagnostic::error(format!("{value} is outside all ranges of `{expected}`"))
+                        .with_code(DiagnosticCode::CheckValidatedLiteral)
+                        .with_label(Label::primary(
+                            span,
+                            format!("write an integer in one of: {ranges}"),
+                        )),
+                );
+                Some(first.clone())
             }
-            Type::Optional(inner) => self.validated_int_expectation(inner),
-            // A union lists at most one integer type, so its bounded member
-            // is the only one an integer literal can be.
-            Type::Union(members) => members
-                .iter()
-                .find_map(|member| self.validated_int_expectation(member)),
-            Type::Inference(_) => self
-                .type_constraints
-                .resolve(expected)
-                .ok()
-                .filter(|resolved| !resolved.contains_inference())
-                .and_then(|resolved| self.validated_int_expectation(&resolved)),
+            Type::Inference(_) => {
+                let resolved = self.type_constraints.resolve(expected).ok()?;
+                if resolved.contains_inference() {
+                    return None;
+                }
+                self.validated_int_in_context(&resolved, value, span)
+            }
             _ => None,
         }
     }

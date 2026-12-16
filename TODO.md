@@ -182,15 +182,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
-
-- **Area:** Tooling, test runner
-- **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
-- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts.
-- **Recommendation:** Run each test file in a child `xsht` process (the runner already re-executes itself for some cases) and report a child that dies on a signal as a failure of the tests it was running, or at least record the running test IDs so a crash names them. Measure the per-file process cost against the shared prepared program first.
-- **Fix with:** none
-- **Effort:** L
-
 ```xsh
 error Narrow = Bad
 
@@ -207,6 +198,15 @@ match total() {
   Err(Narrow.Bad) => print "narrow"
 }
 ```
+
+### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
+
+- **Area:** Tooling, test runner
+- **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
+- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts.
+- **Recommendation:** Run each test file in a child `xsht` process (the runner already re-executes itself for some cases) and report a child that dies on a signal as a failure of the tests it was running, or at least record the running test IDs so a crash names them. Measure the per-file process cost against the shared prepared program first.
+- **Fix with:** none
+- **Effort:** L
 
 ### XSH-446 · P2 · A reassigned top-level or block-local `var` passed to a generic function fails to load
 
@@ -684,15 +684,6 @@ match total() {
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-441 · P3 · An unqualified payload pattern of an imported enum is reported as a Result pattern
-
-- **Area:** Checker
-- **Where:** constructor patterns in `src/sema/check/pattern.rs` (`check.pattern-type`, lines 536 and 895)
-- **Problem:** `facts.xsh` exports `enum Facts { Found(Str), Missing(Str) }` and `pure lookup() -> Facts`. In another file, `use facts` then `match facts.lookup() { Found(text) => print $text  Missing(why) => print $why }` fails `xsh` with `check.pattern-type: constructor patterns require a Result value` on each arm and `check.unresolved-name` for `text` and `why`. The same match over a local enum runs, and `facts.Found(text)` works. The scrutinee's type is known to be `facts.Facts`, but the message names Result and gives no hint to qualify the variant. `if let Found(text) = facts.lookup()` fails the same way. Found on 2026-12-13 by the code mode harness port (`bench/codemode/harness_xsh/qualify.xsh`), which writes `prompts.Found(_)`.
-- **Recommendation:** Resolve an unqualified constructor pattern against the scrutinee's enum when its type is known, as for a local enum. Otherwise name the qualified variant (`facts.Found`) in the diagnostic. Add the imported-enum match and `if let` to a checker test.
-- **Fix with:** root-cause
-- **Effort:** S
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process
@@ -701,7 +692,14 @@ match total() {
 - **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
-
+```xsh
+proc main() {
+  let data = bytes.from_text("payload")
+  # wanted: let out = run.capture --bytes cat <<< $data
+  let out = run.capture --bytes cat < p"/dev/null"
+  print f"{out.stdout.len()} of {data.len()}"
+}
+```
 ### XSH-462 · P3 · `try { call() }` around a `Result` call without `?` wraps the error, so `is Err(_)` is false
 
 - **Area:** checker, lint
@@ -710,12 +708,11 @@ match total() {
 - **Recommendation:** Warn when a `try` block's value is a `Result` that is never propagated with `?`, suggesting `try { f()? }` or dropping `try`.
 - **Fix with:** none
 - **Effort:** S
+
 ```xsh
+pure fails() -> Result[Int, Error] { fail "no" }
 proc main() {
-  let data = bytes.from_text("payload")
-  # wanted: let out = run.capture --bytes cat <<< $data
-  let out = run.capture --bytes cat < p"/dev/null"
-  print f"{out.stdout.len()} of {data.len()}"
+  print f"{try { fails() } is Err(_)}"
 }
 ```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
@@ -726,13 +723,6 @@ proc main() {
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
-
-```xsh
-pure fails() -> Result[Int, Error] { fail "no" }
-proc main() {
-  print f"{try { fails() } is Err(_)}"
-}
-```
 ### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
 
 - **Area:** stdlib · json codec
@@ -741,6 +731,7 @@ proc main() {
 - **Recommendation:** Decide how the codec reports a big integer beyond i64 (a bounded big-integer error, or decode as Float) and whether repeated-key detection belongs in it or stays in the private decoder; then delete `decode_json` where the native codec suffices. Acceptance: a native test pins the big-integer behavior and any remaining private decoder use is documented.
 - **Fix with:** architect
 - **Effort:** M
+
 ### XSH-472 · P3 · Three argparse-style option parsers live in dev/performance
 
 - **Area:** dev tooling · performance harnesses
@@ -794,15 +785,6 @@ proc main() {
 - **Recommendation:** Interleave parallel and isolated controls on a quiet host. Inspect cpu_time_ns and allocation scaling for each form without changing either bound.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-514 · P3 · Move XSHT test inventory and selection CLI contracts to native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** `crates/xsht/tests/cli.rs` portable `xsht test` inventory, exact-ID selection and receipt tests
-- **Problem:** Deterministic black-box selection contracts still use Rust only to build fixture trees, invoke the CLI, and check reports.
-- **Recommendation:** Port the whole portable family in one PR: stable inventory order, exact-ID and newline-file inputs, equivalent list and execution receipts, error paths and selected invalid modules. Run old and new against the same Linux binary and prove native test discovery before deleting exclusive Rust tests and helpers. Keep Rust tests that need FIFO, process lifecycle, timeout, receipt-write failure, or ARG_MAX behavior. Do not change discovery or execution policy.
-- **Fix with:** none
-- **Effort:** M
 
 ### XSH-515 · P3 · Native skip conditions still branch on provider-dependent error and stderr text
 
@@ -1101,13 +1083,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
-
 ### XSH-389 · P4 · list-argument-growth.xsh fails its wall-clock linearity check under host load
 
 - **Area:** Tests
@@ -1117,14 +1092,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-393 · P4 · The checker holds a literal for a union of two bounded types to the first member's range
-
-- **Area:** checker
-- **Where:** src/sema (bounded-literal check for a parameter whose type is a Union of validated Int types)
-- **Problem:** With `type Small = Int range 1..=9`, `type Big = Int range 100..=200` and `describe(item: Union[Small, Big])`, `describe(150)` is rejected with 'outside the range of `Int range 1..=9`'; `describe(5)` prints `small 5`. The checker apparently compares the literal with only the first bounded member. Reproduction: the reviewer's `l99review/p6/two.xsh`.
-- **Recommendation:** Accept a literal that lies in any bounded member's range and report all members' ranges when none holds it; add a native test with a literal in the second member's range and one outside both.
-- **Fix with:** none
-- **Effort:** S
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
 
 ### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
 
