@@ -1,0 +1,67 @@
+name: "XSH 290 lean4lean phase (scratch)"
+on:
+  push:
+    branches: [dot/lean290-lean4lean-phase]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 53
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install and verify sandbox prerequisites
+        run: |
+          if ! command -v bwrap >/dev/null || ! command -v zstd >/dev/null || ! test -x /usr/bin/time; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap zstd time
+          fi
+          bwrap --version
+          getconf _NPROCESSORS_ONLN
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
+      - name: Install pinned Lean
+        run: |
+          version=4.35.0
+          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$version"
+          name="lean-$version-linux"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/$name.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$RUNNER_TEMP/$name.tar.zst" | sha256sum -c
+          tar --zstd -xf "$RUNNER_TEMP/$name.tar.zst" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: Attribute only the independent lean4lean phase
+        shell: bash
+        run: |
+          base=$(git rev-parse HEAD^)
+          git show -s --format='XSH_290 baseline_sha=%H' "$base"
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/lean290-lean4lean-phase.yml"
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core):'
+          lean --version
+          mkdir -p "$GITHUB_WORKSPACE/.work/lean290"
+          scratch="$GITHUB_WORKSPACE/.work/lean290"
+          cd formal
+          read -r threads stack_kib <<< "$(python3 -c 'import tomllib; a=tomllib.load(open("lakefile.toml","rb"))["moreLeanArgs"]; print(a[a.index("-j")+1],a[a.index("-s")+1])')"
+          profile() {
+            local label=$1 seconds=$2
+            shift 2
+            local status=0 timefile="$scratch/$label.time"
+            printf 'XSH_290 start phase=%s diagnostic_cap_s=%s\n' "$label" "$seconds" >&2
+            bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --tmpfs /run \
+              --bind "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" --tmpfs /tmp \
+              --setenv LEAN_NUM_THREADS "$threads" --setenv LEAN_STACK_SIZE_KB "$stack_kib" -- \
+              sh -c 'ulimit -v 8388608 && exec "$@"' sh \
+              /usr/bin/time -o "$timefile" -f 'elapsed_s=%e user_s=%U system_s=%S max_rss_kib=%M exit=%x' \
+              timeout -k 10s "$seconds" "$@" || status=$?
+            if test -f "$timefile"; then
+              sed "s/^/XSH_290 phase=$label command_status=$status /" "$timefile" >&2
+            fi
+            return "$status"
+          }
+          profile build 1500 lake build
+          profile export 240 env LAKE_CHECK_EXPORT=1 lake check > "$scratch/xsh.export"
+          test -s "$scratch/xsh.export"
+          printf 'XSH_290 export_bytes=%s\n' "$(wc -c < "$scratch/xsh.export")"
+          sha256sum "$scratch/xsh.export"
+          profile lean4lean 900 lean4lean --import "$scratch/xsh.export"
