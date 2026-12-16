@@ -1442,7 +1442,7 @@ impl Checker {
                     self.requirement_expected_targets
                         .insert(expr.span, inferred.clone());
                 }
-                self.check_expr_arena(arena, source, *value, None);
+                let receiver = self.check_expr_arena(arena, source, *value, None);
                 let target = if let Some(schema) = schema {
                     let ty = self.type_from_arena(arena, *schema);
                     let ty = if self
@@ -1466,6 +1466,20 @@ impl Checker {
                 };
                 if let Some(target) = target {
                     let ty = target.ty.clone();
+                    if schema.is_some()
+                        && matches!(receiver, Type::Result(..))
+                        && matches!(&ty, Type::Map(..))
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error("cannot validate a Result directly as a Map")
+                                .with_code(DiagnosticCode::CheckTypeMismatch)
+                                .with_label(Label::primary(
+                                    arena.arena.expr_span(*value),
+                                    "this receiver is a Result, not its successful value",
+                                ))
+                                .with_note("use `?` to propagate the error, or `?? fallback` to supply a value before validation"),
+                        );
+                    }
                     self.requirement_targets.insert(expr.span, target);
                     Type::Result(Box::new(ty), Box::new(Type::Error))
                 } else {
