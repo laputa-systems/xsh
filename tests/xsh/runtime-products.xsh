@@ -26,13 +26,27 @@ proc main() [fs, io, error] {
 """)
 }
 
+# Copy in a synchronous child so sibling test processes cannot inherit the
+# writable executable descriptor from the native test runner.
+proc copy_runtime_product(ctx: TestContext, source: Path, destination: Path) {
+  test.expect(
+    ctx,
+    """cli main(source: Path, destination: Path) {
+  let _ = fs.copy_file(source, destination, overwrite: false, mode: 0o700)?
+}
+""",
+    status: 0,
+    args: [source, destination],
+  )?
+}
+
 test test_copied_products_check_and_run_script_backed_calls_in_static_and_loaded_modules { |ctx|
   let root = test.temp_dir(ctx, name: "copied-products-stdlib-linkage")?
   let copied_xsh = fp"{root}/xsh"
   let copied_xsht = fp"{root}/xsht"
   let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
-  let _ = fs.copy_file(ctx.xsh_bin, copied_xsh, overwrite: false, mode: 0o700)?
-  let _ = fs.copy_file(xsht, copied_xsht, overwrite: false, mode: 0o700)?
+  let _ = copy_runtime_product(ctx, ctx.xsh_bin, copied_xsh)?
+  let _ = copy_runtime_product(ctx, xsht, copied_xsht)?
   write_script_backed_modules(root, "return ")
 
   cd (root) {
@@ -49,7 +63,7 @@ test test_copied_products_check_and_run_script_backed_calls_in_static_and_loaded
 test test_copied_xsht_formats_and_lints_script_backed_calls_in_static_and_loaded_modules { |ctx|
   let root = test.temp_dir(ctx, name: "copied-tool-stdlib-linkage")?
   let copy = fp"{root}/xsht"
-  let _ = fs.copy_file(fp"{ctx.xsh_bin.parent()}/xsht", copy, overwrite: false, mode: 0o700)?
+  let _ = copy_runtime_product(ctx, fp"{ctx.xsh_bin.parent()}/xsht", copy)?
   write_script_backed_modules(root, "")
 
   cd (root) {
