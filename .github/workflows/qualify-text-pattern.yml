@@ -106,8 +106,8 @@ jobs:
           run_lint b warm-b
           same warm-a warm-b
           XSH488_FILTER_COUNTS=1 run_lint b counted
-          awk '$1 == "XSH488_FILTER" {old++; split += $2; prefix += $3; retained += ($2 || $3)}
-            END {if (!old || !retained || retained > old) exit 1; printf "eligible blocks: old=%d retained=%d split=%d prefix=%d\n", old, retained, split, prefix}' "$out/counted.stderr"
+          awk '$1 == "XSH488_FILTER" {old++; split_blocks += $2; prefix += $3; retained += ($2 || $3)}
+            END {if (!old || !retained || retained > old) exit 1; printf "eligible blocks: old=%d retained=%d split=%d prefix=%d\n", old, retained, split_blocks, prefix}' "$out/counted.stderr"
           sed -i '/^XSH488_FILTER /d' "$out/counted.stderr"
           same warm-b counted
           for i in 1 2 3 4 5 6 7 8 9; do
