@@ -468,6 +468,16 @@ filter can skip enough impossible blocks or rule families without
 recognizing either rule in Rust. If not, keep the rules in Rust rather
 than redesigning the bridge for this port.
 
+The [final literal-absence qualification](https://github.com/laputa-systems/xsh/actions/runs/49857604082)
+at `c13f40fa` reduced eligible blocks from 4,350 to 3,530 (3,367
+split-family and 625 prefix-family candidates, with overlap). Ordered
+diagnostics and exit status still matched unchanged Rust on the focused
+fixtures and corpus. Across nine optimized paired runs, enabled wall
+time was **+6.05%** and peak RSS **+0.46%**. This misses the 3% ceiling,
+so **park XSH-488 and keep both Rust recognizers**. No production code or
+defaults changed. Resume only with a measured route to eliminating the
+remaining cost without a duplicate recognizer or broad bridge redesign.
+
 The [original-token parity witness](https://github.com/laputa-systems/xsh/actions/runs/49812484226)
 passed focused shapes but found one corpus span whose standalone re-lex
 produced six tokens while the retained table produced none. Do not switch
