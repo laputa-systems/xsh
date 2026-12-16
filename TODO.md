@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 518
+Next: 519
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -244,25 +244,16 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-512 · P2 · The x86 Crabc sleep signal case observed SIGKILL instead of SIGSEGV
-
-- **Area:** Linux qualification
-- **Where:** core/tests/test-uu-sleep.xsh::test_uu_sleep_sleep_stops_after_sigsegv
-- **Problem:** In https://github.com/joshuarli/crabc/actions/runs/49725076608/job/153184237384 the x86 Crabc shard observed signal 9 instead of 11. The three other scored jobs passed. Both x86 observation jobs returned 11 for all eight SIGSEGV attempts per provider. Ten alternating exact-ID replays per provider from matched-static-pair-x86_64 in the pinned XSH image passed on threadripper. Neither the signal sender nor the role of the 10-second timeout is established.
-- **Recommendation:** Replay native shard 1 with the matched products and retain timing, child wait status, core dump state and timeout actions for the exact case. Distinguish a harness deadline from a provider difference. Keep the signal assertion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-513 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
 
 - **Area:** Runtime processes, macOS
 - **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
 - **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
-- **Recommendation:** Route descriptor-owning stdlib closes through the registry if full atomicity is required; keep the identity check and `unix.close_fd`/spawn locking.
+- **Recommendation:** Coordinate owner closes with the registry: descriptor-owning stdlib values whose number is registered must close under the registry lock, and the identity check stays. Do not keep a registry-owned duplicate. Branch `fix/xsh-513-inherit-ownership` at `3d97a5341` tried that and was parked after review: a dropped pipe writer stays open until the next spawn, so a reader never sees EOF; registration can pin one description and dup2 another; and the private duplicate numbers are reachable through `unix.duplicate_fd`, explicit redirection and route-witness markers. Its regression test (`owner_drop_after_validation_cannot_redirect_inheritance`, which fails on master) is reusable. Retry when owner closes can be routed through the registry.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-514 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
+### XSH-515 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `ProcessStream::next`, `ProcessStream::cancel` and `terminate_stream_child`
@@ -271,7 +262,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-515 · P2 · A stream timeout can wait forever for a regrouped stopped producer
+### XSH-516 · P2 · A stream timeout can wait forever for a regrouped stopped producer
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `process_timeout_watch_loop` and `ProcessStream::reap_timeout_child`
@@ -280,7 +271,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-516 · P2 · Capture timeout can block forever waiting for a child outside its launch group
+### XSH-517 · P2 · Capture timeout can block forever waiting for a child outside its launch group
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `run_capture_stdio` timeout cleanup
@@ -289,7 +280,7 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-517 · P2 · Managed cancellation and escalation can miss regrouped children
+### XSH-518 · P2 · Managed cancellation and escalation can miss regrouped children
 
 - **Area:** Runtime, process cancellation
 - **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
@@ -822,51 +813,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-497 · P3 · Move the XSHT profile comparison CLI contract to native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** crates/xsht/tests/cli.rs (profile_compare_* and its exclusive fixture helpers); crates/xsht/tests/fixtures/profile/compare-{base,new}.json
-- **Problem:** Four deterministic black-box tests for comparing profile documents still author fixtures, invoke the CLI, and assert text and JSON in Rust.
-- **Recommendation:** Move the full deterministic comparison family to native XSH: regression thresholds and clean self-compare, unusable collection metadata, unique shifted definitions, and ambiguous or materially unmatched work. Reuse the existing inputs and preserve exact statuses, meaningful human rows, and JSON outcome and reasons. Compare old and new on the same binary, then delete only the Rust fixtures and helpers made redundant. Leave collection, timing, trace, and runtime tests in Rust.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-498 · P3 · The prlimit test can change limits before exec finishes, so Linux restores the old stack limit
-
-- **Area:** core tests, process limits
-- **Where:** `core/tests/test-prlimit.xsh`, `test_prlimit_shows_the_requested_resources_in_command_line_order`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test read the inherited stack limits after it set 115/215. A [native ARM diagnostic](https://github.com/joshuarli/crabc/actions/runs/49655728830/job/152940445682) reproduced it 3 times in 300 when the test waits for `comm=sleep`, and 0 in 300 when it waits for the sleeping state. Linux's [finalize_exec](https://github.com/torvalds/linux/blob/v7.0/fs/exec.c#L1254-L1261) restores the saved stack limit, so a limit set between the `comm` change and the end of exec is lost. Both providers fail it the same way; it passed on replay.
-- **Recommendation:** Wait until the child has finished starting (for example, its sleeping state) before changing its limits. Acceptance: 300 runs on native AArch64 with no reversion.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-499 · P3 · The copied-executable stdlib test fails with ETXTBSY when a sibling inherits the write descriptor
-
-- **Area:** Rust integration tests
-- **Where:** `tests/stdlib_port.rs:515`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw this test fail to execute its copied binary with errno 26 (ETXTBSY). A controlled inherited writable descriptor reproduced it on both providers; both ran the binary once the inheriting child exited. It passed on replay.
-- **Recommendation:** Reuse XSH's bounded ETXTBSY handling from `d825c9cb7` for this exec. Acceptance: the controlled-inheritance reproduction passes.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-500 · P3 · The process-group stdlib test can read the PID marker before the shell writes it
-
-- **Area:** stdlib tests
-- **Where:** `tests/xsh/stdlib/unix.xsh:163`
-- **Problem:** Crabc's matched AArch64 qualification ([run 49648940007](https://github.com/joshuarli/crabc/actions/runs/49648940007)) saw the test find the marker file before the shell had written its PID; parsing the empty marker exited 3. Both providers fail it the same way and pass with a complete marker. It passed on replay.
-- **Recommendation:** Publish the marker atomically (write then rename) or wait for a valid PID. Acceptance: the test passes with a delay injected between creating and writing the marker.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-501 · P3 · The tee exit-mode test can miss the broken-pipe message on a loaded runner
-
-- **Area:** core tests, tee
-- **Where:** `core/tests/test-tee.xsh`, `test_tee_exit_mode_reports_each_failed_output_in_the_current_chunk`
-- **Problem:** On 2026-12-15 the native Ubuntu job of [run 49659478823](https://github.com/laputa-systems/xsh/actions/runs/49659478823) (a docs-only PR) failed this test: stderr held only `tee: /dev/full: No space left on device`, without the expected `tee: 'standard output': Broken pipe`. The test expects both failures in the same chunk, so the closed-stdout reader has to be gone before tee writes; on a loaded runner the write can land before the reader closes.
-- **Recommendation:** Make the test close the reader deterministically before tee's first write (for example, wait for the reader to exit, or start tee with a stdout pipe whose read end is already closed). Do not drop the broken-pipe assertion. Acceptance: the test passes 200 times under parallel load.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
 
 - **Area:** Runtime qualification
@@ -875,6 +821,15 @@ proc main() {
 - **Recommendation:** Interleave parallel and isolated controls on a quiet host. Inspect cpu_time_ns and allocation scaling for each form without changing either bound.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-514 · P3 · Move XSHT test inventory and selection CLI contracts to native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** `crates/xsht/tests/cli.rs` portable `xsht test` inventory, exact-ID selection and receipt tests
+- **Problem:** Deterministic black-box selection contracts still use Rust only to build fixture trees, invoke the CLI, and check reports.
+- **Recommendation:** Port the whole portable family in one PR: stable inventory order, exact-ID and newline-file inputs, equivalent list and execution receipts, error paths and selected invalid modules. Run old and new against the same Linux binary and prove native test discovery before deleting exclusive Rust tests and helpers. Keep Rust tests that need FIFO, process lifecycle, timeout, receipt-write failure, or ARG_MAX behavior. Do not change discovery or execution policy.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
 

@@ -383,3 +383,14 @@ test test_assert_without_the_error_effect_names_assert { |ctx|
   )?
   assert "`?`" not in ran.stderr, ran.stderr
 }
+
+# Xsh.Proofs.Core.ResultControl.assert_false_preserves_message_outcome:
+# a propagated message error wins over the assertion's own failure.
+test test_assert_preserves_a_propagated_message_error { |ctx|
+  let output = test.expect(ctx, r"""
+pure message() -> Result[Str] { error.fail("message failed")?; Ok("unreachable") }
+assert false, message()?
+""", status: 3)?
+  assert "err: validation: message failed" in output.stderr, output.stderr
+  assert "AssertionError.Failed" not in output.stderr, output.stderr
+}

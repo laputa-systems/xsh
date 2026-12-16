@@ -23,6 +23,16 @@ proc proc_status_field(pid: Int, field: Str) [fs, error] -> Result[Str?, Error] 
   null
 }
 
+## Keeps a core dump from racing the command deadline when Linux permits it.
+export proc limit_core_dump(pid: Int) [process, error] {
+  # Linux aborts a piped core dump only at RLIMIT_CORE 1, while file dumps require at least ELF_EXEC_PAGESIZE.
+  # A hard limit of 0 cannot be raised to 1, so keep 0: it suppresses file dumps, but a piped core_pattern
+  # still receives a dump and may delay termination past the test deadline.
+  let core_limit = process.rlimit("core", pid:)?
+  let soft = if core_limit.hard == 0 { 0 } else { 1 }
+  process.set_rlimit("core", soft:, pid:)
+}
+
 ## Waits up to 20s for `pid` to be the blocked sleep image with `signal` set or clear in `field` (SigCgt or SigIgn).
 export proc await_sleeping_with(pid: Int, signal: Str, field: Str, expect_set: Bool) [fs, process, time, error] -> Result[Bool, Error] {
   let number = process.signal(signal)?.number

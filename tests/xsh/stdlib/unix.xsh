@@ -151,7 +151,7 @@ test test_unix_shutdown_process_groups_preserves_other_exits_and_escalates_stubb
   let root = test.temp_dir(ctx, name: "shutdown-stubborn")?
   let script = r"""unix.pid1_setup([], subreaper: true, allow_non_pid1: true)
 let marker = Path(args[0])
-let command = process.command_argv("sh", ["sh", "-c", "sh -c 'trap \"\" TERM; printf \"%s\" \"$$\" > \"$1\"; exec sleep 30' sh \"$1\" & wait", "sh", marker])
+let command = process.command_argv("sh", ["sh", "-c", "sh -c 'trap \"\" TERM; : > \"$1.tmp\"; sleep 0.05 && printf \"%s\" \"$$\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && exec sleep 30' sh \"$1\" & wait", "sh", marker])
 let child = unix.spawn_process_group(command)?
 defer { let _ = unix.shutdown_process_groups([child.pid], 0ms, 1s)? }
 var tries = 0
