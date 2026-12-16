@@ -537,25 +537,65 @@ theorem boundedInteger_fits_base (bounds : Xsh.Validation.BoundedSpec) :
 
 end
 
+private abbrev integer : ValueType Nat := .primitive .integer
+private abbrev erased : ValueType Nat := .primitive .any
+private abbrev text : ValueType Nat := .primitive .string
+
+private theorem integerErased : contractParameterFits 0 integer erased = true := by
+  rw [contractParameterFits.eq_def, fits.eq_def, fits.eq_def, checkedAtCall.eq_def]
+  rfl
+
+private theorem erasedText : contractParameterFits 0 erased text = true := by
+  rw [contractParameterFits.eq_def, fits.eq_def]
+  rfl
+
+private theorem integerText : contractParameterFits 0 integer text = false := by
+  rw [contractParameterFits.eq_def, fits.eq_def, fits.eq_def]
+  rfl
+
+private theorem erasedInteger : contractParameterFits 0 erased integer = true := by
+  rw [contractParameterFits.eq_def, fits.eq_def]
+  rfl
+
+private def onePureSignature (argument : ValueType Nat) : SignatureType Nat :=
+  .signature .pure (.parameter .required "x" argument .argumentsEmpty) integer
+
+private theorem onePureSignatureFits (actual expected : ValueType Nat) :
+    contractSignatureFits 0 (onePureSignature actual) (onePureSignature expected) =
+      contractParameterFits 0 actual expected := by
+  simp only [onePureSignature]
+  rw [contractSignatureFits.eq_def]
+  have returns : contractReturnFits 0 integer integer = true := by
+    rw [contractReturnFits.eq_def]
+    simp
+  simp [parameters, parametersSized, effectsMatch, bound, returns, List.attach, List.attachWith]
+
 private def onePureExport (argument : ValueType Nat) : ValueType Nat :=
-  .module .open (.exportCallable "inc" .required
-    (.signature .pure (.parameter .required "x" argument .argumentsEmpty)
-      (.primitive .integer))
-    .exportsEmpty)
+  .module .open (.exportCallable "inc" .required (onePureSignature argument) .exportsEmpty)
+
+private theorem onePureExportFits (actual expected : ValueType Nat) (different : actual ≠ expected) :
+    fits 0 (onePureExport actual) (onePureExport expected) =
+      contractParameterFits 0 actual expected := by
+  have notSame : onePureExport actual ≠ onePureExport expected := by
+    simpa [onePureExport, onePureSignature] using different
+  rw [fits.eq_def, ite_eq_right notSame]
+  simp [onePureExport, exportEntries, exportsSized, exportNamed, List.attach, List.attachWith]
+  rw [exportFits.eq_def]
+  simpa [onePureSignature, Membership.signatureKind] using onePureSignatureFits actual expected
 
 /-- Declared contract fitting is not transitive through a checked `Any`
 parameter. A concrete export can meet the broad contract, and the broad
 contract's declaration can meet a second one, without the concrete export
 meeting the second one directly. -/
 theorem contract_any_parameter_exception :
-    let integer := onePureExport (.primitive .integer)
-    let any := onePureExport (.primitive .any)
-    let text := onePureExport (.primitive .string)
-    fits 0 integer any = true ∧
-      fits 0 any text = true ∧
-      fits 0 integer text = false ∧
-      fits 0 any integer = true ∧
-      fits 0 integer integer = true := by
-  decide +kernel
+    fits 0 (onePureExport integer) (onePureExport erased) = true ∧
+    fits 0 (onePureExport erased) (onePureExport text) = true ∧
+    fits 0 (onePureExport integer) (onePureExport text) = false ∧
+    fits 0 (onePureExport erased) (onePureExport integer) = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [onePureExportFits _ _ (by decide), integerErased]
+  · rw [onePureExportFits _ _ (by decide), erasedText]
+  · rw [onePureExportFits _ _ (by decide), integerText]
+  · rw [onePureExportFits _ _ (by decide), erasedInteger]
 
 end Xsh.Typing.Assignability
