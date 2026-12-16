@@ -537,4 +537,25 @@ theorem boundedInteger_fits_base (bounds : Xsh.Validation.BoundedSpec) :
 
 end
 
+private def onePureExport (argument : ValueType Nat) : ValueType Nat :=
+  .module .open (.exportCallable "inc" .required
+    (.signature .pure (.parameter .required "x" argument .argumentsEmpty)
+      (.primitive .integer))
+    .exportsEmpty)
+
+/-- Declared contract fitting is not transitive through a checked `Any`
+parameter. A concrete export can meet the broad contract, and the broad
+contract's declaration can meet a second one, without the concrete export
+meeting the second one directly. -/
+theorem contract_any_parameter_exception :
+    let integer := onePureExport (.primitive .integer)
+    let any := onePureExport (.primitive .any)
+    let text := onePureExport (.primitive .string)
+    fits 0 integer any = true ∧
+      fits 0 any text = true ∧
+      fits 0 integer text = false ∧
+      fits 0 any integer = true ∧
+      fits 0 integer integer = true := by
+  decide +kernel
+
 end Xsh.Typing.Assignability
