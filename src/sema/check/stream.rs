@@ -548,6 +548,7 @@ impl Checker {
                     && matches!(&item_ty, Type::List(_))
                     && !item_ty.contains_any()
                     && !item_ty.contains_recovery()
+                    && !item_ty.contains_inference()
                     && let Some(argument) = arguments.first().and_then(Option::as_ref)
                     && let crate::sema::arguments::ArgumentValueSource::Expression(seed) = argument.value
                     && matches!(arena.arena.expr_kind(seed), ArenaExprKind::List(items) if items.is_empty())
