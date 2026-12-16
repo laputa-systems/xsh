@@ -53,9 +53,11 @@ jobs:
           echo "test source=$(git hash-object tests/runtime/linux.rs)"
           test "$(git hash-object tests/runtime/linux.rs)" = e29006618833da4bc505a37a8b9c7f677403fbc4
           image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          docker run --rm --init --privileged --platform linux/arm64 \
+          receipt="$(mktemp)"
+          trap 'rm -f "$receipt"' EXIT
+          docker run --rm -i --init --privileged --platform linux/arm64 \
             --user 1000:1000 -v "$PWD:/work" -w /work "$image" \
-            bash -s <<'TRACE_PROOF'
+            bash -s <<'TRACE_PROOF' 2>&1 | tee "$receipt"
           set -euo pipefail
           test "$(pwd)" = /work
           profile=/work/target/aarch64-unknown-linux-musl/verification
@@ -78,6 +80,7 @@ jobs:
           echo "selected $BIN; trace=$EXACT; stall=$stall"
           test -n "$EXACT" && test -n "$stall"
           "$BIN" --exact "$stall" --nocapture
+          echo STALLED_FIXTURE_PASS
           export LOG_DIR="$(mktemp -d)"
           seq 1 80 | xargs -P 8 -I '{}' bash -euc '
             if ! "$BIN" --exact "$EXACT" --nocapture >"$LOG_DIR/$1" 2>&1 || grep -qi "skipped:" "$LOG_DIR/$1"; then
@@ -89,3 +92,6 @@ jobs:
           ' _ '{}'
           echo '80/80 focused native AArch64 syscall trace tests passed'
           TRACE_PROOF
+          grep -Fx 'STALLED_FIXTURE_PASS' "$receipt"
+          diff -u <(seq 1 80) <(awk '$0 ~ /^[0-9]+ PASS$/ {print $1}' "$receipt" | sort -n)
+          grep -Fx '80/80 focused native AArch64 syscall trace tests passed' "$receipt"
