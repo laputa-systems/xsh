@@ -1242,6 +1242,7 @@ fn check_load_cancellation(
 /// files reachable through imports whose source parsed successfully.
 pub struct LoadedModule {
     original_bytes: Vec<u8>,
+    lint_tokens: Option<Arc<crate::syntax::token::TokenTable>>,
     pub key: String,
     pub path: PathBuf,
     pub source_id: SourceId,
@@ -1250,6 +1251,13 @@ pub struct LoadedModule {
     pub imports: Vec<LoadedImport>,
     pub diagnostics: Vec<Diagnostic>,
     pub module_roots: Vec<PathBuf>,
+}
+
+impl LoadedModule {
+    #[doc(hidden)]
+    pub fn take_lint_tokens(&mut self) -> Option<Arc<crate::syntax::token::TokenTable>> {
+        self.lint_tokens.take()
+    }
 }
 
 #[derive(Clone)]
@@ -1297,12 +1305,16 @@ pub struct ModuleLoader<'a, 'b> {
     entry_probes: Option<&'a mut EntryProbes>,
     resolution_reads: Option<&'a ModuleSourceReads>,
     validated: FxHashSet<String>,
+    retain_lint_tokens: bool,
 }
 
 impl<'a, 'b> ModuleLoader<'a, 'b> {
     pub fn new(sources: &'a mut SourceMap, arena: &'a mut ArenaProgramBuilder<'b>) -> Self {
         Self::new_with_resolution_scope(sources, arena, false)
     }
+
+    #[doc(hidden)]
+    pub fn retain_lint_tokens(&mut self) { self.retain_lint_tokens = true; }
 
     fn new_shared_workspace(
         sources: &'a mut SourceMap,
@@ -1332,6 +1344,7 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             entry_probes: None,
             resolution_reads: None,
             validated: FxHashSet::default(),
+            retain_lint_tokens: false,
         }
     }
 
@@ -1393,8 +1406,10 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             .expect("source was just inserted")
             .text()
             .to_string();
+        let mut lint_tokens = None;
         let statements = if diagnostics.is_empty() {
             let fragment = Parser::parse_source_into_arena_builder(source_id, &text, self.arena);
+            if self.retain_lint_tokens { lint_tokens = Some(Arc::new(fragment.cst.into_token_table())); }
             diagnostics.extend(fragment.diagnostics);
             fragment.statements
         } else {
@@ -1405,6 +1420,7 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             key.clone(),
             LoadedModule {
                 original_bytes,
+                lint_tokens,
                 key: key.clone(),
                 path: path.clone(),
                 source_id,

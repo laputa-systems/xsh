@@ -334,6 +334,7 @@ struct ResolvedLintConfig {
 }
 
 struct WorkspaceModule {
+    lint_tokens: Option<Arc<xsh::frontend::syntax::token::TokenTable>>,
     path: PathBuf,
     source_id: SourceId,
     text: String,
@@ -423,7 +424,7 @@ fn workspace_modules(
     let mut modules = FxHashMap::default();
     let mut config_errors = Vec::<(String, String)>::new();
     let mut invalid_config_keys = FxHashSet::default();
-    for (key, module) in loaded {
+    for (key, mut module) in loaded {
         let config = match resolve_config(&key, &module) {
             Ok(config) => config,
             Err(message) => {
@@ -435,6 +436,7 @@ fn workspace_modules(
                 continue;
             }
         };
+        let lint_tokens = module.take_lint_tokens();
         let mut diagnostics = module.diagnostics;
         diagnostics.extend(
             module.imports.iter().filter_map(|import| import.diagnostic.clone()),
@@ -442,6 +444,7 @@ fn workspace_modules(
         modules.insert(
             key,
             WorkspaceModule {
+                lint_tokens,
                 path: module.path,
                 source_id: module.source_id,
                 text: module.text,
@@ -489,6 +492,7 @@ fn lint_workspace_with_parallelism(
     let mut sources = SourceMap::new();
     let mut builder = ArenaProgramBuilder::with_token_capacity(4096);
     let mut loader = ModuleLoader::new(&mut sources, &mut builder);
+    if std::env::var_os("XSH488_TOKEN_PARITY").is_some() { loader.retain_lint_tokens(); }
     let mut input_errors = Vec::new();
     let mut candidate_keys = Vec::new();
     for file in &discovery.files {
@@ -1048,6 +1052,7 @@ fn lint_checked_workspace_root(
             workspace.module_view(&key)
         };
         let mut options = module.config.lint_options.clone();
+        options.lint_tokens = module.lint_tokens.clone();
         options.checked_output = lint_requires_check_output(&options).then(|| Arc::clone(&checked));
         let lint_started = Instant::now();
         let run = if key == root {

@@ -19,31 +19,61 @@ fn offset(n: usize) -> Value {
 
 // Keep the exact per-statement lexer boundary: a nested statement is seen
 // separately by the linter's block hook, and its range is not a parser API.
-fn tokens(source: &str, span: Span, origin: usize) -> Value {
+fn projected_rows(table: &xsh::frontend::syntax::token::TokenTable, text: &str, first: usize, range_end: usize, skip: usize, base: usize) -> Vec<(&'static str, usize, usize)> {
+    (first..table.len())
+        .take_while(|&index| table.start_at(index).is_some_and(|start| start < range_end))
+        .filter_map(|index| {
+            let tag = match table.tag_at(index)? {
+                TokenTag::Eof => return None,
+                TokenTag::Ident => "Ident",
+                TokenTag::LBracket => "LBracket",
+                TokenTag::RBracket => "RBracket",
+                TokenTag::LBrace => "LBrace",
+                TokenTag::DollarLBrace => "DollarLBrace",
+                TokenTag::RBrace => "RBrace",
+                TokenTag::Dot => "Dot",
+                TokenTag::LParen => "LParen",
+                TokenTag::RParen => "RParen",
+                TokenTag::Int => "Int",
+                TokenTag::String => "String",
+                _ => "Other",
+            };
+            let start = table.start_at(index)?;
+            let end = table.end_at(index, text)?;
+            text.get(start..end)?;
+            (end <= range_end).then_some((tag, base + start - skip, base + end - skip))
+        })
+        .collect()
+}
+fn tokens(linter: &super::Linter<'_>, span: Span, origin: usize) -> Value {
+    let source = linter.source;
     let Some(text) = source.get(span.range()) else { return Value::List(Vec::new()) };
-    let table = xsh::frontend::syntax::lexer::Lexer::new(span.source_id, text).lex_compact().token_table;
-    let base = span.start() - origin;
-    Value::List((0..table.len()).filter_map(|index| {
-        let tag = match table.tag_at(index)? {
-            TokenTag::Eof => return None,
-            TokenTag::Ident => "Ident",
-            TokenTag::LBracket => "LBracket",
-            TokenTag::RBracket => "RBracket",
-            TokenTag::LBrace => "LBrace",
-            TokenTag::DollarLBrace => "DollarLBrace",
-            TokenTag::RBrace => "RBrace",
-            TokenTag::Dot => "Dot",
-            TokenTag::LParen => "LParen",
-            TokenTag::RParen => "RParen",
-            TokenTag::Int => "Int",
-            TokenTag::String => "String",
-            _ => "Other",
-        };
-        let start = table.start_at(index)?;
-        let end = table.end_at(index, text)?;
-        text.get(start..end)?;
-        Some(record([("tag", Value::Str(tag.into())), ("start", offset(base + start)), ("end", offset(base + end))]))
-    }).collect())
+    let legacy = || {
+        let table = xsh::frontend::syntax::lexer::Lexer::new(span.source_id, text).lex_compact().token_table;
+        projected_rows(&table, text, 0, text.len(), 0, span.start() - origin)
+    };
+    let rows = if let Some(table) = &linter.lint_tokens {
+        let mut lo = 0;
+        let mut hi = table.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if table.start_at(mid).is_some_and(|start| start < span.start()) { lo = mid + 1; } else { hi = mid; }
+        }
+        let reused = projected_rows(table, source, lo, span.end(), origin, 0);
+        static START: std::sync::Once = std::sync::Once::new();
+        START.call_once(|| eprintln!("XSH488_TOKEN_WITNESS"));
+        let old = legacy();
+        if reused != old {
+            static MISSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+                eprintln!("XSH488_TOKEN_MISMATCH {:?} old={:?} reused={:?}", span, old, reused);
+            }
+        }
+        old
+    } else { legacy() };
+    Value::List(rows.into_iter().map(|(tag, start, end)| record([
+        ("tag", Value::Str(tag.into())), ("start", offset(start)), ("end", offset(end))
+    ])).collect())
 }
 
 fn split_binding(linter: &super::Linter<'_>, statement: StmtId, origin: usize) -> Option<Value> {
@@ -57,7 +87,7 @@ fn split_binding(linter: &super::Linter<'_>, statement: StmtId, origin: usize) -
     let ArenaCallArgKind::Positional(separator) = separator.kind else { return None };
     Some(record([
         ("name", Value::Str(name.to_string().into())),
-        ("separator", tokens(linter.source, arena.expr(separator).span, origin)),
+        ("separator", tokens(linter, arena.expr(separator).span, origin)),
     ]))
 }
 
@@ -80,7 +110,7 @@ fn policy_findings(linter: &super::Linter<'_>, statements: &[StmtId]) -> Result<
         record([
             ("start", offset(span.start() - first.start())),
             ("end", offset(span.end() - first.start())),
-            ("tokens", tokens(linter.source, span, first.start())),
+            ("tokens", tokens(linter, span, first.start())),
             ("split", split_binding(linter, statement, first.start()).unwrap_or(Value::Null)),
         ])
     }).collect();

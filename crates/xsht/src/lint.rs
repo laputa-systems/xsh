@@ -329,6 +329,7 @@ impl<T: EmptyFact> Deref for CheckedFact<T> {
 
 #[derive(Clone, Debug)]
 pub struct LintOptions {
+    pub(crate) lint_tokens: Option<std::sync::Arc<xsh::frontend::syntax::token::TokenTable>>,
     pub prefer_inferred_pure_returns: bool,
     pub prefer_inferred_private_effects: bool,
     pub prefer_env_string: bool,
@@ -476,6 +477,7 @@ fn view_source_id(view: &CheckBundleView<'_>) -> Option<SourceId> {
 
 impl Default for LintOptions {
     fn default() -> Self {
+            lint_tokens: None,
         Self {
             prefer_inferred_pure_returns: false,
             prefer_inferred_private_effects: true,
@@ -574,6 +576,7 @@ struct AssignmentCandidate {
 }
 
 pub struct Linter<'a> {
+    lint_tokens: Option<std::sync::Arc<xsh::frontend::syntax::token::TokenTable>>,
     program: &'a ArenaProgram,
     arena: &'a AstArena,
     source_id: Option<SourceId>,
@@ -1045,6 +1048,7 @@ impl<'a> Linter<'a> {
             source,
             format_line_width: line_width,
             source_cst: std::sync::OnceLock::new(),
+            lint_tokens: options.lint_tokens,
             runless_except: options.runless_except,
             command_signatures: options.command_signatures,
             interactive_command_replacement: options.interactive_command_replacement,

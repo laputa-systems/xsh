@@ -145,6 +145,8 @@ impl LazyCst {
         self.source_id
     }
 
+    pub(crate) fn into_token_table(self) -> TokenTable { self.token_table }
+
     pub fn token_table(&self) -> &TokenTable {
         &self.token_table
     }
