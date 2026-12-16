@@ -4816,21 +4816,9 @@ impl Evaluator {
     // Reading the descriptor directly keeps every stdin operation on one cursor.
     // Polling gives the evaluator a checkpoint even when a signal is delivered
     // to another thread and therefore cannot interrupt this thread's read.
-    fn stdin_shutdown_abort(&self, span: Span) -> RuntimeError {
-        match self.signal_state.shutdown_status {
-            Some(status) => RuntimeError::abort(status, self.signal_state.shutdown_force)
-                .with_span(span),
-            None => RuntimeError::new("canceled", "stdin read was interrupted during shutdown")
-                .with_span(span),
-        }
-    }
-
     fn service_stdin_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
         self.service_pending_signal(span)?;
-        if self.signal_state.shutdown_complete {
-            return Err(self.stdin_shutdown_abort(span));
-        }
-        Ok(())
+        self.blocking_wait_abort(span)
     }
 
     fn read_stdin_chunk(
