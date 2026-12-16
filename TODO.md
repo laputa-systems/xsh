@@ -271,15 +271,6 @@ match total() {
 - **Fix with:** architect
 - **Effort:** L
 
-### XSH-503 · P2 · The sandbox RSS test can exhaust worker data before sampling
-
-- **Area:** fuzz tests
-- **Where:** `crates/xsh-fuzz/tests/soundness.rs::sandbox_kills_a_child_over_the_memory_limit`
-- **Problem:** In [run 49703635476](https://github.com/joshuarli/crabc/actions/runs/49703635476) 4/40 Crabc workers failed independently before the parent observed excess RSS.
-- **Recommendation:** Hold a bounded resident workload above the sampling threshold and require a parent kill. Distinguish worker allocation failure.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-505 · P2 · Promotion runs privileged copy and removal tests without their isolation
 
 - **Area:** Linux qualification

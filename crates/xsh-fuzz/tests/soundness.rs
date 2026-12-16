@@ -382,14 +382,16 @@ fn mutants_get_ordinary_diagnostics() {
 
 #[test]
 fn sandbox_kills_a_child_over_the_memory_limit() {
-    // macOS enforces no data rlimit; the parent's footprint sampling must
-    // stop a program that keeps doubling a list.
     let mut sandbox = sandbox();
     sandbox.memory_limit = 128 << 20;
     sandbox.timeout = std::time::Duration::from_secs(60);
     let run = sandbox
-        .run("var items = [0]\nwhile true {\n  items += items\n}\n")
+        .run("let held = b\"x\".repeat(144 * 1024 * 1024)?\nwhile held.len() > 0 { time.sleep(1s)? }\n")
         .unwrap();
-    assert!(run.memory_exceeded.is_some(), "{run:?}");
+    assert_eq!(
+        run.signal, Some(rustix::process::Signal::KILL.as_raw()),
+        "worker exited independently of the parent kill (check allocation failure): {run:?}"
+    );
+    assert!(run.memory_exceeded.is_some_and(|rss| rss > sandbox.memory_limit), "{run:?}");
     assert!(run.elapsed < std::time::Duration::from_secs(30), "{run:?}");
 }
