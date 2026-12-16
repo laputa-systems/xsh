@@ -236,9 +236,19 @@ impl Checker {
         let innermost = pending.iter().filter(|(definition, met, span)| !pending.iter().any(|(other_definition, other_met, other)|
             other != span && other_definition == definition && other_met == met && other.source_id == span.source_id
                 && span.start() <= other.start() && other.end() <= span.end())).copied().collect::<Vec<_>>();
-        for (definition, met, span) in innermost {
-            let reasons = self.static_module_contract_reasons(program, definition, met);
-            if reasons.is_empty() { continue; }
+        let refusals = innermost.into_iter().filter_map(|(definition, met, span)| {
+            let (reasons, covered_pairs) = self.static_module_contract_reasons(program, definition, met)?;
+            (!reasons.is_empty()).then_some((definition, met, span, reasons, covered_pairs))
+        }).collect::<Vec<_>>();
+        for (definition, met, span, reasons, _) in &refusals {
+            // Only drop a nested report when the same span's refused outer
+            // pair actually contains it and explains all its reasons.
+            if refusals.iter().any(|(_, _, outer_span, outer_reasons, covered_pairs)| {
+                outer_span == span && covered_pairs.contains(&(*definition, *met))
+                    && reasons.iter().all(|(path, detail)| outer_reasons.iter().any(|(outer_path, outer_detail)|
+                        outer_path.len() > path.len() && outer_path.ends_with(path) && outer_detail == detail))
+            }) { continue; }
+            let (definition, met, span) = (*definition, *met, *span);
             let contract = program.arena.type_def(definition).name;
             let found = match met {
                 ContractMet::Static(key) => format!("module `{}`", self.static_module_name(key)),
@@ -247,7 +257,13 @@ impl Checker {
             let mut diagnostic = crate::diagnostic::Diagnostic::error("type mismatch")
                 .with_code(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
                 .with_label(crate::diagnostic::Label::primary(span, format!("expected {contract}, found {found}")));
-            for reason in reasons { diagnostic = diagnostic.with_note(reason); }
+            for (path, reason) in reasons {
+                let name = path.iter().filter_map(|part| match part {
+                    SchemaComponent::Field(name) => Some(name.to_string()),
+                    _ => None,
+                }).collect::<Vec<_>>().join(".");
+                diagnostic = diagnostic.with_note(format!("mismatched export `{name}`: {reason}"));
+            }
             self.diagnostics.push(diagnostic);
         }
     }
@@ -307,12 +323,12 @@ impl Checker {
         Some((contract, context, identities, requirements))
     }
 
-    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Vec<String> {
-        let Some((contract, context, identities, mut requirements)) = self.module_contract_requirements(program, definition) else { return Vec::new() };
+    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet)>)> {
+        let Some((contract, context, identities, mut requirements)) = self.module_contract_requirements(program, definition) else { return None };
         let (actual, declarations) = match met {
             ContractMet::Static(key) => {
-                let Some(module) = self.user_modules.get(key.as_str().as_str()) else { return Vec::new() };
-                let Some((actual, _)) = module.module_type.get() else { return Vec::new() };
+                let Some(module) = self.user_modules.get(key.as_str().as_str()) else { return None };
+                let Some((actual, _)) = module.module_type.get() else { return None };
                 let mut declarations = module.value_contracts.clone();
                 for (name, signature) in module.pures.iter().chain(&module.procs).chain(&module.streams) {
                     declarations.insert(vec![SchemaComponent::Field(*name)], self.scheme_value_contract(program, signature));
@@ -333,7 +349,7 @@ impl Checker {
                 (actual.clone(), declarations)
             }
             ContractMet::Contract(other) => {
-                let Some((actual, _, _, declarations)) = self.module_contract_requirements(program, other) else { return Vec::new() };
+                let Some((actual, _, _, declarations)) = self.module_contract_requirements(program, other) else { return None };
                 (actual, declarations)
             }
         };
@@ -355,13 +371,54 @@ impl Checker {
             if (generalized || requirement.keeps_schemas_of(declaration))
                 && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
             {
-                let Some(SchemaComponent::Field(name)) = path.first() else { continue };
-                reasons.push(format!("mismatched export `{name}`: the export does not satisfy the contract's schema declarations"));
+                if !matches!(path.first(), Some(SchemaComponent::Field(_))) { continue; }
+                let mut detail = "the export does not satisfy the contract's schema declarations".to_string();
+                if let Some(specific) = declaration.and_then(|declaration| self.module_contract_schema_difference(&requirement, declaration)) {
+                    detail.push_str("; ");
+                    detail.push_str(&specific);
+                }
+                reasons.push((path, detail));
             }
         }
         reasons.dedup();
-        reasons
+        let mut covered_pairs = Vec::new();
+        if !reasons.is_empty() {
+            static_module_contract_pairs(&contract, &actual, &mut covered_pairs);
+            covered_pairs.retain(|pair| *pair != (definition, met));
+        }
+        Some((reasons, covered_pairs))
     }
+
+    // These are notes on an already-refused binding, not a second admission
+    // test. Only identify a schema when both sides give a concrete name.
+    fn module_contract_schema_difference(&self, requirement: &CheckedCallableContract, declaration: &CheckedCallableContract) -> Option<String> {
+        let mut equivalence = BoundEquivalence::new(&requirement.schema_identities, &declaration.schema_identities, None, None);
+        equivalence.schema_content = true;
+        let name = |schema: Option<&SchemaExpectation<SchemeType>>, identities: &BTreeMap<TypeDefId, SchemaIdentity>| {
+            let identity = identities.get(&schema?.instances.first()?.definition)?;
+            Some(match &identity.module {
+                Some(module) => format!("{}.{}", self.static_module_name(crate::symbol::Name::intern(module)), identity.name),
+                None => identity.name.to_string(),
+            })
+        };
+        let mut difference = |expected, actual, expected_ty, actual_ty| {
+            if equivalence.interface_schema(expected, actual, expected_ty, actual_ty) { return None; }
+            let expected = name(expected, &requirement.schema_identities)?;
+            let actual = name(actual, &declaration.schema_identities)?;
+            (expected != actual).then_some((expected, actual))
+        };
+        for (expected, actual) in requirement.scheme.params().iter().zip(declaration.scheme.params()) {
+            if expected.name == actual.name
+                && let Some((expected_schema, actual_schema)) = difference(
+                    expected.schema_expectation.as_ref(), actual.schema_expectation.as_ref(), &expected.ty, &actual.ty,
+                ) {
+                return Some(format!("parameter `{}` expects schema `{expected_schema}`, found `{actual_schema}`", expected.name));
+            }
+        }
+        difference(requirement.scheme.return_schema(), declaration.scheme.return_schema(), requirement.scheme.return_type(), declaration.scheme.return_type())
+            .map(|(expected, actual)| format!("return expects schema `{expected}`, found `{actual}`"))
+    }
+
 }
 
 /// What a module contract meets: a statically imported module, by its
