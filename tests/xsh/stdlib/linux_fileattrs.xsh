@@ -63,7 +63,7 @@ test test_linux_project_ids_preserve_flags_on_temporary_inodes { |ctx|
     let updated = linux.set_file_project(target, 137)
     if let Err(failure) = updated {
       linux.set_file_attrs(target, before)
-      if failure.errno == 95 or failure.errno == 1 { test.skip(f"fixture project-ID update refused (errno {failure.errno ?? 0}): {failure.message}"); return }
+      if failure.errno == 95 or failure.errno == 1 { test.skip("fixture project-ID update refused"); return }
       test.fail(failure.message)
     }
     assert linux.file_project(target)? == 137

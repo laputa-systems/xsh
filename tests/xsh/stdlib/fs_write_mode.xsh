@@ -119,7 +119,7 @@ test test_write_with_a_mode_keeps_setuid_setgid_and_sticky_bits { |ctx|
     pair.chmod(mode)
     let kept = pair.metadata()?.mode % 4096
     if kept != mode {
-      test.skip(f"the filesystem under {root} stores mode {mode} as {kept}")
+      test.skip(f"the filesystem stores mode {mode} as {kept}")
     }
 
     let created = fp"{root}/new-{mode}"

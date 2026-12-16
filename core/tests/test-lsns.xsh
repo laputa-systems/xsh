@@ -32,7 +32,7 @@ proc lsns_here(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result
 proc require_user_namespaces(ctx: TestContext) [fs, process, error] -> Result[Bool] {
   let probe = run_unshare(ctx, ["-r", "true"])?
   if probe.status != 0 {
-    test.skip(f"the kernel refuses unprivileged user namespaces: {probe.stderr.trim()}")
+    test.skip("the kernel refuses unprivileged user namespaces")
     return false
   }
   true
@@ -193,7 +193,7 @@ exit status.shell_code()?
 """))?
   let ran = run_unshare(ctx, ["-r", "-m", "-n", ctx.xsh_bin.display(), script.display()])?
   if ran.status != 0 and ran.stderr.find("Operation not permitted") != null {
-    test.skip(f"bind mounts are refused here: {ran.stderr.trim()}")
+    test.skip("bind mounts are refused here")
     return
   }
   assert ran.status == 0, ran.stderr

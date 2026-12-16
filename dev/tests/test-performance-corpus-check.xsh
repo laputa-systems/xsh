@@ -65,9 +65,9 @@ proc laputa_checkout() [fs, process, env, error] -> Result[Path, Error] {
   let corpus = env.get_or("XSH_LAPUTA_CORPUS", "")?
   if corpus == "" { test.skip("set XSH_LAPUTA_CORPUS to a Laputa checkout before running this test") }
   let laputa = fp"{corpus}".resolve()?
-  if ! laputa.is_dir() { test.skip(f"XSH_LAPUTA_CORPUS is not a directory: {laputa}") }
+  if ! laputa.is_dir() { test.skip("XSH_LAPUTA_CORPUS is not a directory") }
   let probe = run.capture --text git -C $laputa rev-parse --show-toplevel
-  if probe.status.shell_code()? != 0 { test.skip(f"XSH_LAPUTA_CORPUS is not a Git checkout: {laputa}") }
+  if probe.status.shell_code()? != 0 { test.skip("XSH_LAPUTA_CORPUS is not a Git checkout") }
   Ok(laputa)
 }
 

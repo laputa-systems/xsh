@@ -222,7 +222,7 @@ print f"root {word(tree.nodes[tree.root].state)}"
     args = [fp"{ctx.core_dir}/unshare.xsh".display(), "-U", ctx.xsh_bin.display()].extend(args)
   }
   let ran = run_argv(ctx, args)?
-  if ran.status != 0 and "unshare failed" in ran.stderr { test.skip(f"user namespaces are refused: {ran.stderr.trim()}"); return }
+  if ran.status != 0 and "unshare failed" in ran.stderr { test.skip("the kernel refuses unprivileged user namespaces"); return }
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0].starts_with("locked Incomplete "), ran.stdout
@@ -255,11 +255,11 @@ for id in model.children(tree, tree.root) {
 """, root)
   let ran = run_argv(ctx, [fp"{ctx.core_dir}/unshare.xsh".display(), "-r", "-m", ctx.xsh_bin.display(), probe.display()])?
   if ran.status == 1 and ran.stderr.trim() == "unshare: write failed /proc/self/setgroups: Permission denied" {
-    test.skip(ran.stderr.trim())
+    test.skip("the kernel refuses a private mount namespace")
     return
   }
   if ran.status != 0 and ("unshare failed" in ran.stderr or "Operation not permitted" in ran.stderr) {
-    test.skip(f"the kernel refuses a mount namespace here: {ran.stderr.trim()}")
+    test.skip("the kernel refuses a private mount namespace")
     return
   }
   assert ran.status == 0, ran.stderr

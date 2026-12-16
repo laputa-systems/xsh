@@ -18,18 +18,15 @@ proc ping6(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran
 # on ::1.
 proc need_ipv6_echo() [process, net, error] {
   let c = linux.net_constants()
-  match linux.socket(c.AF_INET6, c.SOCK_DGRAM, c.IPPROTO_ICMPV6) {
-    Err(failure) => {
-      test.skip(f"ICMPv6 datagram sockets are not available ({failure.message})")
-    }
-    Ok(fd) => {
-      unix.close_fd(fd)
-    }
+  if let Ok(fd) = linux.socket(c.AF_INET6, c.SOCK_DGRAM, c.IPPROTO_ICMPV6) {
+    unix.close_fd(fd)
+  } else {
+    test.skip("ICMPv6 datagram sockets are not available")
   }
   let probe = linux.socket(c.AF_INET6, c.SOCK_DGRAM)?
   defer unix.close_fd(probe)
-  if let Err(failure) = linux.bind(probe, {family: "inet6", address: "::1", port: 0}) {
-    test.skip(f"::1 is not configured here ({failure.message})")
+  if let Err(_) = linux.bind(probe, {family: "inet6", address: "::1", port: 0}) {
+    test.skip("::1 is not configured here")
   }
   Ok()
 }

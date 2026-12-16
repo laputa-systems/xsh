@@ -328,8 +328,8 @@ test test_uu_dd_seek_output_fifo { |ctx|
 # origin: uutils test_dd::test_seek_past_dev
 test test_uu_dd_seek_past_dev { |ctx|
   let s = uu.scene(ctx)?
-  if ! p"/dev/sda1".exists() { test.skip("no /dev/sda1 device found") }
   if applet.current_euid() != 0 { test.skip("requires root user") }
+  if ! p"/dev/sda1".exists() { test.skip("no /dev/sda1 device found") }
   let r = uu.invoke(s, "dd", ["bs=1", "seek=10000000000000000", "count=0", "status=noxfer"], stdout: p"/dev/sda1")?
   uu.fails_with_code(r, 1)
   uu.stderr_contains(r, "dd: 'standard output': cannot seek: Invalid argument")
@@ -396,8 +396,8 @@ test test_uu_dd_skip_input_fifo { |ctx|
 # origin: uutils test_dd::test_skip_past_dev
 test test_uu_dd_skip_past_dev { |ctx|
   let s = uu.scene(ctx)?
-  if ! p"/dev/sda1".exists() { test.skip("no /dev/sda1 device found") }
   if applet.current_euid() != 0 { test.skip("requires root user") }
+  if ! p"/dev/sda1".exists() { test.skip("no /dev/sda1 device found") }
   for conversion in [[], ["conv=ucase"]] {
     let args = conversion.extend(["bs=1", "skip=10000000000000000", "count=0", "status=noxfer"])
     let stdin = uu.invoke_from_path(s, "dd", args, p"/dev/sda1")?

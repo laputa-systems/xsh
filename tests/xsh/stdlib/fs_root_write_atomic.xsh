@@ -96,14 +96,13 @@ test test_write_atomic_onto_a_bind_mounted_file_fails_ebusy_and_keeps_the_mount 
   let out = fp"{dir}/out"
   let err = fp"{dir}/err"
   let plan = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script, dir], dir, {}, b"", out, err, timeout: 60s)
-  match linux.run_in_namespaces(plan, unshare: ["user", "mnt"], map_root_user: true) {
-    Ok(status) => {
-      guard status.shell_code()? == 0 else {
-        test.skip(f"the kernel refuses a private mount namespace: {err.read_text()?.trim()}")
-        return
-      }
-      assert out.read_text()?.trim() == f"{EBUSY} b b b"
+  if let Ok(status) = linux.run_in_namespaces(plan, unshare: ["user", "mnt"], map_root_user: true) {
+    guard status.shell_code()? == 0 else {
+      test.skip("the kernel refuses a private mount namespace")
+      return
     }
-    Err(failure) => test.skip(f"the kernel refuses user and mount namespaces: {failure.message}")
+    assert out.read_text()?.trim() == f"{EBUSY} b b b"
+  } else {
+    test.skip("the kernel refuses user and mount namespaces")
   }
 }

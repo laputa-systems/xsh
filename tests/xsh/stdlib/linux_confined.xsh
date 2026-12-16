@@ -11,7 +11,7 @@ proc landlock_available() [process, env, fs, error] -> Result[Bool] {
       guard failure.message.starts_with("confinement requires Landlock") else {
         return Err(failure)
       }
-      test.skip(failure.message)
+      test.skip("confinement requires Landlock")
       false
     }
   }
