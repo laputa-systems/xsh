@@ -2069,12 +2069,11 @@ fn spawn_managed_inner(
         match ProcessTimeoutWatch::start(group, stdout, deadline, identity.clone()) {
             Ok(watch) => timeout_watch = Some(watch),
             Err(error) => {
-                let mut no_watch = None;
                 let error = cleanup_stream_spawn_failure(
                     error,
                     group,
                     &identity,
-                    &mut no_watch,
+                    &mut timeout_watch,
                 );
                 return Err(error);
             }
@@ -2123,11 +2122,9 @@ fn spawn_managed_inner(
         accepted_exit_codes: invocation.accepted_exit_codes,
     };
     if watch_stream_timeout {
-        drive_stream_managed_input(
-            &mut managed,
-            &identity,
-            &mut timeout_watch,
-        )?;
+        feed_input(&mut managed.input).map_err(|error| {
+            cleanup_stream_spawn_failure(error, group, &identity, &mut timeout_watch)
+        })?;
     } else {
         drive_managed_input(&mut managed)?;
     }
@@ -2145,39 +2142,6 @@ pub(crate) fn drive_managed_input(child: &mut ManagedChild) -> Result<(), RunErr
         child.input = None;
         child.input_error = Some(error.clone());
         return Err(error);
-    }
-    Ok(())
-}
-
-fn drive_stream_managed_input(
-    child: &mut ManagedChild,
-    identity: &TimedChildIdentity,
-    timeout_watch: &mut Option<ProcessTimeoutWatch>,
-) -> Result<(), RunError> {
-    if let Some(error) = &child.input_error {
-        return Err(error.clone());
-    }
-    if let Err(error) = feed_input(&mut child.input) {
-        let outcome = stop_timeout_watch(timeout_watch);
-        let mut primary = outcome
-            .as_ref()
-            .and_then(timeout_outcome_error)
-            .map_or(error.clone(), |cleanup| with_cleanup_error(error.clone(), cleanup));
-        let identity_lost = outcome
-            .as_ref()
-            .is_some_and(timeout_outcome_identity_lost);
-        let group = child.process_group();
-        if let Err(cleanup) = terminate_stream_child(
-            group,
-            identity,
-            &mut child.consumed,
-            identity_lost,
-        ) {
-            primary = with_cleanup_error(primary, cleanup);
-        }
-        child.input = None;
-        child.input_error = Some(error.clone());
-        return Err(primary);
     }
     Ok(())
 }
@@ -2235,6 +2199,9 @@ fn cleanup_stream_spawn_failure(
             identity_lost,
         )
     {
+        primary = with_cleanup_error(primary, cleanup);
+    }
+    if !consumed && let Err(cleanup) = finish_stream_reap(identity) {
         primary = with_cleanup_error(primary, cleanup);
     }
     primary
@@ -2852,24 +2819,12 @@ impl ProcessStream {
         if let Some(stdout) = &stdout
             && let Err(error) = set_nonblocking(stdout.as_fd())
         {
-            let outcome = stop_timeout_watch(&mut timeout_watch);
-            let mut primary = outcome
-                .as_ref()
-                .and_then(timeout_outcome_error)
-                .map_or(error.clone(), |cleanup| with_cleanup_error(error.clone(), cleanup));
-            let identity_lost = outcome
-                .as_ref()
-                .is_some_and(timeout_outcome_identity_lost);
-            let group = child.process_group();
-            if let Err(cleanup) = terminate_stream_child(
-                group,
+            return Err(cleanup_stream_spawn_failure(
+                error,
+                child.process_group(),
                 &identity,
-                &mut child.consumed,
-                identity_lost,
-            ) {
-                primary = with_cleanup_error(primary, cleanup);
-            }
-            return Err(primary);
+                &mut timeout_watch,
+            ));
         }
         let foreground = ForegroundTerminal::take(child.process_group());
         Ok(Self {
@@ -3167,11 +3122,21 @@ impl ProcessStream {
     }
 }
 
+fn finish_stream_reap(identity: &TimedChildIdentity) -> Result<(), RunError> {
+    if let Err(error) = release_stream_to_reaper(identity) {
+        return Err(match wait_stream_exit(identity, None) {
+            Ok(_) => error,
+            Err(cleanup) => with_cleanup_error(error, cleanup),
+        });
+    }
+    Ok(())
+}
+
 impl Drop for ProcessStream {
     fn drop(&mut self) {
         let _ = self.cancel(None);
         if !self.child.consumed {
-            let _ = wait_stream_exit(&self.identity, None);
+            let _ = finish_stream_reap(&self.identity);
         }
     }
 }
@@ -3353,9 +3318,6 @@ struct StreamReaper {
 }
 
 fn release_stream_to_reaper(identity: &TimedChildIdentity) -> Result<(), RunError> {
-    if !identity.is_valid() {
-        return Ok(());
-    }
     static REAPER: Mutex<StreamReaper> = Mutex::new(StreamReaper {
         pending: Vec::new(),
         worker: None,
@@ -5121,6 +5083,30 @@ mod tests {
         rprocess::kill_process(pid, rprocess::Signal::KILL).unwrap();
         wait_until_reaped(pid);
         drop(stream);
+    }
+
+    #[test]
+    fn failed_reaper_start_during_stream_construction_still_collects_child() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let (child, mut watch, identity) = spawn_stream_managed(
+            &sleep_invocation(),
+            SpawnManagedOptions::inherited_process_group(),
+        ).unwrap();
+        let pid = rprocess::Pid::from_raw(child.pid as i32).unwrap();
+        EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
+        FAIL_STREAM_REAPER_START.with(|hook| hook.set(true));
+        let error = cleanup_stream_spawn_failure(
+            RunError::new("redirection", "stream setup failed"),
+            child.process_group(),
+            &identity,
+            &mut watch,
+        );
+        drop(child);
+        assert_eq!(error.kind, "redirection");
+        assert!(error.contexts.iter().any(|context| {
+            context.message.as_deref() == Some("injected stream reaper worker start failure")
+        }));
+        wait_until_reaped(pid);
     }
 
     #[test]
