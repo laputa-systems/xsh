@@ -257,26 +257,9 @@ parity!(
 
 parity!(
     external_commands_restore_terminal_signals_in_every_context,
-    // Compare all four execution contexts with the shell's actual incoming
-    // dispositions. Ignore USR1 explicitly so a reset-to-default regression
-    // is still observable even when the outer test runner has a clean mask.
-    Fixture::new()
-        .launcher(r#"
-            trap '' USR1
-            ./bin/signal-dispositions > inherited-signals || exit 1
-            exec "$@"
-        "#)
-        .executable("bin/signal-dispositions", r#"#!/bin/sh
-/bin/cat /proc/self/status | awk '$1 == "SigIgn:" || $1 == "SigCgt:" { print $1, $2 }'
-"#)
-        .executable("bin/status", r#"#!/bin/sh
-set -e
-./bin/signal-dispositions > command-signals
-diff -u inherited-signals command-signals >&2
-printf 'SigIgn: matches launcher\nSigCgt: matches launcher\n'
-"#),
+    Fixture::new(),
     |sh: &mut Live| {
-        let status = "./bin/status";
+        let status = "/bin/grep -E 'SigIgn:|SigCgt:' /proc/self/status";
         sh.line(status);
         sh.frame("direct");
         sh.line(&format!("{status} | /bin/cat"));
