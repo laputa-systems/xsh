@@ -74,20 +74,31 @@ fn policy_findings(linter: &super::Linter<'_>, statements: &[StmtId]) -> Result<
     let first = linter.arena.stmt(*first).span;
     let last = rest.last().map_or(first, |last| linter.arena.stmt(*last).span);
     let Some(source) = linter.source.get(first.start()..last.end()) else { return Ok(Vec::new()) };
-    if !source.contains("split") && !source.contains("starts_with") { return Ok(Vec::new()) }
+    let starts_with = source.contains("starts_with");
+    if !source.contains("split") && !starts_with { return Ok(Vec::new()) }
+    // Absence only: never decide a match or decode an identifier here.
+    // A later literal index read requires a raw opening bracket. The existing
+    // prefix recognizer compares both method spellings directly to source bytes.
+    let split_possible = source.contains('[');
+    let prefix_possible = starts_with && source.contains("byte_slice");
+    static COUNTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *COUNTS.get_or_init(|| std::env::var_os("XSH488_FILTER_COUNTS").is_some()) {
+        eprintln!("XSH488_FILTER {} {}", u8::from(split_possible), u8::from(prefix_possible));
+    }
+    if !split_possible && !prefix_possible { return Ok(Vec::new()) }
     let rows = statements.iter().map(|&statement| {
         let span = linter.arena.stmt(statement).span;
         record([
             ("start", offset(span.start() - first.start())),
             ("end", offset(span.end() - first.start())),
             ("tokens", tokens(linter.source, span, first.start())),
-            ("split", split_binding(linter, statement, first.start()).unwrap_or(Value::Null)),
+            ("split", if split_possible { split_binding(linter, statement, first.start()).unwrap_or(Value::Null) } else { Value::Null }),
         ])
     }).collect();
     let policy = POLICY.get_or_init(|| PreparedPureToolPolicy::prepare(
         "<xsht:positional-text>", include_str!("../../../dev/tooling/lint_text_pattern.xsh"), &["positional_text"],
     )).as_ref().map_err(Clone::clone)?;
-    let Value::List(advice) = policy.evaluate("positional_text", &[Value::Str(source.into()), Value::List(rows)])? else {
+    let Value::List(advice) = policy.evaluate("positional_text", &[Value::Str(source.into()), Value::List(rows), Value::Bool(split_possible), Value::Bool(prefix_possible)])? else {
         return Err("expected a list of notes".into());
     };
     advice.into_iter().map(|row| {

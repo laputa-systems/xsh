@@ -118,8 +118,8 @@ pure split_positions(source: Str, statements: List[Statement]) -> Map[Int] {
 }
 
 ## Return ordered note advice; no edits are proposed.
-export pure positional_text(source: Str, statements: List[Statement]) -> List[Advice] {
-  let positions = split_positions(source, statements)
+export pure positional_text(source: Str, statements: List[Statement], split_possible: Bool, prefix_possible: Bool) -> List[Advice] {
+  let positions: Map[Int] = if split_possible { split_positions(source, statements) } else { {} }
   collect {
     for at in range(statements.len()) {
       let statement = statements[at]
@@ -128,7 +128,9 @@ export pure positional_text(source: Str, statements: List[Statement]) -> List[Ad
           if let advice = split_advice(source, statement, largest) { yield advice }
         }
       }
-      for advice in prefix_advice(source, statement.tokens) { yield advice }
+      if prefix_possible {
+        for advice in prefix_advice(source, statement.tokens) { yield advice }
+      }
     }
   }
 }
