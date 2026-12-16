@@ -1,4 +1,4 @@
-name: XSH 292 targeted route diagnostic
+name: XSH 292 matched end-to-end CPU diagnostic
 on:
   push:
     branches: [dot/scratch-292-scalar-profile]
@@ -21,23 +21,54 @@ jobs:
           test "$(git rev-parse HEAD)" = 43f3df301dadc99e6fec1f232ad4d396254a76ac
           rustup show
           cargo build --locked --profile verification -p xsh -p xsht --bin xsh --bin xsht
-      - name: Verify two-arm scalar route and output
+      - name: Run stock fixtures and identity-call control
         run: |
           set -euo pipefail
-          for arm in a b; do
-            target/verification/xsht profile --quiet --json "$RUNNER_TEMP/profile-$arm.json" "dev/performance/abstraction/inline-$arm.xsh" > "$RUNNER_TEMP/output-$arm"
-            cmp "$RUNNER_TEMP/output-$arm" <(printf '40000000000\n')
-          done
-          cmp "$RUNNER_TEMP/output-a" "$RUNNER_TEMP/output-b"
+          unset XSH_INTERNAL_TEST_FORCE_FRAMES
           python3 - <<'PY'
-          import json, os, pathlib
-          root = pathlib.Path(os.environ["RUNNER_TEMP"])
-          profiles = [json.loads((root / ("profile-" + arm + ".json")).read_text()) for arm in "ab"]
-          for n, data in zip("ab", profiles):
-              assert data["complete"], (n, data.get("completeness"))
-              assert data["execution_status"] == 0, (n, data["execution_status"])
-              pure = [(s["name"], s["calls"], s.get("scalar_plan_calls")) for s in data["sites"] if s["kind"] == "pure"]
-              print(n, pure, flush=True)
-              step = [(calls, scalar) for name, calls, scalar in pure if name == "step" or name.endswith("/step")]
-              assert (not step if n == "a" else step == [(200000, 200000)]), (n, step)
+          import os, pathlib, platform, resource, statistics, subprocess, tempfile
+          
+          cpu = min(os.sched_getaffinity(0))
+          os.sched_setaffinity(0, {cpu})
+          print("cpu", cpu, platform.platform(), flush=True)
+          for line in pathlib.Path("/proc/cpuinfo").read_text().splitlines():
+              if line.startswith("model name"):
+                  print(line, flush=True)
+                  break
+          binary = pathlib.Path("target/verification/xsh").resolve()
+          fixtures = pathlib.Path("dev/performance/abstraction")
+          with tempfile.TemporaryDirectory() as tmp:
+              root = pathlib.Path(tmp)
+              (root / "identity-a.xsh").write_text("var total = 0\nfor i in range(200000) {\n  total += i\n}\nprint $total\n")
+              (root / "identity-b.xsh").write_text("pure step(value: Int) -> Int { value }\n" + (root / "identity-a.xsh").read_text().replace("total += i", "total += step(i)"))
+              paths = [fixtures / "inline-a.xsh", fixtures / "inline-b.xsh", root / "identity-a.xsh", root / "identity-b.xsh"]
+              totals = [b"40000000000\n", b"40000000000\n", b"19999900000\n", b"19999900000\n"]
+              def measure(i):
+                  start = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  p = subprocess.run([binary, paths[i]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+                  stop = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  assert p.stdout == totals[i] and not p.stderr, (i, p.stdout, p.stderr)
+                  return ((stop.ru_utime + stop.ru_stime) - (start.ru_utime + start.ru_stime)) * 1000
+              for i in range(4):
+                  measure(i)
+              rows = []
+              for index in range(11):
+                  order = [0, 1, 2, 3] if index % 2 == 0 else [3, 2, 1, 0]
+                  if (index // 2) % 2:
+                      order = order[2:] + order[:2]
+                  t = {}
+                  for i in order:
+                      t[i] = measure(i)
+                  row = [t[0], t[1], t[2], t[3]]
+                  rows.append(row)
+                  print("sample_ms", index, *row, flush=True)
+              median = statistics.median
+              gap = median([r[1] - r[0] for r in rows])
+              required = median([r[1] - 1.25*r[0] for r in rows])
+              identity_gap = median([r[3] - r[2] for r in rows])
+              fraction = 1.46/gap if gap > 0 else None
+              fraction_required = 1.46/required if required > 0 else None
+              print("summary_ms full_pair_gap", gap, "to_1.25", required, "identity_pair_gap", identity_gap,
+                    "median_B_over_A", median([r[1]/r[0] for r in rows]),
+                    "microprobe_upper_bound_fraction_gap", fraction, "fraction_required", fraction_required, flush=True)
           PY
