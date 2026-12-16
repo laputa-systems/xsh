@@ -1,3 +1,5 @@
+use support.requires
+
 test test_touch { |ctx|
   let root = test.temp_dir(ctx, name: "touch")?
   let target = fp"{root}/created.txt"
@@ -48,6 +50,7 @@ test test_touch_accepts_non_utf8_operand { |ctx|
 }
 
 test test_touch_selected_reference_times { |ctx|
+  requires.stable_atime(ctx)
   let root = test.temp_dir(ctx, name: "touch-selected")?
   let reference = fp"{root}/reference"
   let target = fp"{root}/target"
@@ -126,6 +129,7 @@ test test_touch_calendar_and_epoch_dates { |ctx|
 }
 
 test test_touch_relative_reference_preserves_each_time { |ctx|
+  requires.stable_atime(ctx)
   let root = test.temp_dir(ctx, name: "touch-relative")?
   let reference = fp"{root}/reference"
   let target = fp"{root}/target"
@@ -138,6 +142,7 @@ test test_touch_relative_reference_preserves_each_time { |ctx|
 }
 
 test test_touch_negative_relative_fortnight { |ctx|
+  requires.stable_atime(ctx)
   let root = test.temp_dir(ctx, name: "touch-fortnight")?
   let reference = fp"{root}/reference"
   let target = fp"{root}/target"

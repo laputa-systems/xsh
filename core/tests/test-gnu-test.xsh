@@ -1,3 +1,4 @@
+use support.requires
 use support.uu
 
 type ExpressionCase = {args: List[Str], status: Int}
@@ -10,6 +11,7 @@ proc expression(s: uu.Scene, args: List[Str], status: Int) [fs, process, env, er
 
 # origin: gnu test/test-N.log
 test test_gnu_test_test_N_log { |ctx|
+  requires.stable_atime(ctx)
   let s = uu.scene(ctx)?
   uu.touch(s, "file")
   let instant = time.now() * 1000000

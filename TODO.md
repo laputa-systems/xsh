@@ -702,15 +702,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-445 · P3 · Core tests assume Linux file and atime behavior
-
-- **Area:** Tests, macOS
-- **Where:** `core/tests/test-ls.xsh::test_ls_sorts_names_bytewise_whatever_the_collating_locale`, `core/tests/test-touch.xsh::test_touch_relative_reference_preserves_each_time`, `core/tests/test-gnu-test.xsh::test_gnu_test_test_N_log`
-- **Problem:** On macOS arm64 (2026-12-13, debug build, after the resolved test temp root) three of these still fail at HEAD: `ls` lists `_x a b` without `B`, because the default APFS volume is case-insensitive and `B` and `b` are one file (open PR #271 renames the fixture); `touch` leaves `atime_ns` at the current time instead of the reference time; `test -N` returns 1 where GNU expects 0, an atime comparison as well. The fourth, the TUI terminal restore test's `PENDIN` assumption, was fixed in `1e2002f12` (PR #253).
-- **Recommendation:** Decide whether the applets are wrong on macOS (touch and `test -N` atime handling) or the tests assume Linux, then fix the applets or skip the cases on hosts without the property, naming it in the skip reason. Land PR #271 or an equivalent change for the `ls` case.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
 
 - **Area:** stdlib process
