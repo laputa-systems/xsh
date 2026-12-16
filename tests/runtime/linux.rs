@@ -254,17 +254,12 @@ fn linux_real_read_only_surfaces_work_in_container() {
     let output = run_temp_script(
         "linux-real-read-only",
         r#"
-let root = fp"/tmp/xsh-linux-real-{process.current_pid()?}"
-root.mkdir()?
-let source = fp"{root}/source.bin"
-let dest = fp"{root}/dest.bin"
-let copy = fp"{root}/copy.bin"
-defer root.remove_dir()
-defer copy.remove(missing_ok: true)
-defer dest.remove(missing_ok: true)
-defer source.remove(missing_ok: true)
-source.write(b"abcdef")?
-copy.write(b"------")?
+tempdir root {
+  let source = fp"{root}/source.bin"
+  let dest = fp"{root}/dest.bin"
+  let copy = fp"{root}/copy.bin"
+  source.write(b"abcdef")?
+  copy.write(b"------")?
 
   linux.read_device(source, dest, bytes: 3)?
   linux.write_device(copy, source)?
@@ -322,6 +317,7 @@ copy.write(b"------")?
   test.error_kind(linux.link_up("bad/interface"), "linux-link-up")?
   test.error_kind(linux.set_ipv4_address("lo", "not-an-ip", "255.255.255.0"), "linux-set-ipv4-address")?
   test.error_kind(linux.add_default_ipv4_route("not-an-ip"), "linux-add-default-ipv4-route")?
+}
 "#,
     );
 
