@@ -221,7 +221,6 @@ lint_rules! {
     LintPreferSlice: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::CallStyle, lint_call_style_expression)]);
     LintPreferStringConcat: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::CallStyle, lint_call_style_expression)]);
     LintPreferTempdirScope: (RuleSetting::Configured(RuleOption::TempdirScope), [CheckerDiagnostics, ExpressionTypes, FunctionReturns, StatementPositions], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::TempdirScopeCandidate, |linter, statement, _| linter.collect_tempdir_scope_candidates(statement)), RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::TempdirScopeUses, |linter, expr| { let node = linter.arena.expr(expr); match node.kind { ArenaExprKind::Try(_) => linter.tempdir_scope_try_expressions.push(expr), ArenaExprKind::Ident(name) => linter.tempdir_scope_identifiers.push((name, node.span)), _ => {} } }), RuleHook::Root(RootStage::AfterProgram, run_tempdir_scope_hook)]);
-    LintTryResultAssertion: (RuleSetting::Always, [ExpressionTypes], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::TryResultAssertion, lint_try_result_assertion)]);
     LintPreferTryCapture: (RuleSetting::Always, [CheckerDiagnostics, ExpressionTypes, FunctionEffects, StatementPositions, LocalBindingTypes, CallableEffects], FixPolicy::ProducerProof, [RuleHook::Root(RootStage::TryCapture, run_try_capture_hook)]);
     LintPreferWriteLines: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::PathMigrations, lint_path_migrations_expression)]);
     LintPreferYieldDelegation: (RuleSetting::Always, [ExpressionTypes, FunctionReturns], FixPolicy::ProducerProof, [RuleHook::Loop(LoopSite::YieldDelegation, |linter, _, target, iter, block, span| linter.lint_yield_delegation(span, target, iter, block))]);
@@ -256,6 +255,7 @@ lint_rules! {
     LintStreamOptions: (RuleSetting::Migration, [], FixPolicy::Migration, []);
     LintStringlyTypedMatch: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::StringlyMatch, lint_statement_stringly_match)]);
     LintUnsortedImports: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Root(RootStage::ImportBlock, run_import_block_hook)]);
+    LintTryResultAssertion: (RuleSetting::Always, [ExpressionTypes], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::TryResultAssertion, lint_try_result_assertion)]);
     LintUnusedCallable: (RuleSetting::DeadCode, [], FixPolicy::NoFix, [RuleHook::Root(RootStage::DeclarationReachability, run_unused_callable_hook)]);
     LintUnusedConst: (RuleSetting::Always, [ResolvedBindings], FixPolicy::NoFix, [RuleHook::Root(RootStage::UnusedTypes, run_unused_const_hook)]);
     LintUnusedExport: (RuleSetting::DeadCode, [], FixPolicy::NoFix, []);
