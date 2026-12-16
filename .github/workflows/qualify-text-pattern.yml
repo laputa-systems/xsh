@@ -1,7 +1,7 @@
-name: XSH-488 split suffix (disposable)
+name: XSH-488 indexed real corpus attribution (disposable)
 on:
   push:
-    branches: [dot/xsh488-split-suffix]
+    branches: [dot/xsh488-real-corpus-attribution]
 permissions:
   contents: read
 jobs:
@@ -13,19 +13,13 @@ jobs:
         with:
           persist-credentials: false
           lfs: true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          ref: 34194b3f5de7cf3da0216cf07aae41438a2256e7
-          lfs: true
-          path: .work/paired-base
       - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1
         with:
           executor: xsh
           install-musl-loader: 'false'
           tools: cpython forge
           lock: .github/tools.lock.json
-      - name: Build both optimized binaries through the pinned Linux harness
+      - name: Build the instrumented optimized binaries through the pinned Linux harness
         env:
           XSH_CI_TARGET: x86_64-unknown-linux-musl
         run: |
@@ -54,69 +48,45 @@ jobs:
             done
             docker run --rm --platform linux/amd64 -v "$PWD/target:/owned-target" --entrypoint /bin/sh "$image" -ec 'rm -rf -- /owned-target/*'
           )
-          build "$root/.work/paired-base" 34194b3f5de7cf3da0216cf07aae41438a2256e7 "$out/bin-a"
           build "$root" "$GITHUB_SHA" "$out/bin-b"
-      - name: Compare ordered reports and interleave optimized measurements
+      - name: Separate no-bridge, prepared noop and full indexed policy
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/xsh488"
-          cd .work/paired-base
-          mkdir "$out/fixture"
-          cat > "$out/fixture/sample.xsh" <<'XSH'
-          proc both(line: Str) [io] {
-            let parts = line.split("=")
-            print parts[0] + parts[1]
-            if line.starts_with("é") { print line.byte_slice(2, length: 1) }
-          }
-          proc neither(line: Str) [io] {
-            let parts = line.split("=")
-            print parts[0]
-            if line.starts_with("é") { print line.byte_slice(1, length: 1) }
-          }
-          XSH
-          run_lint() {
-            local bin="$1" tag="$2"; shift 2
+          tool="$out/bin-b/xsht"
+          run() {
+            local tag="$1" mode="$2"
             set +e
-            LC_ALL=C /usr/bin/time -f '%e %M' -o "$out/$tag.measure" "$out/bin-$bin/xsht" lint --only lint.prefer-text-pattern "$@" > "$out/$tag.stdout" 2> "$out/$tag.stderr"
+            XSH488_CORPUS_ATTR="$mode" LC_ALL=C /usr/bin/time -f '%e %M' -o "$out/$tag.measure" "$tool" lint --only lint.prefer-text-pattern > "$out/$tag.stdout" 2> "$out/$tag.stderr"
             local rc=$?
             set -e
             printf '%s\n' "$rc" > "$out/$tag.status"
           }
           same() {
             for ext in stdout stderr status; do
-              diff -u <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d' "$out/$1.$ext") <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d' "$out/$2.$ext")
+              diff -u <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d; /^XSH488_CORPUS /d' "$out/$1.$ext") <(sed -E '/^xsht lint: [0-9]+ files? in .* \(thread time by stage:/d; /^XSH488_CORPUS /d' "$out/$2.$ext")
             done
           }
-          run_lint a fixture-a "$out/fixture/sample.xsh"
-          run_lint b fixture-b "$out/fixture/sample.xsh"
-          same fixture-a fixture-b
-          test "$(grep -hFc 'note[lint.prefer-text-pattern]:' "$out"/fixture-a.{stdout,stderr} | awk '{sum += $1} END {print sum}')" -eq 2
-          grep -hF 'line.byte_slice(2, ...)' "$out"/fixture-a.{stdout,stderr}
-          grep -hF '`parts[N]` is read below' "$out"/fixture-a.{stdout,stderr}
-          run_lint a warm-a
-          run_lint b warm-b
-          same warm-a warm-b
-          for i in 1 2 3 4 5 6 7 8 9; do
-            if (( i % 2 )); then
-              run_lint a "a-$i"; run_lint b "b-$i"; run_lint a "control-$i"
-            else
-              run_lint a "control-$i"; run_lint b "b-$i"; run_lint a "a-$i"
-            fi
-            same warm-a "a-$i"; same warm-a "b-$i"; same warm-a "control-$i"
-            printf 'pair=%s A=%s B=%s A-control=%s\n' "$i" "$(cat "$out/a-$i.measure")" "$(cat "$out/b-$i.measure")" "$(cat "$out/control-$i.measure")"
-          done
-          for n in 24 96; do
-            file="$out/fixture/scale-$n.xsh"
-            {
-              printf 'proc probe(line: Str) [io] {\n'
-              for ((i=0;i<n;i++)); do printf '  let a%s = line.split("=")\n  print a%s[0] + a%s[0]\n' "$i" "$i" "$i"; done
-              printf '  if line.starts_with("é") { print line.byte_slice(1, length: 1) }\n}\n'
-            } > "$file"
-            for i in 1 2 3; do
-              run_lint a "scale-$n-a-$i" "$file"
-              run_lint b "scale-$n-b-$i" "$file"
-              same "scale-$n-a-$i" "scale-$n-b-$i"
-              test "$(cat "$out/scale-$n-a-$i.status")" = 0
-              printf 'scale=%s pair=%s A=%s B=%s\n' "$n" "$i" "$(cat "$out/scale-$n-a-$i.measure")" "$(cat "$out/scale-$n-b-$i.measure")"
+          run reference ""
+          for i in 1 2 3; do
+            case "$i" in
+              1) order="off stub full" ;;
+              2) order="stub full off" ;;
+              3) order="full off stub" ;;
+            esac
+            for mode in $order; do
+              run "$mode-$i" "$mode"
+              receipt=$(grep '^XSH488_CORPUS ' "$out/$mode-$i.stderr")
+              printf 'round=%s mode=%s wall_rss=%s %s\n' "$i" "$mode" "$(cat "$out/$mode-$i.measure")" "$receipt"
+              printf '%s\n' "$receipt" > "$out/$mode-$i.receipt"
             done
+            same reference "full-$i"
+            same "off-$i" "stub-$i"
+            awk '
+              NF != 7 {bad=1}
+              FNR == 1 && NR == 1 { candidates=$2; if (!candidates || $3 || $4 || $5 || $6 || $7) bad=1 }
+              FNR == 1 && NR == 2 { lex=$4; if ($2 != candidates || $3 != candidates || !lex || !$5 || !$6 || $7) bad=1 }
+              FNR == 1 && NR == 3 { if ($2 != candidates || $3 != candidates || $4 != lex || !$5 || !$6 || !$7) bad=1 }
+              END {exit (bad || NR != 3)}
+            ' "$out/off-$i.receipt" "$out/stub-$i.receipt" "$out/full-$i.receipt"
           done

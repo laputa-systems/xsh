@@ -59,6 +59,7 @@ pub fn lint_files_timed(
         return output;
     }
 
+    let _attr = crate::xsht::lint::lint_prefer_text_pattern::CorpusAttribution;
     let mut stderr = String::new();
     let mut status = 0;
 

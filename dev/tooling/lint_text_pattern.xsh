@@ -132,3 +132,9 @@ export pure positional_text(source: Str, statements: List[Statement]) -> List[Ad
     }
   }
 }
+
+## Diagnostic control: consume both inputs but never walk token windows.
+export pure attribution_stub(source: Str, statements: List[Statement]) -> List[Advice] {
+  return [] when source.is_empty() and statements.is_empty()
+  []
+}

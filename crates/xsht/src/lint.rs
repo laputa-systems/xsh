@@ -111,7 +111,7 @@ mod lint_prefer_is_empty;
 #[path = "lint_prefer_negative_index.rs"]
 mod lint_prefer_negative_index;
 #[path = "lint_prefer_text_pattern.rs"]
-mod lint_prefer_text_pattern;
+pub(crate) mod lint_prefer_text_pattern;
 
 #[path = "lint_argument_label.rs"]
 mod lint_argument_label;

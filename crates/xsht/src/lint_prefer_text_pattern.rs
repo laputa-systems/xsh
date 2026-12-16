@@ -7,6 +7,38 @@ use xsh::frontend::syntax::arena::{
 };
 use xsh::frontend::syntax::token::TokenTag;
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::{cell::Cell, time::Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode { Off, Stub, Full }
+static MODE: std::sync::OnceLock<Option<Mode>> = std::sync::OnceLock::new();
+fn mode() -> Option<Mode> {
+    *MODE.get_or_init(|| match std::env::var("XSH488_CORPUS_ATTR").as_deref() {
+        Ok("off") => Some(Mode::Off),
+        Ok("stub") => Some(Mode::Stub),
+        Ok("full") => Some(Mode::Full),
+        _ => None,
+    })
+}
+static CANDIDATES: AtomicU64 = AtomicU64::new(0);
+static PROJECTED: AtomicU64 = AtomicU64::new(0);
+static RELEX_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROJECTION_NS: AtomicU64 = AtomicU64::new(0);
+static EVAL_NS: AtomicU64 = AtomicU64::new(0);
+static ADVICE: AtomicU64 = AtomicU64::new(0);
+thread_local! { static LOCAL_LEX: Cell<u64> = const { Cell::new(0) }; }
+pub(crate) struct CorpusAttribution;
+impl Drop for CorpusAttribution {
+    fn drop(&mut self) {
+        if mode().is_some() {
+            eprintln!("XSH488_CORPUS {} {} {} {} {} {}",
+                CANDIDATES.load(Relaxed), PROJECTED.load(Relaxed), RELEX_CALLS.load(Relaxed),
+                PROJECTION_NS.load(Relaxed), EVAL_NS.load(Relaxed), ADVICE.load(Relaxed));
+        }
+    }
+}
+
 static POLICY: std::sync::OnceLock<Result<PreparedPureToolPolicy, String>> = std::sync::OnceLock::new();
 
 fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
@@ -21,6 +53,7 @@ fn offset(n: usize) -> Value {
 // separately by the linter's block hook, and its range is not a parser API.
 fn tokens(source: &str, span: Span, origin: usize) -> Value {
     let Some(text) = source.get(span.range()) else { return Value::List(Vec::new()) };
+    if mode().is_some() { LOCAL_LEX.with(|calls| calls.set(calls.get() + 1)); }
     let table = xsh::frontend::syntax::lexer::Lexer::new(span.source_id, text).lex_compact().token_table;
     let base = span.start() - origin;
     Value::List((0..table.len()).filter_map(|index| {
@@ -75,6 +108,11 @@ fn policy_findings(linter: &super::Linter<'_>, statements: &[StmtId]) -> Result<
     let last = rest.last().map_or(first, |last| linter.arena.stmt(*last).span);
     let Some(source) = linter.source.get(first.start()..last.end()) else { return Ok(Vec::new()) };
     if !source.contains("split") && !source.contains("starts_with") { return Ok(Vec::new()) }
+    let current = mode();
+    if current.is_some() { CANDIDATES.fetch_add(1, Relaxed); }
+    if current == Some(Mode::Off) { return Ok(Vec::new()); }
+    if current.is_some() { LOCAL_LEX.with(|calls| calls.set(0)); }
+    let projection = current.map(|_| Instant::now());
     let rows = statements.iter().map(|&statement| {
         let span = linter.arena.stmt(statement).span;
         record([
@@ -84,12 +122,23 @@ fn policy_findings(linter: &super::Linter<'_>, statements: &[StmtId]) -> Result<
             ("split", split_binding(linter, statement, first.start()).unwrap_or(Value::Null)),
         ])
     }).collect();
+    let args = [Value::Str(source.into()), Value::List(rows)];
+    if let Some(start) = projection {
+        PROJECTION_NS.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        RELEX_CALLS.fetch_add(LOCAL_LEX.with(Cell::get), Relaxed);
+        PROJECTED.fetch_add(1, Relaxed);
+    }
     let policy = POLICY.get_or_init(|| PreparedPureToolPolicy::prepare(
-        "<xsht:positional-text>", include_str!("../../../dev/tooling/lint_text_pattern.xsh"), &["positional_text"],
+        "<xsht:positional-text>", include_str!("../../../dev/tooling/lint_text_pattern.xsh"), &["positional_text", "attribution_stub"],
     )).as_ref().map_err(Clone::clone)?;
-    let Value::List(advice) = policy.evaluate("positional_text", &[Value::Str(source.into()), Value::List(rows)])? else {
+    let entry = if current == Some(Mode::Stub) { "attribution_stub" } else { "positional_text" };
+    let evaluation = current.map(|_| Instant::now());
+    let result = policy.evaluate(entry, &args)?;
+    if let Some(start) = evaluation { EVAL_NS.fetch_add(start.elapsed().as_nanos() as u64, Relaxed); }
+    let Value::List(advice) = result else {
         return Err("expected a list of notes".into());
     };
+    if current.is_some() { ADVICE.fetch_add(advice.len() as u64, Relaxed); }
     advice.into_iter().map(|row| {
         let Value::Record(row) = row else { return Err("expected a note record".into()) };
         let field = |key: &str| row.iter().find_map(|(name, value)| (name == key).then_some(value));
