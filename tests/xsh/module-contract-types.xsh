@@ -436,7 +436,7 @@ pure up(g: Good) -> C { g }
     let inner = f"type InnerC = module {{ export pure tune(s: settings.{case.parameter}) -> settings.{case.returns} }}"
     let result = test.expect(
       ctx,
-      prefix + inner + outer,
+      prefix + inner + "\n" + outer,
       status: 2,
       stderr: ["expected C, found Good", "mismatched export `sub.tune`"],
       env: vars,
@@ -446,7 +446,7 @@ pure up(g: Good) -> C { g }
     assert difference in result.stderr, result.stderr
   }
   let matching = "type InnerC = module { export pure tune(s: settings.Same) -> settings.Same }"
-  test.expect(ctx, prefix + matching + outer + "print \"kept\"\n", status: 0, stdout: ["kept"], env: vars)?
+  test.expect(ctx, prefix + matching + "\n" + outer + "print \"kept\"\n", status: 0, stdout: ["kept"], env: vars)?
 }
 
 const BARE_TUNER = """##! Bare tuner.
