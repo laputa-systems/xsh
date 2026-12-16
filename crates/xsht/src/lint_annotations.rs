@@ -9,7 +9,7 @@ use super::{
     span_end_after_following_newlines, tail_type_matches_lint_expected, type_expr_kind,
     type_has_contextual_collection_domain, type_mentions_path,
 };
-use xsh::frontend::syntax::arena::{ArenaChild, ArenaSpawnTarget};
+use xsh::frontend::syntax::arena::{ArenaChild, ArenaRecordFieldKind, ArenaSpawnTarget};
 
 impl<'a> Linter<'a> {
     pub(super) fn lint_inferred_pure_return(&mut self, id: FunctionDefId, exported: bool) {
@@ -112,7 +112,29 @@ impl<'a> Linter<'a> {
         let Some(annotation) = param.annotation else {
             return;
         };
-        if param.default.is_none() || param.rest || self.annotation_refs_user_type(annotation) {
+        let Some(default) = param.default else {
+            return;
+        };
+        let default = self.arena.expr(default);
+        if param.rest
+            || self.annotation_refs_user_type(annotation)
+            || matches!(default.kind, ArenaExprKind::Null)
+            || self.is_empty_collection(&default)
+        {
+            return;
+        }
+        if let ArenaExprKind::Int(id) = default.kind
+            && !self.arena.int_literal(id).is_size()
+            && Type::from_arena(self.arena, annotation) == Type::UInt
+        {
+            return;
+        }
+        if let ArenaExprKind::Record(fields) = default.kind
+            && Type::from_arena(self.arena, annotation) == Type::ErasedRecord
+            && self.arena.record_fields(fields).iter().all(|field| matches!(
+                field.kind, ArenaRecordFieldKind::Named { .. }
+            ))
+        {
             return;
         }
         let span = self.arena.type_expr_span(annotation);

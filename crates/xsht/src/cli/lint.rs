@@ -15,7 +15,6 @@ use crate::xsht::lint::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -572,184 +571,91 @@ fn lint_workspace_with_parallelism(
     }
     let linted_modules = Mutex::new(FxHashSet::default());
     let workers = worker_count_for_parallelism(workspace.roots.len(), available);
-    if fix {
-        let next_root = AtomicUsize::new(0);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        thread::scope(|scope| {
-            for _ in 0..workers {
-                let next_root = &next_root;
-                let tx = tx.clone();
-                let linted_modules = &linted_modules;
-                let callable_edge_facts = &callable_edge_facts;
-                let workspace = &workspace;
-                thread::Builder::new()
-                    .name("xsht-lint".to_string())
-                    .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
-                    .spawn_scoped(scope, move || {
-                        let type_program = timings.time(Stage::Load, || workspace.type_program());
-                        loop {
-                            if cancellation_output().is_some() {
-                                break;
-                            }
-                            let root_index = next_root.fetch_add(1, Ordering::Relaxed);
-                            let Some(root) = workspace.roots.get(root_index) else {
+    let type_program = timings.time(Stage::Load, || workspace.type_program());
+    let (job_tx, job_rx) = crossbeam_channel::bounded(workspace.roots.len());
+    // Only the claim set travels in root order. Forward it after checking,
+    // before linting, so each worker holds at most one checked program.
+    let (first, mut previous) = crossbeam_channel::bounded(1);
+    first.send(FxHashSet::default()).expect("first root owns the receiver");
+    for (root_index, root) in workspace.roots.iter().enumerate() {
+        let ownership = if fix || workspace.modules[root].imports.is_empty() {
+            None
+        } else {
+            let (next, receiver) = crossbeam_channel::bounded(1);
+            Some((std::mem::replace(&mut previous, receiver), next))
+        };
+        job_tx.send((root_index, ownership)).expect("one job per root");
+    }
+    drop(job_tx);
+    let (tx, rx) = crossbeam_channel::bounded(workspace.roots.len());
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let workspace = &workspace;
+            let callable_edge_facts = &callable_edge_facts;
+            let linted_modules = &linted_modules;
+            let jobs = job_rx.clone();
+            let tx = tx.clone();
+            let type_program = &type_program;
+            thread::Builder::new()
+                .name("xsht-lint".to_string())
+                .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    for (root_index, ownership) in jobs {
+                        if cancellation_output().is_some() {
+                            break;
+                        }
+                        let root = &workspace.roots[root_index];
+                        if fix {
+                            let work = lint_workspace_root(
+                                workspace, root, linted_modules, callable_edge_facts, type_program, timings,
+                            );
+                            tx.send((root_index, work)).expect("one result per root");
+                            continue;
+                        }
+                        let check = check_lint_workspace_root(
+                            workspace, root, false, type_program, timings,
+                        );
+                        let mut owned = FxHashSet::default();
+                        if let Some((previous, next)) = ownership {
+                            let Ok(mut claimed) = previous.recv() else {
                                 break;
                             };
-                            let root_work = lint_workspace_root(
-                                workspace,
-                                root,
-                                linted_modules,
-                                callable_edge_facts,
-                                &type_program,
-                                timings,
-                            );
-                            if tx.send((root_index, root_work)).is_err() {
-                                break;
+                            if let LintWorkspaceRootCheckWork::Ready(ready) = &check {
+                                owned = plan_imported_module_owners(
+                                    &workspace.roots,
+                                    [(root_index, &ready.reachable)],
+                                    &mut claimed,
+                                ).remove(&root_index).unwrap_or_default();
                             }
+                            drop(next.send(claimed));
                         }
-                    })
-                    .expect("spawn lint worker");
-            }
-        });
-        drop(tx);
-        let mut grouped = rx.into_iter().collect::<Vec<_>>();
-        grouped.sort_unstable_by_key(|(root_index, _)| *root_index);
-        for (root_index, root_work) in grouped {
-            append_lint_workspace_root_work(
-                &workspace,
-                root_index,
-                root_work,
-                true,
-                &callable_edge_facts,
-                &export_diagnostics,
-                timings,
-                &mut results,
-                &mut index,
-            );
+                        let work = match check {
+                            LintWorkspaceRootCheckWork::Complete(results) => {
+                                LintWorkspaceRootWork::Complete(results)
+                            }
+                            LintWorkspaceRootCheckWork::Ready(ready) => lint_checked_workspace_root(
+                                workspace, root, ready, ImportedModuleOwnership::Planned(&owned),
+                                callable_edge_facts, timings,
+                            ),
+                        };
+                        tx.send((root_index, work)).expect("one result per root");
+                    }
+                })
+                .expect("spawn lint worker");
         }
-    } else {
-        lint_workspace_roots_in_ordered_batches(
-            &workspace,
-            workers,
-            &callable_edge_facts,
-            &export_diagnostics,
-            timings,
-            &mut results,
-            &mut index,
+    });
+    drop(tx);
+    let mut grouped = rx.into_iter().collect::<Vec<_>>();
+    grouped.sort_unstable_by_key(|(root_index, _)| *root_index);
+    for (root_index, root_work) in grouped {
+        append_lint_workspace_root_work(
+            &workspace, root_index, root_work, fix, &callable_edge_facts,
+            &export_diagnostics, timings, &mut results, &mut index,
         );
     }
     results
 }
 
-// Check each sorted root batch before assigning shared imported-module work.
-// A root with a blocking check error exits before linting, and retaining at
-// most one batch keeps its checked outputs bounded by the worker count.
-fn lint_workspace_roots_in_ordered_batches(
-    workspace: &LintWorkspace,
-    workers: usize,
-    callable_edge_facts: &CallableEdgeFactStore,
-    export_diagnostics: &FxHashMap<String, Vec<Diagnostic>>,
-    timings: &StageTimings,
-    results: &mut Vec<LintResult>,
-    index: &mut usize,
-) {
-    let mut owned_modules = FxHashSet::default();
-    let type_program = timings.time(Stage::Load, || workspace.type_program());
-    let mut batch_start = 0;
-    while batch_start < workspace.roots.len() && cancellation_output().is_none() {
-        let batch_end = (batch_start + workers).min(workspace.roots.len());
-        let checked = check_lint_workspace_root_batch(
-            workspace,
-            batch_start,
-            batch_end,
-            workers,
-            &type_program,
-            timings,
-        );
-        let owners = plan_imported_module_owners(
-            &workspace.roots,
-            checked.iter().filter_map(|(root_index, check)| match check {
-                LintWorkspaceRootCheckWork::Complete(_) => None,
-                LintWorkspaceRootCheckWork::Ready(ready) => {
-                    Some((*root_index, &ready.reachable))
-                }
-            }),
-            &mut owned_modules,
-        );
-        let mut linted = lint_checked_workspace_root_batch(
-            workspace,
-            checked,
-            owners,
-            workers,
-            callable_edge_facts,
-            timings,
-        );
-        linted.sort_unstable_by_key(|(root_index, _)| *root_index);
-        for (root_index, root_work) in linted {
-            append_lint_workspace_root_work(
-                workspace,
-                root_index,
-                root_work,
-                false,
-                callable_edge_facts,
-                export_diagnostics,
-                timings,
-                results,
-                index,
-            );
-        }
-        batch_start = batch_end;
-    }
-}
-
-fn check_lint_workspace_root_batch(
-    workspace: &LintWorkspace,
-    batch_start: usize,
-    batch_end: usize,
-    workers: usize,
-    type_program: &Arc<ArenaProgram>,
-    timings: &StageTimings,
-) -> Vec<(usize, LintWorkspaceRootCheckWork)> {
-    let next_root = AtomicUsize::new(batch_start);
-    let (tx, rx) = crossbeam_channel::unbounded();
-    thread::scope(|scope| {
-        for _ in 0..workers.min(batch_end - batch_start) {
-            let next_root = &next_root;
-            let tx = tx.clone();
-            thread::Builder::new()
-                .name("xsht-lint-check".to_string())
-                .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
-                .spawn_scoped(scope, move || loop {
-                    if cancellation_output().is_some() {
-                        break;
-                    }
-                    let root_index = next_root.fetch_add(1, Ordering::Relaxed);
-                    if root_index >= batch_end {
-                        break;
-                    }
-                    let root = &workspace.roots[root_index];
-                    let check = check_lint_workspace_root(
-                        workspace,
-                        root,
-                        false,
-                        type_program,
-                        timings,
-                    );
-                    if tx.send((root_index, check)).is_err() {
-                        break;
-                    }
-                })
-                .expect("spawn lint check worker");
-        }
-    });
-    drop(tx);
-    let mut checked = rx.into_iter().collect::<Vec<_>>();
-    checked.sort_unstable_by_key(|(root_index, _)| *root_index);
-    checked
-}
-
-// Only eligible roots are passed in; prior batches have already claimed their
-// modules, so the earliest checked root in this batch becomes the next owner.
 fn plan_imported_module_owners<'a>(
     roots: &[String],
     eligible_roots: impl IntoIterator<Item = (usize, &'a FxHashSet<String>)>,
@@ -767,71 +673,6 @@ fn plan_imported_module_owners<'a>(
         }
     }
     owners
-}
-
-fn lint_checked_workspace_root_batch(
-    workspace: &LintWorkspace,
-    checked: Vec<(usize, LintWorkspaceRootCheckWork)>,
-    owners: FxHashMap<usize, FxHashSet<String>>,
-    workers: usize,
-    callable_edge_facts: &CallableEdgeFactStore,
-    timings: &StageTimings,
-) -> Vec<(usize, LintWorkspaceRootWork)> {
-    let mut completed = Vec::new();
-    let mut ready_count = 0;
-    let (job_tx, job_rx) = crossbeam_channel::unbounded();
-    for (root_index, check) in checked {
-        match check {
-            LintWorkspaceRootCheckWork::Complete(results) => completed.push((
-                root_index,
-                LintWorkspaceRootWork::Complete(results),
-            )),
-            LintWorkspaceRootCheckWork::Ready(ready) => {
-                ready_count += 1;
-                let module_owners = owners.get(&root_index).cloned().unwrap_or_default();
-                job_tx
-                    .send((root_index, ready, module_owners))
-                    .expect("lint batch has active workers");
-            }
-        }
-    }
-    drop(job_tx);
-    if ready_count == 0 {
-        return completed;
-    }
-    let (result_tx, result_rx) = crossbeam_channel::unbounded();
-    thread::scope(|scope| {
-        for _ in 0..workers.min(ready_count) {
-            let job_rx = job_rx.clone();
-            let result_tx = result_tx.clone();
-            thread::Builder::new()
-                .name("xsht-lint".to_string())
-                .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
-                .spawn_scoped(scope, move || {
-                    while let Ok((root_index, ready, module_owners)) = job_rx.recv() {
-                        if cancellation_output().is_some() {
-                            break;
-                        }
-                        let root = &workspace.roots[root_index];
-                        let root_work = lint_checked_workspace_root(
-                            workspace,
-                            root,
-                            ready,
-                            ImportedModuleOwnership::Planned(&module_owners),
-                            callable_edge_facts,
-                            timings,
-                        );
-                        if result_tx.send((root_index, root_work)).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .expect("spawn lint worker");
-        }
-    });
-    drop(result_tx);
-    completed.extend(result_rx);
-    completed
 }
 
 fn append_lint_workspace_root_work(
