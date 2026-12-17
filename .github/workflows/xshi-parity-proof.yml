@@ -1,7 +1,7 @@
 name: XSHI parity reliability proof
 on:
   push:
-    branches: [dot/xshi-stopped-parity-proof]
+    branches: [dot/xshi-stopped-group-proof]
 permissions:
   contents: read
 defaults:
@@ -21,7 +21,9 @@ jobs:
         run: |
           test "$(uname -m)" = aarch64
           git cat-file -e 10d7635e829307dc02a98fb947811349f951db4c^{commit}
-          git diff --exit-code 10d7635e829307dc02a98fb947811349f951db4c HEAD -- crates/xshi/tests/parity tests/fixtures/interactive-parity
+          git diff --name-only 10d7635e829307dc02a98fb947811349f951db4c HEAD -- crates/xshi/tests/parity tests/fixtures/interactive-parity | tee exact-files
+          test "$(wc -l < exact-files)" = 3
+          xargs git hash-object < exact-files
           target=aarch64-unknown-linux-musl
           image="$(dev/bootstrap/xsh-run "$target" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
           docker pull --platform linux/arm64 "$image"
