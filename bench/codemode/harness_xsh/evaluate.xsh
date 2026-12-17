@@ -322,13 +322,28 @@ proc run_variant(judge: Judge, arm: Str, task: Task, program: Path, variant: Str
   ))
 }
 
-proc run_variant_once_more(judge: Judge, arm: Str, task: Task, program: Path, variant: Str, directory: Path, public: Bool) [fs, process, time, error] -> Result[VariantRun, Error] {
-  match run_variant(judge, arm, task, program, variant, directory, public) {
+## Operations that cross the container boundary. Grading, feedback and retries stay in this module.
+export type Engine = {
+  check: proc(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error],
+  variant: proc(judge: Judge, arm: Str, task: Task, program: Path, variant: Str, directory: Path, public: Bool) [fs, process, time, error] -> Result[VariantRun, Error],
+}
+
+proc check_program(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  if arm == "xsh" { boundary.check_xsh(program, tools) } else { boundary.check_ts(program) }
+}
+
+## The real checker and fixture-backed variant runner.
+export pure containers() -> Engine {
+  Engine(check: check_program, variant: run_variant)
+}
+
+proc run_variant_once_more(engine: Engine, judge: Judge, arm: Str, task: Task, program: Path, variant: Str, directory: Path, public: Bool) [fs, process, time, error] -> Result[VariantRun, Error] {
+  match engine.variant(judge, arm, task, program, variant, directory, public) {
     Ok(found) => Ok(found)
     Err(failure is boundary.BoundaryError) => {
       fp"{directory}.infra-retry.txt".write(f"{failure.message}\n")
       # The engine's file share can show a container the deleted tree at a path recreated within about a second.
-      run_variant(judge, arm, task, program, variant, fp"{directory}.retry", public)
+      engine.variant(judge, arm, task, program, variant, fp"{directory}.retry", public)
     }
     Err(failure) => Err(failure)
   }
@@ -345,9 +360,14 @@ pure evaluation(status: Str, detail: Str, feedback: Str?, check: boundary.Execut
 
 ## evaluate.evaluate.
 export proc evaluate(judge: Judge, arm: Str, task: Task, code: Str, directory: Path) [fs, process, time, error] -> Result[Evaluation, Error] {
+  evaluate_with(containers(), judge, arm, task, code, directory)
+}
+
+## Judge one program through a supplied boundary, using the ordinary retry and verdict rules.
+export proc evaluate_with(engine: Engine, judge: Judge, arm: Str, task: Task, code: Str, directory: Path) [fs, process, time, error] -> Result[Evaluation, Error] {
   let program = prepare_program(arm, task, code, fp"{directory}/program")?
   let commands = external_commands(arm, code)
-  let checking = if arm == "xsh" { boundary.check_xsh(program, judge.toolchain) } else { boundary.check_ts(program) }
+  let checking = engine.check(arm, program, judge.toolchain)
   let checked = match checking {
     Ok(found) => found
     Err(failure is boundary.BoundaryError) => {
@@ -370,7 +390,7 @@ export proc evaluate(judge: Judge, arm: Str, task: Task, code: Str, directory: P
   var runs: List[VariantRun] = []
   for index in range(task.variants.len()) {
     let variant = task.variants[index]
-    let running = run_variant_once_more(judge, arm, task, program, variant, fp"{directory}/variant-{variant}", index == 0)
+    let running = run_variant_once_more(engine, judge, arm, task, program, variant, fp"{directory}/variant-{variant}", index == 0)
     let variant_run = match running {
       Ok(found) => found
       Err(failure is boundary.BoundaryError) => {
