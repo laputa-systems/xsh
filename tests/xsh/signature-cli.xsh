@@ -572,24 +572,36 @@ test test_selected_cli_cache_reports_each_preparation_in_order { |ctx|
   assert !cache.exists()?
   let receipt = fp"{root}/receipt.jsonl"
   let script = fp"{root}/tool.xsh"
+  let helper = fp"{root}/helper.xsh"
+  let original = """##! A command-body dependency.
+## The beta result.
+export pure value() -> Str { "beta" }
+"""
+  helper.write(original)
   script.write(r"""# xsh: selected-cli
+use helper
 cli main alpha() { print "alpha" }
-cli main beta() { print "beta" }
+cli main beta() { print (helper.value()) }
 """)
+  # A new command can miss the interface's argv-selected image too. An edit to
+  # an import used only by that command's body leaves the interface reusable.
   for sample in [
-    {command: "alpha", interface_lookup: "miss", interface_store: "stored", command_lookup: "miss", command_store: "stored"},
-    {command: "alpha", interface_lookup: "hit", interface_store: "none", command_lookup: "hit", command_store: "none"},
-    {command: "beta", interface_lookup: "hit", interface_store: "none", command_lookup: "miss", command_store: "stored"},
+    {command: "alpha", output: "alpha", interface_lookup: "miss", interface_store: "stored", command_lookup: "miss", command_store: "stored"},
+    {command: "alpha", output: "alpha", interface_lookup: "hit", interface_store: "none", command_lookup: "hit", command_store: "none"},
+    {command: "beta", output: "beta", interface_lookup: "miss", interface_store: "stored", command_lookup: "miss", command_store: "stored"},
+    {command: "beta", output: "beta", interface_lookup: "hit", interface_store: "none", command_lookup: "hit", command_store: "none"},
+    {command: "beta", output: "updated", interface_lookup: "hit", interface_store: "none", command_lookup: "miss", command_store: "stored"},
   ] {
+    helper.write(original.replace("\"beta\"", with: "\"updated\"")) when sample.output == "updated"
     receipt.remove() when receipt.exists()
     let result = run.capture --text XSH_PREPARED_CACHE=$cache XSH_PREPARED_CACHE_RECEIPT=$receipt ${ctx.xsh_bin} $script ${sample.command}
     assert result.status.exited_with(0), result.stderr
-    assert result.stdout == sample.command + "\n"
+    assert result.stdout == sample.output + "\n"
     let lines = receipt.read_lines()?
     assert lines.len() == 1
     let ordered = json.decode(lines[0])?.require(SelectedReceipt)?.preparations
     assert [item.kind for item in ordered] == ["interface", "command"]
-    assert [item.lookup for item in ordered] == [sample.interface_lookup, sample.command_lookup]
+    assert [item.lookup for item in ordered] == [sample.interface_lookup, sample.command_lookup], f"{sample.command} {sample.output}: {lines[0]}"
     assert [item.store for item in ordered] == [sample.interface_store, sample.command_store]
   }
   receipt.remove()
