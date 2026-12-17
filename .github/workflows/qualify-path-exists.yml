@@ -1,0 +1,151 @@
+name: XSH-349 Path.exists baseline and candidate (disposable)
+on:
+  push:
+    branches: [dot/xsh349-check-ce33a2e14]
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ce33a2e14eb0cc1e07a32a6516b2b5228df06933
+          persist-credentials: false
+          lfs: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 0d734eae978ec5193fe08fc92f09ec1d5f85eb20
+          lfs: true
+          path: .work/paired-base
+      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - name: Build both optimized binaries through the pinned Linux harness
+        env:
+          XSH_CI_TARGET: x86_64-unknown-linux-musl
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          out="$RUNNER_TEMP/xsh349"
+          mkdir -p "$out/bin-a" "$out/bin-b" "$out/store"
+          export FORGE_STORE="$out/store"
+          image=$(sed -n '1p' dev/images.lock)
+          test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          printf 'paired image=%s\n' "$image"
+          build() (
+            cd "$1"
+            test "$(git rev-parse HEAD)" = "$2"
+            test "$(sed -n '1p' dev/images.lock)" = "$image"
+            test "$(sha256sum Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' dev/images.lock)"
+            dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
+            for tool in xsh xsht; do
+              cp "target/$XSH_CI_TARGET/release/$tool" "$3/$tool"
+              readelf -h "$3/$tool" | grep -E 'Machine:.*X86-64'
+              readelf -l "$3/$tool" > "$3/$tool.phdrs"
+              if grep -F INTERP "$3/$tool.phdrs"; then exit 1; fi
+              sha256sum "$3/$tool"
+            done
+            df -h .
+          )
+          build "$root/.work/paired-base" 0d734eae978ec5193fe08fc92f09ec1d5f85eb20 "$out/bin-a"
+          build "$root" ce33a2e14eb0cc1e07a32a6516b2b5228df06933 "$out/bin-b"
+      - name: Run exactly the same path suite and compare successful lookups
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/xsh349"
+          mkdir -p "$out/fixture/tests/xsh/stdlib"
+          cp tests/xsh/stdlib/path_exists.xsh "$out/fixture/tests/xsh/stdlib/"
+          cd "$out/fixture"
+          for tool in a b; do
+            "$out/bin-$tool/xsht" test --exact tests/xsh/stdlib/path_exists.xsh::test_path_exists_uses_the_supplied_follow_mode_once
+            "$out/bin-$tool/xsht" test tests/xsh/stdlib/path_exists.xsh 2>&1 | tee "suite-$tool"
+            grep -F '7 passed; 0 failed; 0 skipped' "suite-$tool"
+          done
+          cat > paired.xsh <<'XSH'
+          proc bench0(target: Path, mode: Bool, n: Int) -> Result[Int, Error] {
+            let start = time.monotonic()?
+            var count = 0
+            for _ in range(n) {
+              if target.exists()? {
+                count += 1
+              }
+            }
+            let elapsed = time.monotonic()? - start
+            guard count == n else { fail f"count: {count}" }
+            Ok(elapsed)
+          }
+          
+          proc bench1(target: Path, mode: Bool, n: Int) -> Result[Int, Error] {
+            let start = time.monotonic()?
+            var count = 0
+            for _ in range(n) {
+              if target.exists(follow_symlinks: true)? {
+                count += 1
+              }
+            }
+            let elapsed = time.monotonic()? - start
+            guard count == n else { fail f"count: {count}" }
+            Ok(elapsed)
+          }
+          
+          proc bench2(target: Path, mode: Bool, n: Int) -> Result[Int, Error] {
+            let start = time.monotonic()?
+            var count = 0
+            for _ in range(n) {
+              if target.exists(follow_symlinks: false)? {
+                count += 1
+              }
+            }
+            let elapsed = time.monotonic()? - start
+            guard count == n else { fail f"count: {count}" }
+            Ok(elapsed)
+          }
+          
+          proc bench3(target: Path, mode: Bool, n: Int) -> Result[Int, Error] {
+            let start = time.monotonic()?
+            var count = 0
+            for _ in range(n) {
+              if target.exists(follow_symlinks: mode)? {
+                count += 1
+              }
+            }
+            let elapsed = time.monotonic()? - start
+            guard count == n else { fail f"count: {count}" }
+            Ok(elapsed)
+          }
+          
+          let dest = p"/etc/hosts"
+          for i in range(6) {
+            let order = [[0,1,3,2],[1,2,0,3],[2,3,1,0],[3,0,2,1]][i % 4]
+            for which in order {
+              let ns = match which {
+                0 => bench0(dest, true, 20000)?
+                1 => bench1(dest, true, 20000)?
+                2 => bench2(dest, true, 20000)?
+                else => bench3(dest, true, 20000)?
+              }
+              print $i $which $ns
+            }
+          }
+          XSH
+          cpu=$(awk '/^Cpus_allowed_list:/ {split($2, cpus, /[-,]/); print cpus[1]}' /proc/self/status)
+          for pair in {1..12}; do
+            order="a b"
+            if ((pair % 2 == 0)); then order="b a"; fi
+            for tool in $order; do
+              taskset -c "$cpu" "$out/bin-$tool/xsh" paired.xsh > "$tool.rows"
+              awk '$1 >= 2 {n[$2]++; sums[$2]+=$3} END {for (i=0;i<4;i++) {if(n[i]!=4 || sums[i]<=0) exit 1; print sums[i]/80000}}' "$tool.rows" > "$tool.ns"
+            done
+            paste a.ns b.ns | awk -v p="$pair" '{printf "pair=%d mode=%d baseline_ns=%g candidate_ns=%g change_pct=%.3f\n", p, NR-1, $1, $2, 100*($2/$1-1)}' | tee -a pairs.log
+          done
+          for mode in 0 1 2 3; do
+            awk -F= -v mode="$mode" '$3+0==mode {print $6}' pairs.log | sort -n | awk -v mode="$mode" 'NR==6 {x=$1} NR==7 {y=$1} END {if(NR!=12)exit 1; printf "median paired change mode=%d: %.3f%%\n", mode, (x+y)/2}'
+          done
