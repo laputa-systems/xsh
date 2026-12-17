@@ -525,7 +525,7 @@ export proc repair_mounted_outputs(ctx: context.Context, after_cancellation = fa
   return Err(OwnershipError.Unrepaired(file: first, command: f"chown -R {uid}:{gid} {outputs.join(" ")}")) when first != ""
   let status = stray.status.shell_code()?
   if status != 0 {
-    let detail = stray.stderr.trim()[..512]
+    let detail = stray.stderr.trim().replace("\r", with: "\\r").replace("\n", with: "\\n")[..512]
     eprint f"ownership verification: find exit {status}: {detail}"
     return Err(OwnershipError.VerificationFailed(status:, detail:))
   }
