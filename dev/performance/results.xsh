@@ -7,14 +7,20 @@
 ##!
 ##! This is the port of `dev/performance/results.py`. `cli_main` gives the old
 ##! command line's standard output, standard error and exit status. The
-##! readers decode JSON as Python's `json.loads` did: a number written with a
-##! fraction or an exponent is a `Float` even when it is integral (`1.0`),
-##! `NaN` and `Infinity` are accepted, a repeated object key is the error
-##! `duplicate field: KEY`, and a malformed document gives Python's
-##! `JSONDecodeError` text. An integer outside the 64-bit range is kept as an
-##! object with the single key `BIG_INT_KEY`, which no check accepts; Python
-##! accepted it where only a nonnegative integer was required. A `\uXXXX`
-##! escape of an unpaired surrogate is rejected, as XSH text cannot hold it.
+##! readers use `json.decode` for every document it accepts, including
+##! integral `Float` tokens such as `1.0`. The native codec rejects repeated
+##! keys and reports `CodecError.Overflow` for integers outside signed i64;
+##! the fallback does not change that public contract.
+##!
+##! On native refusal, check inputs, selected case files, runner events and
+##! trace records keep Python's `duplicate field: KEY` error and malformed
+##! JSON messages and positions. Cargo diagnostics, resumed workload reports,
+##! and inference frontend and sampled runtime reports use the last value
+##! for repeated keys, as Python did. Their raw input can contain values the
+##! native codec refuses even outside the fields the readers inspect.
+##! The fallback accepts `NaN` and `Infinity` and preserves wide integers as
+##! `BIG_INT_KEY` objects; a `\uXXXX` escape of an unpaired surrogate is still
+##! rejected because XSH text cannot hold it.
 ##! File and decoding failures carry Python's `OSError` and
 ##! `UnicodeDecodeError` text.
 
