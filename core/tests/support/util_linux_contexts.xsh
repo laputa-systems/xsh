@@ -3,7 +3,7 @@ use util_linux as ul
 use uu
 
 proc terminal_pair(columns: Int) [process, error] -> Result[UnixPty, Error] {
-  assert columns > 0 and columns <= 512
+  assert columns >= 0 and columns <= 512
   let pair = unix.open_pty()?
   var ready = false
   defer { if ! ready { unix.close_fd(pair.replica) } }
@@ -25,13 +25,14 @@ proc terminal_drain(fd: Int, captured: Bytes) [process, net, error] -> Result[By
   Ok(output)
 }
 
-## Captures two distinct fixed-width terminal streams, preserving raw bytes and signal termination.
+## Captures two distinct terminal streams with equal widths unless stderr_columns is given.
+## Preserves zero widths, raw bytes and signal termination.
 ## Owns the child until observed completion and cancels it on failure, with a 1 MiB limit per stream.
-export proc terminal_observe(s: uu.Scene, command: Str, args: List[Path], words: List[Path], columns: Int, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+export proc terminal_observe(s: uu.Scene, command: Str, args: List[Path], words: List[Path], columns: Int, vars: Record = {}, stderr_columns: Int? = null) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
   let output = terminal_pair(columns)?
   defer unix.close_fd(output.master)
   defer unix.close_fd(output.replica)
-  let errors = terminal_pair(columns)?
+  let errors = terminal_pair(stderr_columns ?? columns)?
   defer unix.close_fd(errors.master)
   defer unix.close_fd(errors.replica)
   let plan = process.command_argv(words[0], words, s.root, vars, b"", fp"{output.name}", fp"{errors.name}", timeout: 30s)
@@ -60,12 +61,9 @@ export proc terminal_observe(s: uu.Scene, command: Str, args: List[Path], words:
 ## Captures stdout from a terminal of the given width, zero included, and stderr from a file.
 ## Owns the child until observed completion and cancels it on failure, with a 1 MiB stdout limit.
 export proc terminal_stdout_observe(s: uu.Scene, command: Str, args: List[Path], words: List[Path], columns: Int, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
-  assert columns >= 0 and columns <= 512
-  let output = unix.open_pty()?
+  let output = terminal_pair(columns)?
   defer unix.close_fd(output.master)
   defer unix.close_fd(output.replica)
-  unix.set_window_size(24, columns, fd: output.replica)
-  assert unix.window_size(output.replica)?.cols == columns
   let errors = uu.at(s, ".terminal-stderr")
   let plan = process.command_argv(words[0], words, s.root, vars, b"", fp"{output.name}", errors, timeout: 30s)
   let child = spawn plan?

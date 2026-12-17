@@ -1807,7 +1807,30 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             return Some(self.list_as_set(Vec::new(), span));
                         }
                         if name == "from" && positional.len() == 1 {
-                            let items = self.lower_call_argument(&positional[0], slots, current_function, item_slot)?;
+                            let argument = &positional[0];
+                            let items = self.lower_call_argument(argument, slots, current_function, item_slot)?;
+                            if let crate::sema::arguments::ArgumentValueSource::Expression(source) = argument.source
+                                && matches!(self.program.arena.expr_kind(source), ArenaExprKind::Collect { .. })
+                                && let Some(ty @ Type::List(_)) = self.checked_expr_type(source)
+                            {
+                                // Materialize the checked list as an ordinary typed
+                                // binding before using it as the method receiver.
+                                let snapshot = slots.enter();
+                                let slot = slots.reserve("set.from collected list");
+                                let ty = self.canonicalize_checked_type(ty);
+                                if !slots.record_checked_slot_type(slot, ty.clone()) {
+                                    slots.exit(snapshot);
+                                    return None;
+                                }
+                                let declaration = push_build_row!(self, stmt, super::BuildStmtRow::Let {
+                                    slot, value: items, annotation: Some(ty),
+                                });
+                                let receiver = push_build_row!(self, expr, BuildExprRow::Param(slot));
+                                let set = self.set_of_list(receiver, span);
+                                let value = push_build_row!(self, stmt, super::BuildStmtRow::Value { value: set });
+                                slots.exit(snapshot);
+                                return Some(push_build_row!(self, expr, BuildExprRow::ValueBlock { body: vec![declaration, value], span }));
+                            }
                             return Some(self.set_of_list(items, span));
                         }
                     }
