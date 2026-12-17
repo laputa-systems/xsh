@@ -6145,9 +6145,10 @@ Str-backed enums (as their wire strings). Everything else needs explicit convers
 errors, handles, command plans, ordinary enums, non-`Str`-keyed maps, and
 non-finite floats.
 
-`json.encode` and `json.write` sort record keys by default; see
-`xsht api --details full api:json.encode` for formatting options.
-Sets become arrays in key order, so `Set[Str]` becomes a sorted array.
+`json.encode` and `json.write` sort record keys by default, in both compact
+and pretty output. See `xsht api --details full api:json.encode` for formatting
+options. A set is written as an array of its elements in key order, so a
+`Set[Str]` is a sorted array.
 `.require(Set[T])` accepts a set, or an array whose elements are distinct
 values of `T`; an array that repeats an element fails with `schema`, because
 a validation boundary does not drop data. `json.encode_lines` and
