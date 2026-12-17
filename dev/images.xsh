@@ -5,7 +5,6 @@ export proc build(root: Path) [fs, process, error, io] -> Result[Unit, Error] {
   let layout = fp"{root}/.work/test-image.oci"
   cd (root) {
     run docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --output f"type=oci,dest={output}" -f Dockerfile.test .
-    layout.mkdir()
-    run tar -xf $output -C $layout
+    archive.extract(output, layout, .Tar, collision: .Replace)
   }
 }
