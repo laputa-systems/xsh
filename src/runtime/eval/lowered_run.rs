@@ -7212,13 +7212,15 @@ impl Evaluator {
                 let pid = lowered_int_arg(values.pop(), "process.kill", span)?;
                 lowered_module_result_value(self.process_kill(pid, &signal, span), span)?
             }
-            callable; RuntimeOp::ProcessRun if values.len() == 1 => {
-                let plan = lowered_command_arg(
-                    values.pop().expect("checked value length"),
-                    "process.run",
-                    span,
-                )?;
-                let invocation = self.invocation_from_command_plan(&plan, span)?;
+            callable; RuntimeOp::ProcessRun if matches!(values.len(), 1 | 2) => {
+                let mask = lowered_optional_int_arg(values.get(1), "process.run", span)?;
+                let mask = match module_process::parse_child_umask(mask) {
+                    Ok(mask) => mask,
+                    Err(error) => return Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span)))),
+                };
+                let plan = lowered_command_arg(values.remove(0), "process.run", span)?;
+                let mut invocation = self.invocation_from_command_plan(&plan, span)?;
+                invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
@@ -7238,7 +7240,7 @@ impl Evaluator {
                 let pid = lowered_optional_int_arg(values.get(0), "linux.namespaces", span)?;
                 lowered_runtime_result(linux_module::namespaces(pid, span), span)?
             }
-            callable; RuntimeOp::ProcessSpawn if values.len() == 1 => return self.eval_lowered_process_spawn_values(values, span),
+            callable; RuntimeOp::ProcessSpawn if matches!(values.len(), 1 | 2) => return self.eval_lowered_process_spawn_values(values, span),
             callable; RuntimeOp::ProcessWaitAny | RuntimeOp::ProcessWaitTimeout
                 if values.len() == 1 || values.len() == 2 =>
             return self.eval_lowered_process_wait_any_values(op, values, span),
