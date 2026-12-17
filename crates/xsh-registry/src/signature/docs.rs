@@ -364,12 +364,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "write") => Some((
             "Writes one JSON-compatible value to a path.",
-            "Serialization is explicit at the persistence boundary; unsupported values return an error.",
+            "Uses json.encode formatting (pretty, ensure_ascii, spaced and field_order). Unsupported values fail before writing.",
             &["json", "file"],
         )),
         ("json", "write_lines") => Some((
             "Writes one JSON document per output line.",
-            "Each value must be JSON-compatible. At most 1,000,000 items and 128 MiB of total output are accepted; encoding completes before the destination is overwritten.",
+            "Each compact row accepts the ensure_ascii and field_order options of json.encode. At most 1,000,000 items and 128 MiB of total output are accepted; encoding completes before the destination is overwritten.",
             &["json", "lines"],
         )),
         ("archive", "list") => Some((
@@ -1208,7 +1208,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "encode") => Some((
             "Serializes one JSON-compatible value to text.",
-            "Unsupported dynamic values return an error instead of being stringified implicitly.",
+            "Keys sort by default. field_order names leading keys of the outer record or Str-keyed map; the first occurrence wins, unknown names are ignored and remaining keys stay sorted. Nested keys stay sorted. ensure_ascii escapes non-ASCII scalars and DEL with lowercase UTF-16 escapes. spaced adds one space after commas and colons on one line; pretty takes precedence. Unsupported dynamic values return an error instead of being stringified implicitly.",
             &["json", "encoding", "dynamic"],
         )),
         ("json", "encode_lines") => Some((

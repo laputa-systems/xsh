@@ -690,3 +690,29 @@ test test_json_declared_keys_array_path_reports_the_failed_step {
   }
   test.error_kind(json.declared_keys(r"""[{},{"a":1,"a":2}]""", [0]), "CodecError.DuplicateKey")
 }
+
+test test_json_output_options_keep_unlisted_and_nested_fields_canonical { |ctx|
+  let root = test.temp_dir(ctx, name: "json-output-options")?
+  let row = {a: {z: 2, b: 1}, z: "é🦀", b: [1.25]}
+  let order = ["missing", "z", "z"]
+  # json.dumps(..., ensure_ascii=False, separators=(",", ":")) in fixture order.
+  let compact = r"""{"z":"é🦀","a":{"b":1,"z":2},"b":[1.25]}"""
+  let ascii = r"""{"z":"\u00e9\ud83e\udd80","a":{"b":1,"z":2},"b":[1.25]}"""
+  let spaced = r"""{"z": "\u00e9\ud83e\udd80", "a": {"b": 1, "z": 2}, "b": [1.25]}"""
+  assert json.encode(row, field_order: order)? == compact
+  assert json.encode(row, field_order: order, ensure_ascii: true)? == ascii
+  assert json.encode(row, ensure_ascii: true, spaced: true, field_order: order)? == spaced
+  let canonical = r"""{"a":{"b":1,"z":2},"b":[1.25],"z":"é🦀"}"""
+  assert json.encode(row)? == canonical
+  assert codec.encode("json", row)? == canonical
+  let file = fp"{root}/row.json"
+  json.write(file, row, ensure_ascii: true, spaced: true, field_order: order)
+  assert file.read_text()? == spaced
+  json.write_lines(file, [row, row], ensure_ascii: true, field_order: order)
+  assert file.read_text()? == ascii + "\n" + ascii + "\n"
+}
+
+test test_json_ascii_escapes_keys_without_reescaping_backslashes {
+  let data = json.decode(r"""{"é":"\\u1234\n\u007f🦀"}""")?
+  assert json.encode(data, ensure_ascii: true)? == r"""{"\u00e9":"\\u1234\n\u007f\ud83e\udd80"}"""
+}
