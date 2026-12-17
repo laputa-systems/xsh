@@ -8,6 +8,7 @@
 ##! cases.jsonl, fixtures/ and expected.txt only, so it needs no container. PATTERN is a regular expression matched
 ##! against case names. Cases that carry a `skip` reason are recorded from the oracle but not compared.
 use cases
+use fixture_json
 
 const hex_digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
 
@@ -168,14 +169,6 @@ proc run_oracle(work: Path, selected: List[cases.Case]) [fs, process, error] -> 
   transcript(selected, fp"{mount}/out")
 }
 
-# Match json.dumps separators, escapes and documented row order.
-proc json_row(case: cases.Case) [error] -> Result[Str] {
-  let environment = case.env |> sort-by { |word| word.split("=")[0] }
-  json.encode({...case, env: environment}, ensure_ascii: true, spaced: true, field_order: [
-    "name", "args", "stdin", "show", "env", "setup", "skip",
-  ])
-}
-
 ## Run the oracle over the table and rewrite cases.jsonl, fixtures/ and expected.txt, or print the transcript of the
 ## cases whose name matches PATTERN.
 cli main oracle(...pattern: List[Str]) {
@@ -192,8 +185,7 @@ cli main oracle(...pattern: List[Str]) {
     let text = run_oracle(work, selected)?
     if pattern.is_empty() {
       fp"{here}/expected.txt".write(text)
-      var rows = [json_row(case)? + "\n" for case in table]
-      fp"{here}/cases.jsonl".write(rows.join(""))
+      fp"{here}/cases.jsonl".write(fixture_json.encode_rows(table)?)
       fp"{here}/fixtures".remove()
       write_fixtures(fp"{here}/fixtures")
     } else {
