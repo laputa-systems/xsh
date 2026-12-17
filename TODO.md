@@ -729,15 +729,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** delete
 - **Effort:** S
 
-### XSH-325 · P4 · The prepared-cache oracle does not compare a contract's symbol owner
-
-- **Area:** Prepared cache
-- **Where:** `impl PartialEq for CheckedCallableContract` in `src/sema/check/callable_contract.rs`; the oracle comparison in `src/runtime/eval/lowered_run.rs`
-- **Problem:** `XSH_PREPARED_CACHE_ORACLE=1` compares a derived contract with the checker's through `PartialEq`, which leaves out `symbol_owner`. A derived contract takes it from the source's owner, so a difference would only change how names are spelled when a contract is rendered, and the oracle would not see it. No difference was found (review of lane 87's delta, 2026-12-06).
-- **Recommendation:** Compare `symbol_owner` in the oracle (not in `PartialEq`, whose other users may rely on it), or render both contracts and compare the text.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-329 · P4 · A main program image's schema content identities are checked only against the same image, not against source
 
 - **Area:** Prepared cache, IR verifier
