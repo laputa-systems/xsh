@@ -227,3 +227,33 @@ match captured {
   assert "cleanup error [AssertionError.Failed]" in failure.stderr, failure.stderr
   assert "cleanup payload" in failure.stderr, failure.stderr
 }
+
+# Xsh.Proofs.Core.ResultControl.fallback_handler_return_unwinds:
+# handler-local cleanup runs before the enclosing function returns.
+test test_fallback_handler_return_unwinds_both_scopes { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""
+pure refused() -> Result[Int] {
+  assert false, "original"
+  Ok(0)
+}
+proc choose(input: Result[Int]) [io, error] -> Result[Int] {
+  defer { print "proc defer" }
+  let selected = input ?? {|problem|
+    defer { print "handler defer" }
+    print "handler"
+    return 9
+  }
+  print "suffix"
+  Ok(selected + 1)
+}
+assert choose(refused()) == Ok(9)
+print "between"
+assert choose(Ok(6)) == Ok(7)
+""",
+    status: 0,
+  )?
+  assert output.stdout == "handler\nhandler defer\nproc defer\nbetween\nsuffix\nproc defer\n", output.stdout
+  assert output.stderr == ""
+}
