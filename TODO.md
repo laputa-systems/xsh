@@ -756,15 +756,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-358 · P4 · Reading stdin in cleanup aborts once any signal was handled
-
-- **Area:** signals, io
-- **Where:** src/runtime/eval/lowered_run.rs service_stdin_signal (`if self.signal_state.shutdown_complete`)
-- **Problem:** By reading: the stdin read checkpoint aborts on shutdown_complete instead of consulting the wait gate, so a read in a defer after a handled signal or after the decided outcome fails where other waits continue.
-- **Recommendation:** Use the evaluator's wait gate; make sure an escalation still ends the read.
-- **Fix with:** XSH-254
-- **Effort:** S
-
 ### XSH-359 · P4 · PREPARING is process-global, so one embedded preparation can end another thread's run
 
 - **Area:** runner, signals, embedding
