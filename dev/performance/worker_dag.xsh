@@ -568,7 +568,7 @@ export proc read_receipts(file: Path) -> Result[List[RuntimeReceipt]?, Error] {
     for line in file.read_lines()? {
       let header = json.decode(line)?.require(RuntimeReceiptHeader)?
       let preparations = cache_receipts.ordered_entries(line, header.entry)?
-      yield RuntimeReceipt(receipt: header.receipt, version: header.version, policy: header.policy, entry: header.entry, preparations:)
+      yield RuntimeReceipt(...header, preparations:)
     }
   }
   Ok(receipts)

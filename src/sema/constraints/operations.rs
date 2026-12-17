@@ -658,6 +658,31 @@ impl TypeConstraints {
         Ok(())
     }
 
+    // A generic callable may still have open parameter types. That keeps the
+    // guard pending, but cannot change which fields the callable itself has.
+    // Only check projections of this guard's own view, not captured values
+    // or operations behind another (possibly absent) guard.
+    pub(crate) fn pending_guard_field_error(
+        &self, instance: &super::InstantiatedRequirements, expected: &Type, actual: &Type,
+    ) -> Option<SealedOperationError> {
+        if !matches!(actual, Type::Callable(_)) || !actual.contains_inference() { return None; }
+        for id in instance.guards.iter().chain(&instance.guard_calls) {
+            let guard = self.wrappers.guard_instances.get(id)?;
+            if &guard.source != expected || !matches!(&guard.state, super::wrapper_constraints::GuardInstanceState::Pending(_)) {
+                continue;
+            }
+            for operation in &guard.template.requirements.operations {
+                if let SealedOperation::Field { receiver, name, .. } = operation
+                    && receiver == &guard.template.view
+                    && crate::sema::sealed_operation::field_selection(actual, *name).is_none()
+                {
+                    return Some(SealedOperationError::UnsupportedField { receiver: actual.clone(), name: *name });
+                }
+            }
+        }
+        None
+    }
+
     fn pending_guard_stores_into(
         &self, instance: &super::InstantiatedRequirements, expected: &Type,
     ) -> Result<bool, ConstraintResolutionError> {

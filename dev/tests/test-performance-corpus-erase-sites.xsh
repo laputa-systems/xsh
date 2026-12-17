@@ -25,6 +25,7 @@ case $text in
   *) printf 'err[check.type-mismatch]: type mismatch\n' >&2; exit 2 ;;
 esac
 case $text in
+  *MIXED_UTF8*) printf 'err[check.local-inference]: caf\303\251 \377\n' >&2; exit 2 ;;
   *UNSUPPORTED*) printf 'err[check.local-inference]: generic callable body requires something\n' >&2; exit 2 ;;
   *AMBIGUOUS*) printf 'err[check.ambiguous-overload]: method receiver has no unique registered operation\n  main.xsh:3:5\n    x.byte_at(i)\n    ^^^^^^^^^^^^ no unique operation\n' >&2; exit 2 ;;
   *BROKEN*) printf 'err[check.parse]: broken\n' >&2; exit 2 ;;
@@ -136,6 +137,13 @@ test test_local_inference_failures_are_grouped_by_their_message { |ctx|
   assert "joint erasure of every site that passed alone:\n" == case.run.stdout.split("failing causes:\n")[1].split(
     "  1 parameter",
   )[1].split(cause + "\n")[1]
+}
+
+test test_malformed_stderr_does_not_discard_valid_utf8 { |ctx|
+  let case = measure(ctx, "mixed-utf8", SOURCE + "MIXED_UTF8\n", [span_of(": Int", 5)], [])?
+  assert case.run.code == 0, case.run.stderr
+  assert case.run.stderr == ""
+  assert "  1 parameter check.local-inference: café \u{fffd}\n" in case.run.stdout, case.run.stdout
 }
 
 test test_ambiguous_overloads_are_grouped_by_the_called_method { |ctx|

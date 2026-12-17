@@ -168,62 +168,12 @@ proc run_oracle(work: Path, selected: List[cases.Case]) [fs, process, error] -> 
   transcript(selected, fp"{mount}/out")
 }
 
-# One JSON value as Python's json.dumps(ensure_ascii=True) writes it: non-ASCII text becomes \uXXXX escapes.
-proc ascii_json(text: Str) [error] -> Result[Str] {
-  let encoded = json.encode(text)?
-  let out: List[Str] = collect {
-    for character in encoded {
-      let data = bytes.from_text(character)
-      if data.len() == 1 {
-        yield character
-      } else {
-        let point = code_point(data)
-        if point >= 65536 {
-          let offset = point - 65536
-          yield @[utf16_escape(55296 + offset / 1024), utf16_escape(56320 + offset % 1024)]
-        } else {
-          yield utf16_escape(point)
-        }
-      }
-    }
-  }
-  Ok(out.join(""))
-}
-
-# The scalar value of one UTF-8 encoded character.
-pure code_point(data: Bytes) -> Int {
-  let lead = data.byte_at(0) ?? 0
-  var point = match data.len() {
-    2 => lead - 192,
-    3 => lead - 224,
-    else => lead - 240,
-  }
-  for index in range(1, data.len()) { point = point * 64 + (data.byte_at(index) ?? 128) - 128 }
-  point
-}
-
-pure utf16_escape(unit: Int) -> Str {
-  r"\u" + hex_byte(unit / 256) + hex_byte(unit % 256)
-}
-
-proc json_list(words: List[Str]) [error] -> Result[Str] {
-  var items = [ascii_json(word)? for word in words]
-  Ok("[" + items.join(", ") + "]")
-}
-
-# A cases.jsonl row, keys in the order the native test documents them.
+# Match json.dumps separators, escapes and documented row order.
 proc json_row(case: cases.Case) [error] -> Result[Str] {
   let environment = case.env |> sort-by { |word| word.split("=")[0] }
-  let fields = [
-    f"\"name\": {ascii_json(case.name)?}",
-    f"\"args\": {json_list(case.args)?}",
-    f"\"stdin\": {ascii_json(case.stdin)?}",
-    f"\"show\": {json_list(case.show)?}",
-    f"\"env\": {json_list(environment)?}",
-    f"\"setup\": {json_list(case.setup)?}",
-    f"\"skip\": {ascii_json(case.skip)?}",
-  ]
-  Ok("{" + fields.join(", ") + "}")
+  json.encode({...case, env: environment}, ensure_ascii: true, spaced: true, field_order: [
+    "name", "args", "stdin", "show", "env", "setup", "skip",
+  ])
 }
 
 ## Run the oracle over the table and rewrite cases.jsonl, fixtures/ and expected.txt, or print the transcript of the
