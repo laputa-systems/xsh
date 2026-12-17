@@ -9,11 +9,15 @@ proc project(ctx: TestContext, files: Map[Str, Str]) -> Result[Path] {
   Ok(root)
 }
 
-proc invoke(ctx: TestContext, root: Path, args: List[Str]) -> Result[Captured] {
+proc invoke(ctx: TestContext, root: Path, args: List[Str], timeout: Duration? = null) -> Result[Captured] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
-  let command = process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+  let command = if let budget = timeout {
+    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err, timeout: budget)
+  } else {
+    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+  }
   let status = process.run(command)?
   Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
 }
@@ -194,6 +198,40 @@ test test_selection_rejects_invalid_exact_id_files_and_conflicting_options { |ct
   let unreadable = invoke(ctx, root, ["--exact-ids-file", "missing.json"])?
   assert unreadable.status.exited_with(2)
   assert "cannot read exact IDs file" in unreadable.stderr, unreadable.stderr
+}
+
+test test_exact_ids_file_rejects_nonregular_and_oversized_files { |ctx|
+  let root = project(ctx, {})?
+  fs.mkfifo(fp"{root}/ids.fifo", 0o600)
+  for name in ["ids.fifo", "."] {
+    let output = invoke(ctx, root, ["--exact-ids-file", name], timeout: 5s)?
+    assert output.status.exited_with(2), output.stderr
+    assert output.stdout.is_empty(), output.stdout
+    assert "must be a regular file" in output.stderr, output.stderr
+  }
+
+  let oversized = fp"{root}/oversized.json"
+  oversized.write("")
+  oversized.truncate(16MiB + 1)
+  let refused = invoke(ctx, root, ["--exact-ids-file", "oversized.json"], timeout: 5s)?
+  assert refused.status.exited_with(2), refused.stderr
+  assert refused.stdout.is_empty(), refused.stdout
+  assert "exceeds 16 MiB" in refused.stderr, refused.stderr
+}
+
+test test_exact_ids_file_accepts_selection_larger_than_argument_limit { |ctx|
+  let names = [f"selected_case_number_{index + 10000}" for index in range(4000)]
+  let source = [f"test {name} {{ |_| }}\n" for name in names].join("")
+  let root = project(ctx, {"cases.xsh": source})?
+  let ids = [f"tests/cases.xsh::{name}" for name in names]
+  let json = json.encode(ids)?
+  assert json.byte_len() > 131072
+  fp"{root}/ids.json".write(json)
+
+  let listed = invoke(ctx, root, ["--list", "--exact-ids-file", "ids.json"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert listed.stderr.is_empty(), listed.stderr
+  assert listed.stdout == ids.join("\n") + "\n"
 }
 
 test test_selection_preserves_selected_module_diagnostics { |ctx|
