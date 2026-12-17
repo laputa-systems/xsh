@@ -61,3 +61,32 @@ print ${tasks[0] + (names.get("a") ?? 0)}
 """, status: 0)?
   assert output.stdout == "4\n4\n", output.stdout
 }
+
+test test_inferred_dynamic_list_record_fields_have_a_storage_contract { |ctx|
+  let output = test.expect(ctx, r"""type Skipped = {tool: Str}
+type Turn = {actions: List[Any]}
+
+pure named() -> Turn {
+  var rows = []
+  let skipped: Any = Skipped(tool: "a")
+  rows += [skipped]
+  let turn = Turn(actions: rows)
+  turn
+}
+
+pure positional() -> Turn {
+  var rows = []
+  let skipped: Any = "a"
+  rows = [skipped]
+  Turn(rows)
+}
+
+pure empty() -> Turn {
+  var rows = []
+  Turn(actions: rows)
+}
+
+print named().actions.len() positional().actions.len() empty().actions.len()
+""", status: 0)?
+  assert output.stdout == "1 1 0\n", output.stdout
+}
