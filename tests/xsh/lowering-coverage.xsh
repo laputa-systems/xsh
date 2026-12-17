@@ -750,7 +750,9 @@ match fetch(0) {
 }
 
 test test_record_field_rejects_an_optional_read_whose_guard_a_defer_clears { |ctx|
-  for source in [
+  # The comparison runs after the inner block has cleared the guard.
+  let after = test.expect(
+    ctx,
     r"""type Low = {min: Int}
 var r: Int? = 3
 var low = Low(min: 9)
@@ -765,6 +767,18 @@ if r != null {
 }
 print $low.min
 """,
+    status: 2,
+  )?
+  assert after.stdout == "", after.stdout
+  assert "err[check.operator-type]" in after.stderr, after.stderr
+  assert "err[check.type-mismatch]" in after.stderr, after.stderr
+  assert "expected Int, found Int?" in after.stderr, after.stderr
+  assert "compact." not in after.stderr, after.stderr
+
+  # The tail read itself precedes cleanup. Keep the indexed rejection for
+  # passing its result through the record field boundary.
+  let tail = test.expect(
+    ctx,
     r"""type Low = {min: Int}
 var r: Int? = 3
 var low = Low(min: 9)
@@ -773,9 +787,8 @@ if r != null {
 }
 print $low.min
 """,
-  ] {
-    let output = test.expect(ctx, source, status: 2)?
-    assert output.stdout == "", output.stdout
-    assert "err[compact.indexed-build]" in output.stderr, output.stderr
-  }
+    status: 2,
+  )?
+  assert tail.stdout == "", tail.stdout
+  assert "err[compact.indexed-build]" in tail.stderr, tail.stderr
 }
