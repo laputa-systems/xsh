@@ -113,6 +113,7 @@ usage: cargo dev COMMAND [OPTIONS]
 
 commands:
   build
+  pr-batch [PR...] [--base REF] [--exclude N...] [--skip-label LABEL] [--push]
   image build  build the Linux OCI layout under .work/ (cargo dev image build)
   profile  build xsh and xsht with line tables and frame pointers
   test-health [--record]  rank the timings of the latest full test run
@@ -175,6 +176,12 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
   let ctx = lifecycle.create()?
 
   match command {
+    "pr-batch" => {
+      let executable = applet.current_exe()?
+      let script = fp"{ctx.root}/dev/pr_batch.xsh"
+      run $executable $script -- @args
+      return
+    }
     "image" => {
       guard args == ["build"] else { return Err(usage("image requires build")) }
       return images.build(ctx.root)
