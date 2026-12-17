@@ -801,15 +801,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-356 · P4 · A canceled preparation writes no prepared-cache receipt
-
-- **Area:** prepared cache, signals
-- **Where:** src/runtime/process.rs end_canceled_preparation (std::process::exit(3)); src/runner.rs receipt::write_if_requested
-- **Problem:** When INT or TERM ends preparation, the process exits from the checkpoint and the receipt a caller requested is never written, so tooling that reads receipts sees no record of the run.
-- **Recommendation:** Write the receipt (lookup outcome, store not attempted, canceled) before exiting, or unwind to the runner with a canceled attempt instead of exiting from the checkpoint.
-- **Fix with:** XSH-320
-- **Effort:** S
-
 ### XSH-358 · P4 · Reading stdin in cleanup aborts once any signal was handled
 
 - **Area:** signals, io
