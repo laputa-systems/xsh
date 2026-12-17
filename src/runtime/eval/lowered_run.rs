@@ -6584,9 +6584,7 @@ impl Evaluator {
                 let deadline = std::time::Instant::now() + Duration::from_millis(duration.millis);
                 while std::time::Instant::now() < deadline {
                     self.service_pending_signal(span)?;
-                    if self.shutting_down() {
-                        break;
-                    }
+                    self.blocking_wait_abort(span)?;
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     let profile_wait = self.profile.as_ref().map(|_| Instant::now());
                     std::thread::sleep(std::cmp::min(WAIT_POLL, remaining));
