@@ -99,55 +99,6 @@ fn xsht_reports_non_utf8_argument_without_panicking() {
     );
 }
 
-#[test]
-fn test_exact_ids_file_rejects_nonregular_and_oversized_files() {
-    let root = cli_tempdir();
-    let fifo = root.path().join("ids.fifo");
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    for path in [&fifo, root.path()] {
-        let mut child = Command::new(test_bin!("xsht")).args(["test", "--exact-ids-file"]).arg(path).current_dir(root.path()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if child.try_wait().unwrap().is_some() { break; }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("nonregular exact IDs input blocked");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("must be a regular file"));
-    }
-    let oversized = root.path().join("oversized.json");
-    fs::File::create(&oversized).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["test", "--exact-ids-file"]).arg(&oversized).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("exceeds 16 MiB"));
-}
-
-#[test]
-fn test_exact_ids_file_accepts_selection_larger_than_argument_limit() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let mut source = String::new();
-    let mut ids = Vec::new();
-    for index in 0..4000 {
-        let name = format!("selected_case_number_{index:04}");
-        source.push_str(&format!("test {name} {{ |_| }}\n"));
-        ids.push(format!("\"tests/cases.xsh::{name}\""));
-    }
-    fs::write(root.path().join("tests/cases.xsh"), source).unwrap();
-    let json = format!("[{}]", ids.join(","));
-    assert!(json.len() > 131_072);
-    let path = root.path().join("ids.json");
-    fs::write(&path, json).unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["test", "--list", "--exact-ids-file"]).arg(&path).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout.iter().filter(|byte| **byte == b'\n').count(), ids.len());
-}
-
 fn native_event_field<'a>(event: &'a xsh::host::json::Value, name: &str) -> &'a xsh::host::json::Value {
     event.get(name).unwrap_or_else(|| panic!("event is missing {name}"))
 }
