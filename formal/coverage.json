@@ -2478,7 +2478,8 @@
         "TextTrimEnd",
         "ShlexSplit",
         "FsWatch",
-        "PathResolveLenient"
+        "PathResolveLenient",
+        "FsWriteNew"
       ]
     },
     "types.callable_contract": {

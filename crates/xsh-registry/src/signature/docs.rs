@@ -2260,6 +2260,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Use read_bytes when invalid or opaque byte content is valid input.",
             &["path", "filesystem", "utf8"],
         )),
+        ("Path", "write_new") => Some((
+            "Creates a new file and writes text or bytes without replacing an entry.",
+            "Fails with EEXIST for any existing final entry, including a dangling symlink. Exclusive creation is atomic, but the file is visible while data is written. This does not synchronize data or the parent directory.",
+            &["path", "filesystem", "exclusive"],
+        )),
         ("Path", "write_atomic") => Some((
             "Atomically replaces a path with text or bytes.",
             "Use when readers must not observe a partial update. An existing file keeps its mode, and a new one gets 0666 under the umask. A symlink at the path is replaced rather than followed: the link becomes a regular file with its target's mode, and the target is untouched; a directory there fails. The data is synchronized before the rename publishes it; the parent directory is not, so fs.fsync it when the rename itself must survive a crash. The staged file is `.NAME.RANDOM.tmp` beside the path (NAME is shortened when the full name would not fit). durability (fs.Durability) defaults to .Full, a device flush through power loss (F_FULLFSYNC on macOS); .Barrier only orders the data before later writes (F_BARRIERFSYNC on macOS). Both are fsync on Linux.",

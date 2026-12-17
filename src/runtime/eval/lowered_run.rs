@@ -5627,6 +5627,19 @@ impl Evaluator {
                     span,
                 ))
             }
+            callable; RuntimeOp::FsWriteNew if values.len() == 2 => {
+                let data = lowered_bytes_or_str_owned(
+                    values.pop().expect("checked value length"),
+                    "Path.write_new",
+                    span,
+                )?;
+                let path = lowered_path_arg(
+                    values.pop().expect("checked value length"),
+                    "Path.write_new",
+                    span,
+                )?;
+                lowered_unit_result(fs_module::create_path(self.host_path(&path), &data, span))
+            }
             callable; RuntimeOp::FsWriteAtomic if (2..=3).contains(&values.len()) => {
                 let durability = lowered_durability_arg(values.get(2), "fs.write_atomic", span)?;
                 values.truncate(2);
