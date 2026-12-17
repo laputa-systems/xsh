@@ -785,4 +785,5 @@ pub enum RuntimeOp {
     ShlexSplit,
     FsWatch,
     PathResolveLenient,
+    FsWriteNew,
 }

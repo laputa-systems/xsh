@@ -3727,6 +3727,29 @@ mod tests {
         assert!(!target.exists());
     }
 
+    #[test]
+    fn create_path_has_exactly_one_concurrent_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target");
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let workers = [b"first", b"other"].map(|data| {
+                let target = target.clone();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    (data, super::create_path(target, data, test_span()))
+                })
+            });
+            workers.map(|worker| worker.join().unwrap())
+        });
+        let winners: Vec<_> = results.iter().filter(|(_, result)| result.is_ok()).collect();
+        assert_eq!(winners.len(), 1);
+        assert_eq!(std::fs::read(target).unwrap(), winners[0].0);
+        let loser = results.iter().find_map(|(_, result)| result.as_ref().err()).unwrap();
+        assert_eq!(loser.errno(), Some(i64::from(libc::EEXIST)));
+    }
+
     fn install_options(overwrite: bool) -> super::RootedInstallOptions {
         super::RootedInstallOptions {
             mode: 0o640,
