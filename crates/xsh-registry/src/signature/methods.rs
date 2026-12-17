@@ -121,6 +121,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Effectful,
                     RuntimeOp::PathResolve,
                 ),
+                method(
+                    "resolve_lenient",
+                    Vec::new(),
+                    result(Type::Path),
+                    Effectful,
+                    RuntimeOp::PathResolveLenient,
+                ),
                 method_with_arg_check(
                     "strip_prefix",
                     vec![param("prefix", Type::Path)],

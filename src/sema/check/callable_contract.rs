@@ -1312,6 +1312,13 @@ impl CheckedCallableContract {
 }
 
 impl CheckedCallableContract {
+    // This oracle also checks the diagnostic spelling selected by each owner.
+    // Production contract equality deliberately ignores owner bookkeeping.
+    pub(crate) fn matches_prepared_cache_oracle(&self, other: &Self) -> bool {
+        self == other
+            && (self.symbol_owner.same_owner(&other.symbol_owner) || self.to_string() == other.to_string())
+    }
+
     pub(crate) fn from_parts(
         scheme: Arc<TypeScheme>, symbol_owner: SymbolOwner, schema_identities: Arc<BTreeMap<TypeDefId, SchemaIdentity>>,
     ) -> Self {
@@ -1949,6 +1956,23 @@ mod tests {
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         parsed.arena.symbol_owner().with_current(|| checked.checked_declarations.functions.values()
             .find(|declaration| declaration.name.as_str() == "describe").unwrap().callable_contract().unwrap())
+    }
+
+    #[test]
+    fn prepared_cache_oracle_compares_resolved_contract_names() {
+        let preserved = "pure describe(cache_oracle_sample: Int) -> Int { cache_oracle_sample }";
+        let renamed = "pure describe(cache_oracle_other: Int) -> Int { cache_oracle_other }";
+        let first = root_schema_contract(preserved);
+        let independent = root_schema_contract(preserved);
+        let other = root_schema_contract(renamed);
+
+        assert!(!first.symbol_owner.same_owner(&independent.symbol_owner));
+        assert!(first.to_string().contains("cache_oracle_sample"));
+        assert!(other.to_string().contains("cache_oracle_other"));
+        assert_eq!(first, independent);
+        assert!(first.matches_prepared_cache_oracle(&first.clone()));
+        assert!(first.matches_prepared_cache_oracle(&independent));
+        assert!(!first.matches_prepared_cache_oracle(&other));
     }
 
     #[test]

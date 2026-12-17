@@ -195,3 +195,78 @@ let items = forwarded(stamped, 5)
 print "created"
 for value in items { print f"yield:{value}" }
 print "done"
+
+imported_nominal_callback	-	4|0|done
+use helper
+proc callback(value: Int) [io, error] -> Result[Int, helper.Failure] {
+  print $value
+  if value == 0 { return Err(helper.Failure.Refused(detail: "exact")) }
+  Ok(value + 1)
+}
+proc call(value: Int) [io, error] -> Result[Int, helper.Failure] {
+  helper.relay(callback, value)
+}
+assert call(4) == Ok(5)
+match call(0) {
+  Err(helper.Failure.Refused {detail}) => assert detail == "exact"
+  else => assert false
+}
+print "done"
+# fixture: helper.xsh
+##! Typed callback helper.
+## Callback failure.
+export error Failure = Refused(detail: Str)
+## Relays a typed callback, preserving the family's exact error.
+export proc relay(f: proc(value: Int) [io, error] -> Result[Int, Failure], value: Int) [io, error] -> Result[Int, Failure] {
+  f(value)?
+}
+
+imported_callback_missing_io	io@helper.relay(callback, value)
+use helper
+proc callback(value: Int) [io, error] -> Result[Int, helper.Failure] {
+  print $value
+  if value == 0 { return Err(helper.Failure.Refused(detail: "exact")) }
+  Ok(value + 1)
+}
+proc call(value: Int) [error] -> Result[Int, helper.Failure] {
+  helper.relay(callback, value)
+}
+assert call(4) == Ok(5)
+match call(0) {
+  Err(helper.Failure.Refused {detail}) => assert detail == "exact"
+  else => assert false
+}
+print "done"
+# fixture: helper.xsh
+##! Typed callback helper.
+## Callback failure.
+export error Failure = Refused(detail: Str)
+## Relays a typed callback, preserving the family's exact error.
+export proc relay(f: proc(value: Int) [io, error] -> Result[Int, Failure], value: Int) [io, error] -> Result[Int, Failure] {
+  f(value)?
+}
+
+imported_callback_missing_error	error@helper.relay(callback, value)
+use helper
+proc callback(value: Int) [io, error] -> Result[Int, helper.Failure] {
+  print $value
+  if value == 0 { return Err(helper.Failure.Refused(detail: "exact")) }
+  Ok(value + 1)
+}
+proc call(value: Int) [io] -> Result[Int, helper.Failure] {
+  helper.relay(callback, value)
+}
+assert call(4) == Ok(5)
+match call(0) {
+  Err(helper.Failure.Refused {detail}) => assert detail == "exact"
+  else => assert false
+}
+print "done"
+# fixture: helper.xsh
+##! Typed callback helper.
+## Callback failure.
+export error Failure = Refused(detail: Str)
+## Relays a typed callback, preserving the family's exact error.
+export proc relay(f: proc(value: Int) [io, error] -> Result[Int, Failure], value: Int) [io, error] -> Result[Int, Failure] {
+  f(value)?
+}
