@@ -808,6 +808,38 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             Some(arguments) => std::borrow::Cow::Borrowed(arguments),
             None => std::borrow::Cow::Owned(self.source_call_arguments(source_args)?),
         };
+        // A checked Result receiver can be evaluated as a typed local before
+        // selecting its callable value export, like the equivalent source let.
+        // At this point named argument preparation has already happened.
+        if let ArenaExprKind::NullSafeField { base, name } = self.program.arena.expr_kind(callee)
+            && !slots.postfix_receivers.contains_key(&base)
+            && let Some(Type::Result(payload, _)) = self.checked_expr_type(base)
+            && let Type::Module(signature) = payload.as_ref()
+            && matches!(signature.get(&name), Some(crate::sema::types::ModuleExportType::Value {
+                ty: Type::Callable(_), optional: false,
+            }))
+        {
+            let receiver = self.lower_postfix_receiver(base, slots, current_function, item_slot)?;
+            let snapshot = slots.enter();
+            let slot = slots.reserve("chained module receiver");
+            let ty = self.canonicalize_checked_type((*payload).clone());
+            if !slots.record_checked_slot_type(slot, ty.clone()) {
+                slots.exit(snapshot);
+                return None;
+            }
+            let declaration = push_build_row!(self, stmt, super::BuildStmtRow::Let {
+                slot, value: receiver, annotation: Some(ty),
+            });
+            let receiver = push_build_row!(self, expr, BuildExprRow::Param(slot));
+            slots.postfix_receivers.insert(base, receiver);
+            let call = self.lower_call(id, callee, args, Some(args_vec.as_ref()), slots, current_function, item_slot);
+            slots.postfix_receivers.remove(&base);
+            slots.exit(snapshot);
+            let value = push_build_row!(self, stmt, super::BuildStmtRow::Value { value: call? });
+            return Some(push_build_row!(self, expr, BuildExprRow::ValueBlock {
+                body: vec![declaration, value], span,
+            }));
+        }
         if let Some(&relationship) = self.bodies.scheme_callable_calls.get(&crate::sema::schemes::InstantiationSite::call(id)) {
             let contract = self.declarations.scheme_callables.relationship(relationship).ok()?;
             let adapted = self.lower_function_call_argument_elaborations(id, args_vec.to_vec(), contract.canonical().scheme().params(), slots, current_function, item_slot, |ty| Some(ty.clone()))?;
