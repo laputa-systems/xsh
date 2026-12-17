@@ -235,25 +235,25 @@ impl TestRunLedger {
         };
         let selected = cases.keys().cloned().map(json_string).collect::<xsh::host::json::Value>();
         let mut ledger = Self { run_id: run_id.to_owned(), cases, output, finished: false };
-        ledger.emit(RUN_STARTED, [("selected", selected), ("workers", json_number(workers as u64))])?;
+        Self::emit(&mut ledger.output, &ledger.run_id, RUN_STARTED, [("selected", selected), ("workers", json_number(workers as u64))])?;
         Ok(ledger)
     }
 
-    fn emit(&mut self, event: &'static str, fields: impl IntoIterator<Item = (&'static str, xsh::host::json::Value)>) -> Result<(), String> {
+    fn emit(output: &mut EventOutput, run_id: &str, event: &'static str, fields: impl IntoIterator<Item = (&'static str, xsh::host::json::Value)>) -> Result<(), String> {
         let mut record = BTreeMap::from([
             ("schema".to_owned(), json_number(1)),
-            ("run_id".to_owned(), json_string(&self.run_id)),
+            ("run_id".to_owned(), json_string(run_id)),
             ("event".to_owned(), json_string(event)),
         ]);
         record.extend(fields.into_iter().map(|(key, value)| (key.to_owned(), value)));
-        match &mut self.output {
+        match output {
             EventOutput::Disabled => Ok(()),
             EventOutput::Failed(message) => Err(message.clone()),
             EventOutput::Open(file) => {
                 let line = xsh::host::json::encode(&record.into_iter().collect())?;
                 if let Err(error) = file.write_all(line.as_bytes()).and_then(|()| file.write_all(b"\n")).and_then(|()| file.flush()) {
                     let message = format!("cannot write test events: {error}");
-                    self.output = EventOutput::Failed(message.clone());
+                    *output = EventOutput::Failed(message.clone());
                     return Err(message);
                 }
                 Ok(())
@@ -265,8 +265,9 @@ impl TestRunLedger {
         if self.finished { return Err("test started after the final summary".into()); }
         let state = self.cases.get_mut(id).ok_or_else(|| format!("unselected test started: {id}"))?;
         if !matches!(state, CaseLifecycle::Pending) { return Err(format!("test started more than once: {id}")); }
+        Self::emit(&mut self.output, &self.run_id, CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])?;
         *state = CaseLifecycle::Running;
-        self.emit(CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])
+        Ok(())
     }
 
     fn finish(&mut self, id: &str, outcome: &TestOutcome) -> Result<(), String> {
@@ -287,7 +288,7 @@ impl TestRunLedger {
             return Err(format!("test has an invalid terminal transition: {id}"));
         }
         *state = CaseLifecycle::Finished(terminal);
-        self.emit(CASE_FINISHED, [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
+        Self::emit(&mut self.output, &self.run_id, CASE_FINISHED, [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
     }
 
     fn settle(&mut self, reason: &str) -> Result<(), String> {
@@ -327,7 +328,7 @@ impl TestRunLedger {
         }
         self.finished = true;
         let counts = TestTerminal::ALL.into_iter().zip(counts).map(|(terminal, count)| (terminal.name(), json_number(count)));
-        self.emit(RUN_FINISHED, [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
+        Self::emit(&mut self.output, &self.run_id, RUN_FINISHED, [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
     }
 }
 
@@ -2752,20 +2753,28 @@ mod tests {
 
     #[test]
     fn parallel_runner_never_runs_a_case_whose_start_could_not_be_recorded() {
-        let cases = ["a::one", "b::two"].map(invalid_case).into_iter().collect();
+        let ids = ["a::one", "b::two"];
+        let cases = ids.map(invalid_case).into_iter().collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
         let mut options = runner_options();
-        options.events_jsonl = Some("events.jsonl".into());
-        let mut starts = 0;
+        options.events_jsonl = Some(path.clone());
+        let mut ledger = super::TestRunLedger::new("rejected-start", ids.map(str::to_owned), Some(&path), 2).unwrap();
+        // Keep the run header, then force the first case write to fail.
+        ledger.output = super::EventOutput::Open(std::fs::File::open(&path).unwrap());
         let mut finishes = 0;
         super::run_test_cases(cases, "rejected-start", &options, None, |event| {
             match event {
-                super::TestRunEvent::Started(..) => starts += 1,
-                super::TestRunEvent::Finished(..) => finishes += 1,
+                super::TestRunEvent::Started(id, worker, _) => ledger.start(&id, worker, Duration::ZERO).is_ok(),
+                super::TestRunEvent::Finished(..) => { finishes += 1; false }
             }
-            false
         }).unwrap();
-        assert!(starts > 0);
         assert_eq!(finishes, 0);
+        assert!(matches!(ledger.output, super::EventOutput::Failed(_)));
+        assert!(ledger.cases.values().all(|state| matches!(state, super::CaseLifecycle::Pending)));
+        assert!(ledger.settle("runner lifecycle failed").is_err());
+        assert!(ledger.cases.values().all(|state| matches!(state, super::CaseLifecycle::Finished(super::TestTerminal::NotExecuted))));
+        assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
     }
 
     #[test]
