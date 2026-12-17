@@ -356,7 +356,7 @@ export const SOURCE_FILES = [
   "laputa:packages/linux/tests/main.xsh",
   "laputa:profiles/qemu-tinyland-ghostty.xsh",
   "laputa:bench/support.sh",
-  "laputa:bench/scenario.py",
+  "laputa:bench/scenario_lib.xsh",
 ]
 
 ## Missing workloads and oracles, in the order the matrix lists them.
@@ -458,7 +458,7 @@ type FixtureCopy = {name: Str, source: Str}
 const FIXTURE_COPIES: List[FixtureCopy] = [
   FixtureCopy(name: "build_oracle.sh", source: "bench/support.sh"),
   FixtureCopy(name: "parallel_assertions.xsh", source: "packages/linux/tests/main.xsh"),
-  FixtureCopy(name: "service_oracle.py", source: "bench/scenario.py"),
+  FixtureCopy(name: "service_oracle.xsh", source: "bench/scenario_lib.xsh"),
 ]
 
 proc is_file(file: Path) [fs, error] -> Result[Bool, Error] {
@@ -497,16 +497,6 @@ pure between(text: Str, start: Int, end: Int) -> Str {
   if end <= start { "" } else { text.byte_slice(start, length: end - start) }
 }
 
-# Python's `str.rstrip()` for ASCII whitespace.
-pure trim_end(text: Str) -> Str {
-  var end = text.byte_len()
-  while end > 0 and (text.byte_at(end - 1) ?? 0) in [9, 10, 11, 12, 13, 28, 29, 30, 31, 32] {
-    end -= 1
-  }
-
-  text.byte_slice(0, length: end)
-}
-
 # The text each fixture copies from its Laputa source.
 proc expected_copy(laputa: Path, copy: FixtureCopy) [fs, error] -> Result[Str, Error] {
   let text = fp"{laputa}/{copy.source}".read_text()?
@@ -518,8 +508,12 @@ proc expected_copy(laputa: Path, copy: FixtureCopy) [fs, error] -> Result[Str, E
       find_index(text, "    assert parallel.tasks.len()", start:)? |> between(text, start, _)
     }
     else => {
-      let body = between(text, find_index(text, "def service_oracle(")?, find_index(text, "def publish_oracle(")?)
-      trim_end(body) + "\n"
+      # Copy the status type and both functions, not the intervening boot and plan helpers.
+      let state = find_index(text, "export type ServiceState =")?
+      let fields = find_index(text, "## Read the oracle fields", start: state)?
+      let oracle = find_index(text, "export pure service_oracle(", start: fields)?
+      let end = find_index(text, "\n}\n", start: oracle)? + 3
+      between(text, 0, find_index(text, "\n\n", start: state)? + 2) + between(text, fields, end)
     }
   }
 }
@@ -625,7 +619,7 @@ export pure markdown() -> Str {
     "",
     "This reference maps existing workloads to production activities and their actual checks. Strong means the named check rejects a representative mutant, not that it proves all behavior. Weak includes uncalibrated checks. Held-out cases are reserved for future tuning, not a claim about past use. Performance benchmark identifies an accepted benchmark definition, not a current measurement.",
     "",
-    "Oracle fixtures copy the build, archive comparison and service checks from Laputa `bench/support.sh`, `packages/linux/tests/main.xsh` and `bench/scenario.py`; `--check --laputa PATH` checks their provenance against the checkout.",
+    "Oracle fixtures copy the build, archive comparison and service checks from Laputa `bench/support.sh`, `packages/linux/tests/main.xsh` and `bench/scenario_lib.xsh`; `--check --laputa PATH` checks their provenance against the checkout.",
     "",
     summary(),
     "",

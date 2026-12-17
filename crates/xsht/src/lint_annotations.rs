@@ -561,7 +561,7 @@ impl<'a> Linter<'a> {
         // Confirm that removing `List[Any]` preserves the checked local and
         // expression types before offering the fix.
         if matches!(&annotation_ty, Type::List(inner) if inner.as_ref() == &Type::Any)
-            && !self.local_annotation_removal_preserves_contract(deletion_span, binding_span)
+            && !self.local_annotation_removal_preserves_contract(deletion_span, binding_span, true)
         {
             return;
         }
@@ -615,7 +615,11 @@ impl<'a> Linter<'a> {
         if deletion.start() >= deletion.end() || self.source[deletion.range()].contains('#') {
             return true;
         }
-        if !self.local_annotation_removal_preserves_contract(deletion, binding_span) {
+        let require_lowerability = matches!(
+            Type::from_arena(self.arena, annotation),
+            Type::List(inner) if inner.as_ref() == &Type::Any
+        );
+        if !self.local_annotation_removal_preserves_contract(deletion, binding_span, require_lowerability) {
             return true;
         }
         self.diagnostics.push(

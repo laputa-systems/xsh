@@ -597,6 +597,12 @@ test test_cli_matches_the_python_usage_and_exit_contract [fs, process, net, erro
   assert ran.stdout == "Selected scope: passed (1 cases; cargo)\nResults: passed=1\nChild status: 0\nCoverage: complete\nUnresolved: none\nFull: not run\n", ran.stdout
 }
 
+test test_result_rendering_keeps_python_unicode_escapes {
+  let text = "a\u{1f}\u{7f}\u{85}é中🦀e\u{301}\u{2028}\u{2029}"
+  assert results.py_quote(text) == "\"a\\u001f\\u007f\\u0085\\u00e9\\u4e2d\\ud83e\\udd80e\\u0301\\u2028\\u2029\""
+  assert results.py_repr(text) == "'a\\x1f\\x7f\\x85é中🦀e\u{301}\\u2028\\u2029'"
+}
+
 test test_json_parity_details_follow_python [error] {
   assert results.decode_json("""{"a": 1, "a": 2}""", true) is Err(_)
   assert results.decode_json("""{"a": 1, "a": 2}""", false) is Ok(_)

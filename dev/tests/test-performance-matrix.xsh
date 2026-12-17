@@ -6,6 +6,7 @@
 # available here.
 use performance.inference_measurement as measurement
 use performance.matrix
+use performance.oracle_mutants.service_oracle as service
 
 const MUTANTS = "dev/performance/oracle_mutants"
 
@@ -70,115 +71,36 @@ proc fake_laputa(ctx: TestContext, name: Str) [fs, error] -> Result[Path, Error]
     "    assert parallel.tasks.len() == 2\n}\n",
   ]
   fp"{laputa}/packages/linux/tests/main.xsh".write(native.join(""))
-  let service = fp"{root}/{MUTANTS}/service_oracle.py".read_text()?
-  fp"{laputa}/bench/scenario.py".write(f"import json\n\n\n{service}\n\ndef publish_oracle(plan):\n    return True\n")
+  let excerpt = fp"{root}/{MUTANTS}/service_oracle.xsh".read_text()?
+  fp"{laputa}/bench/scenario_lib.xsh".write(excerpt)
   laputa
 }
 
-# The service oracle is Laputa's Python source, kept verbatim as a fixture,
-# so the matrix can compare it with `bench/scenario.py`. Python is its
-# subject, not a tool, so this reads the fixture and evaluates the
-# conjunction it returns: every conjunct is one of `SIDE.get('key'[, N])`
-# compared with `== N`, `== 'text'`, `== notified`, `> N` or `is True`. A
-# conjunct of any other shape fails the test rather than passing silently.
-type Facts = {pid: Int?, desired: Str?, ready: Bool?, state: Str?}
-
-pure fact(facts: Facts, key: Str) -> Any {
-  match key {
-    "pid" => facts.pid
-    "desired" => facts.desired
-    "ready" => facts.ready
-    "state" => facts.state
-    else => null
-  }
+test test_service_oracle_rejects_stale_pid {
+  let before = service.service_state(json.decode("""{"pid":0,"desired":"down"}""")?)
+  let after = service.service_state(json.decode("""{"pid":42,"ready":true,"state":"running"}""")?)
+  assert service.service_oracle(before, after, 42)
+  # Break one conjunct at a time, including a zero PID matching the notifier.
+  assert ! service.service_oracle(before, after, 41)
+  assert ! service.service_oracle({...before, pid: 7}, after, 42)
+  assert ! service.service_oracle({...before, wanted_down: false}, after, 42)
+  assert ! service.service_oracle(before, {...after, pid: 0}, 0)
+  assert ! service.service_oracle(before, {...after, ready: false}, 42)
+  assert ! service.service_oracle(before, {...after, running: false}, 42)
 }
 
-# The fixture's `return (...)` expression, split into its conjuncts.
-pure oracle_conjuncts(source: Str) -> List[Str] {
-  let body = source.split("return (")[1].split("\n\n")[0].trim()
-  let expression = body.replace("\n", with: " ").trim()
-  let inner = expression.byte_slice(0, length: expression.byte_len() - 1)
-  [part.trim() for part in inner.split(" and ") if ! part.trim().is_empty()]
-}
-
-# Whether `conjunct` holds for the two facts and the notified pid.
-pure holds(conjunct: Str, before: Facts, after: Facts, notified: Int) -> Result[Bool, Error] {
-  var operator = ""
-  for candidate in [" == ", " > ", " is "] {
-    if candidate in conjunct and operator.is_empty() { operator = candidate }
-  }
-
-  guard ! operator.is_empty() else { fail f"unsupported service oracle conjunct: {conjunct}" }
-  let sides = conjunct.split(operator)
-  guard sides.len() == 2 else { fail f"unsupported service oracle conjunct: {conjunct}" }
-  let call = sides[0]
-  let facts = if call.starts_with("before.get(") {
-    before
-  } else if call.starts_with("after.get(") {
-    after
-  } else {
-    fail f"unsupported service oracle conjunct: {conjunct}"
-  }
-
-  let arguments = call.replace("before.get(", with: "")
-    .replace("after.get(", with: "")
-    .replace(")", with: "")
-    .split(", ")
-  let key = arguments[0].replace("'", with: "")
-  var actual: Any = fact(facts, key)
-  if arguments.len() == 2 and actual == null { actual = arguments[1] as Int }
-  let wanted = sides[1]
-  match operator {
-    " is " => {
-      guard wanted == "True" else { fail f"unsupported service oracle conjunct: {conjunct}" }
-      Ok(actual == true)
-    }
-    " > " => Ok(actual.require(Int)? > wanted as Int)
-    else => {
-      if wanted == "notified" {
-        Ok(actual == notified)
-      } else if wanted.starts_with("'") {
-        Ok(actual == wanted.replace("'", with: ""))
-      } else {
-        Ok(actual == wanted as Int)
-      }
-    }
-  }
-}
-
-pure service_oracle(source: Str, before: Facts, after: Facts, notified: Int) -> Result[Bool, Error] {
-  for conjunct in oracle_conjuncts(source) {
-    return Ok(false) when ! holds(conjunct, before, after, notified)
-  }
-
-  Ok(true)
-}
-
-test test_service_oracle_rejects_stale_pid { |_|
-  let source = fp"{fs.cwd()?}/{MUTANTS}/service_oracle.py".read_text()?
-  assert oracle_conjuncts(source).len() == 6
-  let before = Facts(pid: 0, desired: "down", ready: null, state: null)
-  let after = Facts(pid: 42, desired: null, ready: true, state: "running")
-  assert service_oracle(source, before, after, 42)?
-  assert ! service_oracle(source, before, after, 41)?
-  # Each conjunct is load-bearing: dropping any one condition is caught.
-  assert ! service_oracle(source, {...before, pid: 7}, after, 42)?
-  assert ! service_oracle(source, {...before, desired: "up"}, after, 42)?
-  assert ! service_oracle(source, before, {...after, pid: 0}, 0)?
-  assert ! service_oracle(source, before, {...after, ready: false}, 42)?
-  assert ! service_oracle(source, before, {...after, state: "stopped"}, 42)?
-}
-
-test test_service_oracle_evaluator_fails_loudly_on_an_unknown_conjunct { |_|
-  let unknown = "def service_oracle(before, after, notified):\n    return (before.get('pid') in (0, 1) and after.get('pid') == notified)\n"
-  match service_oracle(
-    unknown,
-    Facts(pid: 0, desired: null, ready: null, state: null),
-    Facts(pid: 1, desired: null, ready: null, state: null),
-    1,
-  ) {
-    Ok(_) => assert false, "an unsupported conjunct was accepted"
-    Err(error) => assert "unsupported service oracle conjunct" in error.message
+test test_service_state_requires_typed_status_values {
+  let before = service.service_state(json.decode("""{"desired":"down"}""")?)
+  let after = service.service_state(json.decode("""{"pid":42,"ready":true,"state":"running"}""")?)
+  assert service.service_oracle(before, after, 42)
+  assert ! service.service_oracle(service.service_state(json.decode("{}")?), after, 42)
+  for status in [
+    """{"pid":"42","ready":true,"state":"running"}""",
+    """{"pid":42,"ready":1,"state":"running"}""",
+    """{"pid":42,"ready":true}""",
+  ] {
+    let invalid = service.service_state(json.decode(status)?)
+    assert ! service.service_oracle(before, invalid, 42), status
   }
 }
 
@@ -231,9 +153,9 @@ test test_laputa_provenance_rejects_drifted_sources { |ctx|
   assert failure(matrix.validate(root, laputa: native)) == "Laputa oracle fixture differs: parallel_assertions.xsh"
 
   let scenario = fake_laputa(ctx, "matrix-scenario")?
-  let source = fp"{scenario}/bench/scenario.py"
+  let source = fp"{scenario}/bench/scenario_lib.xsh"
   source.write(source.read_text()?.replace("notified", with: "announced"))
-  assert failure(matrix.validate(root, laputa: scenario)) == "Laputa oracle fixture differs: service_oracle.py"
+  assert failure(matrix.validate(root, laputa: scenario)) == "Laputa oracle fixture differs: service_oracle.xsh"
 
   let short = fake_laputa(ctx, "matrix-short")?
   fp"{short}/bench/registry.xsh".write("# 1\n")

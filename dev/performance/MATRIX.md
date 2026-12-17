@@ -2,7 +2,7 @@
 
 This reference maps existing workloads to production activities and their actual checks. Strong means the named check rejects a representative mutant, not that it proves all behavior. Weak includes uncalibrated checks. Held-out cases are reserved for future tuning, not a claim about past use. Performance benchmark identifies an accepted benchmark definition, not a current measurement.
 
-Oracle fixtures copy the build, archive comparison and service checks from Laputa `bench/support.sh`, `packages/linux/tests/main.xsh` and `bench/scenario.py`; `--check --laputa PATH` checks their provenance against the checkout.
+Oracle fixtures copy the build, archive comparison and service checks from Laputa `bench/support.sh`, `packages/linux/tests/main.xsh` and `bench/scenario_lib.xsh`; `--check --laputa PATH` checks their provenance against the checkout.
 
 | Family | Workloads | Weak oracles | Held out | Gaps |
 | --- | ---: | ---: | ---: | ---: |

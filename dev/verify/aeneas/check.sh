@@ -9,10 +9,13 @@ Fetches the pinned Lean dependencies, requires the Aeneas package to be the
 pinned laputa-systems fork commit with a clean working tree, builds XshImpl,
 audits the transitive axioms of every accepted theorem and control, and reruns
 the kernel on the whole import closure with leanchecker --fresh. Requires Lean
-4.35.0 (elan toolchain v4.35.0) on PATH.
+4.35.0 (elan toolchain v4.35.0) on PATH. The manifest check uses xsh on
+PATH, or the executable named by XSH.
 EOF
 }
 [[ $# -eq 0 ]] || { usage; exit 2; }
+xsh=${XSH:-xsh}
+command -v "$xsh" >/dev/null || { printf 'put xsh on PATH or set XSH\n' >&2; exit 2; }
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 here=$repo/dev/verify/aeneas
@@ -32,8 +35,7 @@ export PATH=$toolbin:$PATH
 cd "$project"
 lake exe cache get
 aeneas=$packages/aeneas
-pinned=$(python3 -I -c 'import json, sys
-print(next(p["rev"] for p in json.load(open(sys.argv[1]))["packages"] if p["name"] == "aeneas"))' lake-manifest.json)
+pinned=$("$xsh" "$here/pinned-revision.xsh" -- "$project/lake-manifest.json")
 if [[ $(git -C "$aeneas" rev-parse HEAD) != "$pinned" ]]; then
   printf 'the Aeneas package is not at the pinned revision %s\n' "$pinned" >&2
   exit 1
