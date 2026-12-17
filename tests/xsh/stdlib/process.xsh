@@ -945,3 +945,71 @@ print "top"
 """
   test.expect(ctx, source, status: 0, stdout: ["call\nblock\ntop\n"], stderr: [])?
 }
+
+test test_spawn_output_fifo_wait_exits_on_term_and_int { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  for signal in ["TERM", "INT"] {
+    let root = test.temp_dir(ctx, name: f"spawn-output-fifo-{signal}")?
+    let fifo = fp"{root}/pipe"
+    let ready = fp"{root}/opening"
+    let ran = fp"{root}/ran"
+    let script = fp"{root}/spawn.xsh"
+    let stderr = fp"{root}/stderr"
+    fs.mkfifo(fifo, 0o600)
+    script.write(r"""
+let fifo = Path(args[0])
+let ready = Path(args[1])
+let ran = Path(args[2])
+let child = spawn run sh -c "printf yes > \"$1\"" sh $ran 2> $ready > $fifo ?
+let _ = wait child?
+""")
+    let launcher = spawn process.command_argv(
+      ctx.xsh_bin, [ctx.xsh_bin, script, fifo, ready, ran], root, {}, b"", fp"{root}/stdout", stderr,
+    )?
+    defer {
+      if let Ok(_) = process.kill(launcher.pid, signal: "0") {
+        launcher.cancel(signal: "KILL", kill_after: 0ms)
+      }
+    }
+    # The first redirect proves the launcher has entered redirect setup.
+    within 5s {
+      while ! ready.exists() { time.sleep(2ms) }
+    }
+    process.kill(launcher.pid, signal:)
+    let finished = process.wait_timeout([launcher], 5s)?
+    if let child = finished {
+      assert child.status.shell_code()? == 3, stderr.read_text()?
+    } else {
+      test.fail(f"{signal} did not stop the launcher waiting on a FIFO")
+    }
+    assert ! ran.exists()?
+    assert fs.stat(fifo)?.kind == "fifo"
+  }
+}
+
+test test_spawn_output_fifo_uses_blocking_writes_after_reader_opens { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  let root = test.temp_dir(ctx, name: "spawn-output-fifo-transfer")?
+  let fifo = fp"{root}/pipe"
+  let source = fp"{root}/source"
+  let received = fp"{root}/received"
+  fs.mkfifo(fifo, 0o600)
+  let payload = bytes.concat([bytes.zero(131072)?, b"tail"])
+  source.write(payload)
+  let reader = spawn run sh -c "cat < \"$1\" > \"$2\"" sh $fifo $received ?
+  defer {
+    if let Ok(_) = process.kill(reader.pid, signal: "0") {
+      reader.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  within 5s {
+    let writer = spawn run cat $source >> $fifo ?
+    assert (wait writer?).ok
+    assert (wait reader?).ok
+  }
+  assert received.read_bytes()? == payload
+}
