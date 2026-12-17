@@ -3,14 +3,14 @@ type Edge = {caller: Int, callee: Int, calls: Int}
 type Report = {complete: Bool, sites: List[Site], edges: List[Edge]}
 type Profile = {stdout: Bytes, report: Report}
 
-proc collect_profile(ctx: TestContext, root: Path, cwd: Path, script: Path, cache: Str) -> Result[Profile] {
+proc collect_profile(ctx: TestContext, root: Path, cwd: Path, script: Path, cache: Union[Str, Path]) -> Result[Profile] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
   let json_path = fp"{root}/profile.json"
   let status = process.run(process.command_argv(
     tool, [tool, "profile", "--quiet", "--json", json_path, script],
-    cwd:, stdout:, stderr:, env_clear: true, env: {HOME: root.display(), XSH_PREPARED_CACHE: cache},
+    cwd:, stdout:, stderr:, env_clear: true, env: {HOME: root, XSH_PREPARED_CACHE: cache},
   ))?
   assert status.success, stderr.read_text()?
   let report = json.decode(json_path.read_text()?)?.require(Report)?
@@ -20,27 +20,25 @@ proc collect_profile(ctx: TestContext, root: Path, cwd: Path, script: Path, cach
 pure site_index(report: Report, name: Str, kind: Str) -> Int {
   for i in range(report.sites.len()) {
     let site = report.sites[i]
-    if site.name == name and (kind == "" or site.kind == kind) { return i }
+    return i when site.name == name and (kind == "" or site.kind == kind)
   }
   -1
 }
 
 pure edge_calls(report: Report, caller: Int, callee: Int, calls: Int) -> Bool {
   for edge in report.edges {
-    if edge.caller == caller and edge.callee == callee and edge.calls == calls { return true }
+    return true when edge.caller == caller and edge.callee == callee and edge.calls == calls
   }
   false
 }
 
 pure phases(report: Report, prepare: Int) -> List[Str] {
-  var found: List[Str] = []
-  for edge in report.edges {
-    let site = report.sites[edge.callee]
-    if edge.caller == prepare and site.kind == "prepare-phase" {
-      found += [site.name]
+  collect {
+    for edge in report.edges {
+      let site = report.sites[edge.callee]
+      yield site.name when edge.caller == prepare and site.kind == "prepare-phase"
     }
   }
-  found
 }
 
 test test_profile_reports_native_operations_at_the_dispatch_site { |ctx|
@@ -131,8 +129,8 @@ test test_profile_warm_dynamic_module_omits_check_phase { |ctx|
   cache.mkdir()
   cache.chmod(0o700)
   let fixtures = p"crates/xsht/tests/fixtures/profile".resolve()?
-  let cold = collect_profile(ctx, root, fixtures, p"modules.xsh", cache.display())?.report
-  let warm = collect_profile(ctx, root, fixtures, p"modules.xsh", cache.display())?.report
+  let cold = collect_profile(ctx, root, fixtures, p"modules.xsh", cache)?.report
+  let warm = collect_profile(ctx, root, fixtures, p"modules.xsh", cache)?.report
   assert cold.complete and warm.complete
   for name in ["one.xsh", "two.xsh", "three.xsh"] {
     let before = site_index(cold, name, "module-prepare")
