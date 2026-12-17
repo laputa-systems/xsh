@@ -165,7 +165,7 @@ test test_cache_refuses_a_generic_function_value { |ctx|
   )?
 }
 
-// Concrete piped callbacks still have a checked invocation instance.
+# Concrete piped callbacks still have a checked invocation instance.
 test test_cache_accepts_a_concrete_piped_function { |ctx|
   test.expect(
     ctx,
