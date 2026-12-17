@@ -1786,6 +1786,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 let snapshot = slots.enter();
                                 let slot = slots.reserve("set.from collected list");
                                 let ty = self.canonicalize_checked_type(ty);
+                                if !slots.record_checked_slot_type(slot, ty.clone()) {
+                                    slots.exit(snapshot);
+                                    return None;
+                                }
                                 let declaration = push_build_row!(self, stmt, super::BuildStmtRow::Let {
                                     slot, value: items, annotation: Some(ty),
                                 });
