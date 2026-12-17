@@ -18,6 +18,7 @@
 ##! so on standard error. Peak RSS of a process tree is not observable from XSH
 ##! (XSH-440), so `max_rss_kib` is null.
 
+use performance.cache_receipts
 use performance.measure
 
 ## The item modulus.
@@ -150,7 +151,9 @@ export type Peaks = {launched_peak: Int, running_peak: Int}
 export type RuntimeEntry = {lookup: Str, store: Str}
 
 ## One line of the prepared-cache runtime receipt (XSH-238).
-export type RuntimeReceipt = {receipt: Str, version: Int, policy: Str, entry: RuntimeEntry}
+export type RuntimeReceipt = {receipt: Str, version: Int, policy: Str, entry: RuntimeEntry, preparations: List[RuntimeEntry]? = null}
+
+type RuntimeReceiptHeader = {receipt: Str, version: Int, policy: Str, entry: RuntimeEntry}
 
 ## The per-process runtime receipts of a sample, counted by outcome.
 export type ReceiptSummary = {processes: Int, entries: Map[Int]}
@@ -561,7 +564,13 @@ export pure images(entries: Map[measure.Entry]) -> Map[measure.Entry] {
 ## executable writes none.
 export proc read_receipts(file: Path) -> Result[List[RuntimeReceipt]?, Error] {
   return Ok(null) unless file.exists()
-  let receipts = [json.decode(line)?.require(RuntimeReceipt)? for line in file.read_lines()?]
+  let receipts = collect {
+    for line in file.read_lines()? {
+      let header = json.decode(line)?.require(RuntimeReceiptHeader)?
+      let preparations = cache_receipts.ordered_entries(line, header.entry)?
+      yield RuntimeReceipt(receipt: header.receipt, version: header.version, policy: header.policy, entry: header.entry, preparations:)
+    }
+  }
   Ok(receipts)
 }
 
@@ -581,13 +590,14 @@ export pure receipt_summary(
     }
 
     fail f"runtime receipt policy {receipt.policy} under the {cache} cache" when receipt.policy != policy
-    let entry = receipt.entry
-    if entry.lookup == "rejected" or entry.store == "store_failed" {
-      fail f"runtime receipt reports {entry.lookup} and {entry.store}"
-    }
+    for entry in receipt.preparations ?? [receipt.entry] {
+      if entry.lookup == "rejected" or entry.store == "store_failed" {
+        fail f"runtime receipt reports {entry.lookup} and {entry.store}"
+      }
 
-    let key = f"{entry.lookup}/{entry.store}"
-    entries[key] = (entries.get(key) ?? 0) + 1
+      let key = f"{entry.lookup}/{entry.store}"
+      entries[key] = (entries.get(key) ?? 0) + 1
+    }
   }
 
   let stored = entries.get("miss/stored") ?? 0

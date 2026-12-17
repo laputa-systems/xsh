@@ -280,6 +280,21 @@ exit 4
   assert exiting.stdout == "errdefer\n"
 }
 
+# Observe both status and cleanup: the two ways of yielding status 4
+# currently unwind differently, while a final zero is a success.
+test test_final_int_status_and_explicit_exit_have_different_cleanup { |ctx|
+  let head = """
+defer { print "defer" }
+errdefer { print "errdefer" }
+"""
+  let final_int = test.expect(ctx, head + "\n4\n", status: 4)?
+  assert final_int.stdout == "defer\n"
+  let explicit_exit = test.expect(ctx, head + "\nexit 4\n", status: 4)?
+  assert explicit_exit.stdout == "errdefer\ndefer\n"
+  let success = test.expect(ctx, head + "\n0\n", status: 0)?
+  assert success.stdout == "defer\n"
+}
+
 # A deliberate `exit` leaves every scope it unwinds with an error exactly when
 # its status is not zero: `exit 0` ends the script in success, so only the
 # `defer` actions run.

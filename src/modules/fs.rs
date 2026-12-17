@@ -991,7 +991,7 @@ pub(crate) fn rooted_exists(
     span: Span,
 ) -> Result<bool, RuntimeError> {
     let looked_up = if follow_symlinks {
-        root.open_file(path).map(drop)
+        root.open_stat_target(path).map(drop)
     } else {
         stat_root_entry(root, path, false).map(drop)
     };

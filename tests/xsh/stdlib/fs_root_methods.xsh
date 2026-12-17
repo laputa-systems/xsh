@@ -507,6 +507,18 @@ assert fp"BASE/tree/by-path-parents/a/b".metadata()?.mode % 4096 == wide
   }
 }
 
+test fs_root_exists_does_not_open_a_fifo_for_reading { |ctx|
+  test.timeout(ctx, 10s)
+  let root = fs.open_root(test.temp_dir(ctx, name: "root-exists-fifo")?)?
+  fs.mkfifo(fp"{root.host_path()?}/fifo", 0o600)
+  root.symlink(target: p"fifo", path: p"link")
+  assert root.exists(p"fifo")?
+  assert root.exists(p"link")?
+  assert root.exists(p"fifo", follow_symlinks: false)?
+  assert root.exists(p"link", follow_symlinks: false)?
+  assert ! root.exists(p"absent")?
+}
+
 test fs_root_exists_follows_links_only_inside_its_root { |ctx|
   let base = test.temp_dir(ctx, name: "root-exists-links")?
   let dir = fp"{base}/root"

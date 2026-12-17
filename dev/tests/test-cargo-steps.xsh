@@ -105,7 +105,7 @@ printf '%s\n' 'host: x86_64-unknown-linux-musl'
 set -eu
 release_flags=
 case " $* " in
-  *' --release '*)
+  *' --release '*|*' --profile dist '*)
     release_flags=" rustflags=${{CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS-<unset>}} linker=${{CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER-<unset>}}"
     ;;
 esac
@@ -167,6 +167,66 @@ cargo_steps.run_build(stages.command(
     } else {
       assert "link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf" in output
       assert "link-arg=-Wl,--defsym=__isoc23_strtol=strtol" in output
+    }
+  }
+}
+
+test test_native_dist_forwards_linker_args_to_both_cargo_builds { |ctx|
+  let root = test.temp_dir(ctx, name: "native-dist-linker")?
+  let tools = fp"{root}/tools"
+  let log = fp"{root}/cargo.log"
+  write_fake_toolchain(tools, log)
+  let repository = fs.cwd()?
+  let inherited_path = env.get_or("PATH", "")?
+  let script = f"""use dist
+use stage as stages
+use targets as target_policy
+
+let root = p"{root}"
+let policy = dist.parse_docker_policy("auto")?
+match dist.build_distribution({context_source}, policy, false) {{
+  Err(stages.StageError.Failed {{stage, detail, ..}}) => {{
+    assert stage == "verify-binary"
+    assert "missing artifact" in detail
+  }}
+  else => assert false, "fixture must reach artifact verification without built products"
+}}
+"""
+  let triple = "x86_64-unknown-linux-musl"
+  let build = f"build --locked --profile dist --target {triple}"
+  for entry in [
+    {linker: "/usr/local/bin/xsh-mold-linker", prefix: "-Wl,"},
+    {linker: "clang", prefix: "-Wl,"},
+    {linker: "/opt/llvm/bin/clang-23", prefix: "-Wl,"},
+    {linker: "/custom/clang", prefix: ""},
+    {linker: "rust-lld", prefix: ""},
+    {linker: "", prefix: ""},
+  ] {
+    let {linker, prefix} = entry
+    log.write("")
+    test.expect(ctx, script, status: 0, env: {
+      PATH: f"{tools}:{inherited_path}",
+      XSH_MODULE_PATH: fp"{repository}/dev",
+      XSH_CODEGEN: "llvm",
+      XSH_DEV_BUILD_PRELOAD: "",
+      DIST_BUILD_STD_FLAGS: "",
+      RUSTFLAGS: "-C debuginfo=1",
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: linker,
+    })?
+    let lines = log.read_lines()?
+    assert lines.len() == 2
+    assert lines[0].starts_with(f"{build} -p xsh -p xshi ")
+    assert lines[1].starts_with(f"{build} -p xsht ")
+    for line in lines {
+      assert f"linker={linker} " in line, line
+      assert "-C debuginfo=1" in line, line
+      assert "-C target-feature=+crt-static" in line, line
+      for flag in ["--defsym=__isoc23_sscanf=sscanf", "--defsym=__isoc23_strtol=strtol", "--build-id=sha1"] {
+        assert f"link-arg={prefix}{flag}" in line, line
+      }
+      let wrong = if prefix == "" { "-Wl," } else { "" }
+      assert f"link-arg={wrong}--defsym=" not in line, line
+      assert f"link-arg={wrong}--build-id=" not in line, line
     }
   }
 }

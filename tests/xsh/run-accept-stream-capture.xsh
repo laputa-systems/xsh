@@ -383,3 +383,61 @@ test test_accept_byte_stream_feeds_stdin_while_draining_large_output {
   assert payload.len() == 2097156
   assert bytes.concat(chunks) == payload
 }
+
+proc capture_descendant_state(pid: Int) -> List[Str]? {
+  if let Ok(text) = fp"/proc/{pid}/stat".read_text() {
+    let parts = text.split(") ")
+    if parts.len() == 2 { parts[1].split(" ") } else { null }
+  } else {
+    null
+  }
+}
+
+test test_run_capture_cancellation_does_not_leave_its_descendant_alive { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("requires Linux procfs")
+    return
+  }
+
+  for signal in ["TERM", "INT"] {
+    let root = test.temp_dir(ctx, name: f"cancel-capture-{signal}")?
+    let script = fp"{root}/capture.xsh"
+    let ready = fp"{root}/ready"
+    let stdout = fp"{root}/stdout"
+    let stderr = fp"{root}/stderr"
+    script.write(r"""let marker = Path(args[0])
+let out = run.capture --text sh -c r"sleep 4 & printf %s $! > $1.tmp; mv $1.tmp $1; wait; printf complete" sh $marker
+print $out.stdout
+""")
+    let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script, ready], root, {}, b"", stdout, stderr)
+    let handle = spawn command?
+    defer {
+      if let Ok(_) = process.kill(handle.pid, signal: "0") {
+        handle.cancel(signal: "KILL", kill_after: 0ms)
+      }
+    }
+    let started = time.now()
+    while ! ready.exists() {
+      assert time.now() - started < 3000, "captured child did not start"
+      time.sleep(10ms)
+    }
+    let descendant = ready.read_text()?.parse_int()?
+    let original = capture_descendant_state(descendant) ?? []
+    assert original.len() > 19 and original[0] != "Z", "descendant did not reach live readiness"
+    process.kill(handle.pid, signal:)
+    guard let done = process.wait_timeout([handle], 2s)? else {
+      return Err(error.failure("capture child did not stop after cancellation"))
+    }
+    assert done.status.shell_code()? == 3
+    assert stdout.read_text()? == ""
+    let errors = stderr.read_text()?
+    assert "canceled" in errors, errors
+    let canceled = time.now()
+    while true {
+      let state = capture_descendant_state(descendant) ?? []
+      break when state.len() <= 19 or state[19] != original[19] or state[0] == "Z"
+      assert time.now() - canceled < 500, f"{signal}: capture left its owned descendant alive"
+      time.sleep(10ms)
+    }
+  }
+}
