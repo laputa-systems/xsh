@@ -2112,6 +2112,7 @@
         "CodecWrite",
         "CodecFormats",
         "YamlCompose",
+        "YamlSource",
         "YamlDecode",
         "YamlEncode",
         "YamlRead",

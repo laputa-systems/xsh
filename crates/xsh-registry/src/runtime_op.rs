@@ -401,6 +401,7 @@ pub enum RuntimeOp {
     CodecWrite,
     CodecFormats,
     YamlCompose,
+    YamlSource,
     YamlDecode,
     YamlEncode,
     YamlRead,

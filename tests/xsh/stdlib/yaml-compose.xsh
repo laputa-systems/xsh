@@ -75,3 +75,29 @@ test test_yaml_compose_problem_marks {
     return test.fail("expected syntax error")
   }
 }
+
+test test_yaml_source_preserves_occurrences {
+  let row = "é: {run: &build !local {shell: bash}, other: *build}"
+  let nodes = yaml.source(row)?[0]
+  let defaults = nodes[nodes[0].entries[0].value]
+  let definition = defaults.entries[0].value
+  let settings = nodes[definition]
+  let other = nodes[defaults.entries[1].value]
+  assert settings.anchor == "build" and settings.tag == "!local" and settings.target == null
+  assert row[settings.column - 1..settings.end_column - 1] == "&build !local {shell: bash}"
+  assert other.kind == "alias" and other.text == "build" and other.target == definition
+  assert other.anchor == null and other.tag == null
+  assert row[other.column - 1..other.end_column - 1] == "*build"
+  let items = yaml.source("[&x !!str 'true', *x, &x [a], *x]")?[0]
+  assert items[0].items == [1, 2, 3, 5]
+  assert items[1].tag == "tag:yaml.org,2002:str" and items[1].text == "true"
+  assert items[2].target == 1 and items[5].target == 3
+  assert items[3].items == [4]
+}
+
+test test_yaml_source_checks_aliases {
+  test.error_kind(yaml.source("&loop [*loop]"), "CodecError.Syntax")
+  test.error_kind(yaml.source("--- &a x\n--- *a"), "CodecError.Syntax")
+  let large = "[&a [1, 2]" + [", *a" for _ in range(2501)].join("") + "]"
+  test.error_kind(yaml.source(large), "CodecError.Limit")
+}
