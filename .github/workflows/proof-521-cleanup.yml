@@ -1,0 +1,32 @@
+name: Exact producer cleanup proof 521
+on:
+  push:
+    branches: [dot/proof-521-final-fixture]
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Trace exact ordinary witness in scratch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = ecfe69b59d3c7c5a5535bfc891a451307455c5f4
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/proof-521-cleanup.yml
+          prefix="$RUNNER_TEMP/proof521"
+          mkdir -p "$prefix"
+          curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst -o "$prefix/lean.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$prefix/lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf "$prefix/lean.tar.zst" -C "$prefix"
+          export PATH="$prefix/lean-4.35.0-linux/bin:$PATH"
+          lean --version
+          cd formal
+          test "$(git hash-object Xsh/Proofs/Core/Producers.lean)" = d21c2dda9d8315838257fd89a699617c8aaa9f95
+          echo 'EXACT_PRODUCERS=d21c2dda9d8315838257fd89a699617c8aaa9f95'
+          lake build Xsh.Proofs.Core.Producers
