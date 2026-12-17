@@ -569,7 +569,7 @@ type SelectedReceipt = {preparations: List[SelectedPreparation]}
 test test_selected_cli_cache_reports_each_preparation_in_order { |ctx|
   let root = test.temp_dir(ctx, name: "selected-cli-receipt")?
   let cache = fp"{root}/cache"
-  cache.mkdir()
+  assert !cache.exists()?
   let receipt = fp"{root}/receipt.jsonl"
   let script = fp"{root}/tool.xsh"
   script.write(r"""# xsh: selected-cli
@@ -581,7 +581,7 @@ cli main beta() { print "beta" }
     {command: "alpha", interface_lookup: "hit", interface_store: "none", command_lookup: "hit", command_store: "none"},
     {command: "beta", interface_lookup: "hit", interface_store: "none", command_lookup: "miss", command_store: "stored"},
   ] {
-    receipt.remove() when receipt.exists()?
+    receipt.remove() when receipt.exists()
     let result = run.capture --text XSH_PREPARED_CACHE=$cache XSH_PREPARED_CACHE_RECEIPT=$receipt ${ctx.xsh_bin} $script ${sample.command}
     assert result.status.exited_with(0), result.stderr
     assert result.stdout == sample.command + "\n"
