@@ -11,7 +11,7 @@ test test_forge_compiles_cargo_builds_but_not_other_commands {
   assert codegen.compiles(cargo_spec("test", ["cargo", "test", "--lib"]))
   assert ! codegen.compiles(cargo_spec("lint-rustfmt", ["cargo", "fmt", "--all"]))
   assert ! codegen.compiles(cargo_spec("coverage-native", ["cargo", "test", "--lib"]))
-  assert ! codegen.compiles(cargo_spec("dist-build", ["cargo", "build", "-Z", "build-std=std"]))
+  assert codegen.compiles(cargo_spec("dist-build", ["cargo", "build", "-Z", "build-std=std"]))
   assert ! codegen.compiles(cargo_spec("build", ["cargo"]))
   assert ! codegen.compiles({...cargo_spec("build", ["/usr/bin/cargo", "build"]), executable: "/usr/bin/cargo"})
 }
@@ -116,4 +116,116 @@ print selected.spec.argv.join(" ")
     let expected = if codegen_value == "forge" { "MissingForge" } else { "UnknownBackend" }
     assert expected in result.stderr
   }
+}
+
+test test_dist_selects_forge_only_when_explicit_on_linux { |ctx|
+  let root = test.temp_dir(ctx, name: "codegen-dist")?
+  let bin = fake_forge(ctx, root)?
+  let bare = fp"{root}/bare/bin"
+  bare.mkdir()
+  fp"{bare}/forge".write("#!/bin/sh\n", mode: 0o755)
+  let repository = fs.cwd()?
+  let script = """
+use codegen
+use stage
+let target = env.get_or("TRIAL_TARGET", "")?
+let stage_name = env.get_or("TRIAL_STAGE", "")?
+let spec = stage.command(stage_name, target, "cargo", ["cargo", "build", "-Z", "build-std=std"], p".", {})
+let selected = codegen.select(spec)?
+let line = [selected.spec.executable, selected.spec.argv.join(" "), selected.backend ?? ""].join("|")
+print $line
+"""
+  let common = {
+    PATH: bin.display(),
+    XSH_FORGE: "",
+    FORGE_BACKEND: "",
+    XSH_MODULE_PATH: fp"{repository}/dev",
+    TRIAL_TARGET: "x86_64-unknown-linux-musl",
+    TRIAL_STAGE: "dist-build",
+  }
+  for codegen_value in ["", "llvm"] {
+    test.expect(
+      ctx,
+      script,
+      status: 0,
+      stdout: ["cargo|cargo build -Z build-std=std|"],
+      args: [],
+      env: {...common, XSH_CODEGEN: codegen_value},
+    )?
+  }
+
+  let forge = fp"{bin}/forge"
+  let backend = fp"{root}/forge/lib/librustc_codegen_forge.so"
+  test.expect(
+    ctx,
+    script,
+    status: 0,
+    stdout: [f"{forge}|forge build -Z build-std=std --no-store --no-llvm-fallback|{backend}"],
+    args: [],
+    env: {...common, XSH_CODEGEN: "forge"},
+  )?
+  test.expect(
+    ctx,
+    script,
+    status: 0,
+    stdout: [f"{forge}|forge build -Z build-std=std --no-store --no-llvm-fallback|{backend}"],
+    args: [],
+    env: {...common, XSH_CODEGEN: "forge", TRIAL_STAGE: "dist-test-tool-build"},
+  )?
+
+  for codegen_value in ["", "llvm"] {
+    test.expect(
+      ctx,
+      script,
+      status: 0,
+      stdout: ["cargo|cargo build -Z build-std=std|"],
+      args: [],
+      env: {...common, XSH_CODEGEN: codegen_value, TRIAL_TARGET: "aarch64-apple-darwin"},
+    )?
+  }
+
+  test.expect(
+    ctx,
+    script,
+    status: 0,
+    stdout: ["cargo|cargo build -Z build-std=std|"],
+    args: [],
+    env: {...common, XSH_CODEGEN: "forge", TRIAL_STAGE: "coverage-native"},
+  )?
+
+  let unsupported = test.expect(
+    ctx,
+    script,
+    status: 3,
+    args: [],
+    env: {...common, XSH_CODEGEN: "forge", TRIAL_TARGET: "aarch64-apple-darwin"},
+  )?
+  assert "UnsupportedTarget" in unsupported.stderr
+
+  let missing = test.expect(
+    ctx,
+    script,
+    status: 3,
+    args: [],
+    env: {...common, XSH_CODEGEN: "forge", PATH: "", XSH_FORGE: ""},
+  )?
+  assert "MissingForge" in missing.stderr
+
+  let bare_plugin = test.expect(
+    ctx,
+    script,
+    status: 3,
+    args: [],
+    env: {...common, XSH_CODEGEN: "forge", PATH: "", XSH_FORGE: fp"{bare}/forge"},
+  )?
+  assert "MissingForge" in bare_plugin.stderr
+
+  let unknown = test.expect(
+    ctx,
+    script,
+    status: 3,
+    args: [],
+    env: {...common, XSH_CODEGEN: "gcc"},
+  )?
+  assert "UnknownBackend" in unknown.stderr
 }
