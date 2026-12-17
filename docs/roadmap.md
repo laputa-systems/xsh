@@ -4,6 +4,27 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Owner direction, 2026-12-17: stabilization above features.** XSH is the
+center of the fleet's [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
+and takes its largest share of engineering. A temporary feature freeze holds.
+The exceptions are capabilities that Stuff, Buildlib or Laputa need, and fixes
+those consumers find, which proceed immediately. Work these areas first:
+
+| Area | Tickets |
+| --- | --- |
+| Type and semantic correctness | XSH-481, XSH-446, XSH-376 |
+| Runtime integrity | XSH-465, XSH-380, XSH-235 |
+| Process control and liveness | XSH-461, XSH-274 |
+| Performance | XSH-225, XSH-191, XSH-483 |
+| Tooling and formal verification | XSH-443, XSH-149 |
+
+XSH-225 (quadratic collection growth) and XSH-273 (fast-path and ordinary
+evaluation disagree) lead. The phase ends when XSH has no known P1 or P2
+correctness or runtime-integrity defect and representative consumer benchmarks
+guard against performance regressions. [Native compilation](#campaign-native-compilation)
+starts after that, so that a second backend never encodes semantics that are
+still changing.
+
 **Owner priority, 2026-12-16: Forge is on the critical path.** Qualify the owned Forge backend on native Linux XSH builds, with exact Buildlib toolchain provenance, no target fallback, existing release correctness gates and a pinned reference/rollback artifact. Fix backend defects in Forge; promote only the reviewed, qualified candidate. Do not block unrelated correctness work or waive gates to switch the compiler.
 
 **Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every normative rule moves into Lean or into a table in code that a test ties to the implementation, and the prose that stated it is deleted. [`formal/SPEC-PLAN.md`](../formal/SPEC-PLAN.md) orders the work, records what is done and lists the documents that may stay prose. It runs in parallel lanes and does not wait on the performance order in **Sequence**. The Lint job's prose guard (`dev/prose.xsh`) keeps new normative prose out.
@@ -1579,6 +1600,119 @@ remain observable despite requiring no effect. No persistent-collection mandate,
 new language syntax, public API, or application-policy subsystem follows from
 this implementation work. Pure administration and service policy stay in
 ordinary XSH libraries over narrow host operations.
+
+## Campaign: native compilation
+
+### Goal and state
+
+Compile XSH ahead of time into specialized native code, so that expressive
+XSH runs close to handwritten loops and fleet policy and algorithms can stay in
+XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
+as a major architectural research priority. It starts after the
+[stabilization phase](#status) meets its acceptance. Nothing here is measured
+yet: the attainable speedup and the right code generator are unproven.
+
+XSH already has most of a compiler frontend: parser, checker (types, effects,
+inference, overload resolution) and a verified indexed IR with layouts,
+ownership and call identities. Today the indexed interpreter executes that IR.
+Inference carries generic substitutions, producer identities, capture types,
+ownership and effects into prepared execution, which a native backend can use
+directly. Several interpreter optimizations (scalar fast paths, static call
+binding, specialized collection operations) are hand-written versions of what a
+compiler does systematically.
+
+### Two separate costs
+
+[XSH-483](rfc/XSH-483-proof-carrying-prepared-images.md) found decoding and
+verification to be roughly 80–100% of the excess CPU of some warm Buildlib
+invocations over an empty script. That is a preparation cost. Native code
+removes it only if the product skips repeated parsing, checking, lowering and
+verification. Treat preparation elimination and native execution as separate
+objectives, each with its own measurement. Amdahl's law bounds the gain: when a
+workload spends 20% of its time in interpreted execution, replacing the
+interpreter cannot speed it up by more than 1.25×.
+
+Expected benefit by workload: high for Buildlib dependency resolution, Laputa
+package planning, XSHT linting and AST processing, and repomod transformations;
+very high for pure collection-heavy computation; moderate for coreutils
+orchestration; low for compression, cryptography and network- or disk-bound work.
+
+### Phases
+
+| Phase | Objective |
+| --- | --- |
+| P0 | Profile the remaining interpreter, preparation and representation costs on real consumer workloads |
+| P1 | Lower verified XSH IR into a typed SSA representation |
+| P2 | Compile scalar functions, branches, loops, direct calls and typed records |
+| P3 | Specialize generics, unbox collections and add escape analysis |
+| P4 | Fuse streams and higher-order abstractions |
+| P5 | Integrate effectful procedures, resource cleanup and dynamic module boundaries |
+| P6 | Produce trimmed standalone native XSH executables |
+
+Target Linux x86-64 and AArch64 first, with the interpreter as the reference
+backend. Evaluate Cranelift, generated Rust and Bun's AOT architecture before
+choosing a backend. Generated Rust can serve as an early feasibility oracle and
+a Forge workload without becoming the production backend. Do not write an
+assembler, register allocator or optimizer from scratch before the semantics and
+representation model have shown the gains.
+
+### Correctness
+
+The interpreter and compiler implement one language. Checked arithmetic,
+ordered maps, collection snapshot semantics, errors, deferred cleanup, resource
+ownership, source-order effects and dynamic modules must agree exactly. The
+interpreter, differential tests and fleet benchmarks are the practical oracle;
+Lean correspondence proofs for selected lowering and optimization passes
+supplement them. `xsht compile --explain` should report why a function was not
+specialized, why an allocation remains, which values need a dynamic
+representation and which pipelines did not fuse.
+
+### Design questions
+
+These come from the campaign but are language design, each needing its own RFC:
+
+- **Zero-cost abstraction.** A pipeline such as `items |> where .enabled |> map .size |> sum`
+  should compile to one checked loop with no intermediate collections, callback
+  dispatch or reference counting where the semantics allow. This needs
+  specialization, inlining, fusion and escape analysis together, and selective
+  monomorphization of profitable generic instances. Prefer this to adopting
+  TypeScript's type-level programming.
+- **Representation.** Statically known records become native structs,
+  nonescaping records need no allocation, an optional integer becomes a value
+  and a presence bit, and enums become compact tagged unions. This needs no new
+  syntax.
+- **A compiler effect algebra.** Keep the language-level effects (`fs`, `net`,
+  `process`, `env`, `time`) concise and inferred. Underneath, infer reads and
+  writes per region, may-fail, may-allocate, may-block, may-call-back,
+  consumes-resource and observes-identity, which decide whether reordering,
+  elimination, fusion, parallelization and allocation placement are legal.
+  `xsh-registry` and the Lean effect definitions are the starting point.
+- **Capabilities, not only effects.** An effect says what kind of operation code
+  may perform; a capability says which authority it holds. Move toward code
+  whose authority comes from the resources passed to it (`FsRoot`, `FsLock`,
+  process handles) rather than ambient process authority. This serves
+  agent-written code, deterministic tests, build isolation, caching and safe
+  concurrency.
+- **Ownership.** Static consumption tracking excludes aliases, resources in
+  containers, projections and several indirect control-flow cases. Investigate
+  inferred uniqueness, escape analysis and light affine resource semantics to
+  move instead of copy, allocate on the stack, reuse storage and drop redundant
+  checks. Do not add a Rust-style borrow checker to ordinary XSH.
+
+### Principles
+
+Source files stay directly executable. High-level code need not cost more at
+run time. Types, effects and ownership are inferred where possible. Host
+interactions and resource access stay legible. Optimization preserves the
+executable language contracts. Deployed executables do not need the full
+compiler.
+
+### Open owner question
+
+The proposal considers making interpretation a secondary property of XSH. The
+coordinator recommends keeping direct execution a defining property: running a
+file immediately is the shell's core value, and the interpreter remains the
+reference semantics in any case.
 
 ## Later
 
