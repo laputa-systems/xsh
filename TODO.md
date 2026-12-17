@@ -1015,15 +1015,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-490 · P4 · A script cannot set the creation mask for a child
-
-- **Area:** Process, filesystem
-- **Where:** `xsht api --details full api:fs.umask api:process.command_argv`, `tests/xsh/stdlib/fs_prims.xsh`
-- **Problem:** fs.umask() reads the mask. A Node launcher that calls process.umask(0o077) before creating a child cannot express that policy on the launch. Setting modes on the launcher's own files misses files the child creates.
-- **Recommendation:** Evaluate a per-child mask on command launch. Test a child creating a file under a restrictive mask and verify that the parent mask stays unchanged.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
 ### XSH-491 · P4 · A TCP listener leaves HTTP fixture scripts to parse requests by hand
 
 - **Area:** stdlib net
