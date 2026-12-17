@@ -951,15 +951,6 @@ proc main() {
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-350 · P4 · xshi -V is verified only by compiling, not by running
-
-- **Area:** CLI, interactive shell
-- **Where:** crates/xshi/src/app.rs Command::Version
-- **Problem:** Without the laputa-asterinas feature xshi is a stub that prints 'disabled' and cannot print the version line, because xsh::version::version_line lives in the optional xsh dependency; the -V line is run only by crates/xshi/tests/cli.rs under the feature (version_and_help_need_no_terminal), which asserts the plain package version. Left open: letting the stub print it would make xshi depend on xsh without the feature, a product change.
-- **Recommendation:** Run xshi -V in the Asterinas guest proof, or let the stub print the version line too.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-353 · P4 · net.download and net.upload cannot truncate an oversize body
 
 - **Area:** Standard library, net
