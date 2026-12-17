@@ -379,3 +379,72 @@ time.sleep(300ms)
   assert output.stdout == ""
 }
 
+
+proc wait_for_deferred_sleep_marker(marker: Path) {
+  let started = time.now()
+  while ! marker.exists() {
+    if time.now() - started > 5000 {
+      test.fail(f"deferred sleep barrier was not reached: {marker}")
+    }
+    time.sleep(10ms)
+  }
+}
+
+test test_deferred_sleep_continues_after_one_signal_but_not_two { |ctx|
+  for signals in range(3) {
+    let root = test.temp_dir(ctx, name: f"deferred-sleep-{signals}")?
+    let ready = fp"{root}/ready"
+    let acknowledged = fp"{root}/acknowledged"
+    let script = fp"{root}/child.xsh"
+    let stdout = fp"{root}/stdout"
+    let stderr = fp"{root}/stderr"
+    script.write(r"""let ready = Path(args[0])
+let acknowledged = Path(args[1])
+on TERM [fs, error] {
+  acknowledged.write("handled")
+}
+defer {
+  ready.write("ready")
+  time.sleep(2s)
+  print "slept"
+}
+print "decided"
+""")
+    let command = process.command_argv(
+      ctx.xsh_bin,
+      [ctx.xsh_bin, script, ready, acknowledged],
+      root,
+      {},
+      b"",
+      stdout,
+      stderr,
+    )
+    let handle = spawn command?
+    defer {
+      if let Ok(_) = process.kill(handle.pid, signal: "0") {
+        handle.cancel(signal: "KILL", kill_after: 0ms)
+      }
+    }
+    wait_for_deferred_sleep_marker(ready)
+    if signals > 0 {
+      process.kill(handle.pid, signal: "TERM")
+      wait_for_deferred_sleep_marker(acknowledged)
+      if signals == 2 { process.kill(handle.pid, signal: "TERM") }
+    }
+    guard let child = process.wait_timeout([handle], 5s)? else {
+      return Err(error.failure("deferred sleep child did not exit"))
+    }
+    let output = stdout.read_text()?
+    let errors = stderr.read_text()?
+    let status = child.status.shell_code()?
+    if signals == 2 {
+      assert status == 3, f"expected escalation status 3, got {status}: stdout={output}, stderr={errors}"
+      assert output == "decided\n", output
+      assert errors == "", errors
+    } else {
+      assert status == 0, f"expected success, got {status}: {errors}"
+      assert output == "decided\nslept\n", output
+      assert errors == "", errors
+    }
+  }
+}
