@@ -227,9 +227,11 @@ export proc resolve_quarantine(lease: Path, quarantine: Quarantine, mode: Quaran
 proc write_marker(lease: Path, message: Bytes) [fs, error] {
   let marker = marker_path(lease)
   let staged = fs.temp_sibling(marker)?
-  staged.write(message, mode: 0o600)
-  fs.sync_path(staged)
-  match fs.rename_noreplace(staged, marker) {
+  match try {
+    staged.write(message, mode: 0o600)
+    fs.sync_path(staged)
+    fs.rename_noreplace(staged, marker)?
+  } {
     Ok(_) => {}
     Err(failure) => {
       let _ = staged.remove()
