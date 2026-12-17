@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           lfs: true
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
@@ -26,8 +26,8 @@ jobs:
           target: aarch64-unknown-linux-musl
       - name: Run the exact generator chain in the pinned image
         run: |
-          test "$(git rev-parse HEAD^)" = c8a043a4bc410e74745c2afa369c271aa8cec0ea
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/proof-421-generate.yml
+          test "$(git rev-parse HEAD^^)" = c8a043a4bc410e74745c2afa369c271aa8cec0ea
+          test "$(git diff --name-only HEAD^^ HEAD)" = .github/workflows/proof-421-generate.yml
           image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
           docker pull --platform linux/arm64 "$image"
           fp="$(dirname "$(dirname "$(readlink -f "$(command -v forge)")")")"
@@ -91,12 +91,12 @@ jobs:
           done
           test -z "$(git diff --name-only -- ':!formal/Xsh/IR/Raw/*.lean' ':!formal/coverage.json' ':!tests/fixtures/modules/standard-api-surface.jsonl' ':!docs/*.md')"
           git diff --stat
-          git diff --binary > .work/proof-421/generated.patch
-          sha256sum .work/proof-421/generated.patch
+          git diff --binary > "$RUNNER_TEMP/proof-421-generated.patch"
+          sha256sum "$RUNNER_TEMP/proof-421-generated.patch"
           echo EXACT_421_GENERATORS_COMPLETE
       - uses: actions/upload-artifact@v7.0.0
         with:
           name: exact-421-generated
-          path: .work/proof-421/generated.patch
+          path: ${{ runner.temp }}/proof-421-generated.patch
           include-hidden-files: true
           if-no-files-found: error
