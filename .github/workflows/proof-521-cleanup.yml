@@ -1,0 +1,77 @@
+name: Scoped ordinary Lean cleanup trace 521
+on:
+  push:
+    branches: [dot/proof-521-cleanup-unconditional]
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Trace exact ordinary witness in scratch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 81740165820ff2e7fc89851346436d8a59ce954e
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/proof-521-cleanup.yml
+          prefix="$RUNNER_TEMP/proof521"
+          mkdir -p "$prefix"
+          curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst -o "$prefix/lean.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$prefix/lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf "$prefix/lean.tar.zst" -C "$prefix"
+          export PATH="$prefix/lean-4.35.0-linux/bin:$PATH"
+          lean --version
+          cd formal
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("Xsh/Semantics/CoreControl.lean")
+          s=p.read_text()
+          def replace_once(s, a, b):
+              assert s.count(a)==1, a
+              return s.replace(a,b)
+          a="def delegatedStream {world : World Declaration Identity Source} : Valued world → Exec world\n  | .value _ last => .normal last\n  | .exec outcome => outcome"
+          b="""def trace521Tag {world : World Declaration Identity Source} : Exec world → String
+            | .normal _ => "normal"
+            | .failed _ _ => "failed"
+            | .stuck => "stuck"
+            | .outOfFuel => "fuel"
+            | _ => "other"
+
+          @[inline] def trace521Pass {α : Type} (message : String) (k : Unit → α) : α :=
+            dbgTrace message k
+
+          @[simp] theorem trace521Pass_eq {α : Type} (message : String) (k : Unit → α) :
+              trace521Pass message k = k () := rfl
+
+          def delegatedStream {world : World Declaration Identity Source} : Valued world → Exec world
+            | .value _ last => trace521Pass "trace521 delegated value" fun _ => .normal last
+            | .exec outcome => trace521Pass ("trace521 delegated " ++ trace521Tag outcome ++ " pending=" ++ toString (pendingOf outcome).length) fun _ => outcome"""
+          s=replace_once(s,a,b)
+          a="    | fuel + 1, outer, inner => withinScope outer (runDeferred machine fuel inner (pendingOf inner))"
+          b="""    | fuel + 1, outer, inner =>
+                let actions := pendingOf inner
+                trace521Pass ("trace521 leave " ++ trace521Tag inner ++ " pending=" ++ toString actions.length ++ " error=" ++ toString (exitsWithError inner))
+                  (fun _ => withinScope outer (runDeferred machine fuel inner actions))"""
+          p.write_text(replace_once(s,a,b))
+          p=Path("Xsh/Proofs/Core/Producers.lean")
+          s=p.read_text()
+          end=s.index("theorem delegated_failure_cleanup_witness :")
+          start=s.index("def delegatedFailureScript :")
+          after=s.index("theorem stream_value_witness :",end)
+          original=s[start:end]
+          marker='.defer .exit (.valueBlock [note "5"]), '
+          assert original.count(marker)==1
+          control=original.replace("delegatedFailureScript","trace521NoOuterCleanup").replace(marker,"")
+          witness="""#eval ("trace521 success-control", readList traceVar (runCanonical (delegationScript false)))
+          #eval ("trace521 direct-control", trace521Tag (runCanonical trace521NoOuterCleanup))
+          #eval ("trace521 nested-result", trace521Tag (runCanonical delegatedFailureScript))
+          """
+          p.write_text(s[:end]+control+witness+s[after:])
+          PY
+          lake build Xsh.Proofs.Core.Producers | tee "$prefix/trace.log"
+          grep -F 'trace521 nested-result' "$prefix/trace.log"
