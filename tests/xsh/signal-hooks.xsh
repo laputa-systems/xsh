@@ -157,6 +157,7 @@ time.sleep(5s)?
   assert "kind=signal.received" in traced.stderr, traced.stderr
   assert "kind=signal.escalate" in traced.stderr, traced.stderr
   assert traced.stderr.split("kind=signal.hook.enter").len() == 2, traced.stderr
+  assert traced.stderr.split("signal USR1 escalated cleanup after USR1").len() == 2, traced.stderr
 }
 
 test test_signal_hook_interrupts_time_sleep_promptly { |ctx|

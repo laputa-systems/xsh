@@ -532,15 +532,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-366 · P3 · Escalation's status 3, and a hook's nonzero exit after the outcome, come with no message
-
-- **Area:** signals, diagnostics
-- **Where:** src/runtime/eval.rs service_pending_signal escalation branch; run-end status selection
-- **Problem:** A run that escalates (second signal) exits 3 with nothing on stderr, and a hook that runs `exit N` after the outcome was decided makes the run fail with status N (errdefer actions run) without saying a signal hook ended it. Pre-existing for escalation.
-- **Recommendation:** Print one line naming the signal and that cleanup was escalated or ended by a hook, as cancellation does.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-372 · P3 · A static module contract refuses an unannotated record-literal export holding a function that `.require` accepts
 
 - **Area:** Sema, modules

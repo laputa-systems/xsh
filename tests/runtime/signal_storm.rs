@@ -903,6 +903,9 @@ fn signal_storm_hook_ending_with_a_nonzero_status_fails_a_decided_success() {
             assert_eq!(outcome.exit.code(), Some(status), "{signal} hook {name}: {outcome:?}");
             assert_eq!(outcome.markers, markers, "{signal} hook {name}");
             assert_eq!(outcome.stdout, b"body\n", "{signal} hook {name}");
+            let diagnostic = format!("signal {signal} hook ended cleanup with status 5");
+            let observed = outcome.stderr.lines().filter(|line| *line == diagnostic).count();
+            assert_eq!(observed, usize::from(name == "exit 5"), "{outcome:?}");
         }
     }
 }
