@@ -51,9 +51,67 @@ fn indexed_sum_items(
     }
 }
 
+// Poll inside a single repetition as well as between repetitions.
+fn indexed_repeat_items(
+    items: &[LoweredValue],
+    count: usize,
+    repeated: &mut Vec<LoweredValue>,
+    mut check_deadline: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    for _ in 0..count {
+        for chunk in items.chunks(1024) {
+            check_deadline()?;
+            repeated.extend(chunk.iter().cloned());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    #[test]
+    fn materialized_repeat_checks_deadline_inside_one_copy() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let items: Vec<_> = (0..2049).map(LoweredValue::Int).collect();
+        let mut repeated = Vec::new();
+        let mut batches = 0;
+        let mut deadline = None;
+        let error = indexed_repeat_items(&items, 1, &mut repeated, || {
+            batches += 1;
+            if batches == 2 {
+                deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+            }
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap_err();
+        assert_eq!(error.within, deadline);
+        assert_eq!(error.span, Some(span));
+        assert_eq!(repeated.len(), 1024);
+        evaluator.close_within_deadline(deadline.unwrap());
+
+        repeated.clear();
+        indexed_repeat_items(&items, 1, &mut repeated, || evaluator.check_within_deadline(span))
+            .unwrap();
+        assert!(repeated.iter().zip(&items).all(|(actual, expected)| {
+            matches!((actual, expected), (LoweredValue::Int(a), LoweredValue::Int(b)) if a == b)
+        }));
+        assert_eq!(repeated.len(), items.len());
+
+        repeated.clear();
+        indexed_repeat_items(&items[..2], 2, &mut repeated, || Ok(())).unwrap();
+        assert!(matches!(repeated.as_slice(), [
+            LoweredValue::Int(0),
+            LoweredValue::Int(1),
+            LoweredValue::Int(0),
+            LoweredValue::Int(1),
+        ]));
+    }
 
     #[test]
     fn materialized_sum_honors_the_enclosing_deadline_without_draining_input() {
@@ -1851,9 +1909,9 @@ impl IndexedMaterializedStage {
                 repeated
                     .try_reserve_exact(capacity)
                     .map_err(|_| indexed_allocation_error("repeat", span))?;
-                for _ in 0..count {
-                    repeated.extend(items.iter().cloned());
-                }
+                indexed_repeat_items(&items, count, &mut repeated, || {
+                    evaluator.check_within_deadline(span)
+                })?;
                 Ok(LoweredValue::List(repeated))
             }
             FullStageTag::Range => {
