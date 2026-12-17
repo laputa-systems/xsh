@@ -460,15 +460,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-347 · P3 · net.download stages as NAME.tmp.PID.COUNT, not the .NAME.RANDOM.tmp form of the filesystem writers
-
-- **Area:** Standard library, network, filesystem
-- **Where:** temp_download_path in crates/xsh-net/src/lib.rs; the net.download paragraph of docs/templates/SPEC.md (documented as the exception)
-- **Problem:** xsh-net sits below xsh and cannot reach atomic_temp_builder without a new tempfile dependency, so a download's staged file is visible (no leading dot) and a killed download needs its own cleanup pattern beside the one every other writer uses.
-- **Recommendation:** Let xsh pass the staging name (or create the exclusive staged file and hand xsh-net the open file and its path), keeping exclusive creation, then remove the exception from the SPEC. Alternatively accept the exception and keep it documented.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-352 · P3 · FsRoot.exists blocks on a FIFO that has no writer
 
 - **Area:** Standard library, filesystem, rooted capability
