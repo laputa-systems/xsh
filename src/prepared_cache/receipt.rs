@@ -85,7 +85,7 @@ impl PreparationKind {
 #[derive(Clone, Copy)]
 struct EntryReceipt {
     kind: PreparationKind,
-    lookup: Lookup,
+    lookup: Option<Lookup>,
     store: Store,
     proof: Proof,
 }
@@ -137,10 +137,30 @@ pub(crate) fn units(lookups: impl IntoIterator<Item = UnitLookup>) {
     }
 }
 
-pub(crate) fn entry(kind: PreparationKind, lookup: Lookup, store: Store, proof: Proof) {
+pub(crate) fn begin_entry(kind: PreparationKind) {
     ENTRIES.with(|entries| {
         if let Some(entries) = entries.borrow_mut().as_mut() {
-            entries.push(EntryReceipt { kind, lookup, store, proof });
+            entries.push(EntryReceipt { kind, lookup: None, store: Store::Unattempted, proof: Proof::Absent });
+        }
+    });
+}
+
+pub(crate) fn entry_lookup(lookup: Lookup) {
+    ENTRIES.with(|entries| {
+        if let Some(entry) = entries.borrow_mut().as_mut().and_then(|entries| entries.last_mut()) {
+            entry.lookup = Some(lookup);
+        }
+    });
+}
+
+pub(crate) fn entry_loaded(kind: PreparationKind, proof: Proof, cache_enabled: bool) {
+    ENTRIES.with(|entries| {
+        if let Some(entry) = entries.borrow_mut().as_mut().and_then(|entries| entries.last_mut()) {
+            entry.kind = kind;
+            entry.proof = proof;
+            if cache_enabled && entry.store == Store::Unattempted && entry.lookup != Some(Lookup::Hit) {
+                entry.store = Store::Declined;
+            }
         }
     });
 }
@@ -171,15 +191,27 @@ pub(crate) fn module(lookup: Lookup, store: Store) {
 
 pub(crate) fn write_if_requested() {
     let entries = ENTRIES.with(|entries| entries.borrow_mut().take());
+    write_receipt(entries.as_deref().unwrap_or_default(), false);
+}
+
+/// Called from a synchronous preparation checkpoint, not a signal handler.
+/// Only the CLI runner which requested a receipt owns an active recording.
+pub(crate) fn write_canceled() {
+    if let Some(entries) = ENTRIES.with(|entries| entries.borrow_mut().take()) {
+        write_receipt(&entries, true);
+    }
+}
+
+fn write_receipt(entries: &[EntryReceipt], canceled: bool) {
     let Some(path) = std::env::var_os(PREPARED_CACHE_RECEIPT_ENV) else { return };
-    let line = take_line(std::env::var_os(super::PREPARED_CACHE_ENV).as_deref(), entries.as_deref().unwrap_or_default());
+    let line = take_line(std::env::var_os(super::PREPARED_CACHE_ENV).as_deref(), entries, canceled);
     let path = Path::new(&path);
     if !path.is_absolute() || inside_cache_directory(path) {
         return;
     }
     let Ok(file) = rustix::fs::open(
         path,
-        OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::from_raw_mode(0o600),
     ) else {
         return;
@@ -206,24 +238,28 @@ fn inside_cache_directory(path: &Path) -> bool {
     matches!((canonical_parent, canonical_directory), (Some(parent), Some(directory)) if parent.starts_with(&directory))
 }
 
-fn take_line(setting: Option<&std::ffi::OsStr>, entries: &[EntryReceipt]) -> String {
+fn take_line(setting: Option<&std::ffi::OsStr>, entries: &[EntryReceipt], canceled: bool) -> String {
     let policy = match setting {
         None => "default",
         Some(value) if Path::new(value).is_absolute() => "directory",
         Some(_) => "off",
     };
     let (lookup, store, proof) = entries.last().map_or(("unreached", "unreached", "none"), |entry|
-        (LOOKUPS[entry.lookup as usize].1, STORES[entry.store as usize].1, PROOFS[entry.proof as usize].1));
+        (lookup_name(entry.lookup), STORES[entry.store as usize].1, PROOFS[entry.proof as usize].1));
+    let store = if canceled && lookup == "unreached" { "none" } else { store };
     let mut line = format!(
         "{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"pid\":{},\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\",\"proof\":\"{proof}\"}}",
         std::process::id(),
     );
+    if canceled {
+        line.push_str(",\"canceled\":true");
+    }
     if entries.len() > 1 {
         line.push_str(",\"preparations\":[");
         for (index, entry) in entries.iter().enumerate() {
             if index != 0 { line.push(','); }
             let kind = entry.kind.name();
-            let lookup = LOOKUPS[entry.lookup as usize].1;
+            let lookup = lookup_name(entry.lookup);
             let store = STORES[entry.store as usize].1;
             let proof = PROOFS[entry.proof as usize].1;
             line.push_str(&format!("{{\"kind\":\"{kind}\",\"lookup\":\"{lookup}\",\"store\":\"{store}\",\"proof\":\"{proof}\"}}"));
@@ -251,6 +287,10 @@ fn take_line(setting: Option<&std::ffi::OsStr>, entries: &[EntryReceipt]) -> Str
     line.push_str(&phases.join(","));
     line.push_str("}}\n");
     line
+}
+
+fn lookup_name(lookup: Option<Lookup>) -> &'static str {
+    lookup.map_or("unreached", |lookup| LOOKUPS[lookup as usize].1)
 }
 
 #[cfg(test)]
