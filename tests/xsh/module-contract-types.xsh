@@ -353,6 +353,8 @@ print f"{m.value()}"
 """
   let output = test.expect(ctx, contract + source, status: 0, env: vars)?
   assert output.stdout == "7\n", output.stdout
+  let wrong = "use plugin\ntype C = module { export pure value() -> Str }\n"
+  test.expect(ctx, wrong + source, status: 2, stderr: ["check.type-mismatch"], env: vars)?
   test.expect(ctx, contract + "let stored = [plugin]\nlet ms: List[C] = stored\n", status: 2, stderr: ["check.type-mismatch"], env: vars)?
 }
 
