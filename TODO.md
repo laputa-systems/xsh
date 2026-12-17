@@ -460,15 +460,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-352 · P3 · FsRoot.exists blocks on a FIFO that has no writer
-
-- **Area:** Standard library, filesystem, rooted capability
-- **Where:** rooted_exists in src/modules/fs.rs (root.open_file with follow_symlinks: true)
-- **Problem:** FsRoot.exists(path) opens the entry for reading to test it, so a FIFO with no writer blocks the call forever (reproduced on the base binary 505fa50b6 and on this lane's build with a FIFO made by fs.mkfifo and fs.open_root(dir).exists(p"fifo")). A device that blocks on open does the same. FsRoot.exists(path, follow_symlinks: false) uses the rooted stat and does not block.
-- **Recommendation:** Make the following lookup open without waiting (O_NONBLOCK or O_PATH through the existing open_stat_target) so an existing FIFO is true, keeping the ELOOP, EXDEV and absence results; add a native test with a FIFO.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-354 · P3 · fs.copy_file blocks in open() on a FIFO with no peer
 
 - **Area:** fs, signals
