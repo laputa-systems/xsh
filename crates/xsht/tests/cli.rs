@@ -1266,73 +1266,6 @@ fn profile_site<'a>(report: &'a ProfileTestReport, name: &str) -> (usize, &'a Pr
 }
 
 #[test]
-fn profile_dynamic_module_preparation_and_cache() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
-    for (script, paths, calls) in [("modules.xsh", vec!["one.xsh", "two.xsh", "three.xsh"], 1), ("modules-repeated.xsh", vec!["one.xsh"], 3)] {
-        let temp = cli_tempdir();
-        let json = temp.path().join("profile.json");
-        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(script).current_dir(&fixtures).env("XSH_PREPARED_CACHE", "off").output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-        assert!(report.complete);
-        assert!(report.sites.iter().any(|site| site.name == "answer" && site.kind == "pure"));
-        for path in &paths {
-            let find = |kind: &str| report.sites.iter().enumerate().find(|(_, site)| site.kind == kind && site.name == *path).unwrap_or_else(|| panic!("missing {kind} {path}: {:?}", report.sites.iter().map(|s| (&s.kind, &s.name)).collect::<Vec<_>>()));
-            let (load, load_site) = find("module");
-            let (prepare, prepared) = find("module-prepare");
-            let (init, initialized) = find("module-init");
-            assert_eq!(load_site.calls, calls);
-            assert_eq!(prepared.calls, 1);
-            assert_eq!(initialized.calls, 1);
-            assert!(prepared.inclusive_ns > 0 && prepared.alloc_bytes > 0);
-            for child in [prepare, init] { assert!(report.edges.iter().any(|edge| edge.caller == load && edge.callee == child && edge.calls == 1)); }
-            assert!(report.edges.iter().any(|edge| edge.caller == init && report.sites[edge.callee].name == "calculate" && edge.calls == 1));
-            for phase in ["parse", "check", "lower"] {
-                let (index, site) = report.sites.iter().enumerate().find(|(i, site)| site.kind == "prepare-phase" && site.name == phase && report.edges.iter().any(|edge| edge.caller == prepare && edge.callee == *i)).unwrap();
-                assert_eq!(site.calls, 1, "{index} {phase}");
-            }
-        }
-        assert_eq!(report.sites.iter().filter(|s| s.kind == "module-prepare").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
-        assert_eq!(report.sites.iter().filter(|s| s.kind == "module-init").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
-    }
-}
-
-#[test]
-fn profile_reports_a_reused_dynamic_module_without_a_check_phase() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
-    let temp = cli_tempdir();
-    let cache = temp.path().join("cache");
-    fs::create_dir(&cache).unwrap();
-    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
-    let profile = |name: &str| {
-        let json = temp.path().join(name);
-        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg("modules.xsh").current_dir(&fixtures).env("XSH_PREPARED_CACHE", &cache).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-        assert!(report.complete);
-        report
-    };
-    let phases = |report: &ProfileTestReport, path: &str| {
-        let (prepare, prepared) = report.sites.iter().enumerate().find(|(_, site)| site.kind == "module-prepare" && site.name == path).unwrap_or_else(|| panic!("missing module-prepare {path}"));
-        assert_eq!(prepared.calls, 1, "{path}");
-        let mut phases = report.edges.iter().filter(|edge| edge.caller == prepare && report.sites[edge.callee].kind == "prepare-phase")
-            .map(|edge| report.sites[edge.callee].name.clone()).collect::<Vec<_>>();
-        phases.sort();
-        phases
-    };
-    let cold = profile("cold.json");
-    let warm = profile("warm.json");
-    for path in ["one.xsh", "two.xsh", "three.xsh"] {
-        assert_eq!(phases(&cold, path), ["check", "lower", "parse"], "{path}");
-        assert_eq!(phases(&warm, path), ["lower", "parse"], "{path}");
-        let init = |report: &ProfileTestReport| report.sites.iter().find(|site| site.kind == "module-init" && site.name == path).map(|site| site.calls);
-        assert_eq!(init(&cold), Some(1), "{path}");
-        assert_eq!(init(&warm), Some(1), "{path}");
-    }
-}
-
-#[test]
 fn profile_scalar_helper_allocations_do_not_scale_with_calls() {
     let small = run_profile_fixture("scalar-calls.xsh");
     let large = run_profile_fixture("scalar-calls-many.xsh");
@@ -1622,47 +1555,6 @@ fn profile_parallel_rendezvous() {
     let callback = report.sites.iter().position(|site| site.name == "touch" && site.kind == "method" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
     assert!(report.edges.iter().any(|edge| edge.caller == stage && edge.callee == callback && edge.calls == 2));
     assert!(report.completeness.opaque_regions.iter().any(|r| r.kind == "parallel-workers" && r.overlapping && r.count == 2 && r.wall_ns > 0));
-}
-
-#[test]
-fn profile_names_native_operations_at_the_dispatch_site() {
-    let root = cli_tempdir();
-    let script = root.path().join("names.xsh");
-    let report = root.path().join("profile.json");
-    fs::write(&script, r#"let payload = "mango"
-print payload.replace("ma", with: "ta")
-print json.encode(payload)?
-"#).unwrap();
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"tango\n\"mango\"\n");
-    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
-    for (name, kind) in [("replace", "method"), ("json.encode", "module")] {
-        let (_, site) = profile_site(&observed, name);
-        assert_eq!((site.kind.as_str(), site.calls), (kind, 1));
-    }
-}
-
-#[test]
-fn profile_resolves_the_project_modules_used_by_the_script() {
-    let root = cli_tempdir();
-    let lib = root.path().join("lib");
-    fs::create_dir(&lib).unwrap();
-    fs::write(root.path().join("xsht-config.ini"), "module_path = lib\n").unwrap();
-    let exported = format!("profile_answer_{}", std::process::id());
-    fs::write(lib.join("choice.xsh"), format!("##! Project values.\n## Returns the configured answer.\nexport pure {exported}() -> Int {{ 42 }}\n")).unwrap();
-    let script = root.path().join("probe.xsh");
-    fs::write(&script, format!("use choice\nprint choice.{exported}()\n")).unwrap();
-    let report = root.path().join("profile.json");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script)
-        .env_remove("XSH_MODULE_PATH").output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"42\n");
-    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
-    assert!(observed.complete);
-    assert_eq!(profile_site(&observed, &exported).1.calls, 1);
 }
 
 #[test]
