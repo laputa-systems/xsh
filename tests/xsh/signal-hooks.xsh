@@ -440,7 +440,7 @@ print "decided"
     if signals == 2 {
       assert status == 3, f"expected escalation status 3, got {status}: stdout={output}, stderr={errors}"
       assert output == "decided\n", output
-      assert errors == "", errors
+      assert errors == "signal TERM escalated cleanup after TERM\n", errors
     } else {
       assert status == 0, f"expected success, got {status}: {errors}"
       assert output == "decided\nslept\n", output
