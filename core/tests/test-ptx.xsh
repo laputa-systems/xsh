@@ -96,3 +96,18 @@ test test_ptx_byte_layout_preserves_split_utf8 { |ctx|
   assert zero.status == 1
   assert zero.stderr == "ptx: error: regular expression has a match of length zero: '^'\n"
 }
+
+test test_ptx_plain_padding_counts_the_auto_colon_inside_the_gap { |ctx|
+  let root = test.temp_dir(ctx, name: "ptx")?
+  let auto = ptx_run(ctx, root, ["-A", "-g", "1", "-S", "\\n", "-w", "12"], b"a\nb\n")?
+  assert auto.status == 0 and auto.stderr == ""
+  assert auto.stdout == b":1:      a\n:2:      b\n"
+
+  let custom = ptx_run(ctx, root, ["-A", "-g", "2", "-S", "\\n", "-w", "16"], bytes.from_text("a\u{2003}\nb\u{a0}\n"))?
+  assert custom.status == 0 and custom.stderr == ""
+  assert custom.stdout == bytes.from_text(":1:          a\u{2003}\n:2:          b\u{a0}\n")
+
+  let explicit = ptx_run(ctx, root, ["-r", "-g", "4", "-w", "16"], b"A x\nB y\n")?
+  assert explicit.status == 0 and explicit.stderr == ""
+  assert explicit.stdout == b"A                x\nB                y\n"
+}
