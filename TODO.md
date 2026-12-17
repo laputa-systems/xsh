@@ -146,15 +146,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-430 · P2 · A descriptor dup in a proc with an unannotated parameter fails to load
-
-- **Area:** Runtime, lowering
-- **Where:** compact indexed build of process words (`err[compact.indexed-build]`)
-- **Problem:** `proc f(value) { run sh -c "echo hi" >&2; value }` fails to load with `err[compact.indexed-build]: … process word disagrees with its physical conversion role`. Any fd dup (`>&2`, `<&0`) fails the same way, in `run`, `run.text` and `run.status`. Annotating the parameter avoids it. Found on master and on `fix/run-timeout-redirect` (2026-12-13) by a soundness review.
-- **Recommendation:** Find where the inferred-parameter specialization assigns the conversion role of a dup redirect word, make it agree with the role the checked form assigns, and add a native test for each process form with `>&2` and `<&0` in a proc with an unannotated parameter.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
 
 - **Area:** Tooling, test runner
@@ -416,12 +407,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-354 · P3 · fs.copy_file blocks in open() on a FIFO with no peer
+### XSH-354 · P3 · Verify that non-Linux FIFO copies can cancel before the first peer opens
 
 - **Area:** fs, signals
-- **Where:** src/modules/fs/prims.rs copy_file_unnamed (source open without O_NONBLOCK; destination FIFO open)
-- **Problem:** Copying from a FIFO that no writer has opened (or to a FIFO no reader has opened) blocks in open(2) before the cancelable read loop starts, so INT/TERM are recorded but the copy never ends (review program f1.xsh: `fs.copy_file(p"/tmp/nowriter", p"/tmp/out1", reflink: "never")?` with nowriter a fresh FIFO).
-- **Recommendation:** Open FIFOs with O_NONBLOCK, then wait for a peer with poll on the descriptor and the signal wake pipe under the evaluator's wait gate, then clear O_NONBLOCK; apply the same to a FIFO destination.
+- **Where:** `src/modules/fs/prims.rs`, `copy_file_unnamed`, before transfer on non-Linux hosts.
+- **Problem:** [#583](https://github.com/laputa-systems/xsh/pull/583) made Linux wait for the first FIFO peer without blocking signal cancellation. The source-built Linux test covers INT and TERM while either the writer or the reader is absent. The non-Linux open path is unchanged; the first-peer stall has not been reproduced or ruled out there.
+- **Recommendation:** Reproduce on a supported non-Linux host with no source writer and no destination reader. Verify INT and TERM terminate the copy without replacing the destination; if necessary, make the first-peer wait interruptible while preserving empty-stream and ordinary transfer behavior. A write that blocks after a reader has already connected is outside this ticket.
 - **Fix with:** XSH-252
 - **Effort:** S
 
