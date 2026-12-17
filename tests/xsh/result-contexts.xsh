@@ -242,6 +242,7 @@ proc choose(input: Result[Int]) [io, error] -> Result[Int] {
   defer { print "proc defer" }
   let selected = input ?? {|problem|
     defer { print "handler defer" }
+    assert "original" in problem.message
     print "handler"
     return 9
   }
