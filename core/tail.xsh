@@ -71,8 +71,9 @@ type FollowFile = {label: Str, fd: Int, offset: Int}
 # link that may not be read). `symlink` records that the name was a link when
 # following began; a name that becomes a link later is untailable, so its target
 # is never read. `dir_watched` records that the directory holding the name existed
-# when following began; GNU watches only such directories for removal.
-type NameFile = {name: Str, label: Str, state: Str, symlink: Bool, dir_watched: Bool, dev: Int, ino: Int, offset: Int}
+# when following began; GNU watches only such directories for removal. An open
+# `fd` pins the generation represented by `dev`, `ino`, and `offset`.
+type NameFile = {name: Str, label: Str, state: Str, symlink: Bool, dir_watched: Bool, dev: Int, ino: Int, offset: Int, fd: Int}
 # One pass over a followed name: the updated state, the label of the last banner
 # written, whether the name stays in the list, whether it reported a failure, and
 # whether the directory holding a vanished name was found to be removed.
@@ -168,17 +169,51 @@ proc match_choice(text: Str, choices: List[Str], option: Str) [process, env] -> 
   exit 1
 }
 
+# Read from the descriptor that anchors a name's initial identity. Other
+# input modes retain the shared operand reader.
+proc read_fd_at(fd: Int, offset: Int, count: Int) [fs, process, net, error] -> Result[Bytes] {
+  let _ = unix.seek_fd(fd, offset)?
+  return Ok(b"") when count == 0
+  let first = unix.read_fd(fd, count)?
+  return Ok(first) when first.is_empty() or first.len() == count
+  var left = count - first.len()
+  let chunks: List[Bytes] = collect {
+    yield first
+    while left > 0 {
+      let data = unix.read_fd(fd, left)?
+      break when data.is_empty()
+      left -= data.len()
+      yield data
+    }
+  }
+  Ok(bytes.concat(chunks))
+}
+
+proc initial_read_at(source: tio.Source, offset: Int, count: Int, fd: Int) [fs, process, net, error] -> Result[Bytes] {
+  if fd < 0 { bytes.read_at(source.path, offset, count) } else { read_fd_at(fd, offset, count) }
+}
+
+proc initial_read_chunk(source: tio.Source, offset: Int, fd: Int) [fs, process, net, error, io] -> Result[Bytes] {
+  return tio.read_chunk(source, offset) when fd < 0
+  let left = source.size - offset
+  if source.mode == "file" {
+    return Ok(b"") when left <= 0
+    return initial_read_at(source, offset, if left < operand_io.CHUNK { left } else { operand_io.CHUNK }, fd)
+  }
+  unix.read_fd(fd, operand_io.CHUNK)
+}
+
 # The offset where the last `count` lines of a chunked file start, scanning
 # backward from the end. A final separator ends the last line, so it is not
 # counted.
-proc last_lines_start(source: tio.Source, count: Int, zero: Bool) [fs, error, io] -> Result[Int] {
-  let last = bytes.read_at(source.path, source.size - 1, 1)?
+proc last_lines_start(source: tio.Source, count: Int, zero: Bool, fd: Int) [fs, process, net, error, io] -> Result[Int] {
+  let last = initial_read_at(source, source.size - 1, 1, fd)?
   var high = if last.byte_at(0) == (if zero { 0 } else { 10 }) { source.size - 1 } else { source.size }
   var need = count
 
   while high > 0 {
     let low = if high > operand_io.CHUNK { high - operand_io.CHUNK } else { 0 }
-    let ends = tio.line_ends(bytes.read_at(source.path, low, high - low)?, zero)
+    let ends = tio.line_ends(initial_read_at(source, low, high - low, fd)?, zero)
 
     return Ok(low + ends[ends.len() - need]) when ends.len() >= need
 
@@ -223,11 +258,11 @@ pure data_start(data: Bytes, spec: Spec, zero: Bool) -> Int {
 
 # Where to start in a chunked file. The reads here also surface the open
 # errors that `open_source` cannot see (an unreadable file).
-proc file_start(source: tio.Source, spec: Spec, zero: Bool) [fs, error, io] -> Result[Int] {
+proc file_start(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, process, net, error, io] -> Result[Int] {
   return Ok(source.size) when spec.value == 0 and ! spec.from_start
 
   if spec.bytes {
-    let _ = bytes.read_at(source.path, 0, 1)?
+    let _ = initial_read_at(source, 0, 1, fd)?
     let skip = if spec.value > 0 { spec.value - 1 } else { 0 }
 
     return Ok(
@@ -246,7 +281,7 @@ proc file_start(source: tio.Source, spec: Spec, zero: Bool) [fs, error, io] -> R
     var offset = 0
 
     while skip > 0 and offset < source.size {
-      let chunk = tio.read_chunk(source, offset)?
+      let chunk = initial_read_chunk(source, offset, fd)?
       let ends = tio.line_ends(chunk, zero)
 
       return Ok(offset + ends[skip - 1]) when ends.len() >= skip
@@ -258,19 +293,19 @@ proc file_start(source: tio.Source, spec: Spec, zero: Bool) [fs, error, io] -> R
     return Ok(offset)
   }
 
-  last_lines_start(source, spec.value, zero)
+  last_lines_start(source, spec.value, zero, fd)
 }
 
-proc prepare(source: tio.Source, spec: Spec, zero: Bool) [fs, error, io] -> Result[Plan] {
+proc prepare(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, process, net, error, io] -> Result[Plan] {
   if source.mode == "file" {
-    return Ok({data: b"", start: file_start(source, spec, zero)?})
+    return Ok({data: b"", start: file_start(source, spec, zero, fd)?})
   }
 
   var offset = 0
 
   let chunks: List[Bytes] = collect {
     loop {
-      let chunk = tio.read_chunk(source, offset)?
+      let chunk = initial_read_chunk(source, offset, fd)?
       break when chunk.is_empty()
 
       yield chunk
@@ -484,10 +519,16 @@ proc parent_missing(name: Str) [fs] -> Bool {
   }
 }
 
+# An operand that failed before acquiring its initial generation. A retrying
+# follower still watches the name and can acquire it in the next pass.
+proc pending_name(name: Str, label: Str, symlink: Bool, state = "waiting") [fs] -> NameFile {
+  {name: name, label: label, state: state, symlink: symlink, dir_watched: ! parent_missing(name), dev: 0, ino: 0, offset: 0, fd: -1}
+}
+
 # A name that is missing or dangling. A previously tailed name stays eligible for
 # reopening while another operand is live; retrying also keeps a name that was
 # missing at startup.
-proc gone_step(file: NameFile, failure: Error, retrying: Bool, last: Str) [fs, process, env] -> NameStep {
+proc gone_step(file: NameFile, failure: Error, retrying: Bool, last: Str) [fs, process, env, error] -> NameStep {
   if file.state == "tailing" {
     name_gone(file.label, failure)
   }
@@ -495,35 +536,28 @@ proc gone_step(file: NameFile, failure: Error, retrying: Bool, last: Str) [fs, p
   let was_tailed = file.state == "tailing" or file.state == "vanished"
   let state = if was_tailed { "vanished" } else { "waiting" }
 
-  {file: {...file, state: state}, last: last, keep: retrying or was_tailed, failed: ! retrying, dir_removed: was_tailed and file.dir_watched and parent_missing(file.name)}
+  if file.fd >= 0 { unix.close_fd(file.fd) }
+  {file: {...file, state: state, fd: -1}, last: last, keep: retrying or was_tailed, failed: ! retrying, dir_removed: was_tailed and file.dir_watched and parent_missing(file.name)}
 }
 
 # A name that is a directory, FIFO, or a link that was not a link at startup.
 # The message is printed once. Without retrying the name is given up.
-proc untailable_step(file: NameFile, kind: Str, retrying: Bool, last: Str) [process, env] -> NameStep {
+proc untailable_step(file: NameFile, kind: Str, retrying: Bool, last: Str) [process, env, error] -> NameStep {
   let suffix = if retrying { "" } else { "; giving up on this name" }
 
   if file.state != "untailable" {
     gnu.error(f"{gnu.quote(file.label)} has been replaced with an untailable {kind}{suffix}")
   }
 
-  {file: {...file, state: "untailable"}, last: last, keep: retrying, failed: ! retrying, dir_removed: false}
-}
-
-# Whether TARGET opens for reading. The descriptor is closed at once; the data is
-# read separately by the caller.
-proc openable(target: Path) [fs, process, error] -> Result[Bool, Error] {
-  let fd = unix.open_fd(target)?
-  defer unix.close_fd(fd)
-
-  Ok(true)
+  if file.fd >= 0 { unix.close_fd(file.fd) }
+  {file: {...file, state: "untailable", fd: -1}, last: last, keep: retrying, failed: ! retrying, dir_removed: false}
 }
 
 # One pass over a followed name. A name's file identity (device and inode) that
 # changed is read from its start; that also covers a file that appears after it
 # was missing. A file that became shorter than the offset already read is
 # reported as truncated and read from its start.
-proc follow_name_once(file: NameFile, retrying: Bool, headers: Bool, last: Str) [fs, process, env, error, io] -> NameStep {
+proc follow_name_once(file: NameFile, retrying: Bool, headers: Bool, last: Str) [fs, process, net, env, error, io] -> NameStep {
   let name_path = fp"{file.name}"
 
   guard let link = fs.stat(name_path, follow_symlinks: false) else { |failure|
@@ -541,39 +575,57 @@ proc follow_name_once(file: NameFile, retrying: Bool, headers: Bool, last: Str) 
   return untailable_step(file, "file", retrying, last) when entry.kind != "file"
 
   var current = file
+  var observed = entry
   var position = last
   var failed = false
 
-  if file.state != "tailing" {
-    # A name that exists but cannot be opened keeps waiting without a report, as GNU
-    # does under --retry; it is reported once it can be read.
-    match openable(name_path) {
-      Ok(_) => {}
-      Err(failure) => return gone_step(file, failure, retrying, last)
+  if file.state != "tailing" or entry.dev != file.dev or entry.ino != file.ino {
+    # Acquire the replacement before closing the old generation, so an unlinked
+    # inode cannot be recycled while we still carry its identity and offset.
+    let flags = if file.symlink { [] } else { ["nofollow"] }
+    guard let next = unix.open_fd(name_path, nonblock: true, flags:) else { |failure|
+      return gone_step(file, failure, retrying, last)
+    }
+    guard let opened = unix.fd_stat(next) else { |failure|
+      unix.close_fd(next)
+      return gone_step(file, failure, retrying, last)
+    }
+    if opened.kind != "file" {
+      unix.close_fd(next)
+      return untailable_step(file, "file", retrying, last)
     }
 
-    gnu.error(f"{gnu.quote(file.label)} has appeared;  following new file")
-    current = {...file, state: "tailing", dev: entry.dev, ino: entry.ino, offset: 0}
-  } else if entry.dev != file.dev or entry.ino != file.ino {
-    gnu.error(f"{gnu.quote(file.label)} has been replaced;  following new file")
-    current = {...file, dev: entry.dev, ino: entry.ino, offset: 0}
+    observed = opened
+    if file.state == "tailing" and opened.dev == file.dev and opened.ino == file.ino {
+      # The path changed back between stat and open. Its old offset still applies.
+      unix.close_fd(next)
+    } else {
+      let event = if file.state == "tailing" { "been replaced" } else { "appeared" }
+      gnu.error(f"{gnu.quote(file.label)} has {event};  following new file")
+      if file.fd >= 0 { unix.close_fd(file.fd) }
+      current = {...file, state: "tailing", dev: opened.dev, ino: opened.ino, offset: 0, fd: next}
+    }
   }
 
-  if entry.size < current.offset {
+  # An intervening rename no longer makes this pass read a different file.
+  if observed.size < current.offset {
     gnu.error(f"{gnu.quote_maybe(file.label)}: file truncated")
     current = {...current, offset: 0}
   }
 
-  if entry.size > current.offset {
-    match bytes.read_at(name_path, current.offset, entry.size - current.offset) {
+  if observed.size > current.offset {
+    let left = observed.size - current.offset
+    match read_fd_at(current.fd, current.offset, left) {
       Ok(data) => {
-        if headers and file.label != position {
-          write_banner(file.label, position)
-          position = file.label
-        }
+        if ! data.is_empty() {
+          if headers and file.label != position {
+            write_banner(file.label, position)
+            position = file.label
+          }
 
-        write_output(data)
-        current = {...current, offset: current.offset + data.len()}
+          write_output(data)
+          current = {...current, offset: current.offset + data.len()}
+        }
       }
       Err(failure) => {
         gnu.error_reading(file.label, failure)
@@ -590,7 +642,7 @@ proc follow_name_once(file: NameFile, retrying: Bool, headers: Bool, last: Str) 
 # alive when every name is missing.
 # With inotify in use, GNU reports the first removed directory and switches to
 # polling for the rest of the run; that switch is reproduced once here.
-proc follow_names(files: List[NameFile], headers: Bool, retrying: Bool, pid: Int, interval: Duration, after: Str, inotify: Bool) [fs, process, time, env, error, io] -> Bool {
+proc follow_names(files: List[NameFile], headers: Bool, retrying: Bool, pid: Int, interval: Duration, after: Str, inotify: Bool) [fs, process, net, time, env, error, io] -> Bool {
   var active = files
   var failed = false
   var last = after
@@ -626,6 +678,9 @@ proc follow_names(files: List[NameFile], headers: Bool, retrying: Bool, pid: Int
     time.sleep(poll_pause(interval))
   }
 
+  for file in active {
+    if file.fd >= 0 { unix.close_fd(file.fd) }
+  }
   failed
 }
 
@@ -648,7 +703,7 @@ proc classify_operand(name: Str, source: tio.Source) [fs] -> Str {
   "unwatchable"
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
+proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
   # GNU's hidden `---disable-inotify` selects polling instead of inotify. This applet
   # always polls, so the flag only silences the inotify-specific reports. The cli form
   # parser strips the leading dashes of long names, so this spelling cannot be declared
@@ -793,18 +848,55 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
   for name in operands {
     let label = if name == "-" { "standard input" } else { name }
 
-    guard let source = tio.open_source(name) else { |failure|
+    guard let opened_source = tio.open_source(name) else { |failure|
       gnu.cannot_open(name, failure)
       failed = true
       follow_classes += ["unwatchable"]
 
       if retrying and following and follow_mode == "name" {
-        name_files += [{name: name, label: label, state: "waiting", symlink: is_link(name), dir_watched: ! parent_missing(name), dev: 0, ino: 0, offset: 0}]
+        name_files += [pending_name(name, label, is_link(name))]
       } else if retrying and following {
         waiting += [name]
       }
 
       continue
+    }
+
+    var source = opened_source
+    let name_link = following and follow_mode == "name" and is_link(name)
+    var name_fd = -1
+    var keep_name_fd = false
+    var dev = 0
+    var ino = 0
+    defer {
+      if name_fd >= 0 and ! keep_name_fd { unix.close_fd(name_fd) }
+    }
+    if following and follow_mode == "name" and source.kind == 8 {
+      guard let fd = unix.open_fd(source.path, nonblock: true, flags: ["nofollow"]) else { |failure|
+        gnu.cannot_open(name, failure)
+        failed = true
+        follow_classes += ["unwatchable"]
+        if retrying { name_files += [pending_name(name, label, name_link)] }
+        continue
+      }
+      name_fd = fd
+      guard let anchored = unix.fd_stat(fd) else { |failure|
+        gnu.cannot_open(name, failure)
+        failed = true
+        follow_classes += ["unwatchable"]
+        if retrying { name_files += [pending_name(name, label, name_link)] }
+        continue
+      }
+      if anchored.kind != "file" {
+        gnu.error(f"{gnu.quote(label)} has been replaced with an untailable file")
+        failed = true
+        follow_classes += ["unwatchable"]
+        if retrying { name_files += [pending_name(name, label, name_link, state: "untailable")] }
+        continue
+      }
+      dev = anchored.dev
+      ino = anchored.ino
+      source = {...source, size: anchored.size, mode: if anchored.size == 0 { "whole" } else { source.mode }}
     }
 
     let operand_class = classify_operand(name, source)
@@ -841,7 +933,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
       last = label
     }
 
-    guard let plan = prepare(source, spec, opts.zero) else { |failure|
+    guard let plan = prepare(source, spec, opts.zero, name_fd) else { |failure|
       if tio.is_directory(failure) {
         if headers {
           write_banner(label, last, ! buffer_initial)
@@ -857,7 +949,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
         }
 
         if following and retrying and follow_mode == "name" {
-          name_files += [{name: name, label: label, state: "untailable", symlink: is_link(name), dir_watched: ! parent_missing(name), dev: 0, ino: 0, offset: 0}]
+          name_files += [pending_name(name, label, is_link(name), state: "untailable")]
         }
       } else {
         gnu.cannot_open(name, failure)
@@ -866,14 +958,6 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
       follow_classes += ["unwatchable"]
       failed = true
       continue
-    }
-
-    var dev = 0
-    var ino = 0
-    if following and follow_mode == "name" and source.kind == 8 {
-      let entry = fs.stat(source.path, follow_symlinks: true)?
-      dev = entry.dev
-      ino = entry.ino
     }
 
     if headers and ! header_written {
@@ -887,7 +971,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
       var offset = plan.start
 
       loop {
-        guard let chunk = tio.read_chunk(source, offset) else { |failure|
+        guard let chunk = initial_read_chunk(source, offset, name_fd) else { |failure|
           gnu.error_reading(label, failure)
           failed = true
           break
@@ -916,7 +1000,8 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
       let _ = unix.seek_fd(fd, follow_offset)?
       follow_files += [{label: label, fd: fd, offset: follow_offset}]
     } else if following and follow_mode == "name" and source.kind == 8 {
-      name_files += [{name: name, label: label, state: "tailing", symlink: is_link(name), dir_watched: ! parent_missing(name), dev: dev, ino: ino, offset: follow_offset}]
+      name_files += [{name: name, label: label, state: "tailing", symlink: name_link, dir_watched: ! parent_missing(name), dev: dev, ino: ino, offset: follow_offset, fd: name_fd}]
+      keep_name_fd = true
     } else if following and follow_mode == "descriptor" and name == "-" {
       if operand_io.standard_file(0) != "" {
         follow_files += [{label: label, fd: 0, offset: tio.stdin_offset()?}]
