@@ -890,6 +890,16 @@ fn copy_file_unnamed(
     if !(destination_kind.is_file() || destination_kind.is_fifo() || destination_kind.is_char_device() || destination_kind.is_block_device()) {
         return Err(fail("destination is not a regular file, FIFO, or device"));
     }
+    let cancellable_fifo_input = cfg!(target_os = "linux")
+        && opened_kind.is_fifo()
+        && destination_kind.is_fifo()
+        && options.reflink != Policy::Always;
+    #[cfg(target_os = "linux")]
+    if cancellable_fifo_input {
+        rfs::fcntl_getfl(&input)
+            .and_then(|flags| rfs::fcntl_setfl(&input, flags | rfs::OFlags::NONBLOCK))
+            .map_err(|error| host(error.into()))?;
+    }
     #[cfg(target_os = "linux")]
     if destination_kind.is_fifo() && options.reflink != Policy::Always {
         rfs::fcntl_getfl(&output)
@@ -907,7 +917,7 @@ fn copy_file_unnamed(
         // errno rather than a generic refusal chosen here.
         clone_always(&input, &output, &dest, false, len, span)
     } else {
-        copy_special_destination(&input, &output, |output, bytes| {
+        copy_special_destination(&input, &output, cancellable_fifo_input, canceled, |output, bytes, canceled| {
             #[cfg(target_os = "linux")]
             if destination_kind.is_fifo() {
                 return write_copy_fifo(output, bytes, canceled);
@@ -1398,19 +1408,28 @@ fn write_copy_fifo(
 fn copy_special_destination(
     mut input: &File,
     output: &File,
-    mut write: impl FnMut(&File, &[u8]) -> std::io::Result<()>,
+    cancellable_input: bool,
+    canceled: &mut dyn FnMut() -> Option<i32>,
+    mut write: impl FnMut(&File, &[u8], &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()>,
 ) -> std::io::Result<u64> {
     let mut buffer = vec![0; 1 << 16];
     let mut copied = 0u64;
     loop {
+        if cancellable_input {
+            stop_if_canceled(canceled)?;
+        }
         let read = match input.read(&mut buffer) {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if cancellable_input && error.kind() == std::io::ErrorKind::WouldBlock => {
+                wait_readable_or_canceled(input, canceled)?;
+                continue;
+            }
             result => result?,
         };
         if read == 0 {
             return Ok(copied);
         }
-        write(output, &buffer[..read])?;
+        write(output, &buffer[..read], canceled)?;
         copied = copied.checked_add(read as u64).ok_or_else(|| {
             std::io::Error::other("copied byte count exceeds the host file size limit")
         })?;
