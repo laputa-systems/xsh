@@ -524,3 +524,56 @@ ok 2
 plain failed: true
 """
 }
+
+test test_defer_writes_end_narrowing_at_the_registering_scope_exit { |ctx|
+  for source in [
+    r"""
+var s: Str? = "kept"
+if s == null { exit 2 }
+let t = { { defer { s = null }; print "in" }; s.upper() }
+print $t
+""",
+    r"""
+var s: Str? = "kept"
+if s == null { exit 2 }
+if true { defer { s = null }; print "in" }
+print (s.upper())
+""",
+    r"""
+var s: Str? = "kept"
+if s == null { exit 2 }
+let t = { { defer { defer { s = null } }; print "in" }; s.upper() }
+print $t
+""",
+  ] {
+    let output = test.run_xsh(ctx, source)?
+    assert output.status == 2, output.stderr
+    assert "err[check.optional-method]" in output.stderr, output.stderr
+    assert !("compact." in output.stderr), output.stderr
+  }
+}
+
+test test_defer_preserves_reads_before_exit_and_unwritten_captures { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""
+var s: Str? = "kept"
+var other: Str? = "other"
+if s == null { exit 2 }
+if other == null { exit 2 }
+let t = {
+  {
+    defer { s = null }
+    errdefer { other = null }
+    let before: Str = s
+    print $before
+  }
+  let after: Str = other
+  after
+}
+print $t
+""",
+    status: 0,
+  )?
+  assert output.stdout == "kept\nother\n"
+}

@@ -2043,6 +2043,43 @@ fn prepared_cache_initializes_a_module_once_under_every_spelling() {
     assert_eq!(stored.len(), 1, "the cold run should store one module image");
 }
 
+#[test]
+fn prepared_cache_reuses_a_module_after_its_alternate_path_is_removed() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let actual = root.join("actual");
+    let deep = actual.join("deep");
+    std::fs::create_dir_all(&deep).expect("create the resolved directory");
+    std::fs::write(actual.join("helper.xsh"), HELPER.replace("{ 1 }", "{ 7 }")).expect("write the resolved helper");
+    let count = root.join("COUNT");
+    std::fs::write(actual.join("counted.xsh"), format!(
+        "##! Counted.\nuse helper\n\nproc bump() [fs, error] -> Result[Int] {{\n  let file = p{count:?}\n  let count = if file.exists() {{ file.read_text()? as Int }} else {{ 0 }}\n  file.write(f\"{{count + 1}}\")?\n  Ok((count + 1) * 10 + helper.value())\n}}\n\n## Initialization and relative import witness.\nexport let value: Int = bump()?\n",
+    )).expect("write the counted module");
+    // The fixture root also has helper.xsh (returns 1), so lexical removal
+    // of the symlink component would pick a different base.
+    let alias = root.join("alias");
+    let loader = fixture.script("removed-spelling.xsh", &format!(
+        "type Counted = module {{ export let value: Int }}\nprint module.load(p\"{0}/alias/../counted.xsh\")?.require(Counted)?.value\nrun rm -- \"{0}/alias\"\nprint module.load(p\"{0}/actual/counted.xsh\")?.require(Counted)?.value\n",
+        root.display(),
+    ));
+    let cache = fixture.cache("removed-spelling");
+    let mut stored = BTreeMap::new();
+    for (label, setting) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
+        let _ = std::fs::remove_file(&count);
+        std::os::unix::fs::symlink(&deep, &alias).expect("create alternate spelling");
+        let run = xsh(&loader, &[], setting.map(PathBuf::as_path));
+        assert!(run.status.success(), "{label}: {run:?}");
+        assert!(!alias.exists(), "{label}: alternate spelling was not removed");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "17\n17\n", "{label}: {run:?}");
+        match label {
+            "cold" => stored = module_images(&cache),
+            "warm" => assert_eq!(module_images(&cache), stored, "the warm run rebuilt a module image"),
+            _ => {}
+        }
+    }
+    assert!(!stored.is_empty(), "the cold run did not store a module image");
+}
+
 const CHILD_RECORDS: &str = r#"##! Records.
 
 ## A row.

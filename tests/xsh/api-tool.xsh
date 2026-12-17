@@ -311,6 +311,27 @@ test test_api_strict_renders_all_queries_before_failing {
   assert output.stderr == "", output.stderr
 }
 
+test test_api_error_query_without_a_match_is_missing {
+  let output = run.capture --text "xsht" api --strict "error:NoSuchError"
+  assert output.status.exited_with(1), output.stderr
+  assert output.stdout == "query: error:NoSuchError\nstatus: missing\n"
+  assert output.stderr == ""
+}
+
+test test_api_enum_query_without_a_match_is_missing {
+  let output = run.capture --text "xsht" api --strict "enum:archive.Nope"
+  assert output.status.exited_with(1), output.stderr
+  assert output.stdout == "query: enum:archive.Nope\nstatus: missing\n"
+  assert output.stderr == ""
+}
+
+test test_api_typed_codec_renders_schema_operands_separately_from_values {
+  let text = api(["api:codec.decode_as", "api:codec.read_as"])?
+  assert "codec.decode_as(format: Str, text: Str, T) -> Result[T, Error]" in text, text
+  assert "codec.read_as(format: Str, path: Path, T) -> Result[T, Error]" in text, text
+  assert "T: Any" not in text, text
+}
+
 test test_api_combines_query_file_and_argv_queries { |ctx|
   let queries = test.temp_file(
     ctx,

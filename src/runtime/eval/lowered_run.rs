@@ -2058,19 +2058,27 @@ fn module_tail_binding(
         return ModuleTailBinding::Disagrees;
     }
     let Ok(identities) = program.function_identities() else { return ModuleTailBinding::Disagrees };
-    if program.has_scheme_contracts()
-        || !exported_functions.iter().all(|&(name, kind)| identities.contains(&(LoweredFunctionKey::Name(name), kind)))
-    {
+    if program.has_scheme_contracts() {
+        return ModuleTailBinding::Unbound;
+    }
+    let named_identities: std::collections::BTreeSet<_> = identities.iter().filter_map(|&(key, kind)| {
+        match key {
+            LoweredFunctionKey::Name(name) => Some((name, kind)),
+            LoweredFunctionKey::Qualified(_) => None,
+        }
+    }).collect();
+    if !exported_functions.iter().all(|identity| named_identities.contains(identity)) {
         return ModuleTailBinding::Unbound;
     }
     let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new(), verified: std::cell::RefCell::default() };
     let mut interface = DerivedModuleInterface { checked_contracts: Vec::new(), qualified_schemes: Vec::new() };
+    let definitions = source_function_definitions(source);
     for &(key, kind) in &identities {
         let (namespace, name) = match key {
             LoweredFunctionKey::Name(name) => (None, name),
             LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
         };
-        let Some((definition, exported)) = source_function_definition(source, namespace, name, kind)
+        let Some((definition, exported)) = definitions.get(&(namespace, name, kind)).copied()
             .filter(|(definition, _)| !definition.test_declaration)
         else {
             return ModuleTailBinding::Unbound;
@@ -2199,31 +2207,41 @@ fn derived_ground_contract(
     Some(crate::sema::check::CheckedCallableContract::from_parts(Arc::new(scheme), schemas.source.symbol_owner().clone(), identities))
 }
 
-fn source_function_definition(
-    source: &ArenaProgram,
-    namespace: Option<Name>,
-    name: Name,
-    kind: CallableKind,
-) -> Option<(&crate::syntax::arena::ArenaFunctionDef, bool)> {
+type SourceFunctionDefinitions<'a> = BTreeMap<
+    (Option<Name>, Name, CallableKind),
+    (&'a crate::syntax::arena::ArenaFunctionDef, bool),
+>;
+
+fn source_function_definitions(source: &ArenaProgram) -> SourceFunctionDefinitions<'_> {
     use crate::syntax::arena::ArenaStmtKind;
-    let statements = match namespace {
-        None => source.statement_ids().collect::<Vec<_>>(),
-        Some(namespace) => source.module_statements(source.modules.iter().find(|module| module.name == namespace)?).collect(),
+    let mut definitions = BTreeMap::new();
+    let mut collect = |namespace, statements: &mut dyn Iterator<Item = _>| {
+        for statement in statements {
+            let statement = source.arena.core_stmt_id(statement);
+            let (statement, exported) = match source.arena.stmt_kind(statement) {
+                ArenaStmtKind::Export(inner) => (source.arena.core_stmt_id(inner), true),
+                _ => (statement, false),
+            };
+            let (kind, definition) = match source.arena.stmt_kind(statement) {
+                ArenaStmtKind::PureDef(definition) => (CallableKind::Pure, definition),
+                ArenaStmtKind::ProcDef(definition) => (CallableKind::Proc, definition),
+                ArenaStmtKind::StreamDef(definition) => (CallableKind::Stream, definition),
+                _ => continue,
+            };
+            let definition = source.arena.function_def(definition);
+            // Retain the first match, including test declarations. The
+            // caller applies its existing test-declaration guard afterward.
+            definitions.entry((namespace, definition.name, kind)).or_insert((definition, exported));
+        }
     };
-    statements.into_iter().find_map(|statement| {
-        let statement = source.arena.core_stmt_id(statement);
-        let (statement, exported) = match source.arena.stmt_kind(statement) {
-            ArenaStmtKind::Export(inner) => (source.arena.core_stmt_id(inner), true),
-            _ => (statement, false),
-        };
-        let definition = match (source.arena.stmt_kind(statement), kind) {
-            (ArenaStmtKind::PureDef(definition), CallableKind::Pure)
-            | (ArenaStmtKind::ProcDef(definition), CallableKind::Proc)
-            | (ArenaStmtKind::StreamDef(definition), CallableKind::Stream) => source.arena.function_def(definition),
-            _ => return None,
-        };
-        (definition.name == name).then_some((definition, exported))
-    })
+    collect(None, &mut source.statement_ids());
+    let mut namespaces = std::collections::BTreeSet::new();
+    for module in &source.modules {
+        if namespaces.insert(module.name) {
+            collect(Some(module.name), &mut source.module_statements(module));
+        }
+    }
+    definitions
 }
 
 fn validate_dynamic_module_top_level(
@@ -7224,13 +7242,15 @@ impl Evaluator {
                 let pid = lowered_int_arg(values.pop(), "process.kill", span)?;
                 lowered_module_result_value(self.process_kill(pid, &signal, span), span)?
             }
-            callable; RuntimeOp::ProcessRun if values.len() == 1 => {
-                let plan = lowered_command_arg(
-                    values.pop().expect("checked value length"),
-                    "process.run",
-                    span,
-                )?;
-                let invocation = self.invocation_from_command_plan(&plan, span)?;
+            callable; RuntimeOp::ProcessRun if matches!(values.len(), 1 | 2) => {
+                let mask = lowered_optional_int_arg(values.get(1), "process.run", span)?;
+                let mask = match module_process::parse_child_umask(mask) {
+                    Ok(mask) => mask,
+                    Err(error) => return Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span)))),
+                };
+                let plan = lowered_command_arg(values.remove(0), "process.run", span)?;
+                let mut invocation = self.invocation_from_command_plan(&plan, span)?;
+                invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
@@ -7250,7 +7270,7 @@ impl Evaluator {
                 let pid = lowered_optional_int_arg(values.get(0), "linux.namespaces", span)?;
                 lowered_runtime_result(linux_module::namespaces(pid, span), span)?
             }
-            callable; RuntimeOp::ProcessSpawn if values.len() == 1 => return self.eval_lowered_process_spawn_values(values, span),
+            callable; RuntimeOp::ProcessSpawn if matches!(values.len(), 1 | 2) => return self.eval_lowered_process_spawn_values(values, span),
             callable; RuntimeOp::ProcessWaitAny | RuntimeOp::ProcessWaitTimeout
                 if values.len() == 1 || values.len() == 2 =>
             return self.eval_lowered_process_wait_any_values(op, values, span),
