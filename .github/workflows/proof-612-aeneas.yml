@@ -17,7 +17,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b32fcad3124dc9cb631a06df16f5af5c1c54d44d
+          test "$(git rev-parse HEAD^)" = b14ad11d953f1ca3abfaaaad8cc0f530e64ce068
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/proof-612-aeneas.yml
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:dev/tests/test-aeneas-pin.xsh)" = 41df026e8d76396340f9f3b52a508e21acd2022d
           test "$(git rev-parse HEAD:dev/verify/aeneas/check.sh)" = 317ebaf86613fb345a905c7b1387bb525788a801
@@ -38,6 +39,13 @@ jobs:
           printf '%s  %s\n' 3618dde64a8f6e2ccb9a504eef97820af000cb2839d6774a37b7dbcef5e46c19 "$prefix/xsh" | sha256sum -c -
           chmod +x "$prefix/xsh"
           export PATH="$prefix/$lean_asset/bin:$PATH" XSH="$prefix/xsh"
+          if ! command -v rg >/dev/null || [[ ! -x /usr/bin/time ]]; then
+            if [[ $EUID -eq 0 ]]; then apt=(apt-get); else apt=(sudo apt-get); fi
+            "${apt[@]}" update
+            "${apt[@]}" install -y --no-install-recommends ripgrep time
+          fi
+          rg --version
+          test -x /usr/bin/time
           lean --version
           bash dev/verify/aeneas/check.sh
           echo "AENEAS_PINNED_REPLAY_PASSED"
