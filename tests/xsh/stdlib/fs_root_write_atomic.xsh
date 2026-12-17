@@ -25,6 +25,19 @@ test test_write_atomic_defaults_replace_a_symlink_itself { |ctx|
   assert fixture.root.stat(p"link")?.kind == "file"
 }
 
+test test_path_write_new_does_not_replace_existing_entries { |ctx|
+  let fixture = open_fixture(ctx)?
+  let target = fp"{fixture.dir}/target"
+  let link = fp"{fixture.dir}/link"
+  target.write_new(b"first")
+  assert failure_errno(target.write_new("other")) == 17
+  assert target.read_text()? == "first"
+  link.symlink(to: p"missing")
+  assert failure_errno(link.write_new("other")) == 17
+  assert link.readlink()? == p"missing"
+  assert ! fp"{fixture.dir}/missing".exists()?
+}
+
 test test_write_atomic_mode_is_exact { |ctx|
   let fixture = open_fixture(ctx)?
   fixture.root.write_atomic(p"private", b"secret", mode: 0o600)
