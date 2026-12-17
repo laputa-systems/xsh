@@ -908,6 +908,150 @@ fn signal_storm_poll_fds_completes_during_protected_cleanup() {
     }
 }
 
+
+#[cfg(target_os = "linux")]
+#[test]
+fn signal_storm_network_job_continues_and_escalates_during_cleanup() {
+    use std::net::TcpListener;
+
+    // The listener and accepted response socket are owned by this test, not
+    // by XSH or any process that its cancellation can reap.
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    const SCRIPT: &str = r#"let acknowledged = Path(args[0])
+on USR1 [fs, io, error] {
+  acknowledged.write("hook")?
+  print "hook"
+}
+defer {
+  let job = net.start({method: "GET", url: args[1]})?
+  let response = job.wait()?
+  assert response.body == b"network cleanup"
+  print "network cleanup"
+}
+if args[2] == "handled" {
+  process.kill(process.current_pid()?, signal: "USR1")?
+  for _ in range(200) { time.sleep(10ms) }
+  print "unexpected body"
+} else {
+  print "body"
+}
+"#;
+    const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\nnetwork cleanup";
+    const BOUND: Duration = Duration::from_secs(10);
+
+    for (mode, escalate, expected_status, expected_output) in [
+        ("outcome", false, 0, "body\nhook\nnetwork cleanup\n"),
+        ("handled", false, 128 + libc::SIGUSR1, "hook\nnetwork cleanup\n"),
+        ("outcome", true, 128 + libc::SIGUSR1, "body\nhook\n"),
+        ("handled", true, 128 + libc::SIGUSR1, "hook\n"),
+    ] {
+        let dir = tempfile::tempdir().expect("create network cleanup fixture");
+        let script = dir.path().join("fixture.xsh");
+        let acknowledged = dir.path().join("acknowledged");
+        let output = dir.path().join("stdout");
+        let errors = dir.path().join("stderr");
+        fs::write(&script, SCRIPT).expect("write network cleanup fixture");
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback peer");
+        listener.set_nonblocking(true).expect("set listener nonblocking");
+        let addr = listener.local_addr().expect("loopback address");
+        let mut child = OwnedChild(Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+            .arg(&script)
+            .arg(&acknowledged)
+            .arg(format!("http://{addr}/cleanup"))
+            .arg(mode)
+            .env("NO_PROXY", "*")
+            .env("no_proxy", "*")
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&output).expect("create stdout capture"))
+            .stderr(fs::File::create(&errors).expect("create stderr capture"))
+            .spawn()
+            .expect("start network cleanup fixture"));
+        let signal = |child: &Child, signal| {
+            let sent = unsafe { libc::kill(child.id() as libc::pid_t, signal) };
+            assert_eq!(sent, 0, "{mode}: could not signal owned XSH child");
+        };
+
+        let request_deadline = Instant::now() + BOUND;
+        let mut peer = loop {
+            match listener.accept() {
+                Ok((peer, _)) => break peer,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        child.0.try_wait().expect("poll network cleanup child").is_none()
+                            && Instant::now() < request_deadline,
+                        "{mode}: XSH did not connect: {}",
+                        fs::read_to_string(&errors).unwrap_or_default(),
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{mode}: accept failed: {error}"),
+            }
+        };
+        peer.set_nonblocking(false).expect("set peer blocking");
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let remaining = request_deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero() && request.len() < 4096, "{mode}: incomplete request");
+            peer.set_read_timeout(Some(remaining)).expect("set request timeout");
+            let mut byte = [0];
+            peer.read_exact(&mut byte).expect("read request");
+            request.push(byte[0]);
+        }
+        assert!(request.starts_with(b"GET /cleanup HTTP/1."), "{mode}: {request:?}");
+
+        if mode == "outcome" {
+            signal(&child.0, libc::SIGUSR1);
+        }
+        let acknowledgment_deadline = Instant::now() + BOUND;
+        while fs::read(&acknowledged).as_deref().ok() != Some(b"hook") {
+            assert!(
+                child.0.try_wait().expect("poll signal acknowledgment").is_none()
+                    && Instant::now() < acknowledgment_deadline,
+                "{mode}: XSH did not acknowledge the first signal: {}",
+                fs::read_to_string(&errors).unwrap_or_default(),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        if escalate {
+            signal(&child.0, libc::SIGTERM);
+        } else {
+            peer.set_write_timeout(Some(BOUND)).expect("set response timeout");
+            peer.write_all(RESPONSE).expect("release exact network response");
+        }
+        // In the escalation cases keep the peer open and withhold all bytes
+        // until XSH has exited, so EOF cannot wake the wait instead.
+        let status = wait_child_status(&mut child.0, BOUND);
+        drop(peer);
+
+        assert_eq!(status.code(), Some(expected_status), "{mode}, escalate={escalate}");
+        assert_eq!(fs::read_to_string(&output).expect("read stdout"), expected_output);
+        let stderr = fs::read_to_string(&errors).expect("read stderr");
+        if escalate {
+            let mut lines = stderr.lines();
+            assert_eq!(lines.next(), Some("signal TERM escalated cleanup after USR1"));
+            if mode == "handled" {
+                let failure = lines.next().expect("handled cancellation reports a cleanup abort");
+                assert!(failure.starts_with("cleanup error [abort] at "), "{failure}");
+                assert!(failure.ends_with(&format!("script aborted with status {expected_status}")), "{failure}");
+            }
+            assert_eq!(lines.next(), None, "{stderr}");
+        } else {
+            assert!(stderr.is_empty(), "{stderr}");
+        }
+    }
+}
+
 const HOOK_ENDING_AFTER_THE_OUTCOME: &str = r#"let dir = Path(args[0])
 on SIGNAL [fs, process, error] {
   mark(dir, "hook")?
