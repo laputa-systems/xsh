@@ -1343,3 +1343,73 @@ test test_copy_file_cancels_a_full_connected_fifo { |ctx|
     assert fs.stat(regular)?.size == 8388608
   }
 }
+
+test test_copy_file_cancels_an_idle_connected_fifo_source { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO readiness")
+  }
+  let probe = try run.text perl -e "print 1"
+  if probe is Err(_) {
+    test.skip("requires perl for the FIFO readiness fixture")
+  }
+  for signal in ["continue", "TERM", "INT"] {
+    let root = test.temp_dir(ctx, name: f"fs-copy-idle-source-{signal}")?
+    let source = fp"{root}/source"
+    let dest = fp"{root}/dest"
+    let ready = fp"{root}/ready"
+    let finish = fp"{root}/finish"
+    let out = fp"{root}/stdout"
+    let err = fp"{root}/stderr"
+    fs.mkfifo(source, 0o600)
+    fs.mkfifo(dest, 0o600)
+    let fixture = fp"{root}/peers.pl"
+    fixture.write("use strict;\nuse warnings;\nuse Errno qw(EAGAIN EINTR ENXIO);\nuse Fcntl qw(O_RDONLY O_WRONLY O_NONBLOCK);\nmy ($source, $dest, $ready, $finish) = @ARGV;\nsysopen(my $reader, $dest, O_RDONLY | O_NONBLOCK) or die $!;\nmy $writer;\nfor (1..500) {\n    last if sysopen($writer, $source, O_WRONLY | O_NONBLOCK);\n    die $! unless $! == ENXIO;\n    select(undef, undef, undef, 0.01);\n}\ndefined(fileno($writer)) or die \"source never connected\";\nmy $expected = \"source-connected\\x00binary\\xff\\n\";\nsyswrite($writer, $expected) == length($expected) or die \"sentinel write failed\";\nmy $seen = \"\";\nfor (1..500) {\n    my $n = sysread($reader, my $bytes, 1024);\n    if (defined($n)) { $seen .= $bytes; }\n    elsif ($! != EAGAIN && $! != EINTR) { die $!; }\n    last if length($seen) >= length($expected);\n    select(undef, undef, undef, 0.01);\n}\n$seen eq $expected or die \"sentinel mismatch\";\nopen(my $marker, '>', $ready) or die $!;\nclose($marker) or die $!;\nfor (1..1000) {\n    if (-e $finish) {\n        close($writer) or die $!;\n        for (1..500) {\n            my $n = sysread($reader, my $extra, 1024);\n            if (defined($n)) { exit 0 if !$n; die \"extra FIFO bytes\"; }\n            die $! unless $! == EAGAIN || $! == EINTR;\n            select(undef, undef, undef, 0.01);\n        }\n        die \"destination did not reach EOF\";\n    }\n    select(undef, undef, undef, 0.01);\n}\ndie \"source writer was not released\";\n")
+    let peers = spawn run perl $fixture $source $dest $ready $finish ?
+    defer { peers.cancel(signal: "KILL", kill_after: 0ms) }
+    let script = fp"{root}/copy.xsh"
+    script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\")?\nprint \"completed\"\n")
+    let copier = spawn process.command_argv(
+      ctx.xsh_bin, [ctx.xsh_bin, script, source, dest], root, {}, b"", out, err,
+    )?
+    defer {
+      if let Ok(_) = process.kill(copier.pid, signal: "0") {
+        copier.cancel(signal: "KILL", kill_after: 0ms)
+      }
+    }
+    # The marker proves the exact binary sentinel reached the other FIFO.
+    # The helper holds the input writer open and idle until explicitly released.
+    let started = time.now()
+    while ! ready.exists() {
+      if time.now() - started > 5000 {
+        test.fail(f"FIFO sentinel did not arrive: {err.read_text()?}")
+      }
+      time.sleep(10ms)
+    }
+    if signal == "continue" {
+      finish.write("close writer")
+    } else {
+      process.kill(copier.pid, signal:)
+    }
+    let copied = process.wait_timeout([copier], 2s)?
+    if let child = copied {
+      if signal == "continue" {
+        assert child.status.shell_code()? == 0, err.read_text()?
+        assert out.read_text()? == "completed\n"
+      } else {
+        assert child.status.shell_code()? == 3, f"{signal}: {err.read_text()?}"
+        assert out.read_text()? == ""
+        finish.write("close writer")
+      }
+    } else {
+      test.fail(f"{signal} did not finish the connected FIFO copy")
+    }
+    let checked = process.wait_timeout([peers], 3s)?
+    if let child = checked {
+      assert child.status.shell_code()? == 0
+    } else {
+      test.fail("FIFO helper did not finish its byte and EOF checks")
+    }
+    assert fs.stat(source)?.kind == "fifo"
+    assert fs.stat(dest)?.kind == "fifo"
+  }
+}
