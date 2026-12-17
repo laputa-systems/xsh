@@ -1,4 +1,5 @@
 use bench.codemode.harness_xsh.luna
+use bench.codemode.harness_xsh.pynum
 use bench.codemode.harness_xsh.report
 
 const XSH_CODE = "run docker ps\nrun git status\n"
@@ -147,4 +148,47 @@ test a_taxonomy_draft_suggests_categories_from_the_first_diagnostic_code { |ctx|
     report.taxonomy_draft(root)?
   }
   assert drafted? == fp"{ctx.file.parent()}/taxonomy-draft.expected".read_text()?
+}
+
+test percentile_ranks_count_every_tie_and_drop_only_undefined_samples {
+  let rate: luna.Statistic = .Rate(luna.RateTable([0, 1], 0))
+  # Of 4,000 two-task samples, 100 score zero, 3,801 score one half, 99 score one.
+  # Both zero-based ranks (100 and 3900) sit just inside the tie.
+  let draws: List[Float] = collect {
+    for round in range(4000) {
+      yield if round >= 3901 { 0.5 } else { 0.0 }
+      yield if round < 100 { 0.0 } else { 0.5 }
+    }
+  }
+  assert luna.bootstrap(2, rate, draws)? == luna.Bounds(low: 0.5, high: 0.5)
+  let tokens: luna.Statistic = .PerSolved(luna.TokenTable(tokens: [7, 9], solved: [1, 1], unknown: [true, false]))
+  assert luna.bootstrap(2, tokens, draws)? == luna.Bounds(low: 9.0, high: 9.0)
+  let none: luna.Statistic = .PerSolved(luna.TokenTable(tokens: [7, 9], solved: [0, 0], unknown: [false, false]))
+  assert luna.bootstrap(2, none, draws)? == null
+}
+
+test a_multi_condition_report_matches_the_reference_on_every_byte { |ctx|
+  let rendered = tempdir scratch {
+    let root = fp"{scratch}/RUN"
+    second_run(root)
+    report.render([root], [], null)?
+  }
+  assert rendered? == fp"{ctx.file.parent()}/report-two.expected".read_text()?
+}
+
+test percentile_ranks_preserve_the_sign_of_each_zero_tie {
+  let candidate = luna.TokenTable(tokens: [0, 0], solved: [1, 1], unknown: [false, false])
+  let baseline = luna.TokenTable(tokens: [-1, 1], solved: [1, 1], unknown: [false, false])
+  let stat: luna.Statistic = .TokenRatio(candidate, baseline)
+  let draws: List[Float] = collect {
+    for round in range(4000) {
+      let pick = if round < 2000 { 0.0 } else { 0.5 }
+      yield pick
+      yield pick
+    }
+  }
+  let bounds = luna.bootstrap(2, stat, draws)?
+  guard let found = bounds else { fail "missing percentile bounds" }
+  assert pynum.fixed(found.low, 2) == "-0.00"
+  assert pynum.fixed(found.high, 2) == "0.00"
 }

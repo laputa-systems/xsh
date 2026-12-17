@@ -558,27 +558,36 @@ export pure evaluate(statistic: Statistic, sample: List[Int]) -> Result[Float?, 
   }
 }
 
-pure sorted_floats(values: List[Float]) -> List[Float] {
-  guard values.len() > 1 else {
-    return values
-  }
-  let middle = values.len() / 2
-  let left = sorted_floats(values[..middle])
-  let right = sorted_floats(values[middle..])
-  var i = 0
-  var j = 0
-  let merged: List[Float] = collect {
-    while i < left.len() and j < right.len() {
-      if right[j] < left[i] {
-        yield right[j]
-        j += 1
+# Select without sorting every draw. Each bucket keeps the input order, including equal
+# values: the previous stable sort preserved the sign of each zero at its original tie rank.
+pure select_rank(values: List[Float], rank: Int) -> Float {
+  var rest = values
+  var wanted = rank
+  while rest.len() > 1 {
+    let pivot = rest[rest.len() / 2]
+    var lower = []
+    var equal = []
+    var higher = []
+    for value in rest {
+      if value < pivot {
+        lower += [value]
+      } else if value > pivot {
+        higher += [value]
       } else {
-        yield left[i]
-        i += 1
+        equal += [value]
       }
     }
+    let upper = rest.len() - higher.len()
+    if wanted < lower.len() {
+      rest = lower
+    } else if wanted >= upper {
+      rest = higher
+      wanted -= upper
+    } else {
+      return equal[wanted - lower.len()]
+    }
   }
-  [@merged, @left[i..], @right[j..]]
+  rest[0]
 }
 
 ## report.bootstrap: the 95% percentile interval of a statistic over resampled tasks.
@@ -591,11 +600,10 @@ export pure bootstrap(size: Int, statistic: Statistic, draws: List[Float]) -> Re
     }
   }
   return Ok(null) when values.is_empty()
-  let ordered = sorted_floats(values)
-  let count = ordered.len()
+  let count = values.len()
   let low = (count.float() * 0.025).floor()?
   let high = (count.float() * 0.975).floor()?
-  Ok(Bounds(low: ordered[low], high: ordered[if high < count - 1 { high } else { count - 1 }]))
+  Ok(Bounds(low: select_rank(values, low), high: select_rank(values, high)))
 }
 
 ## The indexes of every task.
