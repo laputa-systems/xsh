@@ -174,7 +174,7 @@
         "ExprFsRemove=83|BuildExprRow:ExprView:Expr|FsRemove(path:tokens:[\"BuildExprId\"],missing_ok:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprPathReadText=84|BuildExprRow:ExprView:Expr|PathReadText(path:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprPathReadBytes=85|BuildExprRow:ExprView:Expr|PathReadBytes(path:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
-        "ExprPathExists=86|BuildExprRow:ExprView:Expr|PathExists(path:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
+        "ExprPathExists=86|BuildExprRow:ExprView:Expr|PathExists(path:tokens:[\"BuildExprId\"],follow_symlinks:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprPathExecutable=87|BuildExprRow:ExprView:Expr|PathExecutable(path:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprPathDu=88|BuildExprRow:ExprView:Expr|PathDu(path:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprPathMetadata=89|BuildExprRow:ExprView:Expr|PathMetadata(path:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",

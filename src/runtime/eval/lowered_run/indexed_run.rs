@@ -745,9 +745,18 @@ pub(super) fn indexed_frame_apply_child(
                 *span,
             )
         }
+        ExprView::PathExists { path, follow_symlinks, span } => {
+            indexed_frame_apply_child_from_fields(
+                [
+                    Some((path.raw(), Some(FrameApplyOperand::Path("exists")))),
+                    follow_symlinks.map(|id| (id.raw(), Some(FrameApplyOperand::Bool("exists")))),
+                ],
+                position,
+                *span,
+            )
+        }
         ExprView::PathReadText { path, span }
         | ExprView::PathReadBytes { path, span }
-        | ExprView::PathExists { path, span }
         | ExprView::PathExecutable { path, span }
         | ExprView::PathDu { path, span }
         | ExprView::PathMetadata { path, span }
@@ -842,6 +851,7 @@ fn indexed_frame_apply_prepares_operands(tag: FullTag) -> bool {
             | FullTag::ExprFsList
             | FullTag::ExprFsMkdir
             | FullTag::ExprFsRemove
+            | FullTag::ExprPathExists
             | FullTag::ExprPathWrite
             | FullTag::ExprPathMkdir
             | FullTag::ExprPathRemove
@@ -1120,6 +1130,12 @@ fn indexed_frame_apply_host_value(
             assert!(values.next().is_none(), "remove operand count mismatch");
             indexed_frame_apply_module_call(evaluator, RuntimeOp::FsRemove, vec![path, missing_ok], span)
         }
+        ExprView::PathExists { follow_symlinks, span, .. } => {
+            let path = Some(values.next().expect("exists path operand").into_module_argument());
+            let follow = follow_symlinks.map(|_| values.next().expect("exists follow_symlinks operand").into_module_argument());
+            assert!(values.next().is_none(), "exists operand count mismatch");
+            indexed_frame_apply_module_call(evaluator, RuntimeOp::FsExists, vec![path, follow], span)
+        }
         ExprView::PathWrite { atomic, span, .. } => {
             let path = Some(values.next().expect("path write path operand").into_module_argument());
             let data = Some(values.next().expect("path write data operand").into_module_argument());
@@ -1395,8 +1411,7 @@ pub(super) fn indexed_frame_apply_value(
                 span,
             )
         }
-        ExprView::PathExists { span, .. }
-        | ExprView::PathExecutable { span, .. }
+        ExprView::PathExecutable { span, .. }
         | ExprView::PathDu { span, .. }
         | ExprView::PathMetadata { span, .. }
         | ExprView::PathReadlink { span, .. }
@@ -1404,7 +1419,6 @@ pub(super) fn indexed_frame_apply_value(
             let path = values.next().expect("path query operand");
             assert!(values.next().is_none(), "path query operand count mismatch");
             let operation = match tag {
-                FullTag::ExprPathExists => "exists",
                 FullTag::ExprPathExecutable => "executable",
                 FullTag::ExprPathDu => "du",
                 FullTag::ExprPathMetadata => "metadata",
@@ -1414,7 +1428,6 @@ pub(super) fn indexed_frame_apply_value(
             };
             let path = lowered_path_arg(path, operation, span)?;
             let op = match tag {
-                FullTag::ExprPathExists => RuntimeOp::FsExists,
                 FullTag::ExprPathExecutable => RuntimeOp::FsExecutable,
                 FullTag::ExprPathMetadata => RuntimeOp::FsMetadata,
                 FullTag::ExprPathDu => RuntimeOp::FsDu,

@@ -1496,14 +1496,22 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ));
                 }
                 if name == "exists"
-                    && args_vec.is_empty()
-                    && self.checked_path_method_arguments(id, &args_vec).is_some()
+                    && let Some(checked) = self.checked_path_method_arguments(id, &args_vec)
                 {
                     return Some(push_build_row!(
                         self,
                         expr,
                         BuildExprRow::PathExists {
                             path: self.lower_expr(base, slots, current_function, item_slot,)?,
+                            follow_symlinks: match checked.get("follow_symlinks") {
+                                Some(arg) => Some(self.lower_call_argument(
+                                    &arg,
+                                    slots,
+                                    current_function,
+                                    item_slot,
+                                )?),
+                                None => None,
+                            },
                             span,
                         }
                     ));
@@ -2133,8 +2141,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ));
                 }
                 if name == "exists"
-                    && args_vec.is_empty()
-                    && self.checked_path_method_arguments(id, &args_vec).is_some()
+                    && let Some(checked) = self.checked_path_method_arguments(id, &args_vec)
                 {
                     return Some(push_build_row!(
                         self,
@@ -2146,6 +2153,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 current_function,
                                 item_slot
                             )?,
+                            follow_symlinks: match checked.get("follow_symlinks") {
+                                Some(arg) => Some(self.lower_call_argument(
+                                    &arg,
+                                    slots,
+                                    current_function,
+                                    item_slot,
+                                )?),
+                                None => None,
+                            },
                             span,
                         }
                     ));

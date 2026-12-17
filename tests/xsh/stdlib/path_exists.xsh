@@ -92,3 +92,29 @@ test test_path_exists_without_following_keeps_lookup_failures_as_errors { |ctx|
     assert entry is Err(_)
   }
 }
+
+proc consume_follow_marker(marker: Path) -> Result[Bool] {
+  marker.unlink()
+  Ok(false)
+}
+
+test test_path_exists_uses_the_supplied_follow_mode_once { |ctx|
+  let root = test.temp_dir(ctx, name: "path-exists-operand")?
+  let dangling = fp"{root}/dangling"
+  dangling.symlink(to: fp"{root}/absent")
+  let present: Path? = dangling
+  let absent: Path? = null
+  for follow in [false, true] {
+    let expected = ! follow
+    assert dangling.exists(follow_symlinks: follow)? == expected
+    assert (present?.exists(follow_symlinks: follow) ?? Ok(false))? == expected
+  }
+
+  let marker = fp"{root}/marker"
+  marker.write("token")
+  assert ! (absent?.exists(follow_symlinks: consume_follow_marker(marker)?) ?? Ok(false))?
+  assert marker.exists()?
+  assert (present?.exists(follow_symlinks: consume_follow_marker(marker)?) ?? Ok(false))?
+  assert ! marker.exists()?
+  assert ! dangling.exists()?
+}

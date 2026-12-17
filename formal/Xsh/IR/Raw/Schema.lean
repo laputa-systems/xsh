@@ -89,7 +89,7 @@ def instructionSchema : List TagSchema := [
   ⟨"ExprFsRemove", 83, .expr, [.word .expr, .choice [0, 1] [.seq [], .word .expr], .word .location]⟩,
   ⟨"ExprPathReadText", 84, .expr, [.word .expr, .word .location]⟩,
   ⟨"ExprPathReadBytes", 85, .expr, [.word .expr, .word .location]⟩,
-  ⟨"ExprPathExists", 86, .expr, [.word .expr, .word .location]⟩,
+  ⟨"ExprPathExists", 86, .expr, [.word .expr, .choice [0, 1] [.seq [], .word .expr], .word .location]⟩,
   ⟨"ExprPathExecutable", 87, .expr, [.word .expr, .word .location]⟩,
   ⟨"ExprPathDu", 88, .expr, [.word .expr, .word .location]⟩,
   ⟨"ExprPathMetadata", 89, .expr, [.word .expr, .word .location]⟩,

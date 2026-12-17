@@ -1189,6 +1189,7 @@ instruction_schema! {
         } => ExprPathReadBytes = 85 [EFFECT_PROPAGATE | EFFECT_TRACE; Scheduled; FrameApply];
         PathExists {
             path: BuildExprId,
+            follow_symlinks: Option<BuildExprId>,
             span: Span,
         } => ExprPathExists = 86 [EFFECT_PROPAGATE | EFFECT_TRACE; Scheduled; FrameApply];
         PathExecutable {

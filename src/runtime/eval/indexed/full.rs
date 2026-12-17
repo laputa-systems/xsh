@@ -42445,6 +42445,25 @@ proc driver() [fs, env, error] -> Bool {
     }
 
     #[test]
+    fn checked_path_exists_keeps_the_optional_follow_operand() {
+        run_with_large_stack(|| {
+            let program = fixture("path-exists-operands.xsh", r#"proc default_query(target: Path) [fs, error] -> Result[Bool] { target.exists() }
+proc literal_query(target: Path) [fs, error] -> Result[Bool] { target.exists(follow_symlinks: false) }
+proc dynamic_query(target: Path, follow: Bool) [fs, error] -> Result[Bool] { target.exists(follow_symlinks: follow) }
+"#);
+            FullVerifier::verify(&program).unwrap();
+            for (name, explicit) in [("default_query", false), ("literal_query", true), ("dynamic_query", true)] {
+                let rows = function_instruction_indices(&program, name, FullTag::ExprPathExists);
+                assert_eq!(rows.len(), 1, "{name}");
+                let decoder = return_analysis_decoder(&program, name);
+                let schema::ExprView::PathExists { follow_symlinks, .. } = decoder.expression_view(rows[0]).unwrap()
+                else { unreachable!() };
+                assert_eq!(follow_symlinks.is_some(), explicit, "{name}");
+            }
+        });
+    }
+
+    #[test]
     fn generic_path_host_methods_share_canonical_native_transport() {
         run_with_large_stack(|| {
             let source = r#"proc exercise(token, root: Path) [fs, error] {
