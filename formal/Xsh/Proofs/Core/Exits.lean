@@ -287,8 +287,8 @@ theorem final_int_status :
     scriptEnd [varOf logVar "0", .defer .error (.valueBlock [bumpBy "7"]), .expression (code "4")] = (some 4, some 0) := by
   decide +kernel
 
-/-- Current behavior (not a policy decision): a final integer and an explicit
-exit can report the same status while unwinding differently. -/
+/-- A final integer selects a process status without failing the script's
+scope. An explicit nonzero exit starts error cleanup. -/
 theorem matching_status_distinguishes_cleanup :
     let cleanupPrefix := [varOf logVar "0", .defer .exit (.valueBlock [bumpBy "1"]),
       .defer .error (.valueBlock [bumpBy "7"])]

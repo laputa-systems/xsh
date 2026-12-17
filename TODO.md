@@ -837,15 +837,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-367 · P4 · A final top-level non-zero Int does not run errdefer while `exit N` does
-
-- **Area:** language, cleanup
-- **Where:** SPEC 8.7 (block leaves with an error), 12.3
-- **Problem:** SPEC 8.7 lists `exit` with a nonzero status as leaving with an error but not a final top-level Int, so `errdefer` is skipped for `7` as the last statement and runs for `exit 7`. The outcome decision follows 8.7: a run whose last statement yields 7 is decided as leaving without an error, and a signal after that keeps status 7 with only `defer` actions run. Base behavior; the two ways to choose a status disagree.
-- **Recommendation:** Decide whether a final nonzero Int is an error for 8.7; if so, add it to the 8.7 list and to the outcome decision.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-368 · P4 · Shared module fact rows: later-import-wins and collect-yield removal have no reachable input
 
 - **Area:** Checker, tests
