@@ -1,7 +1,9 @@
-# Shared launcher for loopback HTTP fixture scripts. Each caller keeps its own response behavior.
+##! Shared launcher for loopback HTTP fixture scripts. Each caller keeps its own response behavior.
+## A loopback URL and the process to stop when the test is done.
 export type Server = {base: Str, handle: ProcessHandle}
 
-export proc start(ctx: TestContext, script_source: Str) [fs, process, time, error] -> Result[Server?] {
+## Starts the supplied Perl fixture and waits for its atomically published port.
+export proc start(ctx: TestContext, script_source: Str) [fs, process, time, error] -> Result[Server?, Error] {
   let probe = try run.text perl -e "print 1"
   guard probe is Ok(_) else { return Ok(null) }
 
