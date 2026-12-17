@@ -2676,7 +2676,7 @@ impl Checker {
                 if let Some(argument) = checked_argument {
                     self.check_json_api_checked_argument(name, argument, span);
                 } else {
-                    self.check_json_api_args_arena(arena, source, name, args, span);
+                    self.check_json_api_args_arena(arena, source, name, args, sig, span);
                 }
             }
             ApiArgCheck::HashVerifyFile => {
@@ -3145,11 +3145,26 @@ impl Checker {
         source: &str,
         name: &str,
         args: &[ArenaCallArg],
+        signature: &super::ModuleFnSig,
         span: Span,
     ) {
+        // Keep the JSON compatibility check on the payload, but bind formatting
+        // arguments with the same named/default machinery as other native APIs.
+        let fixed = match name {
+            "encode" => 1,
+            "write" | "write_lines" => 2,
+            _ => args.len(),
+        };
+        if args.len() > fixed {
+            let mut options = signature.clone();
+            options.params.drain(..fixed);
+            self.check_module_sig_args_with_checked_argument_arena(
+                arena, source, &args[fixed..], &options, span, &[], None,
+            );
+        }
         match name {
             "encode" => {
-                if !(1..=2).contains(&args.len()) {
+                if args.is_empty() {
                     self.error(
                         span,
                         "incorrect standard API arity",
@@ -3160,12 +3175,6 @@ impl Checker {
                 self.check_named_arg_arena(arena, &args[0].kind, "value");
                 let actual = self.check_call_arg_arena(arena, source, &args[0].kind, None);
                 self.expect_json_compatible(&actual, call_arg_span_arena(arena, &args[0].kind));
-                if let Some(arg) = args.get(1) {
-                    self.check_named_arg_arena(arena, &arg.kind, "pretty");
-                    let actual =
-                        self.check_call_arg_arena(arena, source, &arg.kind, Some(&Type::Bool));
-                    self.expect_type(&Type::Bool, &actual, call_arg_span_arena(arena, &arg.kind));
-                }
             }
             "encode_lines" => {
                 if args.len() != 1 {
@@ -3188,7 +3197,7 @@ impl Checker {
                 self.expect_json_compatible(&actual, call_arg_span_arena(arena, &args[0].kind));
             }
             "write" => {
-                if !(2..=3).contains(&args.len()) {
+                if args.len() < 2 {
                     self.error(
                         span,
                         "incorrect standard API arity",
@@ -3209,15 +3218,9 @@ impl Checker {
                 }
                 let value_ty = self.check_call_arg_arena(arena, source, &args[1].kind, None);
                 self.expect_json_compatible(&value_ty, call_arg_span_arena(arena, &args[1].kind));
-                if let Some(arg) = args.get(2) {
-                    self.check_named_arg_arena(arena, &arg.kind, "pretty");
-                    let actual =
-                        self.check_call_arg_arena(arena, source, &arg.kind, Some(&Type::Bool));
-                    self.expect_type(&Type::Bool, &actual, call_arg_span_arena(arena, &arg.kind));
-                }
             }
             "write_lines" => {
-                if args.len() != 2 {
+                if args.len() < 2 {
                     self.error(
                         span,
                         "incorrect standard API arity",

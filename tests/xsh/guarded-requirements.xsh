@@ -40,3 +40,15 @@ test guarded_inferred_declaration_effects { |ctx|
   let source = p"tests/fixtures/runtime/guarded-requirements-declarations.xsh".read_text()?
   test.expect(ctx, source + "\nverify_guarded_known_targets()?\n", status: 0)?
 }
+
+test guarded_field_rejects_a_generic_callable_at_the_argument { |ctx|
+  let source = p"tests/fixtures/runtime/guarded-requirements-local-reads.xsh".read_text()?
+  test.expect(ctx, source + "\nverify_guarded_local_reads()?\n", status: 0)?
+
+  let invalid = source.replace("guarded_name(missing_row)", with: "guarded_name(guarded_parent)")
+  let output = test.run_xsh(ctx, invalid)?
+  assert output.success == false
+  assert "err[check.field-access]" in output.stderr, output.stderr
+  assert "field `name` is not defined for" in output.stderr, output.stderr
+  assert "compact." not in output.stderr, output.stderr
+}

@@ -699,7 +699,7 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let signature = &api_spec().module_overloads("json", "encode").unwrap()[0];
             let plan = RegisteredCallPlan { receiver: None, name: "encode".into(), signature,
-                argument_slots: std::sync::Arc::from([0]), argument_checks: std::sync::Arc::from([None, None]) };
+                argument_slots: std::sync::Arc::from([0]), argument_checks: vec![None; signature.params.len()].into() };
             let result = SchemeType::Result(Box::new(SchemeType::Ground(Type::Str)), Box::new(SchemeType::Ground(Type::Error)));
             let mapped = crate::symbol::Name::intern("Mapped");
             let other = crate::symbol::Name::intern("Other");

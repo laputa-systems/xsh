@@ -488,6 +488,11 @@ Outcomes are `passed`, `failed`, `skipped`, `timed_out`, `cancelled` and
 admitted is `not_executed` without `case_started`. The runner checks its own
 lifecycle and reports event-write and cleanup errors.
 
+With event output enabled, the runner flushes each `case_started` row before
+running that case, even with parallel workers. After a process abort, inspect
+complete start rows without a matching finish to find the possible active IDs.
+A missing finish does not by itself identify the cause of an abort.
+
 A consumer must reject unknown schemas, malformed or duplicate records, invalid
 order, missing terminal outcomes and streams without the final row: a partial
 file cannot establish success. It must also require the process status to agree

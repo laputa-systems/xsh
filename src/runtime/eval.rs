@@ -107,29 +107,6 @@ pub(crate) fn encode_runtime_json(
     json::encode_runtime(value, pretty, span)
 }
 
-fn encode_lowered_json(
-    value: &LoweredValue,
-    pretty: bool,
-    span: Span,
-) -> Result<String, RuntimeError> {
-    json::encode_lowered(value, pretty, span)
-}
-
-fn encode_lowered_json_for_write(
-    value: &LoweredValue,
-    pretty: bool,
-    span: Span,
-) -> Result<String, RuntimeError> {
-    json::encode_lowered_for_write(value, pretty, span)
-}
-
-fn encode_lowered_json_lines_for_write(
-    values: &LoweredValue,
-    span: Span,
-) -> Result<String, RuntimeError> {
-    json::encode_lowered_lines_for_write(values, span)
-}
-
 pub(crate) fn runtime_value_type_name(value: &Value) -> &'static str {
     ValueView::Runtime(value).type_name()
 }

@@ -82,6 +82,15 @@ test test_util_linux_context_terminal_preserves_both_streams_width_and_exit { |c
   assert observed.stderr == b"width=37\r\n\x00\xfeerr\r\n"
 }
 
+test test_util_linux_context_terminal_zero_width_only_on_stdout { |ctx|
+  let s = uu.scene(ctx)?
+  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/terminal_bytes.xsh"
+  let observed = contexts.terminal_observe(s, "capture-control", [], [ctx.xsh_bin, script], 0, vars: {COLUMNS: "40"}, stderr_columns: 40)?
+  assert observed.termination == ul.Exited(7)
+  assert observed.stdout == b"width=0\r\n\x00\xff\x1b[31mout\x1b[0m\r\n"
+  assert observed.stderr == b"width=40\r\n\x00\xfeerr\r\n"
+}
+
 test test_util_linux_context_terminal_reference_width_and_escaping { |ctx|
   if ! p"/bin/mountpoint".exists() or ! p"/usr/bin/namei".exists() {
     test.skip("util-linux mountpoint and namei reference executables are unavailable")
