@@ -2433,6 +2433,9 @@ fn json_module() -> ModuleSig {
                 vec![
                     param("value", Type::Any),
                     default_param("pretty", Type::Bool),
+                    default_param("ensure_ascii", Type::Bool),
+                    default_param("spaced", Type::Bool),
+                    default_param("field_order", Type::List(Box::new(Type::Str))),
                 ],
                 result(Type::Str),
                 true,
@@ -2519,6 +2522,9 @@ fn json_module() -> ModuleSig {
                     param("path", Type::Path),
                     param("value", Type::Any),
                     default_param("pretty", Type::Bool),
+                    default_param("ensure_ascii", Type::Bool),
+                    default_param("spaced", Type::Bool),
+                    default_param("field_order", Type::List(Box::new(Type::Str))),
                 ],
                 result(Type::Unit),
                 false,
@@ -2532,6 +2538,8 @@ fn json_module() -> ModuleSig {
                 vec![
                     param("path", Type::Path),
                     param("values", Type::List(Box::new(Type::Any))),
+                    default_param("ensure_ascii", Type::Bool),
+                    default_param("field_order", Type::List(Box::new(Type::Str))),
                 ],
                 result(Type::Unit),
                 false,

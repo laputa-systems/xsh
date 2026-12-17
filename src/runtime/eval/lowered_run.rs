@@ -1724,9 +1724,15 @@ fn prepare_dynamic_module(
                     }
                     let (derived_contracts, checked_contracts) = (keyed(&derived.checked_contracts), keyed(&checked.checked_contracts));
                     let differing = derived_contracts.keys().chain(checked_contracts.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
-                        .filter(|key| derived_contracts.get(key) != checked_contracts.get(key))
-                        .map(|key| (key, derived_contracts.get(key), checked_contracts.get(key))).collect::<Vec<_>>();
-                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
+                        .filter(|key| match (derived_contracts.get(key), checked_contracts.get(key)) {
+                            (Some(derived), Some(checked)) => !derived.matches_prepared_cache_oracle(checked),
+                            _ => true,
+                        })
+                        .map(|key| {
+                            let (derived, checked) = (derived_contracts.get(key), checked_contracts.get(key));
+                            (key, derived, checked, derived.map(|contract| contract.to_string()), checked.map(|contract| contract.to_string()))
+                        }).collect::<Vec<_>>();
+                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked, derived spelling, checked spelling): {differing:#?}");
                     assert!(checked.qualified_schemes == derived.qualified_schemes,
                         "module `{display_path}`: the derived qualified schemes differ from the checked ones\nderived: {:#?}\nchecked: {:#?}", derived.qualified_schemes, checked.qualified_schemes);
                     assert!(checked.local_schemes.is_empty(), "module `{display_path}`: a bound module has local schemes: {:#?}", checked.local_schemes);
@@ -2466,6 +2472,28 @@ fn lowered_json_path_arg(
         )
         .with_span(span)),
     }
+}
+
+fn json_encoding(
+    values: &NativeArgumentValues, start: usize, lines: bool, operation: &str, span: Span,
+) -> Result<super::json::Encoding, RuntimeError> {
+    let flag = |slot| lowered_bool_arg_or(values.get(slot).cloned(), false, operation, span);
+    let mut options = super::json::Encoding::default();
+    let order_slot = if lines {
+        options.ensure_ascii = flag(start)?;
+        start + 1
+    } else {
+        options.pretty = flag(start)?;
+        options.ensure_ascii = flag(start + 1)?;
+        options.spaced = flag(start + 2)?;
+        start + 3
+    };
+    if let Some(names) = values.get(order_slot) {
+        for (index, name) in lowered_str_list_arg(Some(names.clone()), operation, span)?.into_iter().enumerate() {
+            options.field_order.entry(name).or_insert(index);
+        }
+    }
+    Ok(options)
 }
 
 fn lowered_str_list_arg(
@@ -6931,19 +6959,17 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonEncode if values.len() == 1 || values.len() == 2 => {
-                let pretty =
-                    lowered_bool_arg_or(values.get(1).cloned(), false, "json.encode", span)?;
-                match super::encode_lowered_json(&values[0], pretty, span) {
+            callable; RuntimeOp::JsonEncode if (1..=5).contains(&values.len()) => {
+                let options = json_encoding(&values, 1, false, "json.encode", span)?;
+                match super::json::encode_lowered(&values[0], &options, span) {
                     Ok(text) => lowered_result_ok(LoweredValue::Str(text.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonWrite if values.len() == 2 || values.len() == 3 => {
-                let pretty =
-                    lowered_bool_arg_or(values.get(2).cloned(), false, "json.write", span)?;
+            callable; RuntimeOp::JsonWrite if (2..=6).contains(&values.len()) => {
+                let options = json_encoding(&values, 2, false, "json.write", span)?;
                 let path = lowered_path_arg(values.remove(0), "json.write", span)?;
-                match super::encode_lowered_json_for_write(&values[0], pretty, span) {
+                match super::json::encode_lowered(&values[0], &options, span) {
                     Ok(text) => lowered_unit_result(fs_module::write_path(
                         self.host_path(&path),
                         text.as_bytes(),
@@ -6952,9 +6978,10 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonWriteLines if values.len() == 2 => {
+            callable; RuntimeOp::JsonWriteLines if (2..=4).contains(&values.len()) => {
+                let options = json_encoding(&values, 2, true, "json.write_lines", span)?;
                 let path = lowered_path_arg(values.remove(0), "json.write_lines", span)?;
-                match super::encode_lowered_json_lines_for_write(&values[0], span) {
+                match super::json::encode_lowered_lines_for_write(&values[0], &options, span) {
                     Ok(text) => lowered_unit_result(fs_module::write_path(
                         self.host_path(&path),
                         text.as_bytes(),
