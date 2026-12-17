@@ -464,6 +464,10 @@ impl Checker {
         if let CallArgumentAuthority::KnownCallable { instance: Some(instance), pending_storage: Some(pending), .. } = authority
             && matches!(self.type_constraints.resolve(expected), Ok(Type::Inference(_)))
         {
+            if let Some(error) = self.type_constraints.pending_guard_field_error(instance, expected, actual) {
+                self.error(span, &error.to_string(), DiagnosticCode::CheckFieldAccess);
+                return;
+            }
             match self.type_constraints.has_store_value_requirement(instance, expected) {
                 Ok(true) => { pending.borrow_mut().push((expected.clone(), actual.clone(), span)); return; }
                 Ok(false) => {}
