@@ -6392,7 +6392,7 @@ impl<'a> ProducerProof<'a> {
                 {
                     return Err(IrVerifyError::new("ground list comprehension does not preserve its validation"));
                 }
-                return Err(IrVerifyError::new(format!("ground producer value disagrees with its checked contract: owner {owner}, instruction {instruction}, tag {:?}, returned {returned}, declared {owned_declared_fact}, producer {actual:?}, contract {expected:?}", self.store.tags[instruction])));
+                return Err(IrVerifyError::new("ground producer value disagrees with its checked contract"));
             }
         }
         if returned && self.checked_fresh_result_context(&decoder, instruction, &expected)? { return Ok(()); }
