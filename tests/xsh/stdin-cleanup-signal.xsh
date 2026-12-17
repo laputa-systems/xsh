@@ -48,6 +48,7 @@ wait "$child"
     assert output.status.exited_with(128 + process.signal("USR1")?.number), output.stderr
     let expected = if mode == "continue" { "hook\ncontinued\n" } else { "hook\n" }
     assert output.stdout == expected, output.stdout + output.stderr
-    assert output.stderr == "", output.stderr
+    let expected_stderr = if mode == "continue" { "" } else { "signal TERM escalated cleanup after USR1\n" }
+    assert output.stderr == expected_stderr, output.stderr
   }
 }
