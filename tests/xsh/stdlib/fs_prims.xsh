@@ -1168,3 +1168,101 @@ test test_copy_file_from_a_stalled_fifo_ends_on_term_and_int { |ctx|
     }
   }
 }
+
+test test_copy_file_cancel_before_fifo_peer_opens { |ctx|
+  if system.uname()?.sysname != "Linux" or ! p"/proc/self/fd".exists() {
+    test.skip("requires Linux procfs to observe the copy's source descriptor")
+  }
+  for side in ["source", "destination"] {
+    for signal in ["TERM", "INT"] {
+      let root = test.temp_dir(ctx, name: f"fs-copy-no-peer-{side}-{signal}")?
+      let fifo = fp"{root}/pipe"
+      let regular = fp"{root}/regular"
+      let stderr = fp"{root}/stderr"
+      fs.mkfifo(fifo, 0o600)
+      regular.write("preserve")
+      let source = if side == "source" { fifo } else { regular }
+      let dest = if side == "source" { regular } else { fifo }
+      let script = fp"{root}/copy.xsh"
+      script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\", force: true)?\n")
+      let copier = spawn process.command_argv(
+        ctx.xsh_bin, [ctx.xsh_bin, script, source, dest], root, {}, b"", fp"{root}/stdout", stderr,
+      )?
+      defer {
+        if let Ok(_) = process.kill(copier.pid, signal: "0") {
+          copier.cancel(signal: "KILL", kill_after: 0ms)
+        }
+      }
+
+      # Do not accidentally count a signal delivered during startup as success.
+      let expected = source.resolve()?
+      let started = time.now()
+      var opened = false
+      while ! opened {
+        for fd in fs.children(fp"/proc/{copier.pid}/fd")? {
+          if let Ok(target) = fd.path.readlink() {
+            if target == expected {
+              opened = true
+            }
+          }
+        }
+        if time.now() - started > 5000 {
+          test.fail(f"copy never opened {source}: {stderr.read_text()?}")
+        }
+        time.sleep(10ms)
+      }
+      process.kill(copier.pid, signal:)
+      let finished = process.wait_timeout([copier], 5s)?
+      if let child = finished {
+        let status = child.status.shell_code()?
+        assert status == 3, f"{side} {signal}: got {status}: {stderr.read_text()?}"
+      } else {
+        test.fail(f"{signal} did not interrupt the {side} FIFO open")
+      }
+      assert regular.read_text()? == "preserve"
+      assert fs.stat(fifo)?.kind == "fifo"
+    }
+  }
+}
+
+test test_copy_file_empty_fifo_peer_is_eof { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("Linux FIFO peer detection")
+  }
+  let root = test.temp_dir(ctx, name: "fs-copy-empty-peer")?
+  let fifo = fp"{root}/in"
+  let dest = fp"{root}/out"
+  fs.mkfifo(fifo, 0o600)
+  dest.write("truncate")
+  let script = fp"{root}/copy.xsh"
+  script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\")?\n")
+  let copier = spawn process.command_argv(
+    ctx.xsh_bin, [ctx.xsh_bin, script, fifo, dest], root, {}, b"", fp"{root}/stdout", fp"{root}/stderr",
+  )?
+  defer {
+    if let Ok(_) = process.kill(copier.pid, signal: "0") {
+      copier.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  let writer = spawn process.command_argv(
+    "sh", ["sh", "-c", ": >\"$1\"", "sh", fifo], root, {}, b"", fp"{root}/writer-out", fp"{root}/writer-err",
+  )?
+  defer {
+    if let Ok(_) = process.kill(writer.pid, signal: "0") {
+      writer.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  let finished = process.wait_timeout([copier], 5s)?
+  if let child = finished {
+    assert child.status.shell_code()? == 0
+  } else {
+    test.fail("an empty writer closed, but the copy kept waiting")
+  }
+  let closed = process.wait_timeout([writer], 5s)?
+  if let child = closed {
+    assert child.status.shell_code()? == 0
+  } else {
+    test.fail("the copy did not open the FIFO for reading")
+  }
+  assert dest.read_text()? == ""
+}

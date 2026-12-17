@@ -21,21 +21,9 @@ export const UNRESOLVED_PREFIX = "cleanup-unresolved:"
 # 35 on macOS.
 const BUSY_ERRNOS = [11, 35]
 
-# The errnos for which Python's `Path.is_dir` and its relatives answer false
-# instead of failing: ENOENT, EBADF, ENOTDIR and ELOOP.
-const ABSENT_ERRNOS = [2, 9, 20, 40]
-
-## The kind of the entry at `entry` (`file`, `dir`, `symlink`, ...), following
-## a symlink when `follow`, or null when there is none. Unlike `Path.is_dir`,
-## a missing entry is an answer, not an error.
+## The entry kind, or null only for an absent entry or non-directory prefix.
 export proc entry_kind(entry: Path, follow = false) [fs, error] -> Result[Str?, Error] {
-  match fs.stat(entry, follow_symlinks: follow) {
-    Ok(info) => Ok(info.kind)
-    Err(failure) => {
-      return Ok(null) when (failure.errno ?? 0) in ABSENT_ERRNOS
-      Err(failure)
-    }
-  }
+  entry.kind(follow_symlinks: follow)
 }
 
 ## Why a lease could not be taken. `Busy` is contention: another run holds a

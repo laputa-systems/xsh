@@ -635,6 +635,12 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 description: "Select exact test IDs from a nonempty JSON string array (cannot combine with FILTER, --exact, or --exact-id)",
             },
             OptionSpec {
+                names: &["--progress"],
+                arg: OptionArg::Flag,
+                repeatable: false,
+                description: "Report native test discovery progress on stderr",
+            },
+            OptionSpec {
                 names: &["--events-jsonl"],
                 arg: OptionArg::value("PATH"),
                 repeatable: false,

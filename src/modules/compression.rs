@@ -3,7 +3,7 @@ use crate::source::Span;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
-use xsh_archive::{BUFFER_SIZE, Codec, Encode, Encoder, GzipHeader, SNIFF_LEN};
+use xsh_archive::{BUFFER_SIZE, Codec, Deflate, Encode, Encoder, GzipHeader, SNIFF_LEN};
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn linux_module_reader(path: &Path) -> io::Result<Box<dyn Read>> {
@@ -78,21 +78,43 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn transform_io(request: TransformRequest<'_>) -> io::Result<()> {
+enum Transform {
+    Encode(Encode),
+    Decode(Vec<Codec>),
+    Deflate(Deflate),
+}
+
+fn plan(request: &TransformRequest<'_>) -> io::Result<Transform> {
     if request.test && (request.destination.is_some() || !request.decode) {
         return Err(invalid("integrity testing requires decode and no destination"));
     }
     if request.pass_through && (!request.decode || request.test || request.destination.is_some()) {
         return Err(invalid("pass-through requires decoding to stdout without integrity testing"));
     }
-    let formats = parse_formats(request.format, request.decode)?;
-    let codec = formats[0];
-    // The level only shapes encoding, so a detected format has no level to check.
-    let encode = if formats.len() > 1 {
-        None
-    } else {
-        Some(Encode::new(codec, Some(request.level)).map_err(io::Error::from)?)
+    let framing = match request.format {
+        "zlib" => Some(Deflate::Zlib),
+        "deflate-raw" => Some(Deflate::Raw),
+        _ => None,
     };
+    if let Some(framing) = framing {
+        if request.pass_through {
+            return Err(invalid("explicit DEFLATE framing does not support pass-through"));
+        }
+        if !(0..=9).contains(&request.level) {
+            return Err(invalid("DEFLATE level must be between 0 and 9"));
+        }
+        return Ok(Transform::Deflate(framing));
+    }
+    let formats = parse_formats(request.format, request.decode)?;
+    if formats.len() > 1 {
+        return Ok(Transform::Decode(formats));
+    }
+    let encode = Encode::new(formats[0], Some(request.level)).map_err(io::Error::from)?;
+    Ok(if request.decode { Transform::Decode(formats) } else { Transform::Encode(encode) })
+}
+
+fn transform_io(request: TransformRequest<'_>) -> io::Result<()> {
+    let transform = plan(&request)?;
     let mut metadata = None;
     let input: Box<dyn Read + Send> = if let Some(path) = request.source {
         let file = File::open(path)?;
@@ -128,23 +150,32 @@ fn transform_io(request: TransformRequest<'_>) -> io::Result<()> {
         crate::startup_stdio::check(1)?;
         Box::new(io::stdout().lock())
     };
-    let original_time = if request.decode {
-        decode(input, output, &formats, request.pass_through)?
-    } else {
-        let mut encode = encode.expect("encoding names exactly one format");
-        if request.metadata && codec == Codec::Gzip {
-            use std::os::unix::ffi::OsStrExt;
-            let name = request.source.and_then(Path::file_name).map(|name| name.as_bytes().to_vec()).unwrap_or_default();
-            let mtime = metadata.as_ref().map(fs::Metadata::modified).transpose()?
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_secs().min(u32::MAX as u64) as u32).unwrap_or(0);
-            encode = encode.with_gzip_header(GzipHeader { name, mtime });
+    let original_time = match transform {
+        Transform::Decode(formats) => decode(input, output, &formats, request.pass_through)?,
+        Transform::Deflate(framing) => {
+            let output = BufWriter::with_capacity(BUFFER_SIZE, output);
+            if request.decode {
+                framing.decode(BufReader::with_capacity(BUFFER_SIZE, input), output)?;
+            } else {
+                framing.encode(input, output, request.level as u32)?;
+            }
+            None
         }
-        if let Some(length) = metadata.as_ref().map(fs::Metadata::len) {
-            encode = encode.with_size_hint(length);
+        Transform::Encode(mut encode) => {
+            if request.metadata && encode.codec() == Codec::Gzip {
+                use std::os::unix::ffi::OsStrExt;
+                let name = request.source.and_then(Path::file_name).map(|name| name.as_bytes().to_vec()).unwrap_or_default();
+                let mtime = metadata.as_ref().map(fs::Metadata::modified).transpose()?
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs().min(u32::MAX as u64) as u32).unwrap_or(0);
+                encode = encode.with_gzip_header(GzipHeader { name, mtime });
+            }
+            if let Some(length) = metadata.as_ref().map(fs::Metadata::len) {
+                encode = encode.with_size_hint(length);
+            }
+            write_encoded(input, output, &encode)?;
+            None
         }
-        write_encoded(input, output, &encode)?;
-        None
     };
     if let Some(temp) = temp {
         if let Some(metadata) = metadata {
@@ -173,7 +204,7 @@ fn write_encoded<R: Read, W: Write>(mut input: R, output: W, encode: &Encode) ->
 }
 
 // Candidate formats for one transform. A single name is that format; "auto"
-// detects among every decodable format and a comma-separated list detects among
+// detects among the sniffable formats and a comma-separated list detects among
 // the named ones. Detection only makes sense when decoding, because encoding has
 // no input to inspect.
 fn parse_formats(value: &str, decode: bool) -> io::Result<Vec<Codec>> {

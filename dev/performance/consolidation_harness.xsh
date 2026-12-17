@@ -12,10 +12,9 @@
 ##!
 ##! A child runs with the environment of this process overlaid by the one it is
 ##! given, so the container starts the runner with exactly the variables that
-##! every comparator shares. Neither the CPU time of a child nor its peak
-##! memory is available to a spawned child (XSH-481); a timed sample records
-##! them as null, and the dedicated memory runs read the peak from
-##! `/usr/bin/time`.
+##! every comparator shares. Timed samples record child wait CPU and raw
+##! wait RSS, which on Linux can include the launcher's high-water mark.
+##! Dedicated RSS runs keep their lighter `/usr/bin/time` launcher.
 ##!
 ##! The module imports only siblings, because the container mounts this
 ##! directory and nothing else of the checkout's tools.
@@ -493,6 +492,11 @@ export proc invoke(
     problem = problem ?? "a process outside the killed group still holds the output pipes"
   }
 
+  let usage = if measured and !timed_out {
+    if let done = exited { done.status.usage()? } else { null }
+  } else {
+    null
+  }
   var peak = null
   if problem == null {
     if let report = rss_report {
@@ -530,8 +534,9 @@ export proc invoke(
     first_useful_stdout_ns: pipes.first_useful_ns,
     useful_stdout_observed: pipes.observed,
     useful_stdout_prefix_bytes: if let prefix = useful_prefix { prefix.len() } else { null },
-    cpu_ns: null,
+    cpu_ns: if let used = usage { used.user_ns + used.system_ns } else { null },
     max_rss_bytes: peak,
+    status_max_rss_bytes: if let used = usage { used.max_rss_bytes } else { null },
     resource_scope: if peak == null { null } else { "time_wait4_child_peak" },
     status: status,
     timed_out: timed_out,
@@ -1216,6 +1221,8 @@ export proc inside(request: Request, here: Path) [fs, net, process, env, time, e
       filesystem: "warm",
       process: "fresh",
       timing: "serialized wall clock including process creation, script loading/checking, helpers, stdout/stderr capture",
+      cpu: "child wait user + system CPU in nanoseconds, including waited descendants",
+      status_rss: "raw child wait peak bytes; Linux includes the launcher high-water mark; not comparable to dedicated RSS samples",
       first_useful_stdout: "first complete expected stdout line observed on the host pipe; not first byte",
       order: "cyclic rotation with alternating reversal; offsets include round index",
       warmups_per_tool_workload: 1,

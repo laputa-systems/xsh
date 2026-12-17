@@ -18,6 +18,10 @@ fn production_matches_lean_producer_callback_effects() {
         let (denials, stdout) = observation
             .split_once('\t')
             .map_or((observation, None), |(denials, stdout)| (denials, Some(stdout)));
+        if let Some((caller, module)) = source.split_once("\n# fixture: helper.xsh\n") {
+            check_imported_callback(directory.path(), &path, name, caller, module, denials, stdout);
+            continue;
+        }
         let source = format!("{source}\n");
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
         assert!(parsed.diagnostics.is_empty(), "{name}: {:?}", parsed.diagnostics);
@@ -29,7 +33,7 @@ fn production_matches_lean_producer_callback_effects() {
                 Some(DiagnosticCode::CheckEffectViolation),
                 "{name}: {diagnostic:?}"
             );
-            let effect = ["time", "error"]
+            let effect = ["time", "error", "io"]
                 .into_iter()
                 .find(|effect| diagnostic.message.contains(&format!("`{effect}`")))
                 .unwrap_or_else(|| panic!("{name}: unexpected effect in {diagnostic:?}"));
@@ -65,4 +69,44 @@ fn production_matches_lean_producer_callback_effects() {
             }
         }
     }
+}
+
+fn check_imported_callback(
+    directory: &std::path::Path,
+    path: &std::path::Path,
+    name: &str,
+    caller: &str,
+    module: &str,
+    denials: &str,
+    stdout: Option<&str>,
+) {
+    // Exercise the real module loader; the single-arena replay does not resolve imports.
+    std::fs::write(directory.join("helper.xsh"), format!("{module}\n")).unwrap();
+    std::fs::write(path, format!("{caller}\n")).unwrap();
+    let output = run_script(RunOptions {
+        script: path.to_str().unwrap().to_owned(),
+        args: Vec::new(),
+        coverage_trace_dir: None,
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if denials == "-" {
+        assert_eq!(output.status, 0, "{name}: {stderr}");
+        assert!(stderr.is_empty(), "{name}: {stderr}");
+        let expected = stdout.expect("imported success needs a trace").replace('|', "\n") + "\n";
+        assert_eq!(output.stdout, expected.as_bytes(), "{name}: stdout");
+        return;
+    }
+
+    assert_eq!(output.status, 2, "{name}: {stderr}");
+    assert!(output.stdout.is_empty(), "{name}: stdout");
+    let diagnostics: Vec<_> = stderr.lines().filter(|line| line.starts_with("err[")).collect();
+    let mut expected = Vec::new();
+    for denial in denials.split('|') {
+        let (effect, expression) = denial.split_once('@').unwrap();
+        assert!(stderr.contains(expression), "{name}: {stderr}");
+        expected.push(format!(
+            "err[check.effect-violation]: effect `{effect}` required by `helper.relay` is not in caller's declared effects"
+        ));
+    }
+    assert_eq!(diagnostics, expected, "{name}: {stderr}");
 }

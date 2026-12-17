@@ -1288,3 +1288,17 @@ work(9, ["abc", "  ", "abd", "x"], [1, 2, 3])
 print ${work(5, [1, 2, 3])}
 """, status: 3, stdout: "", stderr: ["index-out-of-range: list index", ":4:21"])
 }
+
+test test_explicit_wrapped_returns_agree_across_routes { |ctx|
+  compare_routes(ctx, r"""pure optional(item: Int) -> Int? {
+  if item < 0 { return null }
+  return item
+}
+pure wrapped(item: Int) -> Result[Int] {
+  return item
+}
+print (optional(12) ?? 0)
+print (optional(-1) ?? -2)
+print (wrapped(15)?)
+""", status: 0, stdout: "12\n-2\n15\n")
+}

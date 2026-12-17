@@ -1,7 +1,7 @@
 //! File-worker state for one atomic download into a retained directory.
 //! The operation owns this state before it admits any file work. Every file
 //! command uses the same state, including commands delivered after completion.
-use super::{NetError, NetResponse, NetResult, temp_download_path};
+use super::{NetError, NetResponse, NetResult};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -43,17 +43,23 @@ impl RootedDownload {
         }
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).no_symlinks(true).mode(0o600);
-        loop {
-            let staging = temp_download_path(&self.leaf);
-            match self.parent.open_with(&staging, &options) {
-                Ok(file) => {
-                    *state = State::Writing { staging, file };
-                    return Ok(());
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(NetError::from_io("net-write", error)),
-            }
-        }
+        let prefix = xsh_root::staging::atomic_temp_prefix(
+            self.leaf.file_name().expect("validated download leaf"),
+        );
+        let staged = xsh_root::staging::atomic_temp_builder(&prefix)
+            // RootedDownload owns cleanup through the already-open directory.
+            .disable_cleanup(true)
+            // tempfile anchors relative bases to the ambient CWD. This
+            // absolute placeholder is never opened: only the generated name
+            // is used, and all filesystem work uses the retained parent.
+            .make_in("/", |candidate| {
+                let name = candidate.file_name().expect("generated staging leaf");
+                self.parent.open_with(Path::new(name), &options)
+            })
+            .map_err(|error| NetError::from_io("net-write", error))?;
+        let staging = PathBuf::from(staged.path().file_name().expect("generated staging leaf"));
+        *state = State::Writing { staging, file: staged.into_parts().0 };
+        Ok(())
     }
 
     pub(super) fn append(&self, bytes: &[u8]) -> NetResult<()> {
@@ -166,6 +172,37 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preparation_does_not_require_the_ambient_cwd() {
+        const CHILD_ROOT: &str = "XSH_TEST_DOWNLOAD_WITHOUT_CWD_ROOT";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root);
+            let op = RootedDownload::new(Root::open(&root).unwrap(), Path::new("out"), false).unwrap();
+            fs::remove_dir(root.join("detached-cwd")).unwrap();
+            assert!(std::env::current_dir().is_err(), "the child still has a named working directory");
+            op.prepare().unwrap();
+            op.append(b"retained").unwrap();
+            op.finish(response()).unwrap();
+            assert_eq!(fs::read(root.join("out")).unwrap(), b"retained");
+            return;
+        }
+
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let cwd = root.join("detached-cwd");
+        fs::create_dir(&cwd).unwrap();
+        let receipt = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(&cwd)
+            .env(CHILD_ROOT, &root)
+            .args(["--exact", "rooted_download::tests::preparation_does_not_require_the_ambient_cwd"])
+            .output()
+            .unwrap();
+        assert!(receipt.status.success(), "{}", String::from_utf8_lossy(&receipt.stdout));
+        // Independently require publication in the child, not merely its exit.
+        assert_eq!(fs::read(root.join("out")).unwrap(), b"retained");
+    }
+
     #[test]
     fn existing_destination_is_preserved_on_publication_error() {
         let dir = tempdir().unwrap();
@@ -173,6 +210,12 @@ mod tests {
         fs::write(&dest, b"before").unwrap();
         let op = RootedDownload::new(Root::open(dir.path()).unwrap(), Path::new("out"), false).unwrap();
         op.prepare().unwrap();
+        let staged = fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "out").collect::<Vec<_>>();
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].starts_with(".out.") && staged[0].ends_with(".tmp"));
+        assert_eq!(staged[0].len(), ".out.XXXXXX.tmp".len());
         op.append(b"incoming").unwrap();
         let error = op.finish(response()).unwrap_err();
         assert_eq!(error.kind, "net-dest");

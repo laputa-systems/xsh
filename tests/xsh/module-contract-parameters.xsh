@@ -221,9 +221,11 @@ print f"{m.pick(r)} {m.f(r)}"
 match raw.require(Dynamic) { Ok(_) => print "dynamic accepted"; Err(error) => print f"dynamic {error.message}" }
 let tunes = raw.require(Tunes)?
 print f"{tunes.tune(value_pick.Settings(name: "a")).level} {tunes.tuned(value_pick.Settings(name: "b")).level}"
+print (raw.require(Tunes)?.tune(value_pick.Settings(name: "c")).level)
+print (raw.require(Tunes)?.tuned(value_pick.Settings(name: "d")).level)
 match raw.require(WrongValue) { Ok(_) => print "value accepted"; Err(error) => assert error is MismatchedExport }
 """, status: 0, args: [f"{root}/value_pick.xsh"], env: {XSH_MODULE_PATH: root})?
-  assert output.stdout == "1 1\ndynamic accepted\n1 1\n", output.stdout
+  assert output.stdout == "1 1\ndynamic accepted\n1 1\n1\n1\n", output.stdout
 }
 
 # A statically imported module meets a contract entry that holds a callable
@@ -341,4 +343,32 @@ test test_static_contract_takes_any_in_a_parameter_as_require_does { |ctx|
   }
   let call = test.expect(ctx, "use variance\ntype C = module { export pure take(s: Any) -> Int }\nlet m: C = variance\nprint m.take(\"s\")\n", status: 3, env: vars)?
   assert "lowered call expected Int, found Str" in call.stderr, call.stderr
+}
+
+test test_declared_any_parameter_differs_from_concrete_module_admission { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-any-admission")?
+  fp"{root}/inc_mod.xsh".write(INC)
+  let header = r"""use inc_mod
+type Broad = module { export pure inc(x: Any) -> Int }
+type TextArg = module { export pure inc(x: Str) -> Int }
+type IntArg = module { export pure inc(x: Int) -> Int }
+let broad: Broad = inc_mod
+let text_view: TextArg = broad
+let int_view: IntArg = broad
+let _ = text_view
+"""
+  let valid = header + r"""assert int_view.inc(4) == 5
+let raw = module.load(Path(args[0]))?
+assert raw.require(TextArg) is Err(is MismatchedExport)
+let concrete = raw.require(IntArg)?
+assert concrete.inc(4) == 5
+"""
+  test.expect(ctx, valid, status: 0, args: [f"{root}/inc_mod.xsh"], env: {XSH_MODULE_PATH: root})?
+  test.expect(
+    ctx,
+    header + "let _ = int_view.inc(\"wrong\")\n",
+    status: 2,
+    stderr: ["check.type-mismatch"],
+    env: {XSH_MODULE_PATH: root},
+  )?
 }

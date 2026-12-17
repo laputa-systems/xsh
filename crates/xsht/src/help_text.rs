@@ -443,6 +443,14 @@ modules do not block an exact set.
 "#,
     },
     HelpSection {
+        title: "Discovery progress (--progress)",
+        text: r#"
+`--progress` reports discovery, loading and checking on standard error,
+including during listing. It does not change the results on standard output
+or the lifecycle event file. Without the flag, discovery is quiet.
+"#,
+    },
+    HelpSection {
         title: "Exit status",
         text: r#"
 Failures and timeouts exit 1; a cleanup or runner failure stays in the final
@@ -479,6 +487,11 @@ Outcomes are `passed`, `failed`, `skipped`, `timed_out`, `cancelled` and
 `not_executed`. Each selected ID has exactly one terminal outcome; a test never
 admitted is `not_executed` without `case_started`. The runner checks its own
 lifecycle and reports event-write and cleanup errors.
+
+With event output enabled, the runner flushes each `case_started` row before
+running that case, even with parallel workers. After a process abort, inspect
+complete start rows without a matching finish to find the possible active IDs.
+A missing finish does not by itself identify the cause of an abort.
 
 A consumer must reject unknown schemas, malformed or duplicate records, invalid
 order, missing terminal outcomes and streams without the final row: a partial

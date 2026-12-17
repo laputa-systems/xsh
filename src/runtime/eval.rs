@@ -107,29 +107,6 @@ pub(crate) fn encode_runtime_json(
     json::encode_runtime(value, pretty, span)
 }
 
-fn encode_lowered_json(
-    value: &LoweredValue,
-    pretty: bool,
-    span: Span,
-) -> Result<String, RuntimeError> {
-    json::encode_lowered(value, pretty, span)
-}
-
-fn encode_lowered_json_for_write(
-    value: &LoweredValue,
-    pretty: bool,
-    span: Span,
-) -> Result<String, RuntimeError> {
-    json::encode_lowered_for_write(value, pretty, span)
-}
-
-fn encode_lowered_json_lines_for_write(
-    values: &LoweredValue,
-    span: Span,
-) -> Result<String, RuntimeError> {
-    json::encode_lowered_lines_for_write(values, span)
-}
-
 pub(crate) fn runtime_value_type_name(value: &Value) -> &'static str {
     ValueView::Runtime(value).type_name()
 }
@@ -5512,6 +5489,10 @@ impl Evaluator {
                 if let Some(abort) = error.abort {
                     self.signal_state.finish_hook_exit(abort.status, abort.force);
                     if self.signal_state.outcome_decided && abort.status != 0 {
+                        self.write_stderr_line(&format!(
+                            "signal {} hook ended cleanup with status {}",
+                            primary.name, abort.status
+                        ));
                         return Err(error);
                     }
                     Ok(())
@@ -5757,6 +5738,10 @@ impl Evaluator {
             return;
         }
         self.signal_state.escalated_traced = true;
+        self.write_stderr_line(&format!(
+            "signal {} escalated cleanup after {}",
+            escalation.name, primary.name
+        ));
         self.trace_leaf(
             TraceKind::SignalEscalate,
             Some(span),

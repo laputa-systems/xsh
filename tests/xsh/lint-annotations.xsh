@@ -272,3 +272,41 @@ test test_assertion_helper_fix_retains_contextual_collection_domains { |ctx|
     assert_checks(file)
   }
 }
+
+test test_needless_annotation_requires_lowerable_dynamic_list_rewrites { |ctx|
+  let root = test.temp_dir(ctx, name: "needless-dynamic-list")?
+  let file = fp"{root}/rows.xsh"
+  let record_field = r"""type Skipped = {tool: Str}
+type Turn = {actions: List[Any]}
+
+pure sample() -> Turn {
+  var rows: List[Any] = []
+  let item: Any = Skipped(tool: "a")
+  rows += [item]
+  Turn(actions: rows)
+}
+
+print sample().actions.len()
+"""
+  file.write(record_field)
+  assert_checks(file)
+  assert_retained(file, rule, record_field)
+  assert_checks(file)
+
+  let call_argument = r"""pure count(items: List[Any]) -> Int { items.len() }
+
+pure sample() -> Int {
+  var rows: List[Any] = []
+  let item: Any = "a"
+  rows += [item]
+  count(rows)
+}
+
+print sample()
+"""
+  file.write(call_argument)
+  assert_checks(file)
+  let expected = call_argument.replace("var rows: List[Any]", with: "var rows")
+  assert fixed_by(file, rule, call_argument)? == expected
+  assert_checks(file)
+}

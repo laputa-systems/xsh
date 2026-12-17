@@ -1106,11 +1106,14 @@ passes it through. It is accepted exactly where `.require(Contract)` of the
 same module would succeed: a generalized export is instantiated at the
 entry, and a callable held inside a value export is held to the schemas the
 export's annotation names, or without an annotation those of the value it was
-checked as. A value typed by one module contract meets another exactly where
-every module the first admits would meet the second: each entry of the first
-stands for an export declared with its written types, so a wider parameter
-meets a narrower one, schemas compare by content, and an `Any` parameter
-meets any parameter, whose schema the call then checks. A
+checked as. Contract-to-contract assignment compares the declared entries
+using the rules in [Assignability.lean](../formal/Xsh/Typing/Assignability.lean),
+not the exports of the current module value. Its
+`contract_any_parameter_exception` witness shows why the first contract's
+`Any` parameter is an exception to reasoning about every module it admits:
+a module may fit the first contract and the first contract may fit the second,
+while the module itself does not fit the second. A call still checks its
+arguments against the actual export's own parameter. A
 `module.load` value is checked by the same rules when `.require(Contract)`
 runs. A module-typed parameter or
 return inside a contract entry is compared by them as well. A test
@@ -4871,9 +4874,10 @@ An entry script may declare one hook per signal at its top level:
   imported or loaded modules, cannot be exported, and are unsupported in
   `xshi`.
 - A hook is armed when its statement executes. It sees procs, pure functions,
-  and top-level values evaluated before it, with binding values captured when
-  it is armed. Helper calls share that snapshot. A signal that arrived before
-  arming is treated as having no hook.
+  and top-level values evaluated before it. The [lexical binding model](../formal/Xsh/Host/SignalShutdown.lean)
+  specifies what the hook reads when it starts, which of its own assignments it
+  can observe, and what outer cleanup sees. Helper calls share the hook's
+  snapshot. A signal that arrived before arming is treated as having no hook.
 - The first handled signal starts shutdown and runs its hook at most once,
   with its own defers. A second handled signal escalates: no hook re-entry,
   immediate `SIGKILL` of owned process groups, and remaining cleanup may be
@@ -5251,9 +5255,10 @@ Str-backed enums (as their wire strings). Everything else needs explicit convers
 errors, handles, command plans, ordinary enums, non-`Str`-keyed maps, and
 non-finite floats.
 
-`json.encode` and `json.write` sort record keys in both compact and pretty
-output; `pretty: true` changes indentation. A set is written as an array
-of its elements in key order, so a `Set[Str]` is a sorted array.
+`json.encode` and `json.write` sort record keys by default, in both compact
+and pretty output. See `xsht api --details full api:json.encode` for formatting
+options. A set is written as an array of its elements in key order, so a
+`Set[Str]` is a sorted array.
 `.require(Set[T])` accepts a set, or an array whose elements are distinct
 values of `T`; an array that repeats an element fails with `schema`, because
 a validation boundary does not drop data. `json.encode_lines` and

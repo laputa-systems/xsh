@@ -53,13 +53,35 @@ pub(crate) fn stat(path: PathBuf, follow: bool, span: Span) -> Result<Value, Run
     name_error_path(&shown, stat_unnamed(path, follow, span))
 }
 
-fn stat_unnamed(path: PathBuf, follow: bool, span: Span) -> Result<Value, RuntimeError> {
-    let metadata = if follow {
-        std::fs::metadata(&path)
+fn lookup_metadata(path: &Path, follow: bool) -> std::io::Result<std::fs::Metadata> {
+    if follow {
+        std::fs::metadata(path)
     } else {
-        std::fs::symlink_metadata(&path)
+        std::fs::symlink_metadata(path)
     }
-    .map_err(|error| RuntimeError::host("fs-stat", &error).with_span(span))?;
+}
+
+pub(crate) fn path_kind(
+    path: &Path,
+    follow: bool,
+    span: Span,
+) -> Result<Option<&'static str>, RuntimeError> {
+    match lookup_metadata(path, follow) {
+        Ok(metadata) => Ok(Some(kind_name(metadata.file_type()))),
+        Err(error) if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ) => Ok(None),
+        Err(error) => name_error_path(
+            &path.display().to_string(),
+            Err(RuntimeError::host("fs-stat", &error).with_span(span)),
+        ),
+    }
+}
+
+fn stat_unnamed(path: PathBuf, follow: bool, span: Span) -> Result<Value, RuntimeError> {
+    let metadata = lookup_metadata(&path, follow)
+        .map_err(|error| RuntimeError::host("fs-stat", &error).with_span(span))?;
     Ok(stat_from_metadata(&metadata))
 }
 
@@ -662,6 +684,59 @@ pub(crate) fn copy_file(
     name_error_path(&shown, copy_file_unnamed(source, dest, options, canceled, span))
 }
 
+// A FIFO writer cannot poll a descriptor before open succeeds. A reader can
+// poll, but gets no event when an idle writer connects. Bound those two
+// probes by the signal wake pipe instead of sleeping through cancellation.
+#[cfg(target_os = "linux")]
+fn wait_copy_peer<T>(
+    canceled: &mut dyn FnMut() -> Option<i32>,
+    mut probe: impl FnMut() -> std::io::Result<Option<T>>,
+) -> std::io::Result<T> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let wake = crate::runtime::process::signal_wake_reader()?;
+    let slice = rustix::time::Timespec { tv_sec: 0, tv_nsec: 10_000_000 };
+    loop {
+        stop_if_canceled(canceled)?;
+        match probe() {
+            Ok(Some(peer)) => return Ok(peer),
+            Ok(None) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+        let mut descriptors = [PollFd::new(&wake, PollFlags::IN)];
+        match poll(&mut descriptors, Some(&slice)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => {}
+            Ok(_) => crate::runtime::process::drain_signal_wake(),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_copy_writer(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::pipe::{PipeFlags, SpliceFlags, pipe_with, tee};
+    // Probe without consuming any source bytes. An idle writer returns
+    // EAGAIN, a writer with data duplicates a byte, and no writer returns
+    // zero. POLLHUP distinguishes an empty completed stream from no peer yet.
+    let (_reader, probe) = pipe_with(PipeFlags::CLOEXEC)?;
+    wait_copy_peer(canceled, || match tee(input, &probe, 1, SpliceFlags::NONBLOCK) {
+        Ok(0) => {
+            let mut descriptors = [PollFd::new(input, PollFlags::IN)];
+            poll(&mut descriptors, Some(&rustix::time::Timespec::default()))?;
+            Ok((!descriptors[0].revents().is_empty()).then_some(()))
+        }
+        Ok(_) | Err(rustix::io::Errno::AGAIN) => Ok(Some(())),
+        Err(error) => Err(error.into()),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn restore_blocking(file: &File) -> std::io::Result<()> {
+    rfs::fcntl_setfl(file, rfs::fcntl_getfl(file)? - rfs::OFlags::NONBLOCK)?;
+    Ok(())
+}
+
 fn copy_file_unnamed(
     source: PathBuf,
     dest: PathBuf,
@@ -683,12 +758,14 @@ fn copy_file_unnamed(
     if !(kind.is_file() || kind.is_fifo() || kind.is_char_device() || kind.is_block_device()) {
         return Err(fail("source is not a regular file, FIFO, or device"));
     }
+    let mut destination_fifo = None;
     let mut existed = match std::fs::metadata(&dest) {
         Ok(existing) => {
             if existing.dev() == source_metadata.dev() && existing.ino() == source_metadata.ino() {
                 return Err(fail("source and destination are the same file"));
             }
             let kind = existing.file_type();
+            destination_fifo = kind.is_fifo().then_some((existing.dev(), existing.ino()));
             if !(kind.is_file() || kind.is_fifo() || kind.is_char_device() || kind.is_block_device()) {
                 return Err(fail("destination is not a regular file, FIFO, or device"));
             }
@@ -712,20 +789,26 @@ fn copy_file_unnamed(
     // A clone request never transfers bytes, so opening a FIFO must not wait
     // for its peer: the kernel's refusal (or ENXIO without a reader) is the
     // answer.
-    let open_flags = if options.reflink == Policy::Always {
+    let open_flags = |fifo| if options.reflink == Policy::Always || (cfg!(target_os = "linux") && fifo) {
         libc::O_NONBLOCK
     } else {
         0
     };
     let input = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(open_flags)
+        .custom_flags(open_flags(kind.is_fifo()))
         .open(&source)
         .map_err(host)?;
     let metadata = input.metadata().map_err(host)?;
     let opened_kind = metadata.file_type();
     if !(opened_kind.is_file() || opened_kind.is_fifo() || opened_kind.is_char_device() || opened_kind.is_block_device()) {
         return Err(fail("source is not a regular file, FIFO, or device"));
+    }
+    #[cfg(target_os = "linux")]
+    if opened_kind.is_fifo() && options.reflink != Policy::Always {
+        wait_copy_writer(&input, canceled)
+            .and_then(|()| restore_blocking(&input))
+            .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)).with_span(span))?;
     }
     let len = metadata.len();
     let mode = options
@@ -738,11 +821,40 @@ fn copy_file_unnamed(
             .create_new(!options.overwrite)
             .truncate(false)
             .mode(mode)
-            .custom_flags(open_flags)
+            .custom_flags(open_flags(destination_fifo.is_some()))
             .open(&dest)
     };
     let mut destination_replaced = false;
-    let output = match open_destination() {
+    let opened = open_destination();
+    #[cfg(target_os = "linux")]
+    let opened = if let Some(identity) = destination_fifo
+        && options.reflink != Policy::Always
+        && opened.as_ref().is_err_and(|error| error.raw_os_error() == Some(libc::ENXIO))
+    {
+        // No reader is not an open failure that force should turn into an
+        // unlink. Neither is a canceled wait. Only retry the same FIFO.
+        let file = wait_copy_peer(canceled, || {
+            let current = std::fs::metadata(&dest)?;
+            if (current.dev(), current.ino()) != identity || !current.file_type().is_fifo() {
+                return Err(std::io::Error::other("destination FIFO changed while waiting"));
+            }
+            match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&dest) {
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Ok(None),
+                Ok(file) => {
+                    let pinned = file.metadata()?;
+                    if (pinned.dev(), pinned.ino()) != identity || !pinned.file_type().is_fifo() {
+                        return Err(std::io::Error::other("destination FIFO changed while waiting"));
+                    }
+                    Ok(Some(file))
+                }
+                Err(error) => Err(error),
+            }
+        }).map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)).with_span(span))?;
+        Ok(file)
+    } else {
+        opened
+    };
+    let output = match opened {
         Ok(output) => output,
         Err(_) if options.force && options.overwrite && existed => {
             // The source is already open, so its read failure cannot delete a
@@ -777,6 +889,10 @@ fn copy_file_unnamed(
     let destination_kind = destination_metadata.file_type();
     if !(destination_kind.is_file() || destination_kind.is_fifo() || destination_kind.is_char_device() || destination_kind.is_block_device()) {
         return Err(fail("destination is not a regular file, FIFO, or device"));
+    }
+    #[cfg(target_os = "linux")]
+    if destination_kind.is_fifo() && options.reflink != Policy::Always {
+        restore_blocking(&output).map_err(host)?;
     }
     let mut attempts = CopyAttemptErrors::default();
     let new_destination = !existed;

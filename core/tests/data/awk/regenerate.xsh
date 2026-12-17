@@ -273,26 +273,10 @@ proc key(row: Stored) [error] -> Result[Str] {
 
 # One row as Python's json.dump wrote it: fields in declaration order, compact separators, non-ASCII text kept.
 proc encoded(row: Stored) [error] -> Result[Str] {
-  let fields = [
-    f"\"name\":{json.encode(row.name)?}",
-    f"\"args\":{json.encode(row.args)?}",
-    f"\"stdin\":{json.encode(row.stdin)?}",
-    f"\"stdin_b64\":{json.encode(row.stdin_b64)?}",
-    f"\"files\":{json.encode(row.files)?}",
-    f"\"files_b64\":{json.encode(row.files_b64)?}",
-    f"\"modes\":{json.encode(row.modes)?}",
-    f"\"links\":{json.encode(row.links)?}",
-    f"\"dirs\":{json.encode(row.dirs)?}",
-    f"\"env\":{json.encode(row.env)?}",
-    f"\"stdout\":{json.encode(row.stdout)?}",
-    f"\"stdout_b64\":{json.encode(row.stdout_b64)?}",
-    f"\"stderr\":{json.encode(row.stderr)?}",
-    f"\"stderr_b64\":{json.encode(row.stderr_b64)?}",
-    f"\"status\":{row.status}",
-    f"\"xsh\":{json.encode(row.xsh)?}",
-    f"\"loose\":{json.encode(row.loose)?}",
-  ]
-  Ok("{" + fields.join(",") + "}")
+  json.encode(row, field_order: [
+    "name", "args", "stdin", "stdin_b64", "files", "files_b64", "modes", "links", "dirs", "env",
+    "stdout", "stdout_b64", "stderr", "stderr_b64", "status", "xsh", "loose",
+  ])
 }
 
 proc write_rows(file: Path, rows: List[Stored]) [fs, error] {
