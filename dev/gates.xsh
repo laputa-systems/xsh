@@ -2263,6 +2263,10 @@ proc prepared_harness(spec: contract.CommandSpec, output: Path, target_dir: Path
   let executable_path = fp"{executable}".resolve()?
   let owned = target_dir.resolve()?.display() + "/"
   return Err(PlanError.Invalid(detail: "Cargo test executable escapes owned products")) when ! executable_path.display().starts_with(owned)
+  let evidence = owned + ".gate-evidence"
+  if executable_path.display() == evidence or executable_path.display().starts_with(evidence + "/") {
+    return Err(PlanError.Invalid(detail: "Cargo test executable uses reserved gate evidence directory"))
+  }
   {...spec, executable: executable_path.display(), argv: [executable_path.display(), @harness_arguments(spec.argv)]}
 }
 
@@ -2391,10 +2395,53 @@ export pure case_evidence_path(ctx: context.Context, id: Str) -> Path {
   fp"{ctx.root}/.work/gate/cases/{case_evidence_name(id)}.json"
 }
 
-# Same filesystem as Cargo's artifacts, outside the build profiles kache
-# collects. These links are evidence only, never candidates for execution.
-pure cargo_evidence_path(ctx: context.Context, id: Str) -> Path {
-  fp"{ctx.target_dir}/.gate-evidence/{case_evidence_name(id)}"
+# The local marker follows the checkout into a container even when every
+# checkout is mounted at /work. Creation never replaces another run's marker.
+proc cargo_evidence_directory(ctx: context.Context, create = false) [fs, error] -> Result[Path?, Error] {
+  let marker = fp"{ctx.root}/.work/gate/cargo-owner"
+  if ! marker.exists(follow_symlinks: false) {
+    return null unless create
+    stages.ensure_dir(marker.parent())
+    let scratch = fs.tempdir_in(marker.parent())?
+    let directory = scratch.host_path()?
+    let pending = fp"{directory}/owner"
+    pending.write(hash.sha256(bytes.from_text(directory.display())).hex())
+    match pending.rename(to: marker, overwrite: false) {
+      Ok(_) => {}
+      Err(cause) => { return Err(cause) when (cause.errno ?? 0) != 17 }
+    }
+  }
+  guard fs.stat(marker, follow_symlinks: false)?.kind == "file" else { fail "invalid Cargo evidence owner file" }
+  let owner = marker.read_text()?
+  guard owner.byte_len() == 64 and owner.delete("0123456789abcdef") == "" else {
+    fail "invalid Cargo evidence owner ID"
+  }
+  # Same filesystem as Cargo's artifacts, outside the collected profiles.
+  let base = fp"{ctx.target_dir}/.gate-evidence"
+  let directory = fp"{base}/{owner}"
+  for folder in [base, directory] {
+    if folder.exists(follow_symlinks: false) {
+      guard fs.stat(folder, follow_symlinks: false)?.kind == "dir" else { fail f"invalid Cargo evidence directory: {folder}" }
+    } else if create {
+      stages.ensure_dir(folder)
+    }
+  }
+  directory
+}
+
+proc unlink_cargo_evidence(file: Path) [fs, error] {
+  if file.exists(follow_symlinks: false) { file.unlink() }
+}
+
+proc prune_cargo_evidence(ctx: context.Context, profile: tests.TestProfile, directory: Path, plan: CatalogPlan) [fs, error] {
+  let known = catalogue(ctx, profile, Selection(areas: all_areas(), native_files: []), [])?
+  let names = [case_evidence_name(entry.id) for entry in known + plan.cases]
+  for held in directory.glob("*")? {
+    # No recursive deletes, symlink traversal, or lookups outside this owner.
+    if held.name() not in names and fs.stat(held, follow_symlinks: false)?.kind == "file" {
+      held.unlink()
+    }
+  }
 }
 
 pure full_evidence_path(ctx: context.Context) -> Path {
@@ -2451,7 +2498,9 @@ export proc evidence_state(ctx: context.Context, record_path: Path, id: Str, cur
   }
   var required = record.products
   if let original = cargo_original {
-    let retained = evidence_product(ctx, cargo_evidence_path(ctx, id).display(), original.digest, original.mode)
+    let owner = cargo_evidence_directory(ctx) ?? { |cause| return Stale(f"Cargo evidence unavailable: {cause.message}") }
+    guard let directory = owner else { return Stale("missing Cargo evidence owner") }
+    let retained = evidence_product(ctx, fp"{directory}/{case_evidence_name(id)}".display(), original.digest, original.mode)
     return Stale("missing retained Cargo harness binding") when retained not in record.products
     let location = evidence_product_path(ctx, original)
     # Only an absent transient artifact is allowed; a replacement at the
@@ -2615,6 +2664,9 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
     }
   }
   tests.run_commands(focused_product_builds(ctx, profile, plan.products, planned_commands)?)
+  let prepare_cargo = ![spec for spec in planned_commands if spec.executable == "cargo" and spec.argv[1] == "test"].is_empty()
+  let cargo_evidence = if prepare_cargo { cargo_evidence_directory(ctx, create: true)? } else { null }
+  if let owner = cargo_evidence { prune_cargo_evidence(ctx, profile, owner, plan) }
   var native: NativeUser? = null
   var native_prepared = false
   let binding_started = time.monotonic()?
@@ -2625,11 +2677,13 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
   var harness_bindings: Map[ProductObservation] = {}
   for entry in plan.cases {
     case_evidence_path(ctx, entry.id).remove()
-    let retained_path = cargo_evidence_path(ctx, entry.id)
-    retained_path.remove()
+    let retained_path = if let owner = cargo_evidence { fp"{owner}/{case_evidence_name(entry.id)}" } else { null }
+    if let retained = retained_path { unlink_cargo_evidence(retained) }
     var recorded = false
     defer {
-      if ! recorded { retained_path.remove() }
+      if ! recorded {
+        if let retained = retained_path { unlink_cargo_evidence(retained) }
+      }
     }
     var commands: List[contract.CommandSpec] = []
     var outside_lane = 0
@@ -2902,9 +2956,17 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
           return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2 and command.executable == xsht and command.argv[1] == "test"
           return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
           if let executable = harness {
-            stages.ensure_dir(retained_path.parent())
-            fp"{executable}".hardlink(at: retained_path)
-            let current = bind_product(ctx, retained_path.display(), executable, entry.id, available_ns - (time.monotonic()? - case_started))?
+            guard let retained = retained_path else {
+              return Err(ExecutionError.ProductUnavailable(product: executable, detail: "missing Cargo evidence directory"))
+            }
+            match fp"{executable}".hardlink(at: retained) {
+              Ok(_) => {}
+              Err(cause) => {
+                return Err(ExecutionError.ProductUnavailable(product: executable,
+                  detail: f"Cargo evidence requires hard links in the target filesystem: {cause.message}"))
+              }
+            }
+            let current = bind_product(ctx, retained.display(), executable, entry.id, available_ns - (time.monotonic()? - case_started))?
             return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_bindings.get(executable)?
           }
           require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
@@ -2924,7 +2986,10 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
         var cargo_original: EvidenceProduct? = null
         if let executable = harness {
           let observed = harness_bindings.get(executable)?
-          bound += [evidence_product(ctx, retained_path.display(), observed.digest, observed.mode)]
+          guard let retained = retained_path else {
+            return Err(ExecutionError.ProductUnavailable(product: executable, detail: "missing Cargo evidence path"))
+          }
+          bound += [evidence_product(ctx, retained.display(), observed.digest, observed.mode)]
           cargo_original = evidence_product(ctx, executable, observed.digest, observed.mode)
         }
         store_evidence(case_evidence_path(ctx, entry.id), entry.id, source, bound, ctx.target.triple, tests.profile_name(profile), outside_lane:, cargo_original:)
