@@ -92,3 +92,29 @@ test a_report_with_no_scored_cells_is_the_same_with_the_flag_off_and_on {
   let on = luna.render(stored, [luna.Found(item:, record: null)], null, true)?
   assert off.text == on.text and !on.complete
 }
+
+test strict_confidence_bounds_decide_difference_and_ratio_margins {
+  assert luna.margin_reading(null, 0.10, false) == "undefined"
+  assert luna.margin_reading(luna.Bounds(low: -0.05, high: 0.02), 0.10, false) == "comparable"
+  assert luna.margin_reading(luna.Bounds(low: -0.30, high: -0.12), 0.10, false) == "worse"
+  assert luna.margin_reading(luna.Bounds(low: -0.10, high: 0.0), 0.10, false) == "inconclusive"
+  assert luna.margin_reading(luna.Bounds(low: -0.20, high: -0.10), 0.10, false) == "inconclusive"
+  assert luna.margin_reading(luna.Bounds(low: 1.1, high: 1.2), 1.25, true) == "comparable"
+  assert luna.margin_reading(luna.Bounds(low: 1.1, high: 1.25), 1.25, true) == "not established"
+}
+
+test only_exclusions_above_the_limit_invalidate_a_registered_comparison {
+  let registration = luna.Registration(
+    max_excluded_fraction: 0.1, primary: luna.Measure("First", .First, 0.1),
+    secondary: [luna.Measure("Final", .Final, 0.1), luna.Measure("Cost", .TokensRatio, 1.25)],
+    sensitivity_measure: "First", sensitivity_excluded: ["t2"],
+  )
+  let invalid = luna.decision_rows([], "xsh-luna", registration, 8, 72, [])?
+  assert "The run is invalid" in invalid[-1]
+  let draws = pyrandom.random_floats(7, 4000 * 2)?
+  let rows = luna.decision_rows(the_cells()?, "xsh-luna", registration, 1, 10, draws)?
+  assert rows[4] == "| First (primary) | -100.0% [-100.0, -100.0] | -10.0% | worse |"
+  assert rows[5] == "| Final (secondary) | 0.0% [0.0, 0.0] | -10.0% | comparable |"
+  assert rows[6] == "| Cost (secondary) | 2.50 [2.00, 3.00] | 1.25x | not established |"
+  assert rows[7] == "| First (sensitivity, 1 tasks) | -100.0% [-100.0, -100.0] | -10.0% | worse |"
+}

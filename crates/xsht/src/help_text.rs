@@ -443,6 +443,14 @@ modules do not block an exact set.
 "#,
     },
     HelpSection {
+        title: "Discovery progress (--progress)",
+        text: r#"
+`--progress` reports discovery, loading and checking on standard error,
+including during listing. It does not change the results on standard output
+or the lifecycle event file. Without the flag, discovery is quiet.
+"#,
+    },
+    HelpSection {
         title: "Exit status",
         text: r#"
 Failures and timeouts exit 1; a cleanup or runner failure stays in the final

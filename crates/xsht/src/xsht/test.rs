@@ -45,6 +45,7 @@ pub(crate) struct TestOptions {
     pub(crate) exact_ids: Vec<String>,
     pub(crate) exact_ids_file: Option<PathBuf>,
     pub(crate) events_jsonl: Option<std::path::PathBuf>,
+    pub(crate) progress: bool,
     pub(crate) nocapture: bool,
     pub(crate) fail_fast: bool,
     pub(crate) keep_temp: bool,
@@ -1210,6 +1211,9 @@ fn discover_native_tests(
     configs: &ConfigCache,
     options: &TestOptions,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
+    if options.progress {
+        write_test_error("xsht: finding native test files\n");
+    }
     let mut files = Vec::new();
     for root in roots {
         if root.exists() {
@@ -1241,7 +1245,13 @@ fn discover_native_tests(
         });
     }
     if test_files.is_empty() {
+        if options.progress {
+            write_test_error("xsht: no native test files selected\n");
+        }
         return Ok(Vec::new());
+    }
+    if options.progress {
+        write_test_error(&format!("xsht: native test files to load: {}\n", test_files.len()));
     }
 
     let mut reports: Vec<Option<Vec<TestCase>>> =
@@ -1288,12 +1298,16 @@ fn discover_native_tests(
 
     // Loading uses one immutable workspace so roots can share module records.
     // Keep checking bounded and restore sorted file order after workers finish.
+    let total = workspace.entries.len();
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
         .min(32)
-        .min(workspace.entries.len());
+        .min(total);
     let next_entry = AtomicUsize::new(0);
+    if options.progress {
+        write_test_error(&format!("xsht: native test files to check: {total}\n"));
+    }
     let mut entry_reports = std::thread::scope(|scope| {
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
         for _ in 0..worker_count {
@@ -1332,16 +1346,30 @@ fn discover_native_tests(
                 .expect("spawn native test discovery worker");
         }
         drop(report_tx);
-        report_rx.iter().collect::<Vec<_>>()
+        if !options.progress {
+            return report_rx.iter().collect::<Vec<_>>();
+        }
+        let mut last_update = Instant::now();
+        report_rx.iter().enumerate().map(|(index, report)| {
+            let checked = index + 1;
+            if checked < total && last_update.elapsed() >= Duration::from_secs(1) {
+                write_test_error(&format!("xsht: checked {checked}/{total} native test files\n"));
+                last_update = Instant::now();
+            }
+            report
+        }).collect::<Vec<_>>()
     });
     if native_cancellation_output().is_some() {
         return Err(NativeTestDiscoveryError::Cancelled);
     }
     assert_eq!(
         entry_reports.len(),
-        workspace.entries.len(),
+        total,
         "native test discovery worker panicked"
     );
+    if options.progress {
+        write_test_error(&format!("xsht: checked {total}/{total} native test files\n"));
+    }
     entry_reports.sort_unstable_by_key(|(file_index, _)| *file_index);
     for (file_index, cases) in entry_reports {
         reports[file_index] = Some(cases);
@@ -2608,7 +2636,7 @@ mod tests {
 
     fn runner_options() -> super::TestOptions {
         super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
-            nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
+            progress: false, nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }
 

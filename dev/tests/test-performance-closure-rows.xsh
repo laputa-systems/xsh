@@ -292,6 +292,13 @@ test test_receipt_states_follow_the_runtime_outcomes {
   assert "unknown runtime receipt" in failure(rows.receipt_state("miss", {receipt: "other", version: 1}))
 }
 
+test test_selected_cli_receipts_require_each_preparation_to_match_the_row {
+  let wrong = json.decode(r"""{"receipt":"xsh-prepared-cache","version":1,"policy":"directory","entry":{"lookup":"hit","store":"none"},"modules":{"disabled":0,"hit":0,"hit_checked":0,"miss":0,"rejected":0,"none":0,"stored":0,"store_failed":0,"store_declined":0},"preparations":[{"kind":"interface","lookup":"miss","store":"stored"},{"kind":"command","lookup":"hit","store":"none"}]}""")?.require(Map[Any])?
+  assert "not every entry preparation agrees" in failure(rows.receipt_state("hit", wrong))
+  let warm = json.decode(r"""{"receipt":"xsh-prepared-cache","version":1,"policy":"directory","entry":{"lookup":"hit","store":"none"},"modules":{"disabled":0,"hit":0,"hit_checked":0,"miss":0,"rejected":0,"none":0,"stored":0,"store_failed":0,"store_declined":0},"preparations":[{"kind":"interface","lookup":"hit","store":"none"},{"kind":"command","lookup":"hit","store":"none"}]}""")?.require(Map[Any])?
+  assert rows.receipt_state("hit", warm)? == "reused"
+}
+
 test test_receipt_file_is_one_line_or_absent { |ctx|
   let file = fp"{ctx.temp_root}/receipt.jsonl"
   assert rows.read_receipt(file)? == null
