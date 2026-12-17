@@ -979,15 +979,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 
-### XSH-477 · P4 · Path.resolve fails for a path that does not exist, so a missing destination needs a helper
-
-- **Area:** stdlib · path
-- **Where:** `Path.resolve`
-- **Problem:** `Path("/tmp/no-such/a/b").resolve()` returns `Err(No such file or directory (os error 2))`; Python's `Path.resolve()` (non-strict) resolves the existing prefix and appends the rest. bench/consolidation/prepare.py relied on that for a destination it creates later. dev/performance/consolidation_prepare.xsh carries a private helper that resolves the longest existing ancestor.
-- **Recommendation:** Add `resolve_lenient` (or a `strict` flag defaulting to the current behavior) that resolves the existing prefix and appends the remaining components. Acceptance: an api entry, a test with symlinked and missing components, and the helper goes.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-491 · P4 · A TCP listener leaves HTTP fixture scripts to parse requests by hand
 
 - **Area:** stdlib net
