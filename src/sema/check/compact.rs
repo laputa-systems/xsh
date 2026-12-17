@@ -90,6 +90,8 @@ pub struct CompactBodyFacts {
     pub resolved_type_expressions: super::ResolvedTypeExpressions<ExprId>,
     pub resolved_bindings: std::sync::Arc<super::ResolvedBindings>,
     pub binding_reads: BindingReadSites,
+    /// Static imports read as bare block tails have no expression ID.
+    pub(crate) module_tail_types: FxHashMap<super::BindingId, Type>,
     pub expr_types: FxHashMap<ExprId, Type>,
     pub projections: FxHashSet<ExprId>,
     /// Optional receivers whose checked presence proof makes their fallback unreachable.
@@ -663,6 +665,16 @@ impl CompactBodyFacts {
                 .find_map(|import| import.output().expr_types.get(span))
                 .or_else(|| checked.expr_types.get(span))
         };
+        for (&statement, &binding) in &facts.resolved_bindings.tails {
+            let Some(declaration) = facts.resolved_bindings.declarations.get(&binding) else { continue };
+            let super::BindingKind::Module(key) = declaration.kind else { continue };
+            if let Some(Type::Module(module)) = type_at(&arena.stmt_span(statement))
+                && module.exact
+                && module.origin == crate::sema::types::ModuleOrigin::Static(key)
+            {
+                facts.module_tail_types.entry(binding).or_insert_with(|| Type::Module(module.clone()));
+            }
+        }
         let references = || entry.references.iter().chain(imported.iter().flat_map(|rows| rows.references.iter()));
         let mut record_field_types = FxHashMap::default();
         for reference in references() {

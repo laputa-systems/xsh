@@ -342,6 +342,22 @@ use settings
 export pure tune(s: settings.Settings) -> settings.Settings { s }
 """
 
+test test_map_collects_modules_at_the_declared_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-map-contract")?
+  fp"{root}/plugin.xsh".write("##! Plugin.\n## A value.\nexport pure value() -> Int { 7 }\n")
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let contract = "use plugin\ntype C = module { export pure value() -> Int }\n"
+  let source = """let ms: List[C] = [1] |> map { plugin }
+let m = ms[0]
+print f"{m.value()}"
+"""
+  let output = test.expect(ctx, contract + source, status: 0, env: vars)?
+  assert output.stdout == "7\n", output.stdout
+  let wrong = "use plugin\ntype C = module { export pure value() -> Str }\n"
+  test.expect(ctx, wrong + source, status: 2, stderr: ["check.type-mismatch"], env: vars)?
+  test.expect(ctx, contract + "let stored = [plugin]\nlet ms: List[C] = stored\n", status: 2, stderr: ["check.type-mismatch"], env: vars)?
+}
+
 # A statically imported module bound to a contract is held to the
 # contract's schema declarations by the comparison `.require` makes, so the
 # two agree on each program.
@@ -380,6 +396,7 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
     "pure give() -> C { tuner }",
     "pure hand() -> C { return tuner }",
     "let ms: List[C] = [tuner]",
+    "let ms: List[C] = [1] |> map { tuner }",
     "let ms: Map[Str, C] = {a: tuner}",
     "type H = {m: C}\nlet box: H = {m: tuner}",
     "let q = tuner\nlet m: C = q",

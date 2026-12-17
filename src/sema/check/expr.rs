@@ -1355,7 +1355,7 @@ impl Checker {
                 Type::Unknown
             }
             ArenaExprKind::StructuredPipeline { input, stages } => {
-                self.check_structured_pipeline_arena(arena, source, *input, *stages)
+                self.check_structured_pipeline_arena(arena, source, *input, *stages, expected)
             }
             ArenaExprKind::Try(inner) => {
                 let inner_expected = expected
