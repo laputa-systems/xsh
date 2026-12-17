@@ -177,14 +177,17 @@ test test_gnu_tail_inotify_hash_abuse_log { |ctx|
 test test_gnu_tail_inotify_hash_abuse2_log { |ctx|
   for mode in modes() {
     let s = uu.scene(ctx)?
-    uu.touch(s, "f")
+    uu.write(s, "f", "ready\n")
     let child = following(s, fast(["-F", "f"], mode))?
     defer stop(child)
+    seen(s, "out", "ready\n")
     for _ in range(200) {
       live(child)
       uu.touch(s, "g")
       uu.at(s, "g").rename(to: uu.at(s, "f"), overwrite: true)
     }
+    uu.append(s, "f", "after rename churn\n")
+    seen(s, "out", "after rename churn\n")
     live(child)
   }
 }
