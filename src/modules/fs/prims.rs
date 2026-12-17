@@ -53,13 +53,35 @@ pub(crate) fn stat(path: PathBuf, follow: bool, span: Span) -> Result<Value, Run
     name_error_path(&shown, stat_unnamed(path, follow, span))
 }
 
-fn stat_unnamed(path: PathBuf, follow: bool, span: Span) -> Result<Value, RuntimeError> {
-    let metadata = if follow {
-        std::fs::metadata(&path)
+fn lookup_metadata(path: &Path, follow: bool) -> std::io::Result<std::fs::Metadata> {
+    if follow {
+        std::fs::metadata(path)
     } else {
-        std::fs::symlink_metadata(&path)
+        std::fs::symlink_metadata(path)
     }
-    .map_err(|error| RuntimeError::host("fs-stat", &error).with_span(span))?;
+}
+
+pub(crate) fn path_kind(
+    path: &Path,
+    follow: bool,
+    span: Span,
+) -> Result<Option<&'static str>, RuntimeError> {
+    match lookup_metadata(path, follow) {
+        Ok(metadata) => Ok(Some(kind_name(metadata.file_type()))),
+        Err(error) if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ) => Ok(None),
+        Err(error) => name_error_path(
+            &path.display().to_string(),
+            Err(RuntimeError::host("fs-stat", &error).with_span(span)),
+        ),
+    }
+}
+
+fn stat_unnamed(path: PathBuf, follow: bool, span: Span) -> Result<Value, RuntimeError> {
+    let metadata = lookup_metadata(&path, follow)
+        .map_err(|error| RuntimeError::host("fs-stat", &error).with_span(span))?;
     Ok(stat_from_metadata(&metadata))
 }
 

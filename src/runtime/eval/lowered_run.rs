@@ -5650,6 +5650,17 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::FsPathKind if values.len() == 1 || values.len() == 2 => {
+                let follow_symlinks =
+                    lowered_bool_arg_or(values.get(1).cloned(), false, "Path.kind", span)?;
+                let path = lowered_path_arg(values.remove(0), "Path.kind", span)?;
+                match fs_module::path_kind(&self.host_path(&path), follow_symlinks, span) {
+                    Ok(kind) => lowered_result_ok(
+                        kind.map_or(LoweredValue::Null, |kind| LoweredValue::Str(kind.into())),
+                    ),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::FsIsDir | RuntimeOp::FsIsFile | RuntimeOp::FsIsSymlink
                 if values.len() == 1 =>
             {

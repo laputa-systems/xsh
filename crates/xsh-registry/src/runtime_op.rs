@@ -359,6 +359,7 @@ pub enum RuntimeOp {
     FsIsDir,
     FsIsFile,
     FsIsSymlink,
+    FsPathKind,
     FsTempSibling,
     FsSymlinkAt,
     FsCloseRootIfOpen,
