@@ -2064,6 +2064,75 @@ main()?
   assert "--no-run" in compile_calls[0]
   assert "--message-format=json-render-diagnostics" in compile_calls[0]
   assert harness_calls.read_lines()? == ["runtime::eval::route_witness::tests", "runtime_env_route_witness_tests"]
+  # Simulate per-Cargo-invocation collection: preparing a distinct harness
+  # deletes the first one after its selected tests finished.
+  let cargo = fp"{root}/tools/cargo"
+  let usual_cargo = cargo.read_text()?
+  let first_program = harness.read_text()?
+  let recorded_calls = harness_calls.read_text()?
+  let template = fp"{root}/target/harness-source"
+  template.write(first_program, mode: 0o755)
+  let other = fp"{root}/target/other-test"
+  other.write(first_program.replace("let name = args[0] + \"::case\"", with: "let name = \"ambient_case\""), mode: 0o755)
+  cargo.write(usual_cargo.replace(
+    f"  print json.encode({{reason: \"compiler-artifact\", profile: {{test: true}}, executable: \"{harness}\"}})?",
+    with: f"""  let executable = if "ambient_fs_policy" in args {{
+    p"{harness}".remove()
+    "{other}"
+  }} else {{
+    let desired = p"{harness}"
+    if ! desired.exists()? {{ desired.write(p"{template}".read_text()?, mode: 0o755) }}
+    "{harness}"
+  }}
+  print json.encode({{reason: "compiler-artifact", profile: {{test: true}}, executable: executable}})?
+""",
+  ), mode: 0o755)
+  let scope = ["--case", "test-route-witness-unit", "--case", "test-ambient-fs-policy"]
+  let invocation = f"""
+use gates
+use fixtures
+proc main(...argv: List[Str]) [fs, process, env, time, error, io] {{
+  let ctx = fixtures.linux_context(p"{root}")?
+  if "--status" in argv {{
+    gates.execute(ctx, argv)?
+  }} else {{
+    gates.lane(ctx, argv)?
+  }}
+}}
+"""
+  let environment = {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+    XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"}
+  test.expect(ctx, invocation, status: 0, args: scope, env: environment)?
+  assert ! harness.exists()?
+  let readback = test.expect(ctx, invocation, status: 0, args: [@scope, "--status"], env: environment)?
+  assert "test-route-witness-unit: current" in readback.stdout, readback.stdout
+  assert "test-ambient-fs-policy: current" in readback.stdout, readback.stdout
+
+  # A present replacement is not an eviction, and modifying the shared inode
+  # in place cannot leave either the original or its evidence link current.
+  harness.write("wrong executable\n", mode: 0o755)
+  let replaced = test.expect(ctx, invocation, status: 0, args: [@scope, "--status"], env: environment)?
+  assert "test-route-witness-unit: stale (product changed" in replaced.stdout, replaced.stdout
+  harness.write(first_program, mode: 0o755)
+  let other_source = other.read_text()?
+  other.write("mutated in place\n", mode: 0o755)
+  let changed = test.expect(ctx, invocation, status: 0, args: [@scope, "--status"], env: environment)?
+  assert "test-ambient-fs-policy: stale (product changed" in changed.stdout, changed.stdout
+  assert "/.gate-evidence/test-ambient-fs-policy" in changed.stdout, changed.stdout
+  other.write(other_source, mode: 0o755)
+
+  # The last filter needs the first harness again; the fake Cargo must be
+  # invoked a third time to recreate it, never execute the saved link.
+  cargo_calls.write("")
+  test.expect(ctx, invocation, status: 0, args: [@scope, "--case", "test-route-witness-inherited-env"], env: environment)?
+  assert (cargo_calls.read_lines()? |> where .starts_with("test ")).len() == 3
+  assert harness.exists()?
+  let retained = fp"{root}/target/.gate-evidence/test-route-witness-unit"
+  assert retained.exists()?
+  assert hash.sha256(harness)? == hash.sha256(retained)?
+
+  cargo.write(usual_cargo, mode: 0o755)
+  harness_calls.write(recorded_calls)
   harness.write(f"""#!{ctx.xsh_bin}
 p"{harness}".write("changed")?
 """, mode: 0o755)
@@ -2071,6 +2140,7 @@ p"{harness}".write("changed")?
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
   }})?
+  assert ! retained.exists()?, "a failed rerun cleans the prior harness receipt and link"
   fp"{root}/tools/cargo".write(f"""#!{ctx.xsh_bin}
 if args[0] == "test" {{
   for index in range(17) {{
