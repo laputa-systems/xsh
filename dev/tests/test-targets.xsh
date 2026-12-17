@@ -600,6 +600,30 @@ test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
   }
 }
 
+test test_a_validated_target_subset_treats_other_targets_as_unexpected { |ctx|
+  let root = test.temp_dir(ctx, name: "release-subset-validate")?
+  let artifact_dir = fp"{root}/dist"
+  artifact_dir.mkdir()
+  let release_ctx = fixtures.linux_context(root)?
+  let tag = "release-test"
+  let linux = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+  for triple in linux {
+    let suffix = target_policy.release_suffix(triple)?
+    for product in target_policy.products {
+      let artifact = fp"{artifact_dir}/{product}-{tag}-{suffix}"
+      artifact.write("release artifact", mode: 0o755)
+      fp"{artifact}.sha256".write(releases.checksum_line(artifact)?)
+    }
+  }
+
+  releases.validate_artifacts(release_ctx, tag, linux)
+  match releases.validate_artifacts(release_ctx, tag) {
+    Ok(_) => test.fail("the full set validated without Darwin products")
+    Err(error) => assert "StageError.Failed" in error.message, error.message
+  }
+}
+
 test test_unsupported_target_remains_a_structured_error {
   match target_policy.resolve("riscv64-unknown-linux-musl") {
     Ok(_) => test.fail("unsupported target resolved")

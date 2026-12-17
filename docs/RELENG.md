@@ -282,8 +282,15 @@ contain, whose Test and Lint runs passed.
 
 ### With the workflow
 
-Dispatch `.github/workflows/release.yml` on the commit. Use it when hosted
-runners are free.
+`.github/workflows/release.yml` runs by itself when the Test workflow
+succeeds on a push to master, and releases that commit; a commit that already
+has its release is skipped. It publishes the prerelease as soon as the Linux
+assets are built, using `cargo dev release validate|archive --targets` for the
+Linux triples. The Darwin assets, their archive and the full `SHA256SUMS` are
+added when the hosted macOS build finishes, after a check that the Linux
+archive checksums are unchanged. Dispatch the workflow to release a master
+commit by hand; dispatch requires every other workflow on the commit to be
+green.
 
 ### Without the workflow
 

@@ -2,6 +2,7 @@ name: Lint
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_dispatch:
@@ -10,14 +11,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
-  cancel-in-progress: true
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   CARGO_INCREMENTAL: 0
 
 jobs:
   lint:
+    if: ${{ github.event.pull_request.draft != true }}
     name: Lint on Ubuntu
     runs-on: ubuntu-26.04-arm
     steps:

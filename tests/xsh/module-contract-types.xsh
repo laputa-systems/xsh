@@ -515,6 +515,40 @@ test test_static_contract_holds_a_module_joined_with_a_contract_value { |ctx|
   }
 }
 
+test test_static_contract_checks_each_import_after_a_join { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-alternatives")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  fp"{root}/tuner.xsh".write(SCHEMA_TUNER)
+  fp"{root}/bare.xsh".write(BARE_TUNER)
+  fp"{root}/other_bare.xsh".write(BARE_TUNER)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let context = """
+use settings
+use bare
+use other_bare
+use tuner
+type C = module { export pure tune(s: settings.Bare) -> settings.Bare }
+proc need(m: C) -> Int { 1 }
+"""
+  let joins = [
+    "let m = [bare, PEER][1]\nlet n = need(m)",
+    "let m = [PEER, bare][1]\nlet n = need(m)",
+    "let m = [bare, other_bare, PEER][2]\nlet n = need(m)",
+    "let m = match 2 { 1 => bare\n  else => PEER }\nlet n = need(m)",
+    "let r = if false { {m: bare} } else { {m: PEER} }\nlet n = need(r.m)",
+    "let m = [[bare], [PEER]][1][0]\nlet n = need(m)",
+    "let u: Union[C, Str] = [bare, PEER][1]",
+    "let m: C? = [bare, PEER][1]",
+  ]
+  for join in joins {
+    let accepted = test.expect(ctx, context + join.replace("PEER", with: "other_bare") + "\nprint \"accepted\"\n", status: 0, env: vars)?
+    assert accepted.stdout == "accepted\n", f"{join}: {accepted.stderr}"
+    let refused = test.expect(ctx, context + join.replace("PEER", with: "tuner") + "\n", status: 2, stderr: ["check.type-mismatch", "found module `tuner`", "mismatched export `tune`"], env: vars)?
+    assert refused.stderr.split("[check.type-mismatch]").len() == 2, refused.stderr
+  }
+  test.expect(ctx, context + "let ms = [bare, tuner]\nlet n = need(bare)\nassert ms.len() == 2\nprint $n\n", status: 0, stdout: ["1"], env: vars)?
+}
+
 const CONTRACT_SETTINGS = """##! Settings.
 ## Settings with a default.
 export type Settings = {name: Str, level: Int = 1}

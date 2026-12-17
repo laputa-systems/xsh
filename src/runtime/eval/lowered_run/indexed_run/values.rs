@@ -285,15 +285,6 @@ impl Evaluator {
         }
     }
 
-    fn eval_indexed_stream_collect(
-        &mut self,
-        stream: crate::runtime::value::StreamValue,
-        span: Span,
-    ) -> Result<LoweredValue, RuntimeError> {
-        let items = self.collect_stream_values(stream, span)?;
-        super::super::lowered_runtime_value(Value::List(items), span)
-    }
-
     fn eval_indexed_registered_method_value(
         &mut self,
         plan: &crate::sema::schemes::RegisteredCallPlan,
@@ -310,6 +301,15 @@ impl Evaluator {
             }
             receiver => super::super::super::lowered_ops::lowered_registered_method_value(plan, receiver, values, span),
         }
+    }
+
+    fn eval_indexed_stream_collect(
+        &mut self,
+        stream: crate::runtime::value::StreamValue,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let items = self.collect_stream_values(stream, span)?;
+        super::super::lowered_runtime_value(Value::List(items), span)
     }
 
     pub(super) fn eval_indexed_registered_method_dispatch(

@@ -290,7 +290,8 @@ print sample().actions.len()
 """
   file.write(record_field)
   assert_checks(file)
-  assert_retained(file, rule, record_field)
+  let inferred_record_field = record_field.replace("var rows: List[Any]", with: "var rows")
+  assert fixed_by(file, rule, record_field)? == inferred_record_field
   assert_checks(file)
 
   let call_argument = r"""pure count(items: List[Any]) -> Int { items.len() }

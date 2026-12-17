@@ -937,11 +937,11 @@ impl Checker {
             _ => ty.to_string(),
         };
         if let (Type::Module(expected), Type::Module(actual)) = (expected, actual) {
-            let label = |module: &crate::sema::types::ModuleType| match module.origin {
-                crate::sema::types::ModuleOrigin::Contract(definition) => self.module_contract_names.get(&definition)
+            let label = |module: &crate::sema::types::ModuleType| match &module.origin {
+                crate::sema::types::ModuleOrigin::Contract(definition) => self.module_contract_names.get(definition)
                     .map_or_else(|| "module".to_string(), ToString::to_string),
-                crate::sema::types::ModuleOrigin::Static(key) => format!("module `{}`", self.static_module_name(key)),
-                crate::sema::types::ModuleOrigin::Unknown => "module".to_string(),
+                crate::sema::types::ModuleOrigin::Static(key) => format!("module `{}`", self.static_module_name(*key)),
+                crate::sema::types::ModuleOrigin::Unknown | crate::sema::types::ModuleOrigin::JoinedStatic(_) => "module".to_string(),
             };
             (label(expected), label(actual))
         } else if matches!((expected, actual), (Type::Record(_), Type::Record(_))) {

@@ -206,13 +206,21 @@ impl Checker {
         self.pending_static_module_contracts.extend(pairs.into_iter().map(|(definition, met)| (definition, met, span)));
     }
 
-    /// The pairs of a join that takes a module contract's type for a branch
-    /// or list item that holds a statically imported module, or a value of
-    /// another contract.
-    pub(super) fn defer_joined_static_module_contracts(&mut self, merged: &Type, previous: &Type, actual: &Type, span: crate::source::Span) {
-        if !self.module_contracts_declared { return; }
-        self.defer_static_module_contracts(merged, previous, span);
-        self.defer_static_module_contracts(merged, actual, span);
+    /// Hold both inputs to any contract taken by this join. If it instead
+    /// keeps a static type, retain the origins for a later contract check.
+    pub(super) fn keep_joined_static_module_contracts(&mut self, mut merged: Type, previous: &Type, actual: &Type, span: crate::source::Span) -> Type {
+        if self.module_contracts_declared {
+            self.defer_static_module_contracts(&merged, previous, span);
+            self.defer_static_module_contracts(&merged, actual, span);
+        }
+        if merged.summary().static_module {
+            for input in [previous, actual] {
+                if let Some(joined) = joined_static_module_origins(&merged, input) {
+                    merged = joined;
+                }
+            }
+        }
+        merged
     }
 
     /// The pairs of an expectation met under inference, read once the
@@ -430,18 +438,76 @@ pub(super) enum ContractMet {
     Contract(TypeDefId),
 }
 
+/// Copy only the paths with new static origins; this does not change the
+/// structural type the join chose or turn it into a declared contract.
+fn joined_static_module_origins(selected: &Type, peer: &Type) -> Option<Type> {
+    use crate::sema::types::{ModuleExportType, ModuleOrigin};
+    match (selected, peer) {
+        (Type::Module(selected), Type::Module(peer)) => {
+            if Composite::ptr_eq(selected, peer) { return None; }
+            let left = selected.origin.static_keys();
+            let right = peer.origin.static_keys();
+            let mut joined = None;
+            if !left.is_empty() && right.iter().any(|key| !left.contains(key)) {
+                let mut keys = left.iter().chain(right).copied().collect::<Vec<_>>();
+                keys.sort_unstable();
+                keys.dedup();
+                joined = Some(selected.as_ref().clone().with_origin(ModuleOrigin::JoinedStatic(keys.into())));
+            }
+            for (name, entry) in selected.iter() {
+                if let (ModuleExportType::Value { ty, optional }, Some(ModuleExportType::Value { ty: peer, .. })) = (entry, peer.get(name))
+                    && let Some(ty) = joined_static_module_origins(ty, peer)
+                {
+                    joined.get_or_insert_with(|| selected.as_ref().clone()).exports.insert(*name, ModuleExportType::Value { ty, optional: *optional });
+                }
+            }
+            joined.map(|module| Type::Module(Composite::new(module)))
+        }
+        (Type::Record(selected), Type::Record(peer)) => {
+            if Composite::ptr_eq(selected, peer) { return None; }
+            let mut fields = None;
+            for (name, ty) in selected.iter() {
+                if let Some(ty) = peer.get(name).and_then(|peer| joined_static_module_origins(ty, peer)) {
+                    fields.get_or_insert_with(|| selected.as_ref().clone()).insert(*name, ty);
+                }
+            }
+            fields.map(|fields| Type::Record(Composite::new(fields)))
+        }
+        (Type::List(selected), Type::List(peer)) =>
+            joined_static_module_origins(selected, peer).map(|item| Type::List(Box::new(item))),
+        (Type::Stream(selected), Type::Stream(peer)) =>
+            joined_static_module_origins(selected, peer).map(|item| Type::Stream(Box::new(item))),
+        (Type::Map(key, selected), Type::Map(_, peer)) =>
+            joined_static_module_origins(selected, peer).map(|item| Type::Map(key.clone(), Box::new(item))),
+        (Type::Optional(selected), peer) => {
+            let peer = match peer { Type::Optional(peer) => peer.as_ref(), peer => peer };
+            joined_static_module_origins(selected, peer).map(|item| Type::Optional(Box::new(item)))
+        }
+        (Type::Result(selected_ok, selected_err), Type::Result(peer_ok, peer_err)) => {
+            let ok = joined_static_module_origins(selected_ok, peer_ok);
+            let err = joined_static_module_origins(selected_err, peer_err);
+            if ok.is_none() && err.is_none() { return None; }
+            Some(Type::Result(ok.map_or_else(|| selected_ok.clone(), Box::new), err.map_or_else(|| selected_err.clone(), Box::new)))
+        }
+        _ => None,
+    }
+}
+
+fn module_contract_targets(definition: TypeDefId, origin: &crate::sema::types::ModuleOrigin) -> impl Iterator<Item = ContractMet> + '_ {
+    let contract = match origin {
+        crate::sema::types::ModuleOrigin::Contract(other) if definition != *other => Some(ContractMet::Contract(*other)),
+        _ => None,
+    };
+    origin.static_keys().iter().copied().map(ContractMet::Static).chain(contract)
+}
+
 /// Descendant pairs reached through module value exports, with the exact path
 /// prefix an outer diagnostic must cover before it can replace the inner one.
 fn nested_module_contract_paths(expected: &Type, actual: &Type, path: &mut Vec<SchemaComponent>, pairs: &mut Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>) {
     use crate::sema::types::{ModuleExportType, ModuleOrigin};
     let (Type::Module(expected), Type::Module(actual)) = (expected, actual) else { return };
-    if !path.is_empty() && let ModuleOrigin::Contract(definition) = expected.origin {
-        let met = match actual.origin {
-            ModuleOrigin::Static(key) => Some(ContractMet::Static(key)),
-            ModuleOrigin::Contract(other) if definition != other => Some(ContractMet::Contract(other)),
-            _ => None,
-        };
-        if let Some(met) = met { pairs.push((definition, met, path.clone())); }
+    if !path.is_empty() && let ModuleOrigin::Contract(definition) = &expected.origin {
+        pairs.extend(module_contract_targets(*definition, &actual.origin).map(|met| (*definition, met, path.clone())));
     }
     for (name, entry) in expected.iter() {
         if let (ModuleExportType::Value { ty: expected, .. }, Some(ModuleExportType::Value { ty: actual, .. })) = (entry, actual.get(name)) {
@@ -459,11 +525,8 @@ fn static_module_contract_pairs(expected: &Type, actual: &Type, pairs: &mut Vec<
     use crate::sema::types::{ModuleExportType, ModuleOrigin};
     match (expected, actual) {
         (Type::Module(contract), Type::Module(module)) => {
-            match (contract.origin, module.origin) {
-                (ModuleOrigin::Contract(definition), ModuleOrigin::Static(key)) => pairs.push((definition, ContractMet::Static(key))),
-                (ModuleOrigin::Contract(definition), ModuleOrigin::Contract(other)) if definition != other =>
-                    pairs.push((definition, ContractMet::Contract(other))),
-                _ => {}
+            if let ModuleOrigin::Contract(definition) = &contract.origin {
+                pairs.extend(module_contract_targets(*definition, &module.origin).map(|met| (*definition, met)));
             }
             for (name, entry) in contract.iter() {
                 if let (ModuleExportType::Value { ty: expected, .. }, Some(ModuleExportType::Value { ty: actual, .. })) = (entry, module.get(name)) {

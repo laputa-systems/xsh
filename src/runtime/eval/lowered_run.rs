@@ -20,7 +20,7 @@ use crate::runtime::process::{timeval_ns,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
     ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, WAIT_POLL, cancel_managed, path_bytes, poll_managed,
     resolve_executable, run_capture_with_stderr_policy, run_inherit_with_policy,
-    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed,
+    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed_with_cancellation,
 };
 use crate::runtime::run::execute_run_with_policy;
 use crate::prepared_cache::Unread;
@@ -4863,21 +4863,9 @@ impl Evaluator {
     // Reading the descriptor directly keeps every stdin operation on one cursor.
     // Polling gives the evaluator a checkpoint even when a signal is delivered
     // to another thread and therefore cannot interrupt this thread's read.
-    fn stdin_shutdown_abort(&self, span: Span) -> RuntimeError {
-        match self.signal_state.shutdown_status {
-            Some(status) => RuntimeError::abort(status, self.signal_state.shutdown_force)
-                .with_span(span),
-            None => RuntimeError::new("canceled", "stdin read was interrupted during shutdown")
-                .with_span(span),
-        }
-    }
-
     fn service_stdin_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
         self.service_pending_signal(span)?;
-        if self.signal_state.shutdown_complete {
-            return Err(self.stdin_shutdown_abort(span));
-        }
-        Ok(())
+        self.blocking_wait_abort(span)
     }
 
     fn read_stdin_chunk(
@@ -8982,7 +8970,16 @@ impl Evaluator {
         self.trace_spawn_start(span, &invocation, options.detach);
         self.flush_shared_stdio();
         let profile_wait = self.profile.as_ref().map(|_| Instant::now());
-        let spawned = spawn_managed(&invocation, managed_options);
+        let spawned = spawn_managed_with_cancellation(&invocation, managed_options, &mut || {
+            if self.due_within_deadline().is_some()
+                || self.stage_abandonment_pending()
+                || self.test_cancel_request() != super::TestCancelRequest::None
+            {
+                Some(libc::SIGTERM)
+            } else {
+                self.signal_ending_wait()
+            }
+        });
         self.profile_opaque("spawn", span, profile_wait, false);
         match spawned {
             Ok(child) => {
@@ -9000,9 +8997,13 @@ impl Evaluator {
                     LoweredValue::ProcessHandle(Box::new(handle)),
                 )))
             }
-            Err(error) => Ok(ControlFlow::Continue(lowered_process_run_error(
-                error.with_span(span),
-            ))),
+            Err(error) => {
+                if error.kind == "canceled" {
+                    self.service_pending_signal(span)?;
+                    self.blocking_wait_abort(span)?;
+                }
+                Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span))))
+            }
         }
     }
 

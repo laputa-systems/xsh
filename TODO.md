@@ -142,7 +142,9 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Tooling, test runner
 - **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
 - **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts.
-- **Recommendation:** Run each test file in a child `xsht` process (the runner already re-executes itself for some cases) and report a child that dies on a signal as a failure of the tests it was running, or at least record the running test IDs so a crash names them. Measure the per-file process cost against the shared prepared program first.
+- **Done:** #577 flushes `case_started` before admission with `--events-jsonl`. Unfinished starts name the possibly active tests after an abort; this does not isolate them or complete the run.
+- **Evidence:** On pinned Linux x86-64 musl XSHT `702157aa`, 16 real tests in 11 files had identical successful ID ledgers in seven warm alternating pairs. Re-executing the existing CLI once per file raised serial median wall/child CPU from 118/118 to 213/181 ms; at four slots, from 67/139 to 80/206 ms. This is a small cloud sample, not full-suite qualification.
+- **Recommendation:** Keep shared preparation as the default. First qualify opt-in file isolation using the existing selector and lifecycle records: deliberately stop one owned worker after its flushed start, prove unrelated files still finish, retain the failed or incomplete result, and bound cleanup of any processes the worker started. Preserve exact selection, skip status and coverage semantics before extending it beyond that bounded mode.
 - **Fix with:** none
 - **Effort:** L
 
@@ -756,15 +758,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-358 · P4 · Reading stdin in cleanup aborts once any signal was handled
-
-- **Area:** signals, io
-- **Where:** src/runtime/eval/lowered_run.rs service_stdin_signal (`if self.signal_state.shutdown_complete`)
-- **Problem:** By reading: the stdin read checkpoint aborts on shutdown_complete instead of consulting the wait gate, so a read in a defer after a handled signal or after the decided outcome fails where other waits continue.
-- **Recommendation:** Use the evaluator's wait gate; make sure an escalation still ends the read.
-- **Fix with:** XSH-254
-- **Effort:** S
-
 ### XSH-359 · P4 · PREPARING is process-global, so one embedded preparation can end another thread's run
 
 - **Area:** runner, signals, embedding
@@ -934,12 +927,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 
-### XSH-476 · P4 · The dev/performance harnesses still report no child CPU time
+### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
 
 - **Area:** stdlib · process
-- **Where:** dev/performance/consolidation_harness.xsh (`cpu_ns`, `max_rss_bytes`, `resource_scope`); `Status.usage` from `5d9d9b32c`
-- **Problem:** `Status.usage()` now returns `user_ns`, `system_ns` and `max_rss_bytes` for `run.status` and `wait handle` (`5d9d9b32c`, #229; `tests/xsh/stdlib/process_usage.xsh`), so a spawned handle's wait exposes rusage. The XSH ports (`dev/performance/consolidation_harness.xsh`, `stdlib_run.xsh`) still report `cpu_ns` as null, and the consolidation harness takes `max_rss_bytes` from `/usr/bin/time` instead of `Status.usage()`.
-- **Recommendation:** Adopt `Status.usage()` in the consolidation and stdlib-port harnesses so `cpu_ns` and `max_rss_bytes` come from the child's wait; keep the native process-usage test as the guard.
+- **Where:** `dev/performance/consolidation_harness.xsh` (`max_rss_bytes`, `resource_scope`); `Status.usage()`; `bench/consolidation/README.md`
+- **Done:** #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
+- **Remaining:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified.
+- **Recommendation:** Demonstrate an equivalent child peak using a high-RSS launcher, a small child, and a child that touches a large allocation. Compare against the existing dedicated Linux samples before removing the wrapper. Keep the original CPU and output/effect checks; neither raw wait RSS nor aggregate tree memory is a substitute.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 
