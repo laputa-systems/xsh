@@ -102,7 +102,7 @@ export pure container_suite(arguments: List[Str]) -> Result[Suite, Error] {
 ## runner's user 1000 and selects one CI part.
 export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) -> List[Str] {
   let settings = target_settings(target)
-  let privileged = if suite == Test { ["--privileged"] } else { [] }
+  let privileged: List[Str] = []
   let test_environment = if suite == Test {
     [
       "-e",
@@ -171,7 +171,6 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
 export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[Str]] {
   let triple = target_settings(target).triple
   let release = f"target/{triple}/release"
-  let debug = [f"target/{triple}/debug/xsh", "dev/main.xsh", "--"]
   let checks = match suite {
     Lint => [
       [FORGE, "build", "--release", "--target", triple, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
@@ -180,8 +179,10 @@ export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[
       [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
     ],
     Test => [
-      [FORGE, "build", "--quiet", "--target", triple, "-p", "xsh", "--bin", "xsh"],
-      [@debug, "internal", "test-linux-ci"],
+      [FORGE, "test", "--locked", "--profile", "verification", "--target", triple, "-p", "xsh", "--lib", "write_lean_raw_ir_modules", "--", "--ignored", "--nocapture"],
+      ["/bin/sh", "dev/export-record-witness.sh", FORGE, triple],
+      [FORGE, "test", "--locked", "--profile", "verification", "--target", triple, "-p", "xsh", "--lib", "connected_record_labels_match_lean_document", "--", "--nocapture"],
+      [FORGE, "test", "--locked", "--profile", "verification", "--target", triple, "-p", "xsh", "--lib", "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export", "--", "--nocapture"],
     ],
   }
   [["cp", "-RP", FORGE_MOUNT, FORGE_ROOT], @checks]
