@@ -4035,7 +4035,7 @@ fn process_module() -> ModuleSig {
         (
             "run",
             sig(
-                vec![param("command", Type::Command)],
+                vec![param("command", Type::Command), default_param("umask", Type::Int)],
                 Type::Result(Box::new(Type::Status), Box::new(Type::ProcessError)),
                 false,
                 RuntimeOp::ProcessRun,
@@ -4044,7 +4044,7 @@ fn process_module() -> ModuleSig {
         (
             "spawn",
             sig(
-                vec![param("command", Type::Command)],
+                vec![param("command", Type::Command), default_param("umask", Type::Int)],
                 result(spawn_record_type()),
                 false,
                 RuntimeOp::ProcessSpawn,

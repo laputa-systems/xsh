@@ -240,6 +240,7 @@ fn command_invocation(command: &CommandSpec) -> HostResult<ProcessInvocation> {
         redirections: Vec::new(),
         timeout: command.timeout,
         cpu_max: None,
+        child_umask: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,
