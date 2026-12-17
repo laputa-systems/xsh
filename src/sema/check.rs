@@ -1952,9 +1952,17 @@ struct BoundaryContext {
     in_control_position: bool,
 }
 
+#[derive(Clone)]
+struct DeferredWrite {
+    name: Name,
+    proof: proof::BindingProof,
+    paths: Vec<Arc<[Name]>>,
+}
+
 #[derive(Clone, Default)]
 struct CheckerScope {
     bindings: Arc<FxHashMap<Name, Binding>>,
+    deferred_writes: Vec<DeferredWrite>,
     guard: Option<super::constraints::WrapperOperationId>,
 }
 
@@ -3120,7 +3128,22 @@ impl Checker {
         self.scopes.push(CheckerScope { guard, ..CheckerScope::default() });
     }
 
+    fn apply_deferred_writes(&mut self) {
+        let Some(scope) = self.scopes.last_mut() else { return };
+        for write in std::mem::take(&mut scope.deferred_writes) {
+            for scope in &mut self.scopes {
+                if scope.get(&write.name).is_some_and(|b| b.proof.same_binding(&write.proof)) {
+                    let binding = scope.get_mut(&write.name).expect("matched binding");
+                    for path in &write.paths {
+                        binding.forget_narrowing(path);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn pop_scope(&mut self) {
+        self.apply_deferred_writes();
         self.scopes.pop();
     }
 
