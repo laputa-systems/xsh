@@ -194,21 +194,21 @@ def failingConsumerScript : List Xsh.Syntax.Statement :=
      [.forStmt (.name xItem) (.call (ident countFn) [.positional (int "8")])
        [note "2", .assert (.literal (.bool false)) (some (.literal (.string "consumer failed")))]])]
 
-def consumerFailureCaptured : Exec witnessWorld → Bool
+def capturedProducerFailure (expected : String) : Exec witnessWorld → Bool
   | .normal frame =>
     match frame.environment.cellOf resultVar with
     | .ok cell =>
       match frame.store cell with
       | some entry =>
         match entry.contents.value with
-        | .err (.scalar (.string problem)) => problem == "consumer failed"
+        | .err (.scalar (.string problem)) => problem == expected
         | _ => false
       | none => false
     | .error _ => false
   | _ => false
 
 theorem consumer_failure_cleanup_witness :
-    consumerFailureCaptured (runCanonical failingConsumerScript) = true ∧
+    capturedProducerFailure "consumer failed" (runCanonical failingConsumerScript) = true ∧
     readList traceVar (runCanonical failingConsumerScript) = some [1, 2, 7] := by
   decide +kernel
 
@@ -272,6 +272,52 @@ def delegatingScript : List Xsh.Syntax.Statement :=
    .functionDef .stream outerFn [] none none
      [.yield (int "7"), .yieldDelegate (.call (ident countFn) [.positional (int "2")]), .yield (int "8")] none false,
    .forStmt (.name xItem) (.call (ident outerFn) []) [recordItem xItem]]
+
+/-- Failure after the delegated yield closes the inner scope first, then
+    the outer scope, without resuming the outer producer's suffix. -/
+def delegatedFailureScript : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream countFn [] none none
+     [.defer .exit (.valueBlock [note "7"]), .defer .error (.valueBlock [note "8"]),
+      note "1", .yield (int "0"),
+      .assert (.literal (.bool false)) (some (.literal (.string "inner failed")))] none false,
+   .functionDef .stream outerFn [] none none
+     [.defer .exit (.valueBlock [note "5"]), .yieldDelegate (.call (ident countFn) []), note "9"] none false,
+   letOf resultVar (.capture
+     [.forStmt (.name xItem) (.call (ident outerFn) []) [note "2"]])]
+
+/-- Extend the proof fixture's finite literal reader for this witness.
+The skipped suffix must also be readable, so failure cannot hide a resumed run. -/
+def delegatedFailureInteger : String → Option IntValue
+  | "5" => validateInt? 5
+  | "9" => validateInt? 9
+  | lexeme => scriptMachine.context.literals.integer lexeme
+
+def runDelegatedFailure (script : List Xsh.Syntax.Statement) : Exec witnessWorld :=
+  runScript { scriptMachine with context := { scriptMachine.context with
+    literals := { scriptMachine.context.literals with integer := delegatedFailureInteger } } }
+    90 fullStart script
+
+theorem delegated_failure_cleanup_witness :
+    capturedProducerFailure "inner failed" (runDelegatedFailure delegatedFailureScript) = true ∧
+    readList traceVar (runDelegatedFailure delegatedFailureScript) = some [1, 2, 8, 7, 5] := by
+  decide +kernel
+
+def wrongCleanupOrderScript : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream countFn [] none none
+     [.defer .error (.valueBlock [note "8"]), .defer .exit (.valueBlock [note "7"]),
+      note "1", .yield (int "0"),
+      .assert (.literal (.bool false)) (some (.literal (.string "inner failed")))] none false,
+   .functionDef .stream outerFn [] none none
+     [.defer .exit (.valueBlock [note "5"]), .yieldDelegate (.call (ident countFn) []), note "9"] none false,
+   letOf resultVar (.capture
+     [.forStmt (.name xItem) (.call (ident outerFn) []) [note "2"]])]
+
+theorem wrong_cleanup_order_rejected :
+    readList traceVar (runDelegatedFailure wrongCleanupOrderScript) = some [1, 2, 7, 8, 5] ∧
+    readList traceVar (runDelegatedFailure wrongCleanupOrderScript) ≠ some [1, 2, 8, 7, 5] := by
+  decide +kernel
 
 theorem stream_value_witness :
     readList traceVar (runCanonical storedScript) = some [8, 1, 0, 7] ∧
