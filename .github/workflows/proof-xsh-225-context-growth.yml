@@ -1,0 +1,127 @@
+name: Measure source-built XSH list growth under env
+'on':
+  push:
+    branches: [dot/proof-xsh-225-context-growth]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 3
+          lfs: true
+          persist-credentials: false
+      - name: Build matched native Linux binaries and measure mixed inventory
+        shell: bash -euo pipefail {0}
+        run: |
+          base=a82cf23f50872497fecf0d922b99e2d11fc31970
+          candidate=b3d7ff1b476a10a6684a9acb9cf859a3b6b75891
+          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git rev-parse "$candidate^")" = "$base"
+          test "$(git diff --name-only "$candidate" HEAD)" = .github/workflows/proof-xsh-225-context-growth.yml
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          triple=x86_64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$triple" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          scratch=$(mktemp -d)
+          git worktree add --detach "$scratch/source" "$base"
+          mkdir -p "$scratch/base" "$scratch/candidate"
+          build() {
+            docker run --rm --init --platform linux/amd64 \
+              -v "$scratch/source:/src" -v "$scratch:/bench" -w /src \
+              -e CARGO_TARGET_DIR=/bench/target -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=4 \
+              -e "XSH_SOURCE_REVISION=$2" \
+              -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+              --entrypoint /bin/sh "$image" -ec \
+              'rustc -vV; cargo build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht; cp /bench/target/x86_64-unknown-linux-musl/verification/xsh /bench/target/x86_64-unknown-linux-musl/verification/xsht "$1"' sh "/bench/$1"
+          }
+          build base "$base"
+          git -C "$scratch/source" checkout --detach "$candidate"
+          test "$(git -C "$scratch/source" rev-parse HEAD)" = "$candidate"
+          build candidate "$candidate"
+          cd "$scratch"
+          ./base/xsh --version
+          ./candidate/xsh --version
+          sha256sum base/xsh base/xsht candidate/xsh candidate/xsht
+          test "$(sha256sum base/xsh | cut -d ' ' -f1)" != "$(sha256sum candidate/xsh | cut -d ' ' -f1)"
+          mkdir tests
+          cp source/tests/xsh/list-append-top-level-aliasing.xsh tests/
+          XSH_PREPARED_CACHE=off ./candidate/xsht test list-append-top-level-aliasing
+          python3 - <<'PY'
+          import pathlib, subprocess, resource, statistics, json, sys, os
+          p = pathlib.Path.cwd()
+          def fixture(ctx, forms):
+              start = '''type Row = {id: Int, label: Str, value: Int}
+          pure twice(n: Int) -> Int { n * 2 }
+          let limit = env.int("XSH_COLLECTION_ROWS", 2000)?
+          let halfway = limit / 2
+          var rows: List[Row] = []
+          var snapshot: List[Row] = []
+          var i = 0
+          '''
+              if ctx:
+                  start += '''let original = env.get_or("XSH_COLLECTION_CONTROL", "absent")?
+          env ({XSH_COLLECTION_CONTROL: "inert"}) {
+            assert env.get_or("XSH_COLLECTION_CONTROL", "absent")? == "inert"
+          '''
+              result = '''
+          while i < limit {
+            let label = f"  row {i}  ".trim()
+            match i % 2 {
+              0 => { FORM0 }
+              else => { FORM1 }
+            }
+            i += 1
+            if i == halfway { snapshot = rows }
+          }
+          '''.replace('FORM0',forms[0]).replace('FORM1',forms[1])
+              if ctx:
+                  result += '''}
+          assert env.get_or("XSH_COLLECTION_CONTROL", "absent")? == original
+          '''
+              return start + result + '''assert rows.len() == limit
+          assert snapshot.len() == halfway
+          var digest = 0
+          for j in range(limit) {
+            let row = rows[j]
+            assert row.id == j
+            assert row.label == f"row {j}"
+            assert row.value == j * 2 + j % 2
+            if j < halfway { assert snapshot[j] == row }
+            digest += row.value + row.id + row.label.byte_len()
+          }
+          print f"{rows.len()} {snapshot.len()} {digest}"
+          '''
+          def cpu():
+              a=resource.getrusage(resource.RUSAGE_CHILDREN)
+              return a.ru_utime+a.ru_stime
+          r = '{id: i, label: label, value: twice(i) + i % 2}'
+          forms = ('rows = rows.push('+r+')','rows += ['+r+']')
+          alloc = {}
+          for context in (False,True):
+            fn=p/('scope.xsh' if context else 'plain.xsh')
+            fn.write_text(fixture(context,forms))
+            for n in (2000,4000,8000):
+              env=dict(os.environ,XSH_COLLECTION_ROWS=str(n),XSH_PREPARED_CACHE='off')
+              times={'base': [],'candidate': []}
+              expected=f'{n} {n//2} {sum(i*3+i%2+len(f"row {i}") for i in range(n))}\n'
+              for t in range(5):
+                for side in (('base','candidate') if t%2==0 else ('candidate','base')):
+                  start=cpu()
+                  child=subprocess.run([str(p/side/'xsh'),str(fn)],capture_output=True,text=True,env=env,timeout=30)
+                  times[side].append(1000*(cpu()-start))
+                  if (child.returncode,child.stdout,child.stderr)!=(0,expected,''): raise Exception(child)
+              for side in ('base','candidate'):
+                child=subprocess.run([str(p/side/'xsht'),'runtime-stats','--json','stats.json',str(fn)],capture_output=True,text=True,env=env,timeout=30)
+                if (child.returncode,child.stdout,child.stderr)!=(0,expected,''): raise Exception(child)
+                alloc[(context,n,side)]=json.loads((p/'stats.json').read_text())['execution']['alloc_bytes']
+                print('scope='+str(context), 'n='+str(n), side, 'cpu_ms='+str(round(statistics.median(times[side]),3)), 'alloc='+str(alloc[(context,n,side)]), 'receipt='+expected.strip(), flush=True)
+          assert alloc[(True,8000,'base')]>10*alloc[(True,2000,'base')]
+          assert alloc[(True,8000,'candidate')]<5*alloc[(True,2000,'candidate')]
+          assert alloc[(True,8000,'candidate')]<alloc[(True,8000,'base')]/20
+          
+          PY
