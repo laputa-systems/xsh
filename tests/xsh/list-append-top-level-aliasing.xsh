@@ -234,3 +234,24 @@ print f"{rows.len()} {snapshot.len()}"
 """, status: 0)?
   assert output.stdout == "144 72\n"
 }
+
+test test_root_list_append_checks_retained_items_before_scoped_commit { |ctx|
+  for append in ["items = items.push(fresh)", "items = items.extend([fresh])", "items = items + [fresh]"] {
+    let output = test.expect(
+      ctx,
+      r"""stream rows() [] -> Stream[Int] { yield 1 }
+let old: Any = rows()
+var items: List[Any] = [old]
+defer { print f"defer {items.len()}" }
+let ignored = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
+  let fresh: Any = 7
+  """ + append + r"""
+  0
+}
+""",
+      status: 3,
+      stderr: ["context-scope-escape"],
+    )?
+    assert output.stdout == "defer 1\n", f"{append}: {output.stdout}"
+  }
+}
