@@ -1,0 +1,59 @@
+name: XSH-371 map module qualification
+on:
+  push:
+    branches: [qual/xsh-371-map-module-ir]
+permissions: {}
+concurrency:
+  group: xsh-371-isolated-qualified
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  qualify:
+    name: XSH-371 named module map tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1 # Buildlib #108 merged commit
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - id: forge
+        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: x86_64-unknown-linux-musl
+
+      - name: Pull pinned Linux test image
+        run: |
+          image="$(dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          printf 'x86-64 test image: %s\n' "$image"
+          forge="$(realpath "$(command -v forge)")"
+          python="$(command -v python3)"
+          for binary in "$forge" "$(realpath "$python")"; do
+            readelf -h "$binary" | grep -E 'Machine:.*X86-64'
+          done
+          test -f "$(dirname "$(dirname "$forge")")/lib/librustc_codegen_forge.so"
+          docker run --rm --platform linux/amd64 --entrypoint /opt/cpython/bin/python3 \
+            -v "$(dirname "$(dirname "$python")"):/opt/cpython:ro" "$image" --version
+
+      - name: Check two module map contracts in the pinned image
+        env:
+          XSH_CI_TARGET: x86_64-unknown-linux-musl
+          XSH_CI_TEST_PART: native
+        run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
