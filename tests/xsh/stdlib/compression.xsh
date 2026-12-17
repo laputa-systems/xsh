@@ -108,3 +108,64 @@ test test_compression_detection_contract_errors { |ctx|
   lzip.write(b"LZIP\x01\x0c\0\0\0\0\0\0\0\0\0")
   test.error_kind(compression.transform(lzip, null, "auto", decode: true), "compression-transform")
 }
+
+# Node zlib.deflateSync and deflateRawSync of Buffer.from("hello"), default level.
+const ZLIB_HELLO = b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x15"
+const RAW_HELLO = b"\xcb\x48\xcd\xc9\xc9\x07\0"
+
+test test_compression_deflate_node_vectors_in_both_directions { |ctx|
+  let root = test.temp_dir(ctx, name: "deflate-vectors")?
+  let source = fp"{root}/plain"
+  source.write(b"hello")
+  for format in ["zlib", "deflate-raw"] {
+    let vector = if format == "zlib" { ZLIB_HELLO } else { RAW_HELLO }
+    let packed = fp"{root}/plain.{format}"
+    compression.transform(source, packed, format)
+    assert packed.read_bytes()? == vector, format
+    compression.transform(packed, null, format, decode: true, test: true)
+    let ran = decode_stdin(ctx, format, vector, false)?
+    assert ran.status == 0, format
+    assert ran.stdout == b"hello", format
+    let forced = decode_stdin(ctx, format, vector, true)?
+    assert forced.status != 0, format
+    test.error_kind(compression.transform(packed, null, "auto", decode: true, test: true), "compression-transform")
+  }
+}
+
+test test_compression_deflate_binary_and_empty_streams { |ctx|
+  let root = test.temp_dir(ctx, name: "deflate-binary")?
+  let source = fp"{root}/plain"
+  let packed = fp"{root}/packed"
+  let decoded = fp"{root}/decoded"
+  for data in [b"", b"\0\xff\x80\n".repeat(40000)?] {
+    source.write(data)
+    for format in ["zlib", "deflate-raw"] {
+      for level in [0, 9] {
+        compression.transform(source, packed, format, level: level, overwrite: true)
+        compression.transform(packed, decoded, format, decode: true, overwrite: true)
+        assert decoded.read_bytes()? == data, format
+      }
+    }
+  }
+}
+
+test test_compression_deflate_rejects_wrong_framing_truncation_and_trailing_data { |ctx|
+  let root = test.temp_dir(ctx, name: "deflate-errors")?
+  let packed = fp"{root}/packed"
+  let destination = fp"{root}/existing"
+  destination.write(b"keep")
+  for format in ["zlib", "deflate-raw"] {
+    let vector = if format == "zlib" { ZLIB_HELLO } else { RAW_HELLO }
+    let other = if format == "zlib" { RAW_HELLO } else { ZLIB_HELLO }
+    for bad in [b"", other, vector[0..(vector.len() - 1)], bytes.concat([vector, b"junk"])] {
+      packed.write(bad)
+      test.error_kind(compression.transform(packed, destination, format, decode: true, overwrite: true), "compression-transform")
+      assert destination.read_bytes()? == b"keep", format
+    }
+    test.error_kind(compression.transform(packed, null, f"gzip,{format}", decode: true, test: true), "compression-transform")
+    test.error_kind(compression.transform(packed, destination, format, level: 10, overwrite: true), "compression-transform")
+  }
+  # Last byte of the Adler-32 trailer changed.
+  packed.write(b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x14")
+  test.error_kind(compression.transform(packed, null, "zlib", decode: true, test: true), "compression-transform")
+}
