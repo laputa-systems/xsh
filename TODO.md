@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 525
+Next: 526
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -295,6 +295,15 @@ match total() {
 - **Where:** `src/runtime/process.rs`, `StreamReaper`, `release_stream_to_reaper` and its worker loop
 - **Problem:** The singleton stream reaper worker bounds thread growth, but its pending vector has no corresponding bound or admission policy. Repeated cancellations of children that remain in kernel waits accumulate identities, and every 10 ms the worker scans the entire backlog while holding the queue mutex. This can increase memory use and delay subsequent handoffs. The final completed worker also remains unjoined until another handoff, although this retains at most one handle. This was finding 4 of the XSH-256 round 2 review.
 - **Recommendation:** Define a capacity and backpressure policy that preserves outstanding wait ownership, and retire completed worker state without waiting for another handoff.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-525 · P2 · A guarded field read given a generic callable reaches an internal storage-contract error
+
+- **Area:** Frontend, guarded generic inference
+- **Where:** `crates/xsh-fuzz/tests/soundness.rs` (`mutants_get_ordinary_diagnostics`); guarded call requirements at the source checker to indexed IR boundary
+- **Problem:** ARM Rust CI for [PR #546](https://github.com/laputa-systems/xsh/pull/546) rejects one ordinary invalid source with an internal diagnostic instead of a source error. Seed 923 picks `tests/fixtures/runtime/guarded-requirements-local-reads.xsh` and replaces the null argument to a guarded field reader with the generic `guarded_parent` callable. In its original local-binding context, the checker passes that call to lowering, which reports `compact.indexed-build`: “generic checked value is not a complete storage contract.” The complete input is in [that job log](https://github.com/laputa-systems/xsh/actions/runs/49945840837/job/153945215832); source SHA-256 is `4faae394b39a44f995e7279c47b0714f116ac6ba633ac34b2a9b519f51455063`. The identical input reproduces on pre-PR releases `a9b1734` and `087ac355`. The base CI passed because the sorted corpus had one fewer file, so seed 923 selected `core/rmmod.xsh` instead; this was not a passing run of the same input.
+- **Recommendation:** Pin a source-level regression for the callable argument in its failing context. Report an ordinary source diagnostic explaining the invalid field access or unresolved callable contract, while preserving null and valid record cases, including the original fixture. Keep the verifier, the input corpus and all gates unchanged. Run the pinned case and complete ARM Rust soundness gate on the fix; then requalify #546 with its existing native tests.
 - **Fix with:** root-cause
 - **Effort:** M
 
