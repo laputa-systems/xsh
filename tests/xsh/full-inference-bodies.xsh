@@ -951,6 +951,38 @@ proc main() [fs, io, error] {
   assert output.stdout == "true\n"
 }
 
+test test_full_inference_collect_uses_the_stream_collector { |ctx|
+  let output = test.run_xsh(ctx, r"""error OnlyRows = Missing
+stream numbers() [] -> Stream[Int] { yield 11; yield 17 }
+stream read_numbers() [error] -> Stream[Int] { yield 11; yield "bad row".parse_int()? }
+proc typed_count(rows: Stream[Int]) -> Result[Int, Error] { Ok(rows.collect().len()) }
+proc inferred_count(rows) -> Result[Int, Error] { Ok(rows.collect().len()) }
+proc narrow_list(items) -> Result[Int, OnlyRows] { Ok(items.collect().len()) }
+print (typed_count(numbers())?)
+print (inferred_count(numbers())?)
+print (narrow_list([6, 8, 9]) ?? 0)
+match inferred_count(read_numbers()) {
+  Ok(_) => print "unexpected success"
+  Err(_) => print "row error"
+}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "2\n2\n3\nrow error\n", output.stdout
+}
+
+test test_full_inference_collect_checks_the_stream_result_boundary { |ctx|
+  let root = test.temp_dir(ctx, name: "collect-result-boundary")?
+  let script = fp"{root}/collect.xsh"
+  script.write(r"""error OnlyRows = Missing
+stream read_numbers() [error] -> Stream[Int] { yield 11; yield "bad row".parse_int()? }
+proc inferred_count(rows) -> Result[Int, OnlyRows] { Ok(rows.collect().len()) }
+let _ = inferred_count(read_numbers())
+""")
+  let checked = run.capture --text "xsht" check $script
+  assert ! checked.status.exited_with(0), checked.stdout
+  assert "err[check." in checked.stderr, checked.stderr
+}
+
 test test_full_inference_fallback_handler_block_is_lowered_in_a_generic_body { |ctx|
   let output = test.run_xsh(
     ctx,

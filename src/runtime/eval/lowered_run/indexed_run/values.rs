@@ -297,11 +297,19 @@ impl Evaluator {
         }
         match receiver {
             LoweredValue::Stream(stream) if plan.receiver == Some(crate::modules::MethodReceiver::Stream) && &*plan.name == "collect" && values.is_empty() => {
-                let items = self.collect_stream_values(*stream, span)?;
-                super::super::lowered_runtime_value(Value::List(items), span)
+                self.eval_indexed_stream_collect(*stream, span)
             }
             receiver => super::super::super::lowered_ops::lowered_registered_method_value(plan, receiver, values, span),
         }
+    }
+
+    fn eval_indexed_stream_collect(
+        &mut self,
+        stream: crate::runtime::value::StreamValue,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let items = self.collect_stream_values(stream, span)?;
+        super::super::lowered_runtime_value(Value::List(items), span)
     }
 
     pub(super) fn eval_indexed_registered_method_dispatch(
@@ -371,9 +379,18 @@ impl Evaluator {
                 None,
             );
         }
+        let evaluate = |evaluator: &mut Self, receiver, values: Vec<LoweredValue>| match receiver {
+            LoweredValue::Stream(stream)
+                if domain == crate::modules::MethodReceiver::Stream
+                    && name == "collect" && values.is_empty() =>
+            {
+                evaluator.eval_indexed_stream_collect(*stream, span)
+            }
+            receiver => super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span),
+        };
         if self.profile.is_some() && !self.trace_enabled {
             self.profile_enter(crate::runtime::eval::SiteKind::RegisteredMethod(method), None, Some(span));
-            let result = super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span);
+            let result = evaluate(self, receiver, values);
             self.profile_exit();
             let mut result = ControlFlow::Continue(result?);
             self.register_returned_lowered_streams(&mut result, span)?;
@@ -382,11 +399,11 @@ impl Evaluator {
         let value = if self.trace_enabled {
             let trace_name = format!("{}.{}", xsh_registry::signature::receiver_name(domain), name);
             self.trace_enter(TraceKind::MethodCall, Some(span), Some(&trace_name), TracePayload::None);
-            let result = super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span);
+            let result = evaluate(self, receiver, values);
             self.trace_exit(TraceKind::MethodResult, Some(span), Some(&trace_name), TracePayload::None);
             result?
         } else {
-            super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span)?
+            evaluate(self, receiver, values)?
         };
         let mut result = ControlFlow::Continue(value);
         self.register_returned_lowered_streams(&mut result, span)?;

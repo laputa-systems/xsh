@@ -538,6 +538,30 @@ impl Checker {
             .filter(|candidate| receiver_domain.is_none_or(|domain| candidate.receiver == domain))
             .collect::<Vec<_>>();
         let registered = !candidates.is_empty();
+        if name == "collect"
+            && candidates.iter().any(|candidate| candidate.receiver == MethodReceiver::Stream)
+            && self.boundary.retry_attempt_depth == 0
+            && let Some(super::super::ReturnContext::Function(Type::Result(_, error))) =
+                &self.boundary.current_return
+            && !error.contains_inference()
+            && !Type::Error.matches_expected(error)
+        {
+            // A deferred receiver has no evidence of an infallible stream
+            // producer. Retain the pull restriction until it is instantiated:
+            // List.collect is still valid in this result boundary.
+            use crate::sema::schemes::{IterationPolicy, IterationRequirement, IterationSourceKind};
+            let origin = arena.arena.expr_span(base);
+            let item = self.type_constraints.fresh_at_level(origin, self.callable_solver_level());
+            let pull = IterationRequirement {
+                item,
+                policy: IterationPolicy::PipelineInfallible,
+                source_kind: IterationSourceKind::Direct,
+            };
+            if let Err(conflict) = self.type_constraints.require_iteration(&receiver, &pull, origin) {
+                self.report_inferred_type_conflict(conflict);
+                return Type::Invalid;
+            }
+        }
         let signatures = candidates.iter().map(|method| method.signature.clone()).collect::<Vec<_>>();
         let contexts = super::method_argument_contexts(arena, args, &signatures, continuation.receiver_schema.as_ref());
         let Some(mut values) = self.check_argument_values_arena(arena, source, args, contexts) else { return Type::Invalid; };
