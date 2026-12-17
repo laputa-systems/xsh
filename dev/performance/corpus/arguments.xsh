@@ -7,6 +7,8 @@
 ##! refusal to standard error and exits 2, as `argparse` did. Option names are
 ##! matched in full: abbreviations are not accepted.
 
+use performance.cli_options as reader
+
 ## A command line that the tool refuses.
 export error UsageError = Refused
 
@@ -28,80 +30,19 @@ export type Spec = {
 ## given and the flags given.
 export type Parsed = {operands: List[Str], values: Map[List[Str]], flags: List[Str]}
 
-# A refusal in the words of `argparse`.
-pure refusal(message: Str) -> Result[Parsed, Error] {
-  Err(UsageError.Refused(message))
-}
-
-# Whether a word reads as an option rather than as a value.
-pure is_option_word(word: Str) -> Bool {
-  word.starts_with("-") and word != "-" and word.parse_int() is Err(_)
-}
-
-## Reads `argv` against `spec`. A failure is a `UsageError` whose message is
-## the text after `PROGRAM: error: `.
+## Read the exact-name grammar and keep the witness tools' help flag.
 export pure parse(spec: Spec, argv: List[Str]) -> Result[Parsed, Error] {
-  var operands = []
-  var values: Map[List[Str]] = {}
-  var flags = []
-  var unrecognized = []
-  var index = 0
-  var options_done = false
-  while index < argv.len() {
-    let word = argv[index]
-    index += 1
-    if options_done or !is_option_word(word) {
-      operands += [word]
-      continue
-    }
-    if word == "--" {
-      options_done = true
-      continue
-    }
-    let name = word.split("=")[0]
-    if name == "-h" or name == "--help" {
-      return Parsed(operands: [], values: {}, flags: ["--help"])
-    }
-    let inline = if "=" in word { [word[name.byte_len() + 1..]] } else { [] }
-    if name in spec.flags and inline.is_empty() {
-      flags += [name]
-      continue
-    }
-    let matching = [option for option in spec.options if option.name == name]
-    if matching.is_empty() {
-      unrecognized += [word]
-      continue
-    }
-    let option = matching[0]
-    var given = inline
-    while given.len() < option.arity and index < argv.len() and !is_option_word(argv[index]) {
-      given += [argv[index]]
-      index += 1
-    }
-    if given.len() != option.arity {
-      let count = if option.arity == 1 { "one argument" } else { f"{option.arity} arguments" }
-      return refusal(f"argument {name}: expected {count}")
-    }
-    for value in given {
-      if !option.choices.is_empty() and value not in option.choices {
-        let shown = [f"'{choice}'" for choice in option.choices].join(", ")
-        return refusal(f"argument {name}: invalid choice: '{value}' (choose from {shown})")
-      }
-    }
-    values[name] = given
+  let flags = [reader.switch(name) for name in spec.flags]
+  let options = [
+    reader.Option(name: option.name, kind: .Fixed(option.arity), choices: option.choices, integer: false, required: false)
+    for option in spec.options
+  ]
+  match reader.read(flags + options, argv, .Witness, spec.required, spec.optional, []) {
+    Err(reader.Refusal.Help) => Ok(Parsed(operands: [], values: {}, flags: ["--help"]))
+    Err(reader.Refusal.Invalid {message}) => Err(UsageError.Refused(message))
+    Err(other) => Err(other)
+    Ok(parsed) => Ok(Parsed(...parsed))
   }
-  let named = spec.required + spec.optional
-  let missing = [name for name in spec.required[operands.len()..]]
-  if !missing.is_empty() {
-    return refusal(f"the following arguments are required: {missing.join(", ")}")
-  }
-  if operands.len() > named.len() {
-    unrecognized = operands[named.len()..] + unrecognized
-  }
-  if !unrecognized.is_empty() {
-    return refusal(f"unrecognized arguments: {unrecognized.join(" ")}")
-  }
-  Parsed(operands:, values:, flags:)
 }
 
 ## The value of a one-value option as a path, or null when it was not given.
