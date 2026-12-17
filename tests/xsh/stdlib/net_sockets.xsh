@@ -1,3 +1,5 @@
+use core.tests.support.http_fixture
+
 type TcpPair = {client: TcpConnection, server: TcpConnection}
 
 proc loopback_pair() [net, error] -> Result[TcpPair] {
@@ -103,18 +105,66 @@ test test_tcp_listener_serves_a_network_job {
   let listener = net.listen("127.0.0.1", 0)?
   let job = net.start({method: "GET", url: f"http://127.0.0.1:{listener.port}/greeting", timeout: 10s})?
   with connection = listener.accept(timeout: 10s)? {
-    var head = b""
-    while b"\r\n\r\n" not in head {
-      let chunk = connection.recv(4096, timeout: 10s)?
-      assert chunk != b""
-      head = bytes.concat([head, chunk])
-    }
-
-    assert head.utf8()?.starts_with("GET /greeting HTTP/1.1\r\n")
-    connection.send(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+    let head = http_fixture.read_head(connection)?
+    assert head.bytes.starts_with(b"GET /greeting HTTP/1.1\r\n")
+    http_fixture.reply_ok(connection, b"hello")
   }
 
   assert job.wait()?.body == b"hello"
+}
+
+
+test test_http_fixture_reads_fragmented_head_at_exact_limit {
+  let pair = loopback_pair()?
+  let start = b"POST /echo HTTP/1.1\r\nX-Fill: "
+  let first = bytes.concat([start, b"x".repeat(4094 - start.len())?, b"\r\n"])
+  let body = b"a\x00\xff"
+  let complete = bytes.concat([first, b"\r\n"])
+  pair.client.send(first, timeout: 5s)
+  pair.client.send(bytes.concat([b"\r\n", body]), timeout: 5s)
+  pair.client.shutdown()
+
+  # The terminator cannot fit into one recv, and the cap includes it exactly.
+  let head = http_fixture.read_head(pair.server, limit: complete.len())?
+  assert head.bytes == complete
+  assert head.buffered_body.is_empty()
+  assert recv_to_end(pair.server)? == body
+}
+
+test test_http_fixture_preserves_nonempty_body_readahead {
+  let header = b"POST /echo HTTP/1.1\r\nContent-Length: 8\r\n\r\n"
+  let body = b"\x00\xff\r\n\r\nhi"
+  let buffer = bytes.concat([header, body])
+  if let request = http_fixture.split_head(buffer, header.len() - 4) {
+    assert request.bytes == header
+    assert request.buffered_body == body
+  } else {
+    test.fail("HTTP fixture missed a complete request head")
+  }
+}
+
+test test_http_fixture_rejects_head_above_the_limit {
+  let pair = loopback_pair()?
+  let head = b"GET / HTTP/1.1\r\nX-Fill: x\r\n\r\n"
+  pair.client.send(head, timeout: 5s)
+
+  if let Err(error) = http_fixture.read_head(pair.server, limit: head.len() - 1) {
+    assert error.message == "HTTP fixture request head exceeds its byte limit"
+  } else {
+    test.fail("HTTP fixture accepted a head beyond its limit")
+  }
+}
+
+test test_http_fixture_rejects_eof_before_head_terminator {
+  let pair = loopback_pair()?
+  pair.client.send(b"GET / HTTP/1.1\r\nX-Fill: x\r\n", timeout: 5s)
+  pair.client.shutdown()
+
+  if let Err(error) = http_fixture.read_head(pair.server) {
+    assert error.message == "HTTP fixture request ended before the head terminator"
+  } else {
+    test.fail("HTTP fixture accepted a truncated request head")
+  }
 }
 
 test test_within_ends_a_blocked_accept {
@@ -273,8 +323,9 @@ test test_tls_serves_an_https_request { |ctx|
   with connection = listener.accept(timeout: 10s)? {
     connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
     assert connection.tls_accept(cert_chain: files.cert_chain, key: files.key) is Err(.Tls {..})
-    assert read_request(connection, 0)?.utf8()?.starts_with("GET /greeting HTTP/1.1\r\n")
-    connection.send(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+    let head = http_fixture.read_head(connection)?
+    assert head.bytes.starts_with(b"GET /greeting HTTP/1.1\r\n")
+    http_fixture.reply_ok(connection, b"hello")
   }
 
   assert job.wait()?.body == b"hello"
@@ -289,7 +340,7 @@ test test_tls_close_ends_the_session { |ctx|
   let job = net.start({method: "GET", url: url, ca_certificate: files.ca, timeout: 10s})?
   let connection = listener.accept(timeout: 10s)?
   connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
-  let _ = read_request(connection, 0)?
+  let _ = http_fixture.read_head(connection)?
   connection.send(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nto the end")
   connection.close()
 
