@@ -1,6 +1,6 @@
+use core.tests.support.http_loopback
 use core.tests.support.http_tls
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
-type Server = {base: Str, handle: ProcessHandle}
 
 const SKIP = "requires perl for the loopback HTTP fixture"
 
@@ -128,27 +128,6 @@ sub handle {
 
 # Starts the fixture and waits for its port; null means this host cannot run
 # it (no perl), which the caller reports as a skip.
-proc start_server(ctx: TestContext) [fs, process, time, error] -> Result[Server?] {
-  let probe = try run.text perl -e "print 1"
-  guard probe is Ok(_) else { return Ok(null) }
-
-  let root = test.temp_dir(ctx, name: "curl-server")?
-  let script = fp"{root}/server.pl"
-  let port_file = fp"{root}/port"
-  script.write(SERVER)
-  let handle = spawn run perl $script $port_file ?
-  let started = time.now()
-  while !port_file.exists() {
-    if time.now() - started > 30000 {
-      handle.cancel(signal: "KILL", kill_after: 0ms)
-      return Err(error.failure("the HTTP fixture did not start"))
-    }
-    time.sleep(20ms)
-  }
-  let port = port_file.read_text()?.trim()
-  Ok({base: f"http://127.0.0.1:{port}", handle: handle})
-}
-
 # Runs core/wget.xsh by its real path in a fresh working directory, feeding
 # `input` on stdin and capturing both streams.
 proc wget(ctx: TestContext, args: List[Str], input = b"", dir: Path? = null, timeout = 30s) [fs, process, error] -> Result[Ran] {
@@ -173,7 +152,7 @@ pure steady(text: Str) -> Str {
 }
 
 test test_wget_download_saves_under_the_remote_name { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -193,7 +172,7 @@ test test_wget_download_saves_under_the_remote_name { |ctx|
 }
 
 test test_wget_quiet_prints_nothing_but_keeps_exit_codes { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -208,7 +187,7 @@ test test_wget_quiet_prints_nothing_but_keeps_exit_codes { |ctx|
 }
 
 test test_wget_output_document_and_stdout { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -230,7 +209,7 @@ test test_wget_output_document_and_stdout { |ctx|
 }
 
 test test_wget_server_errors_exit_8 { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -245,7 +224,7 @@ test test_wget_server_errors_exit_8 { |ctx|
 }
 
 test test_wget_network_failures_exit_4 { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -263,7 +242,7 @@ test test_wget_network_failures_exit_4 { |ctx|
 }
 
 test test_wget_retries_an_empty_reply_then_gives_up { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -275,7 +254,7 @@ test test_wget_retries_an_empty_reply_then_gives_up { |ctx|
 }
 
 test test_wget_spider_checks_without_saving { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -290,7 +269,7 @@ test test_wget_spider_checks_without_saving { |ctx|
 }
 
 test test_wget_prefix_creates_the_directory { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -301,7 +280,7 @@ test test_wget_prefix_creates_the_directory { |ctx|
 }
 
 test test_wget_continue_resumes_a_partial_file { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -320,7 +299,7 @@ test test_wget_continue_resumes_a_partial_file { |ctx|
 }
 
 test test_wget_request_options_reach_the_server { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -343,7 +322,7 @@ test test_wget_request_options_reach_the_server { |ctx|
 }
 
 test test_wget_server_response_and_no_verbose { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -357,7 +336,7 @@ test test_wget_server_response_and_no_verbose { |ctx|
 }
 
 test test_wget_dot_progress_rows { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -377,7 +356,7 @@ test test_wget_dot_progress_rows { |ctx|
 }
 
 test test_wget_several_urls_report_totals_and_first_failure { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -389,7 +368,7 @@ test test_wget_several_urls_report_totals_and_first_failure { |ctx|
 }
 
 test test_wget_input_file_lists_urls { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -402,7 +381,7 @@ test test_wget_input_file_lists_urls { |ctx|
 }
 
 test test_wget_no_clobber_and_redirect_limit { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -422,7 +401,7 @@ test test_wget_no_clobber_and_redirect_limit { |ctx|
 }
 
 test test_wget_announces_each_redirect_hop { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -446,7 +425,7 @@ test test_wget_announces_each_redirect_hop { |ctx|
 }
 
 test test_wget_post_data_follows_redirects_like_wget { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -483,7 +462,7 @@ test test_wget_usage_errors { |ctx|
 }
 
 test test_wget_unwritable_destinations { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
