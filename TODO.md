@@ -137,15 +137,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-428 · P2 · Optional narrowing survives a `defer` that writes null
-
-- **Area:** Checker, soundness
-- **Where:** optional narrowing in `src/sema/check` (flow facts after a block whose `defer` assigns the narrowed binding)
-- **Problem:** After `if s == null { exit 2 }`, a nested block `{ defer { s = null } ... }` leaves `s` narrowed to `Str` past the block, so `s.upper()` type-checks; a plain `s = null` in the same place ends narrowing. Only the indexed verifier stands between this and a runtime `value violates Str constraint` (exit 3). Reproducer: `var s: Str? = "kept"`, `if s == null { exit 2 }`, `let t = { { defer { s = null }; print "in" }; s.upper() }`, `print $t`. Found by the soundness review of `fix/optional-field-receiver` (2026-12-13).
-- **Recommendation:** Treat a `defer` body's writes as writes at its block's exit when computing narrowing, as plain assignments already are. Add the reproducer as a check-time rejection test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
 
 - **Area:** Tooling, test runner
@@ -352,15 +343,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Record the structural initializer of a temporary record slot, then widen the containment test and keep `driver_step_local_writers_cannot_overwrite_an_active_local_slot` passing.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### XSH-306 · P3 · A module loaded through a `..` directory that is later removed initializes again
-
-- **Area:** Modules, path resolution
-- **Where:** `ImportResolutionSnapshot::unchanged` in `src/loader.rs`; the importer path that `EntryOperand::for_module` stores for a loaded module
-- **Problem:** `module.load(p"/root/nested/../plugin.xsh")` records the import candidates of `plugin.xsh` under the importer as spelled, so `use helper` is stored as `/root/nested/../helper.xsh`. If `/root/nested` is removed and `/root/plugin.xsh` is then loaded, the reuse check cannot stat the stored candidate, treats the import as changed, and runs the module's initializers a second time although neither file changed. Older than the module image tail: the counter fixture printed `1 2` on master `35a43e64b` with the cache off, cold and warm. Removing `..` lexically is not a fix, because it names a different file when `nested` is a symbolic link.
-- **Recommendation:** Store the importer as the directory the operating system resolved when the module was loaded, and resolve import candidates against it. Add the removed-directory case to `prepared_cache_initializes_a_module_once_under_every_spelling`.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-307 · P3 · Module preparation keys follow the path spelling, and the tail oracle differs from production
 
@@ -879,15 +861,6 @@ const word = rx"^\w$"
 const space = rx"^\s$"
 print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
 ```
-
-### XSH-397 · P4 · `.require(T)` on a `Result` checks, then always fails at run time
-
-- **Area:** checker
-- **Where:** src/sema (method check for `require` on a `Result[Any, Error]` receiver)
-- **Problem:** `m.get("a").require(Map[Any])` with `m: Map[Any]` passes `xsht check`, but `Map.get` returns a `Result`, so the call always fails with "schema check failed at $: expected Map, found Result". The intended form is `(m.get("a") ?? null).require(Map[Any])` or `m.get("a")?.require(Map[Any])`. Found porting `dev/check_workflows.py` to XSH, where every job read as missing its steps until the `Result` was unwrapped.
-- **Recommendation:** Reject `require` on a receiver whose static type is `Result` with a help that suggests `?` or `?? fallback`; add a checker fixture with the `Map.get(...).require(T)` shape.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-401 · P4 · Building a one-byte Bytes value costs 6 to 14 µs
 
