@@ -798,15 +798,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-311 · P4 · A `selected-cli` run prepares twice and its cache receipt reports only the second
-
-- **Area:** Prepared cache, receipt
-- **Where:** `src/prepared_cache/receipt.rs`; the two preparations of a `# xsh: selected-cli` entry in `src/runner.rs`
-- **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.xsh` and `worker_dag.xsh` label a selected-command row from the second preparation alone.
-- **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-321 · P4 · A failed slot read deep in a right operand is blamed on the statement on the driver and on the operator on frames
 
 - **Area:** Evaluator
