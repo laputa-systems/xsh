@@ -29,8 +29,8 @@ Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
 """
 
 type HeadOptions = {
-  lines: Str,
-  bytes: Str,
+  lines: Str?,
+  bytes: Str?,
   quiet: Bool,
   verbose: Bool,
   zero: Bool,
@@ -185,8 +185,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     modernize(tio.without_presume_pipe(prepared.text)),
     {
       gnu: {status: 1},
-      lines: {form: "-n --lines N", default: "", conflicts: ["bytes"]},
-      bytes: {form: "-c --bytes N", default: "", conflicts: ["lines"]},
+      lines: {form: "-n --lines N", conflicts: ["bytes"]},
+      bytes: {form: "-c --bytes N", conflicts: ["lines"]},
       quiet: {form: "-q --quiet --silent", default: false, conflicts: ["verbose"]},
       verbose: {form: "-v --verbose", default: false, conflicts: ["quiet"]},
       zero: {form: "-z --zero-terminated", default: false},
@@ -206,11 +206,11 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     return
   }
 
-  let by_bytes = opts.bytes != ""
-  let spec = if by_bytes {
-    parse_count(opts.bytes, "bytes")
+  let by_bytes = opts.bytes != null
+  let spec = if let count = opts.bytes {
+    parse_count(count, "bytes")
   } else {
-    parse_count(if opts.lines == "" { "10" } else { opts.lines }, "lines")
+    parse_count(opts.lines ?? "10", "lines")
   }
   let elide = spec.elide and spec.value > 0
   let total = if spec.elide and spec.value == 0 { tio.MAX_COUNT } else { spec.value }
