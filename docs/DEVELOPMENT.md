@@ -71,6 +71,18 @@ products and runs clippy, `xsht check`, `xsht lint`, the core contracts, the
 generated-documentation check, the deprecated-import contract and
 `git diff --check`.
 
+## Batch integration
+
+Use `cargo dev pr-batch` to integrate several pull requests together by default.
+The command reports included and skipped requests; pass `--push` to publish the
+integration branch and dispatch its test and lint workflows. Run `cargo dev
+pr-batch --help` for selection options.
+
+If the batch fails, identify the failing pull request from the test name, drop
+it, comment on that pull request, and rebuild the batch. When the batch is
+green, merge its head into master with a merge commit and close the included
+pull requests with a pointer to that commit.
+
 ## Codegen backend
 
 The dev tooling compiles every Cargo step with
