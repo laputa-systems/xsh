@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 519
+Next: 526
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -74,15 +74,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-256 · P2 · Breaking out of a `run.stream` loop intermittently hangs on Linux arm64
-
-- **Area:** Runtime, process streams, cancellation
-- **Where:** `impl Drop for ProcessStream` in `src/runtime/process.rs`, which runs when a `for` loop over `run.stream` leaves early
-- **Problem:** A `for` loop over `run.stream` that `break`s on its first row sometimes never exits on Linux arm64. The reproduction at the end of this entry exits in about 0.2 s when it works. In 40-run batches with each run under `timeout 20`, the release `xsh` (`--release`, features `xsh/net xsh/ssh xsh/tools`) hung at both revisions in the pinned test image (`--platform linux/arm64`) on a macOS host at load 65 to 77. `40151e2be` hung 16, 0, 0, 0 and 0 times out of 40 (16/200), and `4c98de932` hung 0, 6, 0 and 0 times (6/160). Hangs came in bursts, so the rate depends on host load. The same `40151e2be` build hung 0 times out of 40 on Linux x86-64 (Alpine, 8 CPUs, load about 25) and 0 out of 40 on macOS arm64. Separately, on macOS, `40151e2be` hung about 4 times in 14 under load, while its parent hung 0 times in 30. A loop that stopped at the first run still alive after 15 s and dumped `/proc` state ran 300 times on arm64 without a hang, so no stack, wait channel or fd state has been captured, and the cause is unproven. usr sync and buildlib's XSH library do not use `run.stream`, but any script that stops reading a producer early can hang. Reproduction: save `proc main() [process, error] -> Result[Unit, Error] { for row in run.stream --text sh -c "while :; do echo row; sleep 0.01; done" { break } }` as `repro.xsh` and run `i=0; hang=0; while [ $i -lt 40 ]; do i=$((i+1)); timeout 20 xsh repro.xsh >/dev/null 2>&1; [ $? -eq 124 ] && hang=$((hang+1)); done; echo "hang=$hang/40"`.
-- **Recommendation:** Capture a hung run before changing code: on the arm64 host, loop the reproduction under load and, when a run passes 15 s, record every thread's `/proc/<pid>/task/*/{wchan,syscall,stack}`, the child's state and both processes' open fds (on macOS, `sample <pid>`). Then make the early drop of a process stream bounded: close the read end, signal the producer and reap it without any wait that depends on the producer making progress, and add a native test that loops the early `break` against a producer that never stops.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
 
 - **Area:** Runtime, evaluator, observation
@@ -99,15 +90,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** On master, on the default route and with forced frames alike, `within 1ms { xs |> sum() }` over a collected list of three million integers returns the sum instead of `Err(Timeout)`, and so does `within 10ms { [0] |> repeat(4000000) }`: a materialized stage is drained between polls, against SPEC 10.4. A record literal that sends its own process `USR1` and then divides by zero in a later field reports the division before the hook runs; `any` and `all` predicates, an expression-form `flat-map` and a projected-field fault likewise run ahead of a pending signal. Witnesses: `.work/evidence/lane49r/materialized-sum-deadline.xsh`, `materialized-repeat-deadline.xsh`, `signal-before-fault.xsh`. On the default route an integer pipeline also takes about 8 ms from a delivered hook or an unhooked SIGINT to process exit, against 1.7 ms with forced frames (measured at `6cb41a7d6`; cause not established).
 - **Recommendation:** The parked branch `perf/lane49-live-contexts` (`7d5f629de`, `ac8edbe71`) fixes all but the short in-place record with one evaluator work budget charged on every route, proves each charge with a mutation, and adds the native witnesses in `tests/xsh/scalar-routes-live-contexts.xsh`; it costs +0.96% on an integer pipeline with no live context and +0.66% on the Laputa world plan, over the campaign limit, so it was not landed. Carry its tests and its route audit (`.work/evidence/lane49r/round2-route-audit.md`) into the statement-driver rewrite (roadmap item 17, slice (a)), where one checkpoint per statement and per loop turn can pay for the budget, and land the polls there.
 - **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
-### XSH-346 · P2 · Investigate a live descendant after run.capture cancellation on the pinned usr runtime
-
-- **Area:** Runtime · process capture and cancellation
-- **Where:** run.capture cancellation; Stuff #317 Cloud preflight probe using usr XSH release 5cafd2c0ba162a51e526c248c71a4af969303784
-- **Problem:** On controlled Linux x86-64 with the usr-pinned 5cafd2c0 executable (SHA-256 5ba7b2e8a5eadfd5e9da28a4b0c489ac2c4b418a2cbc2f091147c6751d33547a), SIGINT during a live run.capture returned status 3 without stdout; the immediate Git child exited while its sleep grandchild remained running and was manually terminated. In a separate SIGTERM probe the runtime returned 3 without stdout and the observed grandchild was an orphaned zombie. This is distinct from XSH-254's post-main cleanup and XSH-339's process-group test race. Whether master ede6cf82acd9550975dd2c7d0a25fb984504d3da has the defect is unproven; no master product was run.
-- **Recommendation:** Reproduce using a locally owned inert process tree and an actual pinned runtime. Add a bounded regression for SIGINT and SIGTERM requiring nonzero failure without complete success output and termination or reaping of the descendants. Diagnose the observed cleanup before changing runtime behavior; qualify the current master product separately.
-- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-362 · P2 · A forged image can make the driver's operand decode exponential before verification refuses it
@@ -163,41 +145,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Treat a `defer` body's writes as writes at its block's exit when computing narrowing, as plain assignments already are. Add the reproducer as a check-time rejection test.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-430 · P2 · A descriptor dup in a proc with an unannotated parameter fails to load
-
-- **Area:** Runtime, lowering
-- **Where:** compact indexed build of process words (`err[compact.indexed-build]`)
-- **Problem:** `proc f(value) { run sh -c "echo hi" >&2; value }` fails to load with `err[compact.indexed-build]: … process word disagrees with its physical conversion role`. Any fd dup (`>&2`, `<&0`) fails the same way, in `run`, `run.text` and `run.status`. Annotating the parameter avoids it. Found on master and on `fix/run-timeout-redirect` (2026-12-13) by a soundness review.
-- **Recommendation:** Find where the inferred-parameter specialization assigns the conversion role of a dup redirect word, make it agree with the role the checked form assigns, and add a native test for each process form with `>&2` and `<&0` in a proc with an unannotated parameter.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-442 · P2 · `xsht test` prints nothing while it discovers and checks the selected test files
-
-- **Area:** Tooling, test runner
-- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`, which runs before `running N tests` is written
-- **Problem:** A full `xsht test` writes no output until every test file and its module closure is parsed and checked. With a debug `xsht` on macOS arm64 (2026-12-13), `xsht test --list` over the configured roots (17,118 IDs) takes 48.7 s wall and 254 s CPU; with stdout redirected, agents saw an empty file for over 20 s and assumed the run was buffered. Once tests start, each result line is written and flushed as the test finishes (checked with stdout redirected to a file: the line count grew every second).
-- **Recommendation:** Either report discovery progress on stderr (files prepared out of the total), or start running a file's tests as soon as that file is checked and print the total at the end. Both change what consumers that parse the output or assert an empty stderr see (`crates/xsht/tests/cli.rs`, `dev/tests/test-util-linux-check.xsh`), so decide the output contract first.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-```xsh
-error Narrow = Bad
-
-stream numbers() [error] -> Stream[Int] {
-  yield "x".parse_int()?
-}
-
-proc total() -> Result[Int, Narrow] {
-  Ok(numbers() |> collect() |> len())
-}
-
-match total() {
-  Ok(n) => print f"ok {n}"
-  Err(Narrow.Bad) => print "narrow"
-}
-```
 
 ### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
 
@@ -262,6 +209,69 @@ match total() {
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
+### XSH-519 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `ProcessStream::next`, `ProcessStream::cancel` and `terminate_stream_child`
+- **Problem:** An untimed stream can collect its leader while a descendant still holds stdout open, then the descendant writes the row that triggers an early break. The consumed guard skips the direct PID signal, but cleanup still signals the saved process group. That reaches surviving members, yet if all members have left and the PGID is reused a later group signal can target an unrelated group. Misdelivery is unproven; this precedes XSH-256.
+- **Recommendation:** Keep the leader's wait status until stdout closes or cancellation finishes so its number stays reserved, and never target the producer's new group, which can include the consumer. Add a test where a descendant writes after leader exit and cleanup never signals a recycled group.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-520 · P2 · A stream timeout can wait forever for a regrouped stopped producer
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `process_timeout_watch_loop` and `ProcessStream::reap_timeout_child`
+- **Problem:** A producer can leave its launch group, emit one row and stop. When the loop asks for another row, the timeout watcher treats a missing group as successful termination and skips the direct kill, so timeout reaping polls indefinitely. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Exercise a regrouped stopped producer under an outer watchdog. Use checked direct signaling and bounded cleanup with late reaping on timeout.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-521 · P2 · Capture timeout can block forever waiting for a child outside its launch group
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `run_capture_stdio` timeout cleanup
+- **Problem:** Capture timeout termination signals only the launch group, so a child that changes groups can escape the signal while the following blocking wait defeats the timeout. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Test a stopped regrouped child with an outer watchdog and bound the synchronous wait while retaining reaping ownership.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-522 · P2 · Managed cancellation and escalation can miss regrouped children
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
+- **Problem:** Managed cancellation and ordinary escalation signal only the process group, so a regrouped child can stay alive and delay cleanup indefinitely. This precedes XSH-256 and is unproven in a live run.
+- **Recommendation:** Test regrouped children for both cancellation paths. Signal the verified direct child as well and bound synchronous cleanup without losing the wait.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-523 · P2 · SIGCHLD disposition changes can abandon a live stream producer
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `ChildStatusAuthority`, stream launch, `ProcessStream::cancel` and `terminate_stream_child`
+- **Problem:** An untimed stream launches even when child-status retention is disabled, so its identity starts invalid. Changing SIGCHLD to ignore during iteration also permanently invalidates an existing identity, even if the script immediately restores default. Cancellation then marks the child consumed and returns ECHILD without terminating it, and restoring status retention before its eventual exit can leave an unreaped zombie in a long-lived caller. Reproduced on the Linux verification binary with `for row in run.stream --text sh -c "echo ready; sleep 1; echo survived-break >&2" { process.set_signal_action("CHLD", "ignore")?; process.set_signal_action("CHLD", "default")?; break }`: XSH exited 3 with ECHILD and the producer subsequently printed survived-break. Setting CHLD to ignore before launch also left the producer running. The control without either disposition change exited 0. This was finding 1 of the XSH-256 round 2 review.
+- **Recommendation:** Reject stream launches without status retention and prevent incompatible disposition changes while stream ownership remains live, or provide equivalent identity-safe cancellation. Do not restore unchecked numeric signals.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-524 · P2 · Reaper backlog has no capacity or admission policy
+
+- **Area:** Runtime, process cancellation
+- **Where:** `src/runtime/process.rs`, `StreamReaper`, `release_stream_to_reaper` and its worker loop
+- **Problem:** The singleton stream reaper worker bounds thread growth, but its pending vector has no corresponding bound or admission policy. Repeated cancellations of children that remain in kernel waits accumulate identities, and every 10 ms the worker scans the entire backlog while holding the queue mutex. This can increase memory use and delay subsequent handoffs. The final completed worker also remains unjoined until another handoff, although this retains at most one handle. This was finding 4 of the XSH-256 round 2 review.
+- **Recommendation:** Define a capacity and backpressure policy that preserves outstanding wait ownership, and retire completed worker state without waiting for another handoff.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-525 · P2 · A guarded field read given a generic callable reaches an internal storage-contract error
+
+- **Area:** Frontend, guarded generic inference
+- **Where:** `crates/xsh-fuzz/tests/soundness.rs` (`mutants_get_ordinary_diagnostics`); guarded call requirements at the source checker to indexed IR boundary
+- **Problem:** ARM Rust CI for [PR #546](https://github.com/laputa-systems/xsh/pull/546) rejects one ordinary invalid source with an internal diagnostic instead of a source error. Seed 923 picks `tests/fixtures/runtime/guarded-requirements-local-reads.xsh` and replaces the null argument to a guarded field reader with the generic `guarded_parent` callable. In its original local-binding context, the checker passes that call to lowering, which reports `compact.indexed-build`: “generic checked value is not a complete storage contract.” The complete input is in [that job log](https://github.com/laputa-systems/xsh/actions/runs/49945840837/job/153945215832); source SHA-256 is `4faae394b39a44f995e7279c47b0714f116ac6ba633ac34b2a9b519f51455063`. The identical input reproduces on pre-PR releases `a9b1734` and `087ac355`. The base CI passed because the sorted corpus had one fewer file, so seed 923 selected `core/rmmod.xsh` instead; this was not a passing run of the same input.
+- **Recommendation:** Pin a source-level regression for the callable argument in its failing context. Report an ordinary source diagnostic explaining the invalid field access or unresolved callable contract, while preserving null and valid record cases, including the original fixture. Keep the verifier, the input corpus and all gates unchanged. Run the pinned case and complete ARM Rust soundness gate on the fix; then requalify #546 with its existing native tests.
+- **Fix with:** root-cause
+- **Effort:** M
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -270,15 +280,6 @@ match total() {
 - **Recommendation:** Decide between reusing threads across stages and making shared-state construction cheaper using the parent-side attribution. Preserve ordering, failure selection and cleanup.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
-
-### XSH-214 · P3 · Native Linux cargo dev dist passes raw --defsym to the clang link driver
-
-- **Area:** Build tooling
-- **Where:** `native_dist` in dev/dist.xsh; `distribution_rustflags` in dev/targets.xsh (static-musl `link-arg=--defsym=...`); `mold_driver_rustflags` in dev/targets.xsh, applied only by dev/cargo_steps.xsh and dev/docker.xsh
-- **Problem:** On this x86_64 Linux host (2026-12-04, master ac80e1354), `cargo dev dist` with the default auto Docker policy builds natively, links xshi through clang with `-B/usr/local/libexec/mold`, and fails with `clang: error: unknown argument: '--defsym=__isoc23_sscanf=sscanf'`. The native dist path adds the musl symbol aliases in linker form but never applies `mold_driver_rustflags`, which the other host-driver paths use. `cargo dev dist --docker always` avoids it.
-- **Recommendation:** Apply the same driver-form conversion in native_dist when the host link driver is clang/mold, and add a dist flag test beside the existing cargo_steps flag tests.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -406,48 +407,12 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-328 · P3 · Calling an export directly on a chained `.require` result fails to build
-
-- **Area:** Lowering, IR
-- **Where:** lowering of a typed callable call whose callee is a field of an unbound receiver (`src/runtime/eval/lower.rs`, `src/runtime/eval/lower/calls.rs`); the typed callee verifier in `src/runtime/eval/indexed/full.rs` (`typed callee receiver has no checked type`)
-- **Problem:** Reproduced on `a8af81e72` and `ff77466be`, narrowed: only a contract's value entry that holds a callable fails. With `VALUE_PICK` from `tests/xsh/module-contract-parameters.xsh`, `print raw.require(Tunes)?.tune(value_pick.Settings(name: "a")).level` (a callable entry) works, and `print raw.require(Tunes)?.tuned(value_pick.Settings(name: "a")).level` (`export let tuned: pure(...)`) fails to build. `let tunes = raw.require(Tunes)?` then `tunes.tuned(...)` works. Lane 95 tried two fixes and withdrew both: recording a checked contract fact for every expression of a module type that holds a typed callable (the verifier refuses such facts, `checked expression type row is neither callable, a structured error, nor a With error source`, and accepting them in the two verifier sites was not enough), and recording the receiver's module type at the two `typed_callable_calls` lowering sites (`calls.rs` and the scheme path in `lower.rs`); the build still fails, so this call is lowered through another path.
-- **Recommendation:** Find the lowering path that builds this `TypedCall` (trace `typed callee receiver has no checked type` back to the producing row), then record the unwrapped `.require` result's checked type there, as a binding's slot type does for the `let` form. Failing test first: add the `?.tuned(...)` line to `test_value_callable_export_takes_the_rule_of_a_callable_export`.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-336 · P3 · The syscall trace spawn test's fixed 10 s bound fails on a busy host
-
-- **Area:** Tests
-- **Where:** `xsht_syscall_trace_subprocess_spawn_reaches_exec` in `tests/runtime/linux.rs`, which waits with `wait_child_status(&mut child, Duration::from_secs(10))` (`tests/runtime/common.rs`)
-- **Problem:** The test runs `xsht trace --syscalls` on a script that spawns a subprocess, so every system call of the traced tree stops under ptrace. In gate batch 18 (2026-12-07, head `aaa03ed2d`, host at load 40 with five lanes building) it failed with `timed out waiting for canceled xsh process: signal: 9 (SIGKILL)` and stopped `test-runtime` and the rest of its chunk; the same eight cases passed when rerun alone minutes later. The bound cannot tell a hung trace from a slow one, as in XSH-255. It recurred on 2026-12-15 in Crabc's matched AArch64 qualification ([job](https://github.com/joshuarli/crabc/actions/runs/49653171210/job/152931237565)) on the stock-musl side: the helper killed the subprocess after 10 s although the identical executable passed the previous run, and the timeout discarded the child's diagnostics.
-- **Recommendation:** Give the wait the progress-based liveness XSH-255 gives the signal storm (new trace output or a marker file counts as progress, with a generous hard cap), or share one helper between the two. Report the elapsed time in the failure detail.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-347 · P3 · net.download stages as NAME.tmp.PID.COUNT, not the .NAME.RANDOM.tmp form of the filesystem writers
-
-- **Area:** Standard library, network, filesystem
-- **Where:** temp_download_path in crates/xsh-net/src/lib.rs; the net.download paragraph of docs/templates/SPEC.md (documented as the exception)
-- **Problem:** xsh-net sits below xsh and cannot reach atomic_temp_builder without a new tempfile dependency, so a download's staged file is visible (no leading dot) and a killed download needs its own cleanup pattern beside the one every other writer uses.
-- **Recommendation:** Let xsh pass the staging name (or create the exclusive staged file and hand xsh-net the open file and its path), keeping exclusive creation, then remove the exception from the SPEC. Alternatively accept the exception and keep it documented.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-352 · P3 · FsRoot.exists blocks on a FIFO that has no writer
-
-- **Area:** Standard library, filesystem, rooted capability
-- **Where:** rooted_exists in src/modules/fs.rs (root.open_file with follow_symlinks: true)
-- **Problem:** FsRoot.exists(path) opens the entry for reading to test it, so a FIFO with no writer blocks the call forever (reproduced on the base binary 505fa50b6 and on this lane's build with a FIFO made by fs.mkfifo and fs.open_root(dir).exists(p"fifo")). A device that blocks on open does the same. FsRoot.exists(path, follow_symlinks: false) uses the rooted stat and does not block.
-- **Recommendation:** Make the following lookup open without waiting (O_NONBLOCK or O_PATH through the existing open_stat_target) so an existing FIFO is true, keeping the ELOOP, EXDEV and absence results; add a native test with a FIFO.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-354 · P3 · fs.copy_file blocks in open() on a FIFO with no peer
+### XSH-354 · P3 · Verify that non-Linux FIFO copies can cancel before the first peer opens
 
 - **Area:** fs, signals
-- **Where:** src/modules/fs/prims.rs copy_file_unnamed (source open without O_NONBLOCK; destination FIFO open)
-- **Problem:** Copying from a FIFO that no writer has opened (or to a FIFO no reader has opened) blocks in open(2) before the cancelable read loop starts, so INT/TERM are recorded but the copy never ends (review program f1.xsh: `fs.copy_file(p"/tmp/nowriter", p"/tmp/out1", reflink: "never")?` with nowriter a fresh FIFO).
-- **Recommendation:** Open FIFOs with O_NONBLOCK, then wait for a peer with poll on the descriptor and the signal wake pipe under the evaluator's wait gate, then clear O_NONBLOCK; apply the same to a FIFO destination.
+- **Where:** `src/modules/fs/prims.rs`, `copy_file_unnamed`, before transfer on non-Linux hosts.
+- **Problem:** [#583](https://github.com/laputa-systems/xsh/pull/583) made Linux wait for the first FIFO peer without blocking signal cancellation. The source-built Linux test covers INT and TERM while either the writer or the reader is absent. The non-Linux open path is unchanged; the first-peer stall has not been reproduced or ruled out there.
+- **Recommendation:** Reproduce on a supported non-Linux host with no source writer and no destination reader. Verify INT and TERM terminate the copy without replacing the destination; if necessary, make the first-peer wait interruptible while preserving empty-stream and ordinary transfer behavior. A write that blocks after a reader has already connected is outside this ticket.
 - **Fix with:** XSH-252
 - **Effort:** S
 
@@ -459,15 +424,6 @@ match total() {
 - **Recommendation:** Add checkpoints inside the parser and checker per nested statement or expression list, at the per-item loops of the whole-module passes and in the image decoder; for one huge function, check once per lowered or verified block. Fix the quadratic work first; it is most of the remaining module gap.
 - **Fix with:** XSH-320
 - **Effort:** M
-
-### XSH-357 · P3 · time.sleep in a defer ignores a signal and an escalation
-
-- **Area:** signals, cleanup
-- **Where:** time.sleep checkpoint during cleanup
-- **Problem:** `defer { time.sleep(2s); print "slept" }` after the last statement: INT then a second INT 0.3 s later still sleeps the full 2 s and prints `slept` before exiting 3 (latency 1.7 s). unix.poll_fds in the same place ends on the escalation in 0.3 s. Pre-existing.
-- **Recommendation:** Make the sleep wait consult the evaluator's wait gate (waits_outlive_primary): continue on the first signal in cleanup, end on escalation.
-- **Fix with:** XSH-254
-- **Effort:** S
 
 ### XSH-360 · P3 · Cleanup after a failure cancels its waits on the first signal; cleanup after a decided success does not
 
@@ -496,15 +452,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-366 · P3 · Escalation's status 3, and a hook's nonzero exit after the outcome, come with no message
-
-- **Area:** signals, diagnostics
-- **Where:** src/runtime/eval.rs service_pending_signal escalation branch; run-end status selection
-- **Problem:** A run that escalates (second signal) exits 3 with nothing on stderr, and a hook that runs `exit N` after the outcome was decided makes the run fail with status N (errdefer actions run) without saying a signal hook ended it. Pre-existing for escalation.
-- **Recommendation:** Print one line naming the signal and that cleanup was escalated or ended by a hook, as cancellation does.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-372 · P3 · A static module contract refuses an unannotated record-literal export holding a function that `.require` accepts
 
 - **Area:** Sema, modules
@@ -529,15 +476,6 @@ match total() {
 - **Where:** temporary module slots in lowering (`temporary module slot has no unique local initializer`, verifier in `src/runtime/eval/indexed/full.rs`)
 - **Problem:** Reproduced on master `505fa50b6` with honest modules: `settings.xsh` (`export type Bare = {name: Str, level: Int}`), `goodtuner.xsh` and a copy `second.xsh`, each `export pure tune(s: settings.Bare) -> settings.Bare { s }`, so both modules meet `type C = module { export pure tune(s: settings.Bare) -> settings.Bare }`. `let cv: C = goodtuner; pure need(x: C) -> Int { 1 }; let ms = [cv, second]; for m in ms { print need(m) }` fails with `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: temporary module slot has no unique local initializer`. `need(ms[1])` works.
 - **Recommendation:** Find the temporary slot the `for` lowering creates for a module item and give it one initializer (the loop's item binding). Failing test first in `tests/xsh/module-contract-types.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-375 · P3 · A nested module contract mismatch reports two errors at one span and its note names no differing parameter
-
-- **Area:** Sema, diagnostics
-- **Where:** `check_static_module_contracts` and the schema note in `static_module_contract_reasons` (`src/sema/check/callable_contract.rs`)
-- **Problem:** With `Inner = module { export pure tune(s: settings.Settings) -> settings.Settings }`, `InnerC` the same over `settings.Bare`, `Good = module { export let sub: Inner }`, `C = module { export let sub: InnerC }`, the program `pure up(g: Good) -> C { g }` reports two `check.type-mismatch` errors at the same span (`expected InnerC, found Inner` and `expected C, found Good`). The verdict is right. Each note reads `the export does not satisfy the contract's schema declarations` without naming the first parameter or return whose schema differs (`s`: `settings.Settings` against `settings.Bare`). Reproduced on lane 95 head (review-scratch-95 `h/cc7.xsh`); base `505fa50b6` accepts the program.
-- **Recommendation:** Report one error per refused binding at its outermost pair (drop pending pairs whose span and root are covered by an enclosing pair), and make the note name the export path and the first differing parameter or return with both schema names. Failing test first in `tests/xsh/module-contract-types.xsh` asserting one error and the named parameter.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -613,15 +551,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-395 · P3 · `set.from(collect { ... })` fails indexed IR lowering with no receiver contract for `to_set`
-
-- **Area:** Lowering, indexed IR
-- **Where:** indexed IR encoding of `set.from` when its argument is a `collect` block (`full_ir_verification`, method `to_set`)
-- **Problem:** `set.from(collect { for name in names { yield name } })` passes the checker's type rules but fails in `xsh` and in `xsht check` with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: ground method has no receiver contract ... method to_set`. It fails at top level and inside a `proc` that returns `Set[Str]`. The error points at line 1 of the file, not at the call. When the collected list is bound first (`let listed = collect { ... }` and then `set.from(listed)`), it works. Found while porting the gate source observer to XSH; `capture` in `dev/gate_source.xsh` uses the workaround.
-- **Recommendation:** Give the `to_set` receiver a contract when the receiver is the value of a `collect` block, or lower `collect` to a typed list before the call. Add a native test for `set.from(collect { ... })` at top level and in a `proc`, and point the diagnostic at the call when lowering fails.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
 
 - **Area:** checker
@@ -658,15 +587,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-434 · P3 · `fold([])` that concatenates lists fails to load
-
-- **Area:** Lowering
-- **Where:** compact indexed build of generic stage calls (`err[compact.indexed-build]`)
-- **Problem:** `let lists = [["a"], ["b"]]` then `lists |> fold([]) { |all, mine| all + mine }` fails `xsht check` and `xsh` with "indexed IR could not encode `full_ir_verification`: generic call substitution contains dynamic type List[Any]". The empty seed is inferred as `List[Any]`. Found on master (2026-12-13) by the code mode judge port (`bench/codemode/harness_xsh/rejudge.xsh`), which flattens with a `for` loop instead.
-- **Recommendation:** Infer the seed's element type from the block's result, or reject the program with a checker diagnostic that asks for an annotated seed, and add a native test for both forms.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
@@ -684,22 +604,6 @@ match total() {
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
-
-- **Area:** stdlib process
-- **Where:** `run.capture` (stdin only from a path redirect, `< $path`); `process.command_argv(..., stdin: Bytes)`, whose run needs a `Path` for stdout
-- **Problem:** A harness that pipes known bytes into a product and captures its stdout has no direct call. `dev/performance/compression/campaign.xsh` (`launch`) writes the input to a file, starts `dd` writing it into a FIFO and redirects the child's stdin from the FIFO, so the product still reads a pipe as it did under the Python driver. `<<<` is not a here-string, so there is no inline form either.
-- **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-```xsh
-proc main() {
-  let data = bytes.from_text("payload")
-  # wanted: let out = run.capture --bytes cat <<< $data
-  let out = run.capture --bytes cat < p"/dev/null"
-  print f"{out.stdout.len()} of {data.len()}"
-}
-```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -708,31 +612,13 @@ proc main() {
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
+### XSH-469 · P3 · Keep Python JSON fallback only where native decoding differs
 
 - **Area:** stdlib · json codec
-- **Where:** stdlib json.decode; dev/performance/results.xsh `decode_json`
-- **Problem:** `json.decode("[1.0, 1.5, 1e2]")?` now keeps `1.0` and `1e2` as Float (`3779e190f`, PR #264; native test `5b98b6680`), so that half is fixed. Integers beyond the i64 range still fail instead of decoding (`src/modules/codec.rs`), and the dev/performance ports also need Python's repeated-object-key detection, so `results.decode_json` keeps a private decoder that `check.xsh`, `workloads.xsh` and `inference_measurement.xsh` call.
-- **Recommendation:** Decide how the codec reports a big integer beyond i64 (a bounded big-integer error, or decode as Float) and whether repeated-key detection belongs in it or stays in the private decoder; then delete `decode_json` where the native codec suffices. Acceptance: a native test pins the big-integer behavior and any remaining private decoder use is documented.
+- **Where:** `json.decode`; `dev/performance/results.xsh` (`decode_json`, `py_loads`)
+- **Problem:** Native decoding already rejects duplicate object keys, preserves decimal/exponent values as Float, and returns `CodecError.Overflow` outside signed i64. Native tests pin these boundaries. The performance decoder already uses the native codec on its compatible fast path. Its Python-compatible fallback still handles differences in accepted inputs (including repeated keys when permitted), number representations, and error text and positions.
+- **Recommendation:** Compare each remaining performance-reader call site against the native contract. Remove fallback use where selected inputs and diagnostics are equivalent; document and retain Python behavior where a byte/status compatibility contract still requires it. Do not expand native numeric or duplicate-key behavior implicitly.
 - **Fix with:** architect
-- **Effort:** M
-
-### XSH-472 · P3 · Three argparse-style option parsers live in dev/performance
-
-- **Area:** dev tooling · performance harnesses
-- **Where:** dev/performance/cli_options.xsh, dev/performance/corpus/pycompat.xsh, dev/performance/corpus/arguments.xsh
-- **Problem:** The Python-to-XSH port of dev/performance needed argparse-compatible usage text, prefix abbreviations, `--` folding and error order. It produced three parsers: `cli_options.xsh` (abbreviations, int rules, negative numbers), `corpus/pycompat.xsh` (argparse emulator with no boolean flags or two-value options) and `corpus/arguments.xsh` (booleans and two-value options, no abbreviations). They overlap and drift.
-- **Recommendation:** Merge them into one module (`cli_options.xsh`), cover the union of their features with the existing tests of the three, and switch the entries. Alternatively move the shared part to `cli` generation if the generated interface can match the old usage text.
-- **Fix with:** single-source-of-truth
-- **Effort:** M
-
-### XSH-479 · P3 · Code mode orchestration paths have no native test after the Python unittests retired
-
-- **Area:** Bench codemode, tests
-- **Where:** `bench/codemode/harness_xsh/{evaluate,codemode,smoke,model,luna,feedback_replay}.xsh`; the retired `harness/test_context.py` (git history before the port) held the tests
-- **Problem:** The Python unittests for `run_variant_once_more` (a boundary failure reruns a variant once and keeps its cause), `run_luna` (an unscored cell is rerun once, then excluded, resume skips it; three exclusions in a row stop the run), the smoke controls (hidden output, effects, three-program cap, provider drift, budget breach, missing output tokens) and the third unexplained interruption of `ask_pilot_with_backoff` have no XSH counterpart. The procs take no injected boundary, clock or delay, so a test would need real containers or a 60 s backoff. `luna.margin_reading` and `decision_rows` are private and covered only by `replay.xsh` on recorded runs, and `feedback_replay.xsh` needs a live provider. Impact: a regression in these paths shows only in a billable run or a replay that does not reach them.
-- **Recommendation:** Give the author call, the backoff delay and the variant runner injectable seams (a `Boundary` record of procs, or fake `docker` and `pi` first on PATH as the port's parity runs did), then port each Python test as an `xsht` test in `harness_xsh/tests/`. Export `margin_reading` and `decision_rows` with doc comments and test them on small inputs.
-- **Fix with:** test-audit
 - **Effort:** M
 
 ### XSH-480 · P3 · The code mode report takes minutes in the debug build because the bootstrap runs in the interpreter
@@ -780,15 +666,6 @@ proc main() {
 - **Fix with:** typed-values
 - **Effort:** M
 
-### XSH-281 · P4 · The SPEC does not say that a signal hook's writes to top-level bindings are discarded
-
-- **Area:** Docs, signal hooks
-- **Where:** `docs/templates/SPEC.md` section 12.2; `execute_signal_hook` in `src/runtime/eval.rs`; `tests/xsh/signal-hook-publication.xsh`
-- **Problem:** SPEC 12.2 says a hook sees top-level values captured when it is armed. It does not say what happens to a top-level binding the hook assigns. The implementation runs the hook against its captured copy, so the write is visible to the rest of the hook and its helper calls and never reaches the script's own bindings or its `defer` actions. That behaviour is pinned by a test since `9dc9d3456` but is not a stated contract.
-- **Recommendation:** State the rule in SPEC 12.2 (edit the template, then `make docs`), or decide that such an assignment should be a check error and say that instead.
-- **Fix with:** technical-writing
-- **Effort:** S
-
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -813,15 +690,6 @@ proc main() {
 - **Where:** `profile_accepted_prepare_phase` and `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; `ProfileState::record_completed` in `src/runtime/profile.rs`; the entry hit in `src/runtime/eval/prepared_image.rs`
 - **Problem:** (1) When a module image decodes and verifies but its exports do not agree with the checked signatures, the load falls back to a fresh preparation, yet the profile has already recorded the decode as a completed `PrepareLower` phase, so `xsht profile` shows two lower phases for one module load. A phase is recorded when its operation returns, and the export comparison needs the check that runs after it. (2) An entry hit parses the entry source to derive the script driver and compare each step with its statement. That parse is the largest remaining cost of an entry hit and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest.
 - **Recommendation:** Give the profile phase an explicit end that names its outcome, and record a refused hit as such. Measure the entry parse on the warm Laputa rows before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-311 · P4 · A `selected-cli` run prepares twice and its cache receipt reports only the second
-
-- **Area:** Prepared cache, receipt
-- **Where:** `src/prepared_cache/receipt.rs`; the two preparations of a `# xsh: selected-cli` entry in `src/runner.rs`
-- **Problem:** A `selected-cli` run prepares the entry once for its interface and once for the chosen command, and stores both. The receipt has one entry lookup and one store field, written by the last preparation, so a run whose interface was reused and whose command missed reads the same as one where both missed. The cache tests therefore assert the stored entry kinds per file instead of the receipt for these runs, and `closure_rows.xsh` and `worker_dag.xsh` label a selected-command row from the second preparation alone.
-- **Recommendation:** Report each preparation of the run in order, keyed by entry kind (interface, command, whole), and have the benchmark labels require every one to agree with the row. Keep the single-preparation line unchanged in shape.
 - **Fix with:** none
 - **Effort:** S
 
@@ -850,15 +718,6 @@ proc main() {
 - **Problem:** Since lane 87 a warm hit derives the interface from the verified program and the parsed source; the tail's two remaining fields, `tag_variants` and `error_families`, are written and decoded but have no reader that affects a result (lane 87's report, 2026-12-06).
 - **Recommendation:** Confirm there is no reader, delete the tail and its codec, and bump the module image magic. Cache bytes and decode instructions should fall slightly; the oracle sweeps cold and warm must stay clean.
 - **Fix with:** delete
-- **Effort:** S
-
-### XSH-325 · P4 · The prepared-cache oracle does not compare a contract's symbol owner
-
-- **Area:** Prepared cache
-- **Where:** `impl PartialEq for CheckedCallableContract` in `src/sema/check/callable_contract.rs`; the oracle comparison in `src/runtime/eval/lowered_run.rs`
-- **Problem:** `XSH_PREPARED_CACHE_ORACLE=1` compares a derived contract with the checker's through `PartialEq`, which leaves out `symbol_owner`. A derived contract takes it from the source's owner, so a difference would only change how names are spelled when a contract is rendered, and the oracle would not see it. No difference was found (review of lane 87's delta, 2026-12-06).
-- **Recommendation:** Compare `symbol_owner` in the oracle (not in `PartialEq`, whose other users may rely on it), or render both contracts and compare the text.
-- **Fix with:** test-audit
 - **Effort:** S
 
 ### XSH-329 · P4 · A main program image's schema content identities are checked only against the same image, not against source
@@ -906,15 +765,6 @@ proc main() {
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-341 · P4 · The driver's return row resolves its return application after evaluating the value, frames before
-
-- **Area:** Runtime, evaluator
-- **Where:** `run_return_row` against the `StmtView::Return` arm of `step_statement` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** From the first review of lane 90, read against `a8af81e72` and still true; not run. Frames call `execution.program().application_return(instruction, applications)` while building the `FrameContinuation::Return`, before the returned expression is evaluated. The driver's `run_return_row` evaluates the immediate operand first and resolves the application afterwards. If `application_return` can fail, the two routes would report different errors or the driver would run the operand first; immediate operands have no effects, so no observable difference is known.
-- **Recommendation:** Resolve the application before evaluating the operand in `run_return_row`, matching frames, or prove `application_return` cannot fail for an admitted return row and assert that in the verifier. Add a default-against-forced-frames test if a failing case exists.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### XSH-342 · P4 · A driver let in a nested block records its slot under the enclosing scope
 
 - **Area:** Runtime, evaluator, resources
@@ -940,15 +790,6 @@ proc main() {
 - **Problem:** Only the no-argument call lowers to the checked PathExists row; exists(follow_symlinks: false) takes the generic host-method route. Unmeasured, and a rare spelling.
 - **Recommendation:** Measure; if it matters, carry follow_symlinks in the row.
 - **Fix with:** make-it-fast
-- **Effort:** S
-
-### XSH-350 · P4 · xshi -V is verified only by compiling, not by running
-
-- **Area:** CLI, interactive shell
-- **Where:** crates/xshi/src/app.rs Command::Version
-- **Problem:** Without the laputa-asterinas feature xshi is a stub that prints 'disabled' and cannot print the version line, because xsh::version::version_line lives in the optional xsh dependency; the -V line is run only by crates/xshi/tests/cli.rs under the feature (version_and_help_need_no_terminal), which asserts the plain package version. Left open: letting the stub print it would make xshi depend on xsh without the feature, a product change.
-- **Recommendation:** Run xshi -V in the Asterinas guest proof, or let the stub print the version line too.
-- **Fix with:** none
 - **Effort:** S
 
 ### XSH-353 · P4 · net.download and net.upload cannot truncate an oversize body
@@ -1023,15 +864,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-369 · P4 · Three xshi parity scenarios fail on a busy host with an inherited signal mask
-
-- **Area:** Tests, xshi
-- **Where:** a_stopped_pipeline_continued_from_outside_waits_for_fg, fg_reports_a_stopped_pipeline_killed_from_outside, external_commands_restore_terminal_signals_in_every_context in crates/xshi/tests/parity/
-- **Problem:** On this host (load 40, tests started from an agent shell) the first two time out waiting for 'stopped:' and the third sees SigIgn 0000000000000000 where the golden holds 0000000200000000; one passed on rerun. Not caused by XSH-351 and not in the container gate failures.
-- **Recommendation:** Make the SigIgn scenario independent of the ignore mask it inherits from its parent, and give the stopped-pipeline scenarios a deadline that holds under load.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-371 · P4 · A list built by `map` at a module contract type is refused as `expected List[Module], found List[Module]`
 
 - **Area:** Sema, modules
@@ -1039,15 +871,6 @@ proc main() {
 - **Problem:** `type C = module { export pure value() -> Int }; use plugin; let ms: List[C] = [1] |> map { plugin }` is refused with `check.type-mismatch` `expected List[Module], found List[Module]`, though `plugin` exports `value() -> Int` and `let ms: List[C] = [plugin]` is accepted. The contract names no schema. Base `a8af81e72` behaves the same. The same holds for a generalized helper that builds a list, `pure wrap(x) { [x] }; let ms: List[C] = wrap(tuner)` (`inferred types disagree`, `expected List[Module], found List[Module]`), so such helpers are refused for honest modules too; no wrong-schema module gets through them.
 - **Recommendation:** Check the callback's result against the list's item type as a list literal's items are, so the module's exact type meets the contract. Failing test first in `tests/xsh/module-contract-types.xsh`.
 - **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-378 · P4 · SPEC 4.9 says a contract meets another only when every module it admits meets the other, but an `Any` parameter is an exception
-
-- **Area:** Docs, modules
-- **Where:** SPEC 4.9 in docs/templates/SPEC.md
-- **Problem:** Contract-to-contract binding (lane 95) lets an `Any` parameter in the first contract meet any parameter of the second, checked at the call as XSH-334 rules for modules. So `let g: Good = xb; let m: C = g` is accepted though `.require(C)` on `xb` refuses; a wrong value stops at the export's own parameter check. The SPEC states both the general rule and the `Any` rule without saying the second is an exception to the first.
-- **Recommendation:** State the `Any` parameter rule in 4.9 as an explicit exception to the 'every module it admits' sentence, with the run-time check it relies on, and run `make docs`.
-- **Fix with:** none
 - **Effort:** S
 
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
@@ -1090,15 +913,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Where:** src/sema (method check for `require` on a `Result[Any, Error]` receiver)
 - **Problem:** `m.get("a").require(Map[Any])` with `m: Map[Any]` passes `xsht check`, but `Map.get` returns a `Result`, so the call always fails with "schema check failed at $: expected Map, found Result". The intended form is `(m.get("a") ?? null).require(Map[Any])` or `m.get("a")?.require(Map[Any])`. Found porting `dev/check_workflows.py` to XSH, where every job read as missing its steps until the `Result` was unwrapped.
 - **Recommendation:** Reject `require` on a receiver whose static type is `Result` with a help that suggests `?` or `?? fallback`; add a checker fixture with the `Map.get(...).require(T)` shape.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-398 · P4 · `shlex` renders shell words but cannot split them
-
-- **Area:** stdlib
-- **Where:** src/modules (shlex)
-- **Problem:** `shlex.join` and `shlex.quote` exist, but there is no `shlex.split`, and `process.argv_words` refuses shell operators and `$` (for example `a && b` or `echo "$X"`), so it cannot read a shell line that it does not run. `dev/check_workflows.xsh` keeps a local quote-aware splitter (`shell_words`) to read workflow `run:` lines, as Python's `shlex.split` did.
-- **Recommendation:** Add `shlex.split(text) -> Result[List[Str], Error]` with POSIX quoting, no expansion, and operators kept inside words unless spaces separate them; replace `shell_words` with it.
 - **Fix with:** none
 - **Effort:** S
 
@@ -1156,30 +970,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-407 · P4 · The curl and wget TLS peer is still Python
-
-- **Area:** tests
-- **Where:** `core/tests/fixtures/http-tls/server.py`, started by `core/tests/support/http_tls.xsh`
-- **Problem:** The curl and wget TLS tests need a local HTTPS peer, and theirs is a Python server that needs a Python whose `ssl` is backed by Rustls. XSH can serve it: `TcpConnection.tls_accept` takes the server side of a handshake on a connection from `net.listen`.
-- **Recommendation:** Port `server.py` to XSH with `net.listen` and `tls_accept`, and drop the Rustls Python requirement that only this fixture needs.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-420 · P4 · Files have no exclusive create
 
 - **Area:** stdlib, filesystem
 - **Where:** `Path.write`, `fs` module (no `O_CREAT | O_EXCL` form); found in `write_marker` in `dev/leases.xsh`
 - **Problem:** A program cannot create a file only when no entry has its name. Python's `os.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)` did this in one call for the util-linux cleanup marker. The XSH port writes a sibling from `fs.temp_sibling`, syncs it, publishes it with `fs.rename_noreplace` and syncs the directory, which costs a second name and a rename and leaves a temporary file behind if the process dies between the write and the rename.
 - **Recommendation:** Add an exclusive mode to `Path.write` (for example `create: .New`) that fails with `EEXIST` when any entry, a dangling symlink included, has the name, and never follows a symlink. Test it against an existing file, a dangling symlink and a race between two writers; then use it in `write_marker`.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-421 · P4 · Path kind tests fail on a missing path
-
-- **Area:** stdlib, filesystem
-- **Where:** `Path.is_dir`, `Path.is_file`, `Path.is_symlink` (contract: "A path that does not exist is an error"); `entry_kind` in `dev/leases.xsh`
-- **Problem:** Python's `is_dir`, `is_file` and `is_symlink` answer `False` for a missing path, and ported code reads them that way. In XSH each one fails with `No such file or directory`, so a literal port such as `marker.exists()? or marker.is_symlink()?` fails on the common case where the marker is absent; the P5 port met this in its first differential run. `exists()` answers `false`, but it follows symlinks, so it cannot see a dangling one. Reproduction (XSH 0.0.1, `308d42e`): `p"/tmp/none".is_symlink()` returns `Err("/tmp/none: No such file or directory (os error 2)")`.
-- **Recommendation:** Add one query that reports absence as a value, for example `Path.kind(follow: Bool = false) -> Result[Str?, Error]` that returns null for `ENOENT` and `ENOTDIR`, and point the porting guide at it. Keep the existing predicates strict. Then replace `leases.entry_kind`.
 - **Fix with:** none
 - **Effort:** S
 
@@ -1219,12 +1015,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-474 · P4 · dev/performance keeps two Python oracles by design: core_reference.py and oracle_mutants/service_oracle.py
+### XSH-474 · P4 · dev/performance retains Python only as an independent core benchmark comparator
 
 - **Area:** dev tooling · performance harnesses
-- **Where:** dev/performance/core_reference.py, dev/performance/oracle_mutants/service_oracle.py
-- **Problem:** The port of dev/performance to XSH leaves two Python files on purpose. `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against, so Python is the subject of the measurement. `oracle_mutants/service_oracle.py` is a verbatim excerpt of Laputa's Python service oracle (`bench/scenario.py`) that `matrix.xsh` compares byte for byte with its source and that the native matrix test mutates; its format is Python. Neither is glue called from XSH logic: `core_bench.xsh` also runs `python3 -I` once for the comparator's version string.
-- **Recommendation:** Keep both. Revisit when Laputa's service oracle moves to XSH (the excerpt then follows it) and when the comparator set no longer includes Python.
+- **Where:** `dev/performance/core_reference.py` and `dev/performance/core_bench.xsh`
+- **Problem:** `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against. Python is the subject of the measurement, not glue; the harness also uses `python3 -I` to record the interpreter version. The other Python file was a byte-checked excerpt of Laputa's former `bench/scenario.py` used by the matrix mutant tests. XSH PR #589 ported that fixture to `oracle_mutants/service_oracle.xsh`; `matrix.xsh` now checks it against Laputa's native `bench/scenario_lib.xsh`.
+- **Recommendation:** Keep the independent Python reference workload and version probe for as long as the comparator set includes Python. Revisit both together if that comparator is retired.
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 
@@ -1254,15 +1050,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Add `resolve_lenient` (or a `strict` flag defaulting to the current behavior) that resolves the existing prefix and appends the remaining components. Acceptance: an api entry, a test with symlinked and missing components, and the helper goes.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
-
-### XSH-489 · P4 · Compression cannot read zlib-wrapped or raw DEFLATE streams
-
-- **Area:** stdlib compression
-- **Where:** `xsht api --details full api:compression.transform enum:archive.Compression`, `tests/xsh/stdlib/compression.xsh`
-- **Problem:** Neither format list includes the data produced by Node's deflateSync or deflateRawSync. A gzip stream uses different framing, so substituting gzip breaks consumers.
-- **Recommendation:** Support explicit zlib and raw DEFLATE formats in compression.transform. Check both directions with fixed vectors and reject mismatched framing.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
 
 ### XSH-490 · P4 · A script cannot set the creation mask for a child
 

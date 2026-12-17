@@ -260,3 +260,27 @@ pure recover(outcome: Result[Choice]) -> Str {
     assert diagnosed.stderr.split("[lint.error-fallback-block]").len() == 2, diagnosed.stderr
   }
 }
+
+# Xsh.Proofs.Core.ResultControl.successful_result_skips_fallback_handler:
+# a null payload does not turn a successful Result into a failed Result.
+test test_wrapped_null_skips_handler_until_the_optional_fallback { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure wrapped() -> Result[Str?] { Ok(null) }
+proc replacement() [io] -> Str {
+  print "outer"
+  "replacement"
+}
+let first = wrapped() ?? { |_|
+  print "inner"
+  "wrong"
+}
+assert first == null
+let second = first ?? replacement()
+assert second == "replacement"
+print "done"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "outer\ndone\n", output.stdout
+}

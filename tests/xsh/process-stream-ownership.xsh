@@ -26,3 +26,27 @@ for _ in range(32) {
 assert descriptor_count() == before
 """, status: 0, args: [worker])?
 }
+
+test test_break_reaps_producer_that_leaves_its_group { |ctx|
+  let root = test.temp_dir(ctx, name: "stream-group")?
+  let producer = fp"{root}/producer.xsh"
+  producer.write(r"""let pid = process.current_pid()?
+process.set_group_id(pid, process.group_id(process.parent_pid()?)?)
+print $pid
+io.flush_stdout()?
+process.kill(pid, signal: "STOP")
+""")
+  let consumer = fp"{root}/consumer.xsh"
+  consumer.write(r"""let xsh = args[0]
+let producer = args[1]
+var pid = 0
+for row in run.stream --text $xsh $producer {
+  pid = row as Int
+  break
+}
+assert pid > 0
+test.error_kind(process.kill(pid, signal: "0"), "process-missing")
+""")
+  let output = run.capture --text --timeout=5s ${ctx.xsh_bin} $consumer -- ${ctx.xsh_bin} $producer
+  assert output.status.ok, output.stderr
+}

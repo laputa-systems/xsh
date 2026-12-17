@@ -186,6 +186,32 @@ theorem consumer_return_witness :
       readInt resultVar (runCanonical (streamScript findFn)) = some 2 := by
   decide +kernel
 
+/-- Consumer failure stops a suspended producer and retains its regular
+cleanup without treating the consumer's error as a producer failure. -/
+def failingConsumerScript : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []), declareCount,
+   letOf resultVar (.capture
+     [.forStmt (.name xItem) (.call (ident countFn) [.positional (int "8")])
+       [note "2", .assert (.literal (.bool false)) (some (.literal (.string "consumer failed")))]])]
+
+def consumerFailureCaptured : Exec witnessWorld → Bool
+  | .normal frame =>
+    match frame.environment.cellOf resultVar with
+    | .ok cell =>
+      match frame.store cell with
+      | some entry =>
+        match entry.contents.value with
+        | .err (.scalar (.string problem)) => problem == "consumer failed"
+        | _ => false
+      | none => false
+    | .error _ => false
+  | _ => false
+
+theorem consumer_failure_cleanup_witness :
+    consumerFailureCaptured (runCanonical failingConsumerScript) = true ∧
+    readList traceVar (runCanonical failingConsumerScript) = some [1, 2, 7] := by
+  decide +kernel
+
 /-- Collecting the producer's items before running the loop would note every
 `yield` first and run the producer to its end; the model alternates them. -/
 theorem eager_producer_rejected :

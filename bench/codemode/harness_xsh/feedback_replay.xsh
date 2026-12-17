@@ -89,6 +89,11 @@ export proc replay_all(paths: config.Paths, request: Request, caller: model.Call
   let arch = config.native_arch()?
   plan.verify_toolchain(paths.toolchain, arch)
   plan.verify_images(arch)
+  replay_prepared(paths, request, caller)
+}
+
+## Replay after the live command verifies the toolchain and images.
+export proc replay_prepared(paths: config.Paths, request: Request, caller: model.Caller) [fs, io, process, time, error] {
   let cases: List[Case] = json.decode(fp"{request.cases}/cases.json".read_text()?)?.require()?
   request.out.mkdir()
   let jobs = [Job(case:, variant:, sample:) for sample in range(request.samples) for case in cases for variant in request.variants]

@@ -53,6 +53,11 @@ export pure snapshot(name: Str) -> types.Step {
   {...step("snapshot"), name: name}
 }
 
+## Waits for the client's address and route, then snapshots the observed state.
+export pure snapshot_bound(name: Str, address: Str, gateway: Str, ms: Int) -> types.Step {
+  {...step("snapshot_bound"), name: name, file: address, text: gateway, ms: ms}
+}
+
 ## A scenario's directory, or why the environment cannot run it.
 export enum Run { Ran(Path), Unavailable(Str) }
 

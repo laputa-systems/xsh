@@ -3,6 +3,7 @@
 ##! tab-separated text. `apply_spans.xsh`, `append_probes.xsh` and `erase_sites.xsh`
 ##! import it from their own directory, so they run without `XSH_MODULE_PATH`.
 
+use performance.cli_options as reader
 use tsv
 
 ## How a command line ends before the tool runs. `Help` holds the help text for
@@ -34,37 +35,9 @@ export type Arguments = {positionals: List[Str], single: Map[Str], repeated: Map
 ## column to value for each row. A short row has no entry for a missing column.
 export type Table = {fields: List[Str], rows: List[Map[Str]]}
 
-const NEGATIVE_NUMBER = rx"^-[0-9]+$|^-[0-9]*\.[0-9]+$"
-
-# What a word of the command line is.
-enum Word { Positional, Unknown, Flagged(Str, Str?) }
-
-## Python's `repr` of a string, for ASCII text: single quotes unless the text
-## holds a single quote and no double quote, with the usual escapes.
+## Quote a string as the corpus tools do in their diagnostics.
 export pure repr(text: Str) -> Str {
-  let quote = if "'" in text and "\"" not in text { "\"" } else { "'" }
-  var escaped = ""
-  for character in text {
-    if character == "\\" {
-      escaped += "\\\\"
-    } else if character == quote {
-      escaped += "\\" + quote
-    } else if character == "\n" {
-      escaped += "\\n"
-    } else if character == "\r" {
-      escaped += "\\r"
-    } else if character == "\t" {
-      escaped += "\\t"
-    } else if character < " " or character == "\u{7f}" {
-      let code = bytes.from_text(character).byte_at(0) ?? 0
-      let digits = "0123456789abcdef"
-      escaped += "\\x" + digits[code / 16..code / 16 + 1] + digits[code % 16..code % 16 + 1]
-    } else {
-      escaped += character
-    }
-  }
-
-  quote + escaped + quote
+  reader.repr(text)
 }
 
 ## Python's `repr` of a list of strings.
@@ -109,169 +82,32 @@ export proc under_work_tmp(root: Path, location: Path) [fs, error] -> Result[Boo
   Ok(resolve(location)?.starts_with(base))
 }
 
-# The usage error that `message` makes for `command`.
-pure usage_error(command: CommandLine, message: Str) -> ArgumentExit {
-  .Usage(f"{command.usage}\n{command.program}: error: {message}\n")
-}
-
-# The option names of `command`, help included.
-pure option_names(command: CommandLine) -> List[Str] {
-  ["-h", "--help", @[flag.name for flag in command.flags]]
-}
-
-# What `word` is, as argparse reads it: an exact option, an option with an
-# inline value, a unique option prefix, a negative number or a word with a
-# space (a positional), or an unknown option.
-pure classify(command: CommandLine, word: Str) -> Result[Word, ArgumentExit] {
-  let names = option_names(command)
-  return Ok(Positional) when ! word.starts_with("-") or word == "-"
-  return Ok(Flagged(word, null)) when word in names
-  let at = word.find("=")
-  if let split = at {
-    let head = word.byte_slice(0, split)
-    return Ok(Flagged(head, word.byte_slice(split + 1))) when head in names
-  }
-
-  var matches: List[Word] = []
-  var named = []
-  if word.starts_with("--") {
-    let prefix = if let split = at { word.byte_slice(0, split) } else { word }
-    let inline = if let split = at { word.byte_slice(split + 1) } else { null }
-    for name in names {
-      if name.starts_with(prefix) {
-        named += [name]
-        matches += [Flagged(name, inline)]
-      }
-    }
-  } else {
-    for name in names {
-      if name == word[..2] {
-        named += [name]
-        matches += [Flagged(name, word[2..])]
-      } else if name.starts_with(word) {
-        named += [name]
-        matches += [Flagged(name, null)]
-      }
-    }
-  }
-
-  if matches.len() > 1 {
-    return Err(usage_error(command, f"ambiguous option: {word} could match {named.join(", ")}"))
-  }
-
-  return Ok(matches[0]) when matches.len() == 1
-  return Ok(Positional) when NEGATIVE_NUMBER.matches(word) or " " in word
-  Ok(Unknown)
-}
-
-## Parses `argv` as the `argparse` parser of `command` did: options and
-## positionals in any order, option prefixes, `--option=value`, `--` to end
-## the options, help at the first `-h`, and the same usage errors in the same
-## order.
+## Interpret the shared reader's result using the corpus tool's own usage,
+## help text and separate maps for single and repeated options.
 export pure parse(command: CommandLine, argv: List[Str]) -> Result[Arguments, ArgumentExit] {
-  var literal = false
-  let kinds: List[Word] = collect {
-    for word in argv {
-      if literal {
-        yield Positional
-      } else if word == "--" {
-        literal = true
-        yield Unknown
-      } else {
-        yield classify(command, word)?
-      }
-    }
-  }
-
-  var positionals = []
-  var extras = []
-  var single: Map[Str] = {}
-  var repeated: Map[List[Str]] = {}
-  var dashes = false
-  var after_positional = false
-  var index = 0
-  while index < argv.len() {
-    let word = argv[index]
-    let kind = kinds[index]
-    index += 1
-    if word == "--" and ! dashes and kind is Unknown {
-      dashes = true
-      # argparse folds the first `--` into the positional that precedes it or
-      # the one that the next word fills; otherwise it stays an extra.
-      let filling = positionals.len() < command.positionals.len() and index < argv.len()
-      extras += [word] unless after_positional or filling
-      after_positional = false
-      continue
-    }
-
-    after_positional = false
-    match kind {
-      Positional => {
-        if positionals.len() < command.positionals.len() {
-          positionals += [word]
-          after_positional = true
-        } else {
-          extras += [word]
-        }
-      }
-      Unknown => extras += [word]
-      Flagged(name, inline) => {
-        let help = name in ["-h", "--help"]
-        if help {
-          if let given = inline {
-            # A short cluster such as `-hx` runs help first; `-h=x` and `--help=x` refuse the value.
-            let cluster = ! word.starts_with("--") and word[2..3] != "="
-            if ! cluster {
-              return Err(usage_error(command, f"argument -h/--help: ignored explicit argument {repr(given)}"))
-            }
-          }
-
-          fail .Help(command.help)
-        }
-
-        var value = ""
-        if let given = inline {
-          value = given
-        } else if index < argv.len() and kinds[index] is Positional {
-          value = argv[index]
-          index += 1
-        } else {
-          return Err(usage_error(command, f"argument {name}: expected one argument"))
-        }
-
-        for flag in command.flags {
-          if flag.name == name {
-            if flag.number and value.trim().parse_int() is Err(_) {
-              return Err(usage_error(command, f"argument {name}: invalid int value: {repr(value)}"))
-            }
-
-            if flag.repeat {
-              repeated[name] = [@repeated.get(name) ?? [], value]
-            } else {
-              single[name] = value
-            }
+  let options = [
+    reader.Option(name: flag.name, kind: if flag.repeat { .Repeated } else { .Single },
+      choices: [], integer: flag.number, required: false)
+    for flag in command.flags
+  ]
+  match reader.read(options, argv, .Spans, command.positionals, [], command.required) {
+    Err(reader.Refusal.Help) => Err(.Help(command.help))
+    Err(failure) => Err(.Usage(f"{command.usage}\n{command.program}: error: {failure.message}\n"))
+    Ok(parsed) => {
+      var single: Map[Str] = {}
+      var repeated: Map[List[Str]] = {}
+      for flag in command.flags {
+        if let Ok(given) = parsed.values.get(flag.name) {
+          if flag.repeat {
+            repeated[flag.name] = given
+          } else {
+            single[flag.name] = given[0]
           }
         }
       }
+      Ok(Arguments(positionals: parsed.operands, single:, repeated:))
     }
   }
-
-  var missing = command.positionals[positionals.len()..]
-  for name in command.required {
-    if name not in single.keys() and name not in repeated.keys() {
-      missing += [name]
-    }
-  }
-
-  if ! missing.is_empty() {
-    return Err(usage_error(command, f"the following arguments are required: {missing.join(", ")}"))
-  }
-
-  if ! extras.is_empty() {
-    return Err(usage_error(command, f"unrecognized arguments: {extras.join(" ")}"))
-  }
-
-  Ok(Arguments(positionals:, single:, repeated:))
 }
 
 ## Reads the tab-separated file at `location` as `csv.DictReader` does over

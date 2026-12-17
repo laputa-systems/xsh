@@ -359,6 +359,7 @@ pub enum RuntimeOp {
     FsIsDir,
     FsIsFile,
     FsIsSymlink,
+    FsPathKind,
     FsTempSibling,
     FsSymlinkAt,
     FsCloseRootIfOpen,
@@ -783,4 +784,5 @@ pub enum RuntimeOp {
     TextTrimEnd,
     ShlexSplit,
     FsWatch,
+    PathResolveLenient,
 }

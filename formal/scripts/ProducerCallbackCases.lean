@@ -111,6 +111,29 @@ private def streamCallbackCases : List Case :=
       "proc exercise() [] -> Result[Int] {\n  let items = forwarded(increment, 5)\n" ++
       "  for value in items { let _ = value }\n  Ok(0)\n}"⟩ ]
 
+private def typedDualCallbackCases : List Case :=
+  let observed : Xsh.Core.EffectSet := .ofList [.io]
+  let declarations :=
+    "type Clocked = proc(value: Int) [time] -> Int\n" ++
+    "type Announced = proc(value: Int) [io] -> Int\n" ++
+    "proc stamped(value: Int) [time] -> Int { value + 2 }\n" ++
+    "proc announced(value: Int) [io] -> Int {\n" ++
+    "  print f\"seen:{value}\"\n" ++
+    "  value * 3\n" ++
+    "}\n" ++
+    "proc apply_both(first: Clocked, second: Announced, value: Int) -> Int {\n" ++
+    "  let intermediate = first(value)\n" ++
+    "  second(intermediate)\n" ++
+    "}\n"
+  let site : Site := ⟨"apply_both(stamped, announced, 5)", specializePair quiet time observed, []⟩
+  let exercise := " -> Int { apply_both(stamped, announced, 5) }\nassert exercise() == 21"
+  [ ⟨"typed_dual_callbacks_covered", time.union observed, [site],
+      declarations ++ "proc exercise() [time, io]" ++ exercise⟩,
+    ⟨"typed_dual_callbacks_denies_missing_first", observed, [site],
+      declarations ++ "proc exercise() [io]" ++ exercise⟩,
+    ⟨"typed_dual_callbacks_denies_missing_second", time, [site],
+      declarations ++ "proc exercise() [time]" ++ exercise⟩ ]
+
 private def name : Effect → String
   | .time => "time"
   | .error => "error"
@@ -136,9 +159,27 @@ private def lazyStreamSource : String :=
   "for value in items { print f\"yield:{value}\" }" ++ "\n" ++
   "print \"done\""
 
+private def importedModule : String :=
+  "##! Typed callback helper.\n## Callback failure.\nexport error Failure = Refused(detail: Str)\n## Relays a typed callback, preserving the family's exact error.\nexport proc relay(f: proc(value: Int) [io, error] -> Result[Int, Failure], value: Int) [io, error] -> Result[Int, Failure] {\n  f(value)?\n}"
+
+private def importedCaller : String :=
+  "use helper\nproc callback(value: Int) [io, error] -> Result[Int, helper.Failure] {\n  print $value\n  if value == 0 { return Err(helper.Failure.Refused(detail: \"exact\")) }\n  Ok(value + 1)\n}\nproc call(value: Int) [io, error] -> Result[Int, helper.Failure] {\n  helper.relay(callback, value)\n}\nassert call(4) == Ok(5)\nmatch call(0) {\n  Err(helper.Failure.Refused {detail}) => assert detail == \"exact\"\n  else => assert false\n}\nprint \"done\""
+
+private def writeImportedCases : IO Unit := do
+  let observed : Xsh.Core.EffectSet := .ofList [.io]
+  let site : Site := ⟨"helper.relay(callback, value)", specialize raising observed, []⟩
+  for (label, effectClause, allowed) in
+      [("imported_nominal_callback", "io, error", observed.union raising),
+       ("imported_callback_missing_io", "error", raising),
+       ("imported_callback_missing_error", "io", observed)] do
+    let violations := denied allowed site
+    let verdict := if violations.isEmpty then "-\t4|0|done" else String.intercalate "|" violations
+    let source := importedCaller.replace "proc call(value: Int) [io, error]" s!"proc call(value: Int) [{effectClause}]"
+    IO.println s!"\n{label}\t{verdict}\n{source}\n# fixture: helper.xsh\n{importedModule}"
+
 def main : IO Unit := do
   IO.println "# case, denied effect@expression"
-  for sample in directCases ++ opaqueCases ++ callbackCases ++ streamCallbackCases do
+  for sample in directCases ++ opaqueCases ++ callbackCases ++ streamCallbackCases ++ typedDualCallbackCases do
     let violations := sample.sites.flatMap (denied sample.clause)
     IO.println ""
     IO.println s!"{sample.name}\t{if violations.isEmpty then "-" else String.intercalate "|" violations}"
@@ -146,3 +187,4 @@ def main : IO Unit := do
   IO.println ""
   IO.println s!"stream_callback_is_deferred_and_exactly_once\t-\t{String.intercalate "|" (singleCallbackTrace true "callback:5" [7])}"
   IO.println lazyStreamSource
+  writeImportedCases

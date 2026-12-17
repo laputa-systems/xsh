@@ -97,6 +97,16 @@ theorem integer_optional_fallback (machine : Machine world) (fuel : Nat)
       | none => runValue machine fuel next (.call callee args) := by
   cases value <;> simp [runValue, evaluated, Outcome.bind, Value.eraseNominal]
 
+/-- A successful Result is a fallback boundary even when its payload is null.
+    Handler evaluation is skipped and the payload and operand frame survive. -/
+theorem successful_result_skips_fallback_handler (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (left : Expr) (payload : Datum)
+    (parameter : Option RawName) (body : List Statement)
+    (evaluated : runValue machine fuel start left = .value (.ok payload) next) :
+    runValue machine (fuel + 1) start (.binary .resultFallback left (.handlerBlock parameter body)) =
+      .value payload next := by
+  simp [runValue, evaluated, Outcome.bind, Value.eraseNominal]
+
 /-- A handler receives the original error. The named binder and implicit
     item routes both start with the left operand's resulting frame. -/
 theorem fallback_handler_error (machine : Machine world) (fuel : Nat)
@@ -125,6 +135,17 @@ theorem captured_question_completion (machine : Machine world) (fuel : Nat)
       Xsh.Results.Propagation.deliverQuestion, Xsh.Results.Propagation.resolveQuestionError,
       Xsh.Results.Propagation.resolveQuestionError.scan]
 
+/-- A failed question-mark in a binding propagates out of the statement
+    sequence before binding the result or executing any remaining statement. -/
+theorem question_binding_error_skips_remaining_statements (machine : Machine world) (fuel : Nat)
+    (start next : Frame world) (target : BindingTarget) (operand : Expr) (problem : Datum)
+    (rest : List Statement)
+    (evaluated : runValue machine fuel start operand = .value (.err problem) next) :
+    runStatements machine (fuel + 3) start (.binding .letBinding target none (.tryExpr operand) :: rest) =
+      .failed (.raised problem) next := by
+  simp [runStatements, runStatement, expectTarget, runValue, evaluated, Outcome.bind, Outcome.toExec,
+    propagate, fromEval, resultThen, Value.eraseNominal, Exec.andThen]
+
 /-- A raised error from `?` becomes the Result function's Err with its
     payload intact. This is the identity-embedding instance of the abstract
     boundary model. It assumes the invocation already has Result return kind. -/
@@ -143,6 +164,39 @@ theorem question_result_function_error (machine : Machine world) (fuel : Nat)
   simp [runValue, evaluated, Outcome.bind, Outcome.toExec, propagate, fromEval, resultThen,
     Value.eraseNominal, returnTo, Xsh.Results.Propagation.resolveQuestionError,
     Xsh.Results.Propagation.resolveQuestionError.scan]
+
+/-- Once a normal `defer` body has raised (for example from a failed
+    question-mark binding), replay uses its resulting store. That error is
+    primary after normal completion, but is a report when the body had
+    already failed. In both cases the remaining actions see an error exit. -/
+theorem raised_defer_preserves_primary_failure (machine : Machine world) (fuel : Nat)
+    (scope after : Frame world) (entry : Deferred Declaration Identity Source)
+    (rest : List (Deferred Declaration Identity Source)) (primary problem : Datum)
+    (always : entry.kind = .exit)
+    (raised : runBlock machine fuel (entry.frame scope) entry.body =
+      .failed (.raised problem) after) :
+    runDeferred machine (fuel + 1) (.normal scope) (entry :: rest) =
+      runDeferred machine fuel (.failed (.raised problem) { scope with store := after.store }) rest ∧
+    runDeferred machine (fuel + 1) (.failed (.raised primary) scope) (entry :: rest) =
+      runDeferred machine fuel (.failed (.raised primary)
+        { scope with store := after.store, reported := scope.reported ++ [.raised problem] }) rest := by
+  constructor <;>
+    simp [runDeferred, always, frameOf, raised, cleanupFailed]
+
+/-- A named fallback handler runs its own scope cleanup before forwarding
+    a return. It does not turn the returned value into a fallback operand. -/
+theorem fallback_handler_return_unwinds (machine : Machine world) (fuel : Nat)
+    (start next bound inner : Frame world) (operand : Expr) (problem result : Datum)
+    (name : RawName) (body : List Statement)
+    (evaluated : runValue machine (fuel + 1) start operand = .value (.err problem) next)
+    (captureBound : bindCaptures machine { next.enter with item := next.item } [(name, problem)] =
+      .normal bound)
+    (tail : runValueTail machine fuel bound body = .exec (.returned result inner)) :
+    runValue machine (fuel + 2) start
+      (.binary .resultFallback operand (.handlerBlock (some name) body)) =
+        .exec (leaveBlock machine fuel next (.returned result inner)) := by
+  rw [fallback_handler_error machine (fuel + 1) start next operand problem (some name) body evaluated]
+  simp [handlerScope, captureBound, Exec.thenValued, tail, settle]
 
 end CheckedCore
 

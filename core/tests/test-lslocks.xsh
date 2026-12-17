@@ -1180,9 +1180,8 @@ test test_lslocks_review6_zero_terminal_width { |ctx|
   let vars = {COLUMNS: "40"}
   let reference_words = ul.reference_argv(s, "lslocks", args, vars)?
   let candidate_words = uu.argv(s, "lslocks", args, vars)?
-  let wrapper = [p"/bin/sh", p"-c", p"python3 -c 'import fcntl,struct; fcntl.ioctl(1,0x5414,struct.pack(\"HHHH\",24,0,0,0))'; exec \"$@\"", p"sh"]
-  let reference = contexts.terminal_observe(s, "lslocks", args, [@wrapper, @reference_words], 40, vars:)?
-  let candidate = contexts.terminal_observe(s, "lslocks", args, [@wrapper, @candidate_words], 40, vars:)?
+  let reference = contexts.terminal_observe(s, "lslocks", args, reference_words, 0, vars:, stderr_columns: 40)?
+  let candidate = contexts.terminal_observe(s, "lslocks", args, candidate_words, 0, vars:, stderr_columns: 40)?
   assert reference.stderr.is_empty(), reference.stderr.base64()
   assert reference == candidate
   ul.keeper_send(keeper, "DONE")

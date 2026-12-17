@@ -17,8 +17,18 @@ use std::process::ExitCode;
 #[cfg(not(feature = "laputa-asterinas"))]
 pub fn stub_main() -> ExitCode {
     use std::io::Write;
+    let mut args = std::env::args_os().skip(1);
+    let flag = args.next();
+    if flag.as_deref().is_some_and(|flag| flag == "-V" || flag == "--version") && args.next().is_none() {
+        let version = concat!("xshi ", env!("CARGO_PKG_VERSION"), "\n");
+        return if std::io::stdout().write_all(version.as_bytes()).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let message = "xshi: disabled — build with the laputa-asterinas feature to enable the interactive shell\n";
     let output = std::io::stderr().write_all(message.as_bytes());
-    let help = std::env::args_os().nth(1).is_some_and(|flag| flag == "-h" || flag == "--help");
+    let help = flag.is_some_and(|flag| flag == "-h" || flag == "--help");
     if help && output.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

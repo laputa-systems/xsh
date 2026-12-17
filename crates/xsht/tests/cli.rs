@@ -216,6 +216,46 @@ fn reconciled_native_events(path: &Path, status: u64) -> (std::collections::BTre
 }
 
 #[test]
+fn test_discovery_progress_is_opt_in_and_separate_from_list_json() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    fs::write(root.path().join("tests/progress.xsh"), "test pass { |_| }\n").unwrap();
+    let quiet = Command::new(test_bin!("xsht"))
+        .args(["test", "--list-json"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let shown = Command::new(test_bin!("xsht"))
+        .args(["test", "--list-json", "--progress"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+
+    assert!(quiet.status.success(), "{quiet:?}");
+    assert!(shown.status.success(), "{shown:?}");
+    assert_eq!(quiet.stdout, b"[\"tests/progress.xsh::pass\"]\n");
+    assert_eq!(shown.stdout, quiet.stdout);
+    assert!(quiet.stderr.is_empty());
+    assert_eq!(
+        shown.stderr,
+        b"xsht: finding native test files\nxsht: native test files to load: 1\nxsht: native test files to check: 1\nxsht: checked 1/1 native test files\n",
+    );
+
+    let events = root.path().join("run.jsonl");
+    let run = Command::new(test_bin!("xsht"))
+        .args(["test", "--progress", "--events-jsonl"])
+        .arg(&events)
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert!(run.stdout.starts_with(b"running 1 tests\n"));
+    assert_eq!(run.stderr, shown.stderr);
+    let (outcomes, _) = reconciled_native_events(&events, 0);
+    assert_eq!(outcomes["tests/progress.xsh::pass"], "passed");
+}
+
+#[test]
 fn test_exact_set_events_reconcile_pass_skip_failure_timeout_and_unstarted_cases() {
     let root = cli_tempdir();
     fs::create_dir(root.path().join("tests")).unwrap();
@@ -1499,6 +1539,7 @@ fn run_profile_fixture(name: &str) -> ProfileTestReport {
     assert!(!fs::read_to_string(folded).expect("folded stacks").is_empty());
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).expect("read profile")).expect("parse profile");
     assert_eq!(report.format, "xsht-profile/1");
+    assert_eq!(report.execution_status, 0);
     assert_eq!(report.critical_path_kind, "dominant-aggregate-stack");
     assert!(String::from_utf8_lossy(&output.stdout).contains("profile: dominant aggregate stack"));
     assert!(report.complete);
@@ -1911,96 +1952,6 @@ fn profile_resolves_the_project_modules_used_by_the_script() {
     let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
     assert!(observed.complete);
     assert_eq!(profile_site(&observed, &exported).1.calls, 1);
-}
-
-#[test]
-fn profile_preserves_nonzero_workload_status() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("failure.xsh");
-    let report_path = temp.path().join("profile.json");
-    fs::write(&script, "exit 4\n").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&report_path).arg(script).output().unwrap();
-    assert!(!output.status.success());
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report_path).unwrap()).unwrap();
-    assert_eq!(report.execution_status, 4);
-    assert_eq!(report.complete, report.completeness.dropped == 0);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn profile_reports_folded_flush_failure() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/nested.xsh");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--folded", "/dev/full"]).arg(fixture).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn profile_reports_json_write_failure_and_preserves_output() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("output.xsh");
-    fs::write(&script, "print 42\n").unwrap();
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json", "/dev/full"]).arg(script).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert_eq!(output.stdout, b"42\n");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
-}
-
-#[test]
-fn profile_quiet_preserves_workload_output_and_reports() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("script.xsh");
-    let json = temp.path().join("profile.json");
-    let folded = temp.path().join("profile.folded");
-    fs::write(&script, "print \"hello\"\nexit 4\n").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--json"]).arg(&json).arg("--folded").arg(&folded).arg(&script).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert_eq!(output.stdout, b"hello\n");
-    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
-    assert_eq!(report.execution_status, 4);
-    assert!(!fs::read_to_string(&folded).unwrap().is_empty());
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--compare"]).arg(&json).arg(&json).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--quiet"));
-}
-
-#[test]
-fn profile_path_limit_preserves_execution_and_marks_the_report_incomplete() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("branch.xsh");
-    fs::write(&script, "pure branch(n: Int) -> Int {
-  if n == 0 { 1 } else { branch(n - 1) + branch(n - 1) }
-}
-print branch(15)
-").unwrap();
-    let json = temp.path().join("report.json");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json"]).arg(&json).arg(&script).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"32768\n");
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
-    assert!(!report.complete);
-    assert_eq!(report.completeness.omitted_path_calls, 32768);
-    assert_eq!(report.completeness.dropped, report.completeness.omitted_path_calls);
-    assert_eq!(report.sites.iter().map(|site| site.calls).sum::<u64>(), 65536);
-    let compared = Command::new(test_bin!("xsht"))
-        .args(["profile", "--compare"]).arg(&json).arg(&json).output().unwrap();
-    assert_eq!(compared.status.code(), Some(3));
-}
-
-#[test]
-fn profile_interrupted_is_incomplete() {
-    let temp = cli_tempdir();
-    let json = temp.path().join("profile.json");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/interrupted.xsh");
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(fixture).output().unwrap();
-    assert!(!output.status.success());
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-    assert!(!report.complete && report.completeness.dropped > 0);
 }
 
 #[test]

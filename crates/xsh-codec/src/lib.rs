@@ -11,6 +11,8 @@ compile_error!("enable either the full or gzip-miniz feature");
 
 mod budget;
 mod compression;
+#[cfg(feature = "full")]
+mod deflate;
 mod error;
 
 pub use budget::{Budget, Limits, Metered};
@@ -18,4 +20,6 @@ pub use compression::{
     BUFFER_SIZE, Codec, Compression, DEFAULT_LEVEL, Encode, Encoder, GzipHeader, SNIFF_LEN,
     borrowed_decoder, decoder, decoder_with_mtime, gzip_header_name,
 };
+#[cfg(feature = "full")]
+pub use deflate::Deflate;
 pub use error::{Error, ErrorKind, Result};

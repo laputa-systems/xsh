@@ -330,6 +330,7 @@ diagnostic_codes! {
         CheckFieldAccess = "check.field-access", error, "Reject field access on a value that is not record-like";
         CheckFlatMap = "check.flat-map", error, "Reject a `flat-map` block that does not produce a `List` or `Stream`";
         CheckFmtDollarName = "check.fmt-dollar-name", error, "Reject `$name` in an f-string, which interpolates with `{name}`";
+        CheckFoldSeed = "check.fold-seed", error, "Require a concrete empty seed for a fold over typed list items";
         CheckForIterator = "check.for-iterator", error, "Reject a `for` loop over a value that is not a `List`, `Stream`, `Map`, `Str`, or `Bytes`";
         CheckGuardBinding = "check.guard-binding", error, "Reject a `guard let` binding that is neither a `Result` nor an optional value";
         CheckGuardFallthrough = "check.guard-fallthrough", error, "Reject a `guard` else block that can fall through to the enclosing code";
@@ -556,7 +557,7 @@ diagnostic_codes! {
         LintLookupFallback = "lint.lookup-fallback", warning, "Remove the fallback argument from lookup calls, which no longer accept one";
         LintMissingEffects = "lint.missing-effects", warning, "Flag a proc whose declared effects are incomplete and suggest the full effect list";
         LintMissingFPrefix = "lint.missing-f-prefix", warning, "Add the `f` prefix to a string whose `{name}` names a binding in scope";
-        LintNeedlessAnnotation = "lint.needless-annotation", warning, "Remove a redundant binding annotation; preserve typed discard assertions";
+        LintNeedlessAnnotation = "lint.needless-annotation", warning, "Remove a redundant binding annotation; preserve typed discards and indexed lowering of dynamic list locals";
         LintOrganizeTopLevelConsts = "lint.organize-top-level-consts", warning, "Group safe immutable top-level constants after imports and before functions";
         LintPathConstructor = "lint.path-constructor", warning, "Prefer a `p` string literal or path interpolation over `Path(...)`";
         LintPathDisplayEquality = "lint.path-display-equality", warning, "Compare a Path with a string literal directly instead of through `.display()`";

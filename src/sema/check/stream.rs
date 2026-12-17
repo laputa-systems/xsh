@@ -1,7 +1,7 @@
 use super::{Binding, Checker, FxHashSet, Name};
-use crate::diagnostic::DiagnosticCode;
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Label};
 use crate::source::Span;
-use crate::sema::types::Type;
+use crate::sema::types::{ModuleOrigin, Type};
 use crate::syntax::arena::{
     ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaStreamStage, ExprId,
 };
@@ -22,6 +22,7 @@ impl Checker {
         source: &str,
         input: ExprId,
         stages: crate::syntax::arena::ArenaRange,
+        expected: Option<&Type>,
     ) -> Type {
         let pipeline_input = input;
         let input_ty = self.check_expr_arena(arena, source, input, None);
@@ -97,6 +98,19 @@ impl Checker {
                     output: current.clone(),
                 },
             );
+        }
+        // A final map constructs a fresh list. Check its module at the item
+        // boundary, as for a list literal, without widening a stored list or
+        // changing the types recorded for intermediate stages.
+        if previous_stage.kind == StreamStageKind::Map
+            && let Some(Type::List(expected_item)) = expected
+            && let Type::Module(contract) = expected_item.as_ref()
+            && matches!(contract.origin, ModuleOrigin::Contract(_))
+            && let Type::Stream(item) = &current
+            && matches!(item.as_ref(), Type::Module(_))
+        {
+            self.expect_type(expected_item, item, arena.arena.span(previous_stage.span));
+            return Type::List(expected_item.clone());
         }
         match current {
             Type::Stream(item) => Type::List(item),
@@ -539,6 +553,27 @@ impl Checker {
                     .and_then(Option::as_ref)
                     .map(|argument| argument.ty.clone())
                     .unwrap_or(Type::Unknown);
+                // Generic stages need a concrete accumulator substitution. A bare
+                // empty list gives this list-item fold List[Any], which cannot
+                // be prepared. Diagnose it at the seed, not during IR encoding.
+                if stage.kind == StreamStageKind::Fold
+                    && stage.block.is_some()
+                    && matches!(&acc_ty, Type::List(element) if matches!(element.as_ref(), Type::Unknown | Type::Any))
+                    && matches!(&item_ty, Type::List(_))
+                    && !item_ty.contains_any()
+                    && !item_ty.contains_recovery()
+                    && !item_ty.contains_inference()
+                    && let Some(argument) = arguments.first().and_then(Option::as_ref)
+                    && let crate::sema::arguments::ArgumentValueSource::Expression(seed) = argument.value
+                    && matches!(arena.arena.expr_kind(seed), ArenaExprKind::List(items) if items.is_empty())
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error("an empty list fold seed needs an element type")
+                            .with_code(DiagnosticCode::CheckFoldSeed)
+                            .with_label(Label::primary(argument.span, "this empty seed has no element type"))
+                            .with_note("bind the seed with a list type, for example `let seed: List[Str] = []`, then use `fold(seed)`"),
+                    );
+                }
                 // A `fold`/`reduce` block binds the accumulator (typed by the
                 // initial value) before the stream item, so it accepts up to
                 // two parameters: `|acc, item| ...`. The tail must produce the

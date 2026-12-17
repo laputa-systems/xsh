@@ -342,6 +342,22 @@ use settings
 export pure tune(s: settings.Settings) -> settings.Settings { s }
 """
 
+test test_map_collects_modules_at_the_declared_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "module-map-contract")?
+  fp"{root}/plugin.xsh".write("##! Plugin.\n## A value.\nexport pure value() -> Int { 7 }\n")
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let contract = "use plugin\ntype C = module { export pure value() -> Int }\n"
+  let source = """let ms: List[C] = [1] |> map { plugin }
+let m = ms[0]
+print f"{m.value()}"
+"""
+  let output = test.expect(ctx, contract + source, status: 0, env: vars)?
+  assert output.stdout == "7\n", output.stdout
+  let wrong = "use plugin\ntype C = module { export pure value() -> Str }\n"
+  test.expect(ctx, wrong + source, status: 2, stderr: ["check.type-mismatch"], env: vars)?
+  test.expect(ctx, contract + "let stored = [plugin]\nlet ms: List[C] = stored\n", status: 2, stderr: ["check.type-mismatch"], env: vars)?
+}
+
 # A statically imported module bound to a contract is held to the
 # contract's schema declarations by the comparison `.require` makes, so the
 # two agree on each program.
@@ -380,6 +396,7 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
     "pure give() -> C { tuner }",
     "pure hand() -> C { return tuner }",
     "let ms: List[C] = [tuner]",
+    "let ms: List[C] = [1] |> map { tuner }",
     "let ms: Map[Str, C] = {a: tuner}",
     "type H = {m: C}\nlet box: H = {m: tuner}",
     "let q = tuner\nlet m: C = q",
@@ -405,7 +422,7 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
         let output = test.expect(ctx, contract + form + "\nprint \"accepted\"\n", status: 0, env: vars)?
         assert output.stdout == "accepted\n", f"{form}: {output.stdout}"
       } else {
-        test.expect(ctx, contract + form + "\n", status: 2, stderr: ["check.type-mismatch", "mismatched export `tune`: the export does not satisfy the contract's schema declarations"], env: vars)?
+        test.expect(ctx, contract + form + "\n", status: 2, stderr: ["check.type-mismatch", "the export does not satisfy the contract's schema declarations"], env: vars)?
       }
     }
   }
@@ -415,6 +432,57 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
   let good = "type Good = module { export pure tune(s: settings.Settings) -> settings.Settings }\n"
   test.expect(ctx, bare + good + "let m: C = module.load(Path(args[0]))?.require(Good)?\n", status: 2, stderr: ["expected C, found Good", "mismatched export `tune`"], args: [f"{root}/tuner.xsh"], env: vars)?
   test.expect(ctx, bare + "proc need(m: C) -> Int { 1 }\nlet n = need(module.load(Path(args[0]))?)\n", status: 2, stderr: ["check.dynamic-boundary"], args: [f"{root}/tuner.xsh"], env: vars)?
+}
+
+test test_nested_module_contract_names_the_first_schema_difference_once { |ctx|
+  let root = test.temp_dir(ctx, name: "nested-contract-schema-difference")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let prefix = """use settings
+type Inner = module { export pure tune(s: settings.Settings) -> settings.Settings }
+type Good = module { export let sub: Inner }
+"""
+  let outer = """
+type C = module { export let sub: InnerC }
+pure up(g: Good) -> C { g }
+"""
+  for case in [
+    {parameter: "Bare", returns: "Bare", position: "parameter `s`"},
+    {parameter: "Same", returns: "Bare", position: "return"},
+  ] {
+    let inner = f"type InnerC = module {{ export pure tune(s: settings.{case.parameter}) -> settings.{case.returns} }}"
+    let result = test.expect(
+      ctx,
+      prefix + inner + "\n" + outer,
+      status: 2,
+      stderr: ["expected C, found Good", "mismatched export `sub.tune`"],
+      env: vars,
+    )?
+    assert result.stderr.split("[check.type-mismatch]").len() == 2, result.stderr
+    let difference = f"{case.position} expects schema `settings.Bare`, found `settings.Settings`"
+    assert difference in result.stderr, result.stderr
+  }
+  let matching = "type InnerC = module { export pure tune(s: settings.Same) -> settings.Same }"
+  test.expect(ctx, prefix + matching + "\n" + outer + "print \"kept\"\n", status: 0, stdout: ["kept"], env: vars)?
+
+  let two = """use settings
+type Inner = module { export pure tune(s: settings.Settings) -> settings.Settings }
+type Left = module { export pure tune(s: settings.Bare) -> settings.Bare }
+type Right = module { export pure tune(s: settings.Settings) -> settings.Bare }
+type Good = module {
+  export let left: Inner
+  export let right: Inner
+}
+type C = module {
+  export let left: Left
+  export let right: Right
+}
+pure up(g: Good) -> C { g }
+"""
+  let both = test.expect(ctx, two, status: 2, stderr: ["expected C, found Good"], env: vars)?
+  assert both.stderr.split("[check.type-mismatch]").len() == 2, both.stderr
+  assert "mismatched export `left.tune`" in both.stderr
+  assert "mismatched export `right.tune`" in both.stderr
 }
 
 const BARE_TUNER = """##! Bare tuner.

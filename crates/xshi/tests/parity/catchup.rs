@@ -257,9 +257,36 @@ parity!(
 
 parity!(
     external_commands_restore_terminal_signals_in_every_context,
-    Fixture::new(),
+    Fixture::new().file(
+        "m",
+        r#"# Only the interactive shell's five job-control/terminal dispositions.
+# Ignore unrelated inherited bits and signal handlers installed by the probe.
+function terminal_mask(bits, tail, value, i, digit, result, place) {
+    tail = tolower(substr(bits, length(bits) - 7))
+    if (length(tail) != 8 || tail ~ /[^0-9a-f]/) exit 2
+    value = 0
+    for (i = 1; i <= 8; i++) {
+        digit = index("0123456789abcdef", substr(tail, i, 1)) - 1
+        value = 16 * value + digit
+    }
+    result = 0
+    place = 1
+    for (i = 0; i < 22; i++) {
+        if (i == 1 || i == 2 || (i >= 19 && i <= 21)) result += (value % 2) * place
+        value = int(value / 2)
+        place *= 2
+    }
+    return result
+}
+/^Sig(Ign|Cgt):/ {
+    printf "%s %016x\n", $1, terminal_mask($2)
+    seen++
+}
+END { if (seen != 2) exit 2 }
+"#,
+    ),
     |sh: &mut Live| {
-        let status = "/bin/grep -E 'SigIgn:|SigCgt:' /proc/self/status";
+        let status = "/bin/awk -f m /proc/self/status";
         sh.line(status);
         sh.frame("direct");
         sh.line(&format!("{status} | /bin/cat"));

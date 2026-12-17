@@ -1532,15 +1532,6 @@ fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteK
     result
 }
 
-fn profile_accepted_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteKind, span: Span, module: &Option<Arc<str>>, operation: impl FnOnce() -> Option<T>) -> Option<T> {
-    let started = profile.is_some().then(super::profile::SiteStart::now);
-    let result = operation()?;
-    if let (Some(profile), Some(started)) = (profile.as_mut(), started) {
-        profile.record_completed(SiteKey { kind, definition: None, call_site: Some(span), module: module.clone(), function_name: None }, started);
-    }
-    Some(result)
-}
-
 fn prepare_dynamic_module(
     operand: &crate::loader::EntryOperand<'_>,
     display_path: &str,
@@ -1681,7 +1672,9 @@ fn prepare_dynamic_module(
             Ok((checked, contracts))
         };
         let units = units::Units::new(program, &module_sources, module_roots, &owner, byte_script_arguments, cache);
-        let hit = image.and_then(|bytes| profile_accepted_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+        let mut hit_lower_samples = None;
+        let hit = image.and_then(|bytes| {
+            let started = profile.is_some().then(super::profile::SiteStart::now);
             let (store, layout) = publication.as_ref()?;
             let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
                 &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
@@ -1692,8 +1685,9 @@ fn prepare_dynamic_module(
                 Some((ModuleTailBinding::Bound(derived), tail)) => Some((tail, derived)),
                 Some((ModuleTailBinding::Unbound, _)) | None => None,
             };
+            hit_lower_samples = started.map(|started| (started, super::profile::SiteStart::now()));
             Some((decoded, tail))
-        }));
+        });
         let implicit_pure_effects = implicit_pure_effects(program);
         let mut refused_check = None;
         let hit = match hit {
@@ -1730,9 +1724,15 @@ fn prepare_dynamic_module(
                     }
                     let (derived_contracts, checked_contracts) = (keyed(&derived.checked_contracts), keyed(&checked.checked_contracts));
                     let differing = derived_contracts.keys().chain(checked_contracts.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
-                        .filter(|key| derived_contracts.get(key) != checked_contracts.get(key))
-                        .map(|key| (key, derived_contracts.get(key), checked_contracts.get(key))).collect::<Vec<_>>();
-                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
+                        .filter(|key| match (derived_contracts.get(key), checked_contracts.get(key)) {
+                            (Some(derived), Some(checked)) => !derived.matches_prepared_cache_oracle(checked),
+                            _ => true,
+                        })
+                        .map(|key| {
+                            let (derived, checked) = (derived_contracts.get(key), checked_contracts.get(key));
+                            (key, derived, checked, derived.map(|contract| contract.to_string()), checked.map(|contract| contract.to_string()))
+                        }).collect::<Vec<_>>();
+                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked, derived spelling, checked spelling): {differing:#?}");
                     assert!(checked.qualified_schemes == derived.qualified_schemes,
                         "module `{display_path}`: the derived qualified schemes differ from the checked ones\nderived: {:#?}\nchecked: {:#?}", derived.qualified_schemes, checked.qualified_schemes);
                     assert!(checked.local_schemes.is_empty(), "module `{display_path}`: a bound module has local schemes: {:#?}", checked.local_schemes);
@@ -1744,10 +1744,17 @@ fn prepare_dynamic_module(
             }
             None => None,
         };
-        if hit.is_some()
-            && let Some((store, _)) = publication.as_ref()
-        {
-            store.restore_manifest();
+        if hit.is_some() {
+            if let (Some(profile), Some((started, ended))) = (profile.as_mut(), hit_lower_samples) {
+                profile.record_completed_between(
+                    SiteKey { kind: SiteKind::PrepareLower, definition: None, call_site: Some(span), module: module.clone(), function_name: None },
+                    started,
+                    ended,
+                );
+            }
+            if let Some((store, _)) = publication.as_ref() {
+                store.restore_manifest();
+            }
         }
         let (mut module_program, interface) = match hit {
             Some(hit) => hit,
@@ -2465,6 +2472,28 @@ fn lowered_json_path_arg(
         )
         .with_span(span)),
     }
+}
+
+fn json_encoding(
+    values: &NativeArgumentValues, start: usize, lines: bool, operation: &str, span: Span,
+) -> Result<super::json::Encoding, RuntimeError> {
+    let flag = |slot| lowered_bool_arg_or(values.get(slot).cloned(), false, operation, span);
+    let mut options = super::json::Encoding::default();
+    let order_slot = if lines {
+        options.ensure_ascii = flag(start)?;
+        start + 1
+    } else {
+        options.pretty = flag(start)?;
+        options.ensure_ascii = flag(start + 1)?;
+        options.spaced = flag(start + 2)?;
+        start + 3
+    };
+    if let Some(names) = values.get(order_slot) {
+        for (index, name) in lowered_str_list_arg(Some(names.clone()), operation, span)?.into_iter().enumerate() {
+            options.field_order.entry(name).or_insert(index);
+        }
+    }
+    Ok(options)
 }
 
 fn lowered_str_list_arg(
@@ -5524,7 +5553,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::FsReadlink
+            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::PathResolveLenient | RuntimeOp::FsReadlink
                 | RuntimeOp::FsReadLines | RuntimeOp::FsStreamLines | RuntimeOp::FsBytesLines
                 | RuntimeOp::FsRemoveDir | RuntimeOp::FsUnlink if values.len() == 1 =>
             {
@@ -5646,6 +5675,17 @@ impl Evaluator {
                 )?;
                 match fs_module::exists(self.host_path(&path), follow_symlinks, span) {
                     Ok(exists) => lowered_result_ok(LoweredValue::Bool(exists)),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::FsPathKind if values.len() == 1 || values.len() == 2 => {
+                let follow_symlinks =
+                    lowered_bool_arg_or(values.get(1).cloned(), false, "Path.kind", span)?;
+                let path = lowered_path_arg(values.remove(0), "Path.kind", span)?;
+                match fs_module::path_kind(&self.host_path(&path), follow_symlinks, span) {
+                    Ok(kind) => lowered_result_ok(
+                        kind.map_or(LoweredValue::Null, |kind| LoweredValue::Str(kind.into())),
+                    ),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -6584,9 +6624,7 @@ impl Evaluator {
                 let deadline = std::time::Instant::now() + Duration::from_millis(duration.millis);
                 while std::time::Instant::now() < deadline {
                     self.service_pending_signal(span)?;
-                    if self.shutting_down() {
-                        break;
-                    }
+                    self.blocking_wait_abort(span)?;
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     let profile_wait = self.profile.as_ref().map(|_| Instant::now());
                     std::thread::sleep(std::cmp::min(WAIT_POLL, remaining));
@@ -6921,19 +6959,17 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonEncode if values.len() == 1 || values.len() == 2 => {
-                let pretty =
-                    lowered_bool_arg_or(values.get(1).cloned(), false, "json.encode", span)?;
-                match super::encode_lowered_json(&values[0], pretty, span) {
+            callable; RuntimeOp::JsonEncode if (1..=5).contains(&values.len()) => {
+                let options = json_encoding(&values, 1, false, "json.encode", span)?;
+                match super::json::encode_lowered(&values[0], &options, span) {
                     Ok(text) => lowered_result_ok(LoweredValue::Str(text.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonWrite if values.len() == 2 || values.len() == 3 => {
-                let pretty =
-                    lowered_bool_arg_or(values.get(2).cloned(), false, "json.write", span)?;
+            callable; RuntimeOp::JsonWrite if (2..=6).contains(&values.len()) => {
+                let options = json_encoding(&values, 2, false, "json.write", span)?;
                 let path = lowered_path_arg(values.remove(0), "json.write", span)?;
-                match super::encode_lowered_json_for_write(&values[0], pretty, span) {
+                match super::json::encode_lowered(&values[0], &options, span) {
                     Ok(text) => lowered_unit_result(fs_module::write_path(
                         self.host_path(&path),
                         text.as_bytes(),
@@ -6942,9 +6978,10 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonWriteLines if values.len() == 2 => {
+            callable; RuntimeOp::JsonWriteLines if (2..=4).contains(&values.len()) => {
+                let options = json_encoding(&values, 2, true, "json.write_lines", span)?;
                 let path = lowered_path_arg(values.remove(0), "json.write_lines", span)?;
-                match super::encode_lowered_json_lines_for_write(&values[0], span) {
+                match super::json::encode_lowered_lines_for_write(&values[0], &options, span) {
                     Ok(text) => lowered_unit_result(fs_module::write_path(
                         self.host_path(&path),
                         text.as_bytes(),
@@ -8949,6 +8986,10 @@ impl Evaluator {
                 Err(error) => lowered_result_err_value(error),
             }),
             RuntimeOp::PathResolve => Ok(match fs_module::resolve_path(self.host_path(&path), span) {
+                Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
+                Err(error) => lowered_result_err_value(error),
+            }),
+            RuntimeOp::PathResolveLenient => Ok(match fs_module::resolve_path_lenient(self.host_path(&path), span) {
                 Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
                 Err(error) => lowered_result_err_value(error),
             }),

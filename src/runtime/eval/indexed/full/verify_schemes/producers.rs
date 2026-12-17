@@ -6320,6 +6320,20 @@ impl<'a> ProducerProof<'a> {
                 other => literal_in_range(other),
             };
             let container = if returned && !actual.is_result() { expected.result_ok().unwrap_or(expected.as_ref()) } else { expected.as_ref() };
+            // The terminal map builds this list from its callback values.
+            // Match that module at the item boundary; verify_pipeline_result
+            // still checks the callback itself against the required module.
+            let fits = if !fits
+                && matches!(view, schema::ExprView::ListPipeline { .. })
+                && let (Type::List(produced), Type::List(required)) = (actual.as_ref(), container)
+                && matches!((produced.as_ref(), required.as_ref()), (Type::Module(_), Type::Module(_)))
+            {
+                use super::super::StageView as S;
+                let len = self.index.owners[&owner].pipeline_stages[&instruction].len();
+                let last = len.checked_sub(1).ok_or_else(|| IrVerifyError::new("pipeline producer has no stages"))?;
+                matches!(self.pipeline_stage(&decoder, instruction, last)?, S::Map { .. } | S::MapBlock { .. })
+                    && produced.matches_expected(required)
+            } else { fits };
             let imported_callable_contract = !fits && decoder.checked_imported_callable_relationship(instruction, actual, container)?;
             let literal_list = matches!(view, schema::ExprView::List(_) | schema::ExprView::ListBuild(_))
                 && expected_list_item(container, true).is_some();

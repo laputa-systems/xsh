@@ -280,6 +280,21 @@ exit 4
   assert exiting.stdout == "errdefer\n"
 }
 
+# Observe both status and cleanup: the two ways of yielding status 4
+# currently unwind differently, while a final zero is a success.
+test test_final_int_status_and_explicit_exit_have_different_cleanup { |ctx|
+  let head = """
+defer { print "defer" }
+errdefer { print "errdefer" }
+"""
+  let final_int = test.expect(ctx, head + "\n4\n", status: 4)?
+  assert final_int.stdout == "defer\n"
+  let explicit_exit = test.expect(ctx, head + "\nexit 4\n", status: 4)?
+  assert explicit_exit.stdout == "errdefer\ndefer\n"
+  let success = test.expect(ctx, head + "\n0\n", status: 0)?
+  assert success.stdout == "defer\n"
+}
+
 # A deliberate `exit` leaves every scope it unwinds with an error exactly when
 # its status is not zero: `exit 0` ends the script in success, so only the
 # `defer` actions run.
@@ -417,4 +432,35 @@ test test_try_does_not_capture_runtime_failures { |ctx|
     assert output.stdout == "", item.kind
     assert item.kind in output.stderr, f"{item.kind}: {output.stderr}"
   }
+}
+
+# Xsh.Proofs.Core.Producers.Witness.consumer_failure_cleanup_witness.
+test test_consumer_failure_does_not_become_a_producer_error { |ctx|
+  test.expect(
+    ctx,
+    r"""var trace: List[Int] = []
+stream count(n: Int) -> Stream[Int] {
+  defer { trace += [7] }
+  errdefer { trace += [8] }
+  var i = 0
+  while i < n {
+    trace += [1]
+    yield i
+    i += 1
+  }
+}
+let caught: Result[Unit] = try {
+  for _ in count(8) {
+    trace += [2]
+    assert false, "consumer failed"
+  }
+}
+match caught {
+  Err(AssertionError.Failed {message}) => assert "consumer failed" in message
+  else => assert false
+}
+assert trace == [1, 2, 7]
+""",
+    status: 0,
+  )?
 }
