@@ -147,6 +147,8 @@ test test_cache_refuses_a_generic_function_value { |ctx|
     "utils.cache(r.f, [1])",
     "utils.cache(gs[0], [1])",
     "utils.cache(g, [1])",
+    "render |> utils.cache(_, [1])",
+    "alias |> utils.cache(_, [1])",
   ] {
     test.expect(
       ctx,
@@ -160,5 +162,15 @@ test test_cache_refuses_a_generic_function_value { |ctx|
     "pure render(x: Int) -> Int {\n  x\n}\nlet alias = render\nlet out = utils.cache(alias, [1]).require(Int)?\nprint $out\n",
     status: 0,
     stdout: ["1"],
+  )?
+}
+
+// Concrete piped callbacks still have a checked invocation instance.
+test test_cache_accepts_a_concrete_piped_function { |ctx|
+  test.expect(
+    ctx,
+    "pure render(x: Int) -> Int {\n  x + 1\n}\nlet out = (render |> utils.cache(_, [1])).require(Int)?\nprint $out\n",
+    status: 0,
+    stdout: ["2"],
   )?
 }
