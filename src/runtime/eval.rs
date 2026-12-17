@@ -3295,16 +3295,25 @@ fn shared_list_is_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
     if items.len() < INERT_LIST_CACHE_MIN_LEN {
         return items.iter().all(LoweredValue::is_inert_leaf);
     }
-    let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % INERT_LIST_CACHE;
-    if INERT_SHARED_LISTS.with_borrow(|cache| cache[entry].as_ref().is_some_and(|known| std::ptr::eq(known.as_ptr(), address))) {
+    if shared_list_is_known_inert(items) {
         return true;
     }
     let inert = items.iter().all(LoweredValue::is_inert);
     if inert {
-        INERT_SHARED_LISTS.with_borrow_mut(|cache| cache[entry] = Some(Arc::downgrade(items)));
+        remember_inert_shared_list(items);
     }
     inert
+}
+
+fn shared_list_is_known_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
+    let address = Arc::as_ptr(items);
+    let entry = (address as usize >> 4) % INERT_LIST_CACHE;
+    INERT_SHARED_LISTS.with_borrow(|cache| cache[entry].as_ref().is_some_and(|known| std::ptr::eq(known.as_ptr(), address)))
+}
+
+fn remember_inert_shared_list(items: &Arc<Vec<LoweredValue>>) {
+    let entry = (Arc::as_ptr(items) as usize >> 4) % INERT_LIST_CACHE;
+    INERT_SHARED_LISTS.with_borrow_mut(|cache| cache[entry] = Some(Arc::downgrade(items)));
 }
 
 const LIST_EXTENSION_CACHE: usize = 16;
@@ -3332,9 +3341,14 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
         Arc::make_mut(items).append(suffix);
         return;
     }
+    // A checked inert prefix stays inert exactly when the incoming delta is inert.
+    let inert = shared_list_is_known_inert(items) && suffix.iter().all(LoweredValue::is_inert);
     let source = Arc::downgrade(items);
     let prefix = items.len();
     Arc::make_mut(items).append(suffix);
+    if inert {
+        remember_inert_shared_list(items);
+    }
     let target = Arc::downgrade(items);
     let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));

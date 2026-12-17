@@ -6065,7 +6065,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let mut prefix = None;
         let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
         let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
-        self.check_context_assignment(index, slot, &sum, value_span)?;
+        let list_prefix = match &prefix {
+            Some(RootPrefix::List(items)) => Some(items),
+            _ => None,
+        };
+        self.check_context_assignment_with_list_prefix(index, slot, &sum, list_prefix, value_span)?;
         let assignment = match prefix {
             Some(RootPrefix::List(prefix)) => self.finish_list_append(index, slot, prefix, sum),
             Some(_) => unreachable!("a list sum retains a list prefix"),
@@ -7547,7 +7551,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn slot_take_blocked(&self, index: usize, slot: usize, span: Span) -> bool {
         if self.evaluator.indexed_root_binds(&self.calls[index].slots, slot) {
-            self.root_slot_take_unsafe(index)
+            self.root_list_append_blocked()
         } else {
             self.slot_store_may_fail(index, slot, span)
         }
@@ -7558,10 +7562,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             || self.slot_outlives_context_scope(index, slot)
     }
 
+    fn root_list_append_blocked(&self) -> bool {
+        self.evaluator.indexed_root_publication_pending() || self.evaluator.par_map_depth() > 0
+    }
+
     fn root_slot_take_unsafe(&self, index: usize) -> bool {
-        self.evaluator.indexed_root_publication_pending()
-            || self.evaluator.par_map_depth() > 0
-            || self.calls[index].work.iter().any(FrameWork::is_context_scope)
+        self.root_list_append_blocked() || self.calls[index].work.iter().any(FrameWork::is_context_scope)
     }
 
     /// The right operand and span of `value` when it is `slot + rhs` over a list
@@ -7603,7 +7609,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self, index: usize, slot: usize, prefix: Arc<Vec<LoweredValue>>, value: LoweredValue,
     ) -> SlotAssignment {
         let suffix = value.into_list_items().expect("a successful list append returns a list");
-        let allow_take = !self.root_slot_take_unsafe(index);
+        let allow_take = !self.root_list_append_blocked();
         self.evaluator.append_root_list(&mut self.calls[index].slots, slot, prefix, suffix, allow_take)
     }
 
@@ -8747,13 +8753,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             value_span,
                         )? == Some(state.slot)
                         && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
-                            matches!(
-                                (name, self.calls[index].slots.get(state.slot)),
-                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_)))
-                                    | ("set", Some(LoweredValue::Map(_)))
-                                    | ("add", Some(LoweredValue::Set(_)))
-                            )
-                                && !self.root_slot_take_unsafe(index)
+                            match (name, self.calls[index].slots.get(state.slot)) {
+                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
+                                    !self.root_list_append_blocked()
+                                }
+                                ("set", Some(LoweredValue::Map(_))) | ("add", Some(LoweredValue::Set(_))) => {
+                                    !self.root_slot_take_unsafe(index)
+                                }
+                                _ => false,
+                            }
                         } else {
                             !self.slot_store_may_fail(index, state.slot, value_span)
                         }) =>
@@ -9667,7 +9675,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 transfers_resource,
             } = state; match value {
                 FrameValue::Value(value) => {
-                    self.check_context_assignment(index, slot, &value, span)?;
+                    let list_prefix = match &root_prefix {
+                        Some(RootPrefix::List(items)) => Some(items),
+                        _ => None,
+                    };
+                    self.check_context_assignment_with_list_prefix(index, slot, &value, list_prefix, span)?;
                     let owner_scope = self.calls[index].slot_scope(slot);
                     let incoming = (transfers_resource && (op != AssignOp::Set || root_prefix.is_some()))
                         .then(|| value.clone());
@@ -11566,17 +11578,36 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         value: &LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        self.check_context_assignment_with_list_prefix(index, slot, value, None, span)
+    }
+
+    /// A root append is staged as an unchanged prefix plus the incoming list.
+    /// Check both pieces, as for the materialized list, before committing either.
+    fn check_context_assignment_with_list_prefix(
+        &self,
+        index: usize,
+        slot: usize,
+        value: &LoweredValue,
+        prefix: Option<&Arc<Vec<LoweredValue>>>,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
         Self::check_par_map_assignment(self.evaluator, &self.calls[index].execution, slot, span)?;
-        if matches!(
+        if prefix.is_none() && matches!(
             value,
             LoweredValue::Int(_) | LoweredValue::Bool(_) | LoweredValue::Float(_) | LoweredValue::Str(_)
         ) {
             return Ok(());
         }
-        if !self.slot_outlives_context_scope(index, slot) || !Evaluator::context_scope_value_escapes(value) {
+        if !self.slot_outlives_context_scope(index, slot) {
             return Ok(());
         }
-        Err(context_assignment_escape(span))
+        if Evaluator::context_scope_value_escapes(value)
+            || prefix.is_some_and(|items| !crate::runtime::eval::shared_list_is_inert(items)
+                && items.iter().any(Evaluator::context_scope_value_escapes))
+        {
+            return Err(context_assignment_escape(span));
+        }
+        Ok(())
     }
 
     fn slot_outlives_context_scope(&self, index: usize, slot: usize) -> bool {
@@ -12820,6 +12851,35 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let returns_result = returns_bound_result || header.as_ref().is_some_and(|header|
             matches!(header.return_kind, LoweredReturnKind::Result(_) | LoweredReturnKind::QuantifiedResult));
+        let captures_error = if returns_result
+            && let Some(error) = self.pending_error.as_ref()
+            && (error.enclosing_result || returns_bound_result && error.abort.is_none() && error.propagated)
+        {
+            if error.abort.is_none() && error.propagated {
+                // Keep an incompatible failure on the unwind path. This also
+                // applies to generic callback frames that acquire a Result
+                // return contract only after instantiation.
+                let owner = active.function_view(active.call_span)?;
+                let returned = active.execution.program().invocation_return_type(owner.index(), &active.applications)
+                    .map_err(|error| indexed_error(error, active.call_span))?;
+                match returned.unvalidated() {
+                    crate::sema::types::Type::Result(_, expected) => {
+                        if matches!(expected.as_ref(), crate::sema::types::Type::Error | crate::sema::types::Type::Any) {
+                            true
+                        } else if let Ok(LoweredValue::ResultErr(payload)) = capture_checked_error(error.clone()) {
+                            crate::runtime::eval::value_matches_static_type(crate::runtime::eval::ValueView::Runtime(&payload), expected)
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            } else {
+                true
+            }
+        } else {
+            false
+        };
         let mut call = self.calls.pop().expect("active indexed frame");
         let is_function = matches!(call.owner, FrameOwner::Function(..));
         if let Some(header) = header {
@@ -12843,7 +12903,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 cleanup_contexts,
             );
         }
-        let failure_frames = (returns_result
+        let failure_frames = (captures_error
             && self.pending_error.as_ref().is_some_and(|error| error.enclosing_result))
         .then(|| self.evaluator.call_stack.clone());
         if let FrameOwner::Function(function, kind) = call.owner {
@@ -12866,9 +12926,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
         }
-        if returns_result
-            && let Some(error) = self.pending_error.take_if(|error| error.enclosing_result || returns_bound_result && error.abort.is_none() && error.propagated)
-        {
+        if captures_error && let Some(error) = self.pending_error.take() {
             let span = error.span.unwrap_or(call.call_span);
             let value = capture_checked_error(error)?;
             if let (Some(frames), LoweredValue::ResultErr(failure)) = (failure_frames, &value) {
