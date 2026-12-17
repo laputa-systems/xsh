@@ -290,11 +290,11 @@ theorem final_int_status :
 /-- Current behavior (not a policy decision): a final integer and an explicit
 exit can report the same status while unwinding differently. -/
 theorem matching_status_distinguishes_cleanup :
-    let prefix := [varOf logVar "0", .defer .exit (.valueBlock [bumpBy "1"]),
+    let cleanupPrefix := [varOf logVar "0", .defer .exit (.valueBlock [bumpBy "1"]),
       .defer .error (.valueBlock [bumpBy "7"])]
-    scriptEnd (prefix ++ [.expression (code "4")]) = (some 4, some 1) ∧
-    scriptEnd (prefix ++ [.exit (code "4")]) = (some 4, some 8) ∧
-    scriptEnd (prefix ++ [.expression (code "0")]) = (some 0, some 1) := by
+    scriptEnd (cleanupPrefix ++ [.expression (code "4")]) = (some 4, some 1) ∧
+    scriptEnd (cleanupPrefix ++ [.exit (code "4")]) = (some 4, some 8) ∧
+    scriptEnd (cleanupPrefix ++ [.expression (code "0")]) = (some 0, some 1) := by
   decide +kernel
 
 /-- The model without the script's scope would end `defer { log += 1 }; log += 10`
