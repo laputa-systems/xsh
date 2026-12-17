@@ -107,25 +107,6 @@ pure diagnostics(stderr: Str) -> List[Str] {
   causes
 }
 
-# The text of standard error, each undecodable byte standing for U+FFFD.
-pure lossy(data: Bytes) -> Str {
-  if let Ok(text) = data.utf8() {
-    text
-  } else {
-    var text = ""
-    for index in range(data.len()) {
-      let value = data.byte_at(index) ?? 255
-      if value < 128 {
-        text += (bytes.from_ints([value]) ?? b"").utf8() ?? ""
-      } else {
-        text += "�"
-      }
-    }
-
-    text
-  }
-}
-
 # The file bytes after the edits, last span first.
 pure erased(data: Bytes, edits: List[Site]) -> Bytes {
   var result = data
@@ -168,7 +149,7 @@ proc check(xsht: Str, root: Path, relative: Str, seconds: Int) [fs, process, env
   match ran {
     Ok(result) => {
       let status = if result.status.ok { Pass } else { Fail }
-      Ok(Outcome(status:, codes: diagnostics(lossy(result.stderr))))
+      Ok(Outcome(status:, codes: diagnostics(result.stderr.decode_lossy())))
     }
     Err(ProcessError.Timeout {..}) => Ok(Outcome(Timeout, []))
     Err(failure) => Err(failure)
