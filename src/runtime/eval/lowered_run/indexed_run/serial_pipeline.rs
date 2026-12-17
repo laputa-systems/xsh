@@ -61,10 +61,19 @@ fn indexed_repeat_items(
     if items.is_empty() {
         return Ok(());
     }
+    let mut remaining = 0;
     for _ in 0..count {
-        for chunk in items.chunks(1024) {
-            check_deadline()?;
+        let mut input = items;
+        while !input.is_empty() {
+            if remaining == 0 {
+                check_deadline()?;
+                remaining = 1024;
+            }
+            let take = input.len().min(remaining);
+            let (chunk, rest) = input.split_at(take);
             repeated.extend(chunk.iter().cloned());
+            remaining -= take;
+            input = rest;
         }
     }
     Ok(())
@@ -116,6 +125,25 @@ mod deadline_tests {
                 LoweredValue::Int(1),
             ]
         ));
+    }
+
+    #[test]
+    fn materialized_repeat_bounds_poll_count_across_small_copies() {
+        let item = [LoweredValue::Int(5)];
+        let mut repeated = Vec::new();
+        let mut polls = 0;
+        indexed_repeat_items(&item, 2049, &mut repeated, || {
+            polls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(polls, 3);
+        assert_eq!(repeated.len(), 2049);
+
+        repeated.clear();
+        indexed_repeat_items(&item, 0, &mut repeated, || panic!("zero count polled")).unwrap();
+        indexed_repeat_items(&[], 2049, &mut repeated, || panic!("empty input polled")).unwrap();
+        assert!(repeated.is_empty());
     }
 
     #[test]
