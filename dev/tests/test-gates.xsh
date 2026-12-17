@@ -2109,6 +2109,13 @@ proc main(checkout: Path, ...argv: List[Str]) [fs, process, env, time, error, io
   assert "test-route-witness-unit: current" in readback.stdout, readback.stdout
   assert "test-ambient-fs-policy: current" in readback.stdout, readback.stdout
 
+  let evidence = fp"{root}/target/.gate-evidence"
+  let evicted_link = evidence.glob("*/test-route-witness-unit")?[0]
+  evicted_link.write("tampered retained executable\n", mode: 0o755)
+  let evicted_changed = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
+  assert f"test-route-witness-unit: stale (product changed: {evicted_link})" in evicted_changed.stdout, evicted_changed.stdout
+  evicted_link.write(first_program, mode: 0o755)
+
   # A present replacement is not an eviction, and modifying the shared inode
   # in place cannot leave either the original or its evidence link current.
   harness.write("wrong executable\n", mode: 0o755)
@@ -2118,9 +2125,15 @@ proc main(checkout: Path, ...argv: List[Str]) [fs, process, env, time, error, io
   let other_source = other.read_text()?
   other.write("mutated in place\n", mode: 0o755)
   let changed = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
-  assert "test-ambient-fs-policy: stale (product changed" in changed.stdout, changed.stdout
-  assert "/.gate-evidence/" in changed.stdout, changed.stdout
+  assert f"test-ambient-fs-policy: stale (product changed: {other})" in changed.stdout, changed.stdout
   other.write(other_source, mode: 0o755)
+
+  # A live, correct original does not excuse bad retained evidence.
+  let other_link = evidence.glob("*/test-ambient-fs-policy")?[0]
+  other_link.unlink()
+  other_link.write("wrong retained executable\n", mode: 0o755)
+  let retained_changed = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
+  assert f"test-ambient-fs-policy: stale (product changed: {other_link})" in retained_changed.stdout, retained_changed.stdout
 
   # The last filter needs the first harness again; the fake Cargo must be
   # invoked a third time to recreate it, never execute the saved link.

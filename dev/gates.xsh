@@ -2507,7 +2507,7 @@ export proc evidence_state(ctx: context.Context, record_path: Path, id: Str, cur
     # original path must still match what actually executed.
     let available = try { fp"{location}".exists(follow_symlinks: false)? }
     match available {
-      Ok(true) => { required += [original] }
+      Ok(true) => { required = [original, @required] }
       Ok(false) => {}
       Err(cause) => { return Stale(f"product unavailable: {location}: {cause.message}") }
     }
