@@ -50,51 +50,6 @@ export pure make_targets(makefile: Str) -> List[Str] {
   [MAKE_TARGET.captures(found.text)[1] for found in MAKE_TARGET.find(makefile)]
 }
 
-## Splits one shell line into words like POSIX `sh` does for quotes and
-## backslashes, without expansion. Operators stay inside words unless spaces
-## separate them. Returns null for an unterminated quote.
-export pure shell_words(line: Str) -> List[Str]? {
-  var word = ""
-  var started = false
-  var quote = ""
-  var escaped = false
-  let words: List[Str] = collect {
-    for ch in line {
-      if escaped {
-        word += ch
-        escaped = false
-      } else if quote == "'" {
-        if ch == "'" { quote = "" } else { word += ch }
-      } else if quote == "\"" {
-        if ch == "\"" {
-          quote = ""
-        } else if ch == "\\" {
-          escaped = true
-        } else {
-          word += ch
-        }
-      } else if ch == "'" or ch == "\"" {
-        quote = ch
-        started = true
-      } else if ch == "\\" {
-        escaped = true
-        started = true
-      } else if ch == " " or ch == "\t" {
-        yield word when started
-        word = ""
-        started = false
-      } else {
-        word += ch
-        started = true
-      }
-    }
-
-    return null when quote != "" or escaped
-    yield word when started
-  }
-  words
-}
-
 # The lines a run script executes: continuations joined, blanks and comments dropped.
 pure logical_lines(script: Str) -> List[Str] {
   [line.trim() for line in script.replace("\\\n", with: " ").lines()
@@ -171,7 +126,7 @@ export proc command_problems(
 ) [fs, error] -> Result[List[Str], Error] {
   let found: List[Str] = collect {
     for line in logical_lines(script) {
-      guard let words = shell_words(line) else { continue }
+      let words: List[Str] = shlex.split(line) ?? []
       for index in range(words.len()) {
         let word = words[index]
         let rest = tail(words, index + 1)

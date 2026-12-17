@@ -5531,7 +5531,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::FsReadlink
+            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::PathResolveLenient | RuntimeOp::FsReadlink
                 | RuntimeOp::FsReadLines | RuntimeOp::FsStreamLines | RuntimeOp::FsBytesLines
                 | RuntimeOp::FsRemoveDir | RuntimeOp::FsUnlink if values.len() == 1 =>
             {
@@ -8965,6 +8965,10 @@ impl Evaluator {
                 Err(error) => lowered_result_err_value(error),
             }),
             RuntimeOp::PathResolve => Ok(match fs_module::resolve_path(self.host_path(&path), span) {
+                Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
+                Err(error) => lowered_result_err_value(error),
+            }),
+            RuntimeOp::PathResolveLenient => Ok(match fs_module::resolve_path_lenient(self.host_path(&path), span) {
                 Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
                 Err(error) => lowered_result_err_value(error),
             }),
