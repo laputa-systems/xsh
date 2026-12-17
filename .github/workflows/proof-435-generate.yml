@@ -1,0 +1,104 @@
+name: Generate exact Path resolve-lenient references
+on:
+  push:
+    branches: [dot/proof-435-refresh-path-kind]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+jobs:
+  generate:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: aarch64-unknown-linux-musl
+      - name: Run the exact generator chain in the pinned image
+        run: |
+          test "$(git rev-parse HEAD^)" = ede29a3061822e0bf20b5ea353a589c867638edb
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/proof-435-generate.yml
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/arm64 "$image"
+          fp="$(dirname "$(dirname "$(readlink -f "$(command -v forge)")")")"
+          pp="$(dirname "$(dirname "$(command -v python3)")")"
+          mkdir -p "$FORGE_STORE" .work/proof-435
+          docker run --rm -i --init --platform linux/arm64 -v "$PWD:/work" -w /work \
+            -v "$fp:/opt/forge-install:ro" -v "$pp:/opt/cpython:ro" -v "$FORGE_STORE:/forge-store" \
+            -e XSH_CODEGEN=forge -e XSH_FORGE=/opt/forge/bin/forge \
+            -e FORGE_HOME=/tmp/forge-home -e FORGE_STORE=/forge-store \
+            -e FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so -e FORGE_NO_LLVM_FALLBACK=1 \
+            -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_TARGET=aarch64-unknown-linux-musl \
+            -e 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+            "$image" bash -esuo pipefail <<'INNER'
+          cp -RP /opt/forge-install /opt/forge
+          export PATH="/opt/forge/bin:/opt/cpython/bin:$PATH"
+          target=aarch64-unknown-linux-musl
+          forge test --locked --profile verification --target "$target" -p xsh --lib write_lean_raw_ir_modules -- --ignored
+          forge test --locked --profile verification --target "$target" -p xsh --lib lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export --
+          forge build --locked --profile verification --target "$target" -p xsh --bin xsh -p xsht --bin xsht
+          export PATH="/work/target/$target/verification:$PATH"
+          xsht api summary --format jsonl > tests/fixtures/modules/standard-api-surface.jsonl
+          grep -q 'resolve_lenient' tests/fixtures/modules/standard-api-surface.jsonl
+          xsht test --exact-id tests/xsh/stdlib/path.xsh::test_resolve_lenient_preserves_strict_resolution_and_only_extends_a_missing_suffix
+          xsht test --exact-id tests/xsh/api-tool.xsh::test_api_surface_matches_the_recorded_reference
+          cat > formal/scripts/proof-435-owner.xsh <<'XSH'
+          use inventory
+          proc main() [fs, error, io] {
+            let items = inventory.expected_owner_items(fs.cwd()?)?
+            print json.encode(items.get("types.runtime_op")?)?
+          }
+          XSH
+          xsh formal/scripts/proof-435-owner.xsh > .work/proof-435/runtime-op.json
+          rm formal/scripts/proof-435-owner.xsh
+          cat > dev/proof-435-docs.xsh <<'XSH'
+          use docs
+          proc main() [fs, process, env, error, io] {
+            docs.generate(fs.cwd()?, {xsh: p"/work/target/aarch64-unknown-linux-musl/verification/xsh", xsht: p"/work/target/aarch64-unknown-linux-musl/verification/xsht"})?
+          }
+          XSH
+          xsh dev/proof-435-docs.xsh
+          rm dev/proof-435-docs.xsh
+          chown -R 1000:1000 .work/proof-435
+          INNER
+          sudo chown -R "$(id -u):$(id -g)" formal/Xsh/IR/Raw docs tests/fixtures/modules/standard-api-surface.jsonl
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("formal/coverage.json")
+          s = p.read_text()
+          owner = json.loads(s)["core_inventory"]["types.runtime_op"]
+          old = owner["items"]
+          new = json.loads(Path(".work/proof-435/runtime-op.json").read_text())
+          assert new == old + ["PathResolveLenient"], (len(old), len(new), new[-5:])
+          before = json.dumps(old, indent=2).replace("\n", "\n      ")
+          after = json.dumps(new, indent=2).replace("\n", "\n      ")
+          start = s.index('"types.runtime_op": {')
+          end = s.index(before, start)
+          assert end-start < 1000
+          p.write_text(s[:end] + after + s[end+len(before):])
+          PY
+          for file in formal/Xsh/IR/Raw/Exported.lean formal/Xsh/IR/Raw/ExportedFeatures.lean formal/coverage.json; do
+            git diff --name-only -- "$file" | grep -Fx "$file"
+          done
+          test -z "$(git diff --name-only -- ':!formal/Xsh/IR/Raw/*.lean' ':!formal/coverage.json' ':!tests/fixtures/modules/standard-api-surface.jsonl' ':!docs/*.md')"
+          git diff --stat
+          git diff --binary > "$RUNNER_TEMP/proof-435-generated.patch"
+          sha256sum "$RUNNER_TEMP/proof-435-generated.patch"
+          echo EXACT_435_GENERATORS_COMPLETE
+      - uses: actions/upload-artifact@v7.0.0
+        with:
+          name: exact-435-refreshed
+          path: ${{ runner.temp }}/proof-435-generated.patch
+          include-hidden-files: true
+          if-no-files-found: error
