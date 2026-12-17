@@ -110,15 +110,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** single-source-of-truth
 - **Effort:** M
 
-### XSH-376 · P2 · A join of two static modules keeps only the first module's identity at a contract position
-
-- **Area:** Sema, modules
-- **Where:** `defer_joined_static_module_contracts` in src/sema/check/callable_contract.rs; the checker's join wrappers `merge_checked_branches` and `merge_list_item`
-- **Problem:** With `goodtuner` meeting contract `C` and `tuner` not (`.require(C)` refuses it), `[goodtuner, tuner][1]`, `match 2 { 1 => goodtuner else => tuner }`, an `if` over records holding each, nested lists, and union or optional selection (`let u: Union[C, Str] = [goodtuner, tuner][1]`) all pass `tuner` to a `C` parameter statically. The two module types are equal once origin is ignored, so the merged type keeps `Static(goodtuner)` and a pair is recorded only when the merged type carries a contract. Master behaves the same. Found by the lane 95 round-three review (fixtures k02, k33, k39, k41, k50, k56 to k58 in .work/tmp/review-scratch-95/f/).
-- **Recommendation:** Record a pending pair for every static module joined into a merged type, not only when the merged type is a contract, and compare each at the contract position the merged value reaches.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-380 · P2 · Stream.collect() on an inferred parameter panics: verified registered method has executable pure receiver domain
 
 - **Area:** Runtime evaluation
@@ -173,15 +164,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** In top-level (driver) code a forged IR that turns `Err(e) => print $e.message` into `Ok(e)` still verifies, so `$e.message` would run on a `Str`; pointing an f-string or field read at a slot of another type also verifies. Generic calls are checked (e4e63c05); field reads, interpolation and print are not. Found by an adversarial review that mutated driver IR (scratch repros in the review notes of fix/ground-pattern-projection). Present on 8ca6836 and after.
 - **Recommendation:** Give driver pattern-binding consumers the same pattern-view proof generic arguments get, or prove the binding's slot type from its pattern for every read. Acceptance: a Rust test forging Err→Ok on a driver match whose arm reads `.message` is rejected.
 - **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-481 · P2 · An unannotated empty list inferred from a `List[Any]` field fails the indexed IR build
-
-- **Area:** Compiler, checker
-- **Where:** `xsht check` of a local `var records = []` whose element type comes only from `Turn(actions: records)` and an `Any`-typed append; found in `bench/codemode/harness_xsh/session.xsh` after `xsht lint --fix --only lint.needless-annotation`
-- **Problem:** `type Skipped = {tool: Str}`, `type Turn = {actions: List[Any]}`, then `var records = []`, `let skipped: Any = Skipped(tool: "a")`, `records += [skipped]`, `let turn = Turn(actions: records)` passes the type check with no diagnostic, but `xsht check` and `xsh` report `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: ground match expression has no subject contract ... ExprParam` at the first line of the file (an importing file reports it too). `lint.needless-annotation` proposes exactly this edit as safe, and its rule says a fix is declined when it adds checker diagnostics, so the fix is applied and breaks every importer. Impact: a lint autofix turns a passing module into one that does not build.
-- **Recommendation:** Make the IR builder encode the match the checker accepted, or make the checker keep `var records = []` as an error (`check.local-inference`) when the only constraint is a `List[Any]` field. Make `needless-annotation` decline a fix whose rewrite fails the indexed-build stage. The repro is a 9-line file.
-- **Fix with:** none
 - **Effort:** M
 
 ### XSH-483 · P2 · Prepared-cache hits re-derive semantic proofs that are deterministic in the image bytes
