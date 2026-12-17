@@ -326,3 +326,29 @@ test test_path_executable_answers_for_what_a_symlink_names { |ctx|
   test.error_kind(fp"{root}/absent".executable(), "fs-executable")
   test.error_kind(fp"{plain}/below".executable(), "fs-executable")
 }
+
+test test_resolve_lenient_preserves_strict_resolution_and_only_extends_a_missing_suffix { |ctx|
+  let root = test.temp_dir(ctx, name: "path-resolve-lenient")?
+  let real = fp"{root}/real"
+  let link = fp"{root}/link"
+  let dangling = fp"{root}/dangling"
+  let looped = fp"{root}/looped"
+  let file = fp"{root}/file"
+  real.mkdir()
+  link.symlink(to: p"real")
+  dangling.symlink(to: p"absent")
+  looped.symlink(to: p"looped")
+  file.write("contents")
+
+  let missing = fp"{link}/new/child"
+  test.error_kind(missing.resolve(), "path-resolve")
+  let canonical = real.resolve()?
+  assert missing.resolve_lenient()? == fp"{canonical}/new/child"
+  assert link.resolve_lenient()? == canonical
+  cd (root) {
+    assert p"link/new/child".resolve_lenient()? == fp"{canonical}/new/child"
+  }
+  for unavailable in [fp"{file}/child", fp"{dangling}/child", fp"{looped}/child", fp"{link}/missing/../child"] {
+    test.error_kind(unavailable.resolve_lenient(), "path-resolve")
+  }
+}
