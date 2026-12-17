@@ -7,8 +7,14 @@ This is the single plan for this repository: all current and future work, and th
 **Owner direction, 2026-12-17: stabilization above features.** XSH is the
 center of the fleet's [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
 and takes its largest share of engineering. A temporary feature freeze holds.
-The exceptions are capabilities that Stuff, Buildlib or Laputa need, and fixes
-those consumers find, which proceed immediately. Work these areas first:
+The exceptions are capabilities that Stuff, Buildlib or Laputa need, deficiencies
+that any approved fleet migration demonstrates, and fixes those consumers find,
+which proceed immediately. XSH is to become the fleet's sole first-party
+scripting, automation and orchestration language
+([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
+the Python, TypeScript, shell and Makefile ports report the deficiencies they
+find here. Write a shell-to-XSH porting guide beside
+[the TypeScript guide](typescript-porting-guide.md). Work these areas first:
 
 | Area | Tickets |
 | --- | --- |
