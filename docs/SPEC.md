@@ -3672,9 +3672,11 @@ error. A failing `errdefer` action is a cleanup failure like any other: the
 failure that triggered it stays primary, the other actions still run, and the
 cleanup failure is reported with its location. At the top level, the scope is
 the script, and it leaves with an error when the script fails, is canceled,
-or exits with a nonzero status, including when a signal hook ends the run with
-a nonzero status after the script's outcome was decided as success (12.2):
-the `errdefer` actions its cleanup has not yet passed then run.
+or unwinds from an explicit `exit` with a nonzero status. This includes when
+a signal hook ends the run with a nonzero status after the script's outcome
+was decided as success (12.2): the `errdefer` actions its cleanup has not yet
+passed then run. A final `Int` or `UInt` selects the process status but does
+not itself start error cleanup.
 
 A `tempdir` scope (10.4) removes its directory with a deferred action of this
 kind, registered before the body runs. A `with` resource scope (10.4)
