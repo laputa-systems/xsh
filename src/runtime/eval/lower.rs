@@ -7528,11 +7528,17 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let annotation = match ty {
                     Some(ty) => Some(self.canonical_checked_type_annotation(ty)?),
-                    None if matches!(self.program.arena.stmt_kind(id), ArenaStmtKind::Var { .. }) => binding_ty.as_ref()
-                        .filter(|ty| matches!(ty, Type::List(item) if !matches!(item.as_ref(), Type::Any))
-                            && ty.contains_any() && !ty.contains_inference() && !ty.contains_recovery()
-                            && !ty.contains_builtin_parameter())
-                        .map(|ty| self.canonicalize_checked_type(ty.clone())),
+                    None if matches!(self.program.arena.stmt_kind(id), ArenaStmtKind::Var { .. }) => {
+                        // An empty initializer cannot establish the element type of
+                        // inferred List[Any] for later reads in a record constructor.
+                        // Publish the same storage contract as an annotated local.
+                        let empty_list = matches!(self.program.arena.expr_kind(value), ArenaExprKind::List(items) if items.is_empty());
+                        binding_ty.as_ref()
+                            .filter(|ty| matches!(ty, Type::List(item) if !matches!(item.as_ref(), Type::Any) || empty_list)
+                                && ty.contains_any() && !ty.contains_inference() && !ty.contains_recovery()
+                                && !ty.contains_builtin_parameter())
+                            .map(|ty| self.canonicalize_checked_type(ty.clone()))
+                    }
                     None => None,
                 };
                 let value = if self.is_empty_record_in_map_context(value, ty) {
