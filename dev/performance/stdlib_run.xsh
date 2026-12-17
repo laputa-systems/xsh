@@ -22,6 +22,13 @@ const COLUMN_USAGE = "usage: stdlib-port-run.xsh [-h] --reference REFERENCE --ca
 
 const SKIPPED = "Linux-only workload; rerun in the pinned container with --linux"
 
+## Child wait accounting for one wall-time sample. On Linux the raw RSS
+## includes the launcher high-water mark, so it does not rank child memory.
+export type Resources = {cpu_ns: Int, status_max_rss_bytes: Int}
+
+## One measured child and its wait accounting.
+export type Sample = {wall_ms: Float, resources: Resources}
+
 ## One independent round of one workload: the order of the two sides in the
 ## warmup and each sample, the raw samples and their medians, in milliseconds.
 export type Round = {
@@ -30,6 +37,8 @@ export type Round = {
   sample_order: List[List[Str]],
   reference_samples_ms: List[Float],
   candidate_samples_ms: List[Float],
+  reference_resources: List[Resources],
+  candidate_resources: List[Resources],
   reference_median_ms: Float,
   candidate_median_ms: Float,
 }
@@ -156,7 +165,7 @@ export proc run_once(
   expected: Int,
   here: Path,
   scratch: Path,
-) [fs, process, time, error] -> Result[Float, Error] {
+) [fs, process, time, error] -> Result[Sample, Error] {
   let err = fp"{scratch}/stderr"
   let command = process.command_argv(
     binary,
@@ -177,7 +186,11 @@ export proc run_once(
     fail f"{binary} {script} exited {status}, expected {expected}: {head}"
   }
 
-  Ok(measured.wall_ns.float() / 1000000.0)
+  let usage = measured.status.usage()?
+  Ok(Sample(
+    measured.wall_ns.float() / 1000000.0,
+    Resources(cpu_ns: usage.user_ns + usage.system_ns, status_max_rss_bytes: usage.max_rss_bytes),
+  ))
 }
 
 # The two sides in the order a warmup or sample runs them: the first side
@@ -204,8 +217,8 @@ export proc measure(
     let _ = run_once(if side == "reference" { reference } else { candidate }, script, expected, here, scratch)?
   }
 
-  var reference_samples = []
-  var candidate_samples = []
+  var reference_samples: List[Sample] = []
+  var candidate_samples: List[Sample] = []
   var sample_order = []
   for index in range(samples) {
     let order = side_order((round_index + index) % 2 != 0)
@@ -219,15 +232,26 @@ export proc measure(
     }
   }
 
+  measured_round(round_index, warmup_order, sample_order, reference_samples, candidate_samples)
+}
+
+pure measured_round(
+  round_index: Int, warmup_order: List[Str], sample_order: List[List[Str]],
+  reference_samples: List[Sample], candidate_samples: List[Sample],
+) -> Result[Round, Error] {
+  let reference_ms = [sample.wall_ms for sample in reference_samples]
+  let candidate_ms = [sample.wall_ms for sample in candidate_samples]
   Ok(
     Round(
       index: round_index,
       warmup_order:,
       sample_order:,
-      reference_samples_ms: reference_samples,
-      candidate_samples_ms: candidate_samples,
-      reference_median_ms: median(reference_samples)?,
-      candidate_median_ms: median(candidate_samples)?,
+      reference_samples_ms: reference_ms,
+      candidate_samples_ms: candidate_ms,
+      reference_resources: [sample.resources for sample in reference_samples],
+      candidate_resources: [sample.resources for sample in candidate_samples],
+      reference_median_ms: median(reference_ms)?,
+      candidate_median_ms: median(candidate_ms)?,
     ),
   )
 }
@@ -260,6 +284,8 @@ pure expected_rows(workloads: List[port.Workload], round_index: Int) -> Expected
         ],
         reference_samples_ms: [],
         candidate_samples_ms: [],
+        reference_resources: [],
+        candidate_resources: [],
         reference_median_ms: 0.0,
         candidate_median_ms: 0.0,
       )
@@ -352,8 +378,8 @@ exec "$@"
   var rows = expected.rows
   var warmups: Map[List[Str]] = {}
   var orders: Map[Map[List[Str]]] = {}
-  var references: Map[List[Float]] = {}
-  var candidates: Map[List[Float]] = {}
+  var references: Map[List[Sample]] = {}
+  var candidates: Map[List[Sample]] = {}
   for item in workloads {
     warmups[item.name] = []
     var empty_orders: Map[List[Str]] = {[f"{index}"]: [] for index in range(item.samples)}
@@ -366,14 +392,16 @@ exec "$@"
     for line in lines[3..] {
       continue when line == ""
       let parts = line.split("\t")
-      fail f"invalid Linux benchmark row: {line}" unless parts.len() == 5
+      fail f"invalid Linux benchmark row: {line}" unless parts.len() == 7
       let name = parts[0]
       let phase = parts[1]
       let side = parts[3]
       let index = parts[2].parse_int() ?? { |_| fail f"invalid Linux benchmark measurement: {line}" }
       let elapsed = (parts[4].parse_int() ?? { |_| fail f"invalid Linux benchmark measurement: {line}" }).float() / 1000000.0
-      if side not in ["reference", "candidate"] or elapsed < 0.0 {
-        fail f"invalid Linux benchmark side or duration: {line}"
+      let cpu = parts[5].parse_int() ?? { |_| fail f"invalid Linux benchmark CPU time: {line}" }
+      let peak = parts[6].parse_int() ?? { |_| fail f"invalid Linux benchmark peak RSS: {line}" }
+      if side not in ["reference", "candidate"] or elapsed < 0.0 or cpu < 0 or peak < 0 {
+        fail f"invalid Linux benchmark side or accounting: {line}"
       }
 
       yield line.split("\t")[..4].join("\t")
@@ -384,10 +412,11 @@ exec "$@"
         var held = orders[name]
         held[f"{index}"] = [@held[f"{index}"], side]
         orders[name] = held
+        let sample = Sample(elapsed, Resources(cpu_ns: cpu, status_max_rss_bytes: peak))
         if side == "reference" {
-          references[name] = [@references[name], elapsed]
+          references[name] = [@references[name], sample]
         } else {
-          candidates[name] = [@candidates[name], elapsed]
+          candidates[name] = [@candidates[name], sample]
         }
       }
     }
@@ -397,18 +426,8 @@ exec "$@"
   var finished_rows: Map[Round] = {}
   for item in workloads {
     let name = item.name
-    finished_rows[name] = Round(
-      index: round_index,
-      warmup_order: warmups[name],
-      sample_order: [
-        orders[name][f"{index}"]
-        for index in range(item.samples)
-      ],
-      reference_samples_ms: references[name],
-      candidate_samples_ms: candidates[name],
-      reference_median_ms: median(references[name])?,
-      candidate_median_ms: median(candidates[name])?,
-    )
+    let order = [orders[name][f"{index}"] for index in range(item.samples)]
+    finished_rows[name] = measured_round(round_index, warmups[name], order, references[name], candidates[name])?
   }
 
   Ok(finished_rows)
@@ -502,6 +521,10 @@ pure decimals(value: Float, places: Int, signed = false) -> Str {
   if signed and value >= 0.0 { "+" + text } else { text }
 }
 
+pure json_resource(item: Resources) -> Map[Any] {
+  {cpu_ns: item.cpu_ns, status_max_rss_bytes: item.status_max_rss_bytes}
+}
+
 # One round as the result records it.
 pure round_json(round: Round) -> Map[Any] {
   {
@@ -510,6 +533,8 @@ pure round_json(round: Round) -> Map[Any] {
     sample_order: round.sample_order,
     reference_samples_ms: round.reference_samples_ms,
     candidate_samples_ms: round.candidate_samples_ms,
+    reference_resources: [json_resource(item) for item in round.reference_resources],
+    candidate_resources: [json_resource(item) for item in round.candidate_resources],
     reference_median_ms: round.reference_median_ms,
     candidate_median_ms: round.candidate_median_ms,
   }

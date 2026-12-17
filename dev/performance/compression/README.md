@@ -22,7 +22,7 @@ The tiny recipe also runs through fresh and repeated zstd file publication at le
 
 The report records executable and adapter hashes, fixture and compressed-stream identities, the selected levels, frame settings, output bytes, first/warm timings and dedicated RSS. A failed command, oracle or readiness check leaves the run without a completion record. The [adapter contracts](OPERATIONS.md) describe framing, checksums, publication and supported modes. Brotli has no production XSH operation in this family.
 
-Render the per-file results table with `xsh dev/performance/compression/report.xsh -- "$RESULT"`. Each stream case writes its input through a FIFO, so both products read a pipe and write a pipe. SIGINT exits 130, and TERM, HUP or QUIT exit 128 plus the signal number after the temporary run directory is removed. Absolute startup and throughput from different architectures require separate windows.
+Render the per-file results table with `xsh dev/performance/compression/report.xsh -- "$RESULT"`. Stream cases pass bytes through stdin and capture stdout, both over pipes. SIGINT exits 130, and TERM, HUP or QUIT exit 128 plus the signal number after the temporary run directory is removed. Absolute startup and throughput from different architectures require separate windows.
 
 An isolated `xsh-archive` experiment moved the existing 64 KiB buffer before the encoder. Five paired runs on three published trees showed no repeatable CPU-time improvement. The change altered the PM fingerprint fixture and increased its compressed output by one byte. Commit `9a4c67e4c` preserves the rejected patch and all samples.
 

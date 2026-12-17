@@ -460,15 +460,6 @@ match total() {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-347 · P3 · net.download stages as NAME.tmp.PID.COUNT, not the .NAME.RANDOM.tmp form of the filesystem writers
-
-- **Area:** Standard library, network, filesystem
-- **Where:** temp_download_path in crates/xsh-net/src/lib.rs; the net.download paragraph of docs/templates/SPEC.md (documented as the exception)
-- **Problem:** xsh-net sits below xsh and cannot reach atomic_temp_builder without a new tempfile dependency, so a download's staged file is visible (no leading dot) and a killed download needs its own cleanup pattern beside the one every other writer uses.
-- **Recommendation:** Let xsh pass the staging name (or create the exclusive staged file and hand xsh-net the open file and its path), keeping exclusive creation, then remove the exception from the SPEC. Alternatively accept the exception and keep it documented.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-352 · P3 · FsRoot.exists blocks on a FIFO that has no writer
 
 - **Area:** Standard library, filesystem, rooted capability
@@ -496,15 +487,6 @@ match total() {
 - **Fix with:** XSH-320
 - **Effort:** M
 
-### XSH-357 · P3 · time.sleep in a defer ignores a signal and an escalation
-
-- **Area:** signals, cleanup
-- **Where:** time.sleep checkpoint during cleanup
-- **Problem:** `defer { time.sleep(2s); print "slept" }` after the last statement: INT then a second INT 0.3 s later still sleeps the full 2 s and prints `slept` before exiting 3 (latency 1.7 s). unix.poll_fds in the same place ends on the escalation in 0.3 s. Pre-existing.
-- **Recommendation:** Make the sleep wait consult the evaluator's wait gate (waits_outlive_primary): continue on the first signal in cleanup, end on escalation.
-- **Fix with:** XSH-254
-- **Effort:** S
-
 ### XSH-360 · P3 · Cleanup after a failure cancels its waits on the first signal; cleanup after a decided success does not
 
 - **Area:** signals, cleanup
@@ -531,15 +513,6 @@ match total() {
 - **Recommendation:** Keep the imported-module-owner memo for the whole pass (it depends on namespace and alias only); replace the per-function extract_if over the module-wide fact map with a per-function range.
 - **Fix with:** none
 - **Effort:** M
-
-### XSH-366 · P3 · Escalation's status 3, and a hook's nonzero exit after the outcome, come with no message
-
-- **Area:** signals, diagnostics
-- **Where:** src/runtime/eval.rs service_pending_signal escalation branch; run-end status selection
-- **Problem:** A run that escalates (second signal) exits 3 with nothing on stderr, and a hook that runs `exit N` after the outcome was decided makes the run fail with status N (errdefer actions run) without saying a signal hook ended it. Pre-existing for escalation.
-- **Recommendation:** Print one line naming the signal and that cleanup was escalated or ended by a hook, as cancellation does.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-372 · P3 · A static module contract refuses an unannotated record-literal export holding a function that `.require` accepts
 

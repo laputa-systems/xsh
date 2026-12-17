@@ -5489,6 +5489,10 @@ impl Evaluator {
                 if let Some(abort) = error.abort {
                     self.signal_state.finish_hook_exit(abort.status, abort.force);
                     if self.signal_state.outcome_decided && abort.status != 0 {
+                        self.write_stderr_line(&format!(
+                            "signal {} hook ended cleanup with status {}",
+                            primary.name, abort.status
+                        ));
                         return Err(error);
                     }
                     Ok(())
@@ -5734,6 +5738,10 @@ impl Evaluator {
             return;
         }
         self.signal_state.escalated_traced = true;
+        self.write_stderr_line(&format!(
+            "signal {} escalated cleanup after {}",
+            escalation.name, primary.name
+        ));
         self.trace_leaf(
             TraceKind::SignalEscalate,
             Some(span),
