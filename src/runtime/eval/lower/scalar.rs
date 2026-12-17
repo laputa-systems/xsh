@@ -409,28 +409,6 @@ impl CompactLowerConstructProbe<'_, '_> {
                                 push_build_row!(self, bool, BuildBoolRow::Not(candidate))
                             });
                         }
-                        if let Some(value) = self.lowered_bool_literal(right) {
-                            let candidate = self.lower_bool_expr_candidate(left)?;
-                            return Some(
-                                if (*op == BinaryOp::Eq && value) || (*op == BinaryOp::Ne && !value)
-                                {
-                                    candidate
-                                } else {
-                                    push_build_row!(self, bool, BuildBoolRow::Not(candidate))
-                                },
-                            );
-                        }
-                        if let Some(value) = self.lowered_bool_literal(left) {
-                            let candidate = self.lower_bool_expr_candidate(right)?;
-                            return Some(
-                                if (*op == BinaryOp::Eq && value) || (*op == BinaryOp::Ne && !value)
-                                {
-                                    candidate
-                                } else {
-                                    push_build_row!(self, bool, BuildBoolRow::Not(candidate))
-                                },
-                            );
-                        }
                     }
                     if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
                         let left_row = self.scratch.borrow().expressions[left.index()].clone();
@@ -460,6 +438,31 @@ impl CompactLowerConstructProbe<'_, '_> {
                                     value,
                                 }
                             ));
+                        }
+                        // A storage slot can hold a dynamic non-Bool value. Preserve
+                        // equality for slot/literal comparisons before folding a
+                        // Boolean literal into a truth-conversion candidate.
+                        if let Some(value) = self.lowered_bool_literal(right) {
+                            let candidate = self.lower_bool_expr_candidate(left)?;
+                            return Some(
+                                if (*op == BinaryOp::Eq && value) || (*op == BinaryOp::Ne && !value)
+                                {
+                                    candidate
+                                } else {
+                                    push_build_row!(self, bool, BuildBoolRow::Not(candidate))
+                                },
+                            );
+                        }
+                        if let Some(value) = self.lowered_bool_literal(left) {
+                            let candidate = self.lower_bool_expr_candidate(right)?;
+                            return Some(
+                                if (*op == BinaryOp::Eq && value) || (*op == BinaryOp::Ne && !value)
+                                {
+                                    candidate
+                                } else {
+                                    push_build_row!(self, bool, BuildBoolRow::Not(candidate))
+                                },
+                            );
                         }
                     }
                     let left = self.lower_int_expr_candidate(left)?;
