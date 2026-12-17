@@ -11,18 +11,25 @@
 ##! Forge runs a Cargo command as `forge <command>`, so a Forge step is the same
 ##! argv with `forge` in place of `cargo`, and `FORGE_BACKEND` names the backend
 ##! unless the environment already does. Coverage steps stay on LLVM, because
-##! they need LLVM's instrumentation, and so do dist steps, because a dist build
-##! is what a release ships.
+##! they need LLVM's instrumentation. Dist steps stay on LLVM unless
+##! `XSH_CODEGEN=forge` selects them on a Linux target, and then pass
+##! `--no-store --no-llvm-fallback`.
 use stage_contract as contract
 
 ## Selecting a backend the environment cannot provide.
-export error CodegenError = UnknownBackend(value: Str) | MissingForge(detail: Str)
+export error CodegenError =
+  UnknownBackend(value: Str) |
+  MissingForge(detail: Str) |
+  UnsupportedTarget(target: Str)
 
 ## The variable that selects the backend.
 export const variable = "XSH_CODEGEN"
 
 ## Cargo commands Forge compiles; every other Cargo command runs as written.
 export const forge_commands = ["build", "run", "test", "bench", "check", "clippy", "doc", "rustc"]
+
+## Linux targets whose dist steps explicit `XSH_CODEGEN=forge` may compile.
+export const dist_targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
 
 # The backend libraries `forge` looks for beside itself, in `../lib`.
 const backend_names = ["librustc_codegen_forge.so", "librustc_codegen_forge.dylib"]
@@ -40,10 +47,18 @@ export pure test_environment() -> TestEnvironment {
   {XSH_CODEGEN: "llvm"}
 }
 
+pure is_dist(spec: contract.CommandSpec) -> Bool {
+  spec.stage.starts_with("dist")
+}
+
+pure is_coverage(spec: contract.CommandSpec) -> Bool {
+  spec.stage.starts_with("coverage")
+}
+
 ## Whether a Forge build could replace this Cargo step.
 export pure compiles(spec: contract.CommandSpec) -> Bool {
   return false unless spec.executable == "cargo" and spec.argv.len() >= 2
-  return false when spec.stage.starts_with("coverage") or spec.stage.starts_with("dist")
+  return false when is_coverage(spec)
 
   spec.argv[1] in forge_commands
 }
@@ -51,6 +66,11 @@ export pure compiles(spec: contract.CommandSpec) -> Bool {
 ## The step with `forge` in place of `cargo`.
 export pure forge_spec(spec: contract.CommandSpec, forge: Str) -> contract.CommandSpec {
   {...spec, executable: forge, argv: ["forge", @spec.argv[1..]]}
+}
+
+pure dist_forge_spec(spec: contract.CommandSpec, forge: Str) -> contract.CommandSpec {
+  let selected = forge_spec(spec, forge)
+  {...selected, argv: [@selected.argv, "--no-store", "--no-llvm-fallback"]}
 }
 
 # The backend beside an installed `forge`, if present.
@@ -70,18 +90,25 @@ export proc select(spec: contract.CommandSpec) [fs, process, env, error] -> Resu
   return unchanged unless compiles(spec)
 
   let choice = env.get_or(variable, "")?
-  return unchanged when choice == "llvm"
-  guard choice in ["", "forge"] else {
+  guard choice in ["", "forge", "llvm"] else {
     return Err(CodegenError.UnknownBackend(value: choice))
   }
+  if is_dist(spec) {
+    return unchanged when choice != "forge"
+    guard spec.target in dist_targets else {
+      return Err(CodegenError.UnsupportedTarget(target: spec.target))
+    }
+  }
+  return unchanged when choice == "llvm"
   let required = choice == "forge"
 
   let named = env.get_or("XSH_FORGE", "")?
   if let Ok(forge) = if named != "" { Ok(fp"{named}") } else { process.which("forge") } {
     let configured = env.get_or("FORGE_BACKEND", "")?
-    return Selection(forge_spec(spec, forge.display()), null) when configured != ""
+    let selected = if is_dist(spec) { dist_forge_spec(spec, forge.display()) } else { forge_spec(spec, forge.display()) }
+    return Selection(selected, null) when configured != ""
     if let backend = backend_beside(forge) {
-      return Selection(spec: forge_spec(spec, forge.display()), backend:)
+      return Selection(selected, backend)
     }
 
     return Err(CodegenError.MissingForge(detail: f"no Forge backend beside {forge} and FORGE_BACKEND is unset")) when required

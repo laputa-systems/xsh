@@ -28,10 +28,11 @@ Every Linux product link passes `--build-id=sha1` (`build_id_link_argument` in
 `dev/verify.xsh` rejects a Linux product without one. Neither linker emits the
 note by default, nor does the pinned clang driver; lld rejects `sha256`.
 
-Shipped products are compiled by rustc's LLVM backend. Development, test and
-CI builds use Forge instead ([Codegen backend](DEVELOPMENT.md#codegen-backend)),
-but `dev/codegen.xsh` keeps every `dist` step on LLVM, and the Release
-workflow sets `XSH_CODEGEN=llvm` as well.
+Shipped products are compiled by rustc's LLVM backend by default. Development,
+test and CI builds use Forge instead ([Codegen backend](DEVELOPMENT.md#codegen-backend));
+`dev/codegen.xsh` keeps every `dist` step on LLVM unless `XSH_CODEGEN=forge` is
+explicitly set on a Linux target, and the Release workflow sets
+`XSH_CODEGEN=llvm` as well.
 
 Darwin products link through the system C compiler driver without ICF: Apple's
 `ld` has no ICF option, and the pinned `rust-lld` cannot read the macOS 27 SDK
