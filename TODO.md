@@ -612,12 +612,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
+### XSH-469 · P3 · Keep Python JSON fallback only where native decoding differs
 
 - **Area:** stdlib · json codec
-- **Where:** stdlib json.decode; dev/performance/results.xsh `decode_json`
-- **Problem:** `json.decode("[1.0, 1.5, 1e2]")?` now keeps `1.0` and `1e2` as Float (`3779e190f`, PR #264; native test `5b98b6680`), so that half is fixed. Integers beyond the i64 range still fail instead of decoding (`src/modules/codec.rs`), and the dev/performance ports also need Python's repeated-object-key detection, so `results.decode_json` keeps a private decoder that `check.xsh`, `workloads.xsh` and `inference_measurement.xsh` call.
-- **Recommendation:** Decide how the codec reports a big integer beyond i64 (a bounded big-integer error, or decode as Float) and whether repeated-key detection belongs in it or stays in the private decoder; then delete `decode_json` where the native codec suffices. Acceptance: a native test pins the big-integer behavior and any remaining private decoder use is documented.
+- **Where:** `json.decode`; `dev/performance/results.xsh` (`decode_json`, `py_loads`)
+- **Problem:** Native decoding already rejects duplicate object keys, preserves decimal/exponent values as Float, and returns `CodecError.Overflow` outside signed i64. Native tests pin these boundaries. The performance decoder already uses the native codec on its compatible fast path. Its Python-compatible fallback still handles differences in accepted inputs (including repeated keys when permitted), number representations, and error text and positions.
+- **Recommendation:** Compare each remaining performance-reader call site against the native contract. Remove fallback use where selected inputs and diagnostics are equivalent; document and retain Python behavior where a byte/status compatibility contract still requires it. Do not expand native numeric or duplicate-key behavior implicitly.
 - **Fix with:** architect
 - **Effort:** M
 
