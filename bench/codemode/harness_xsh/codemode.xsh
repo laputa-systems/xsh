@@ -21,6 +21,7 @@ use evaluate
 use feedback_replay
 use guidecheck
 use luna
+use luna_queue
 use manifest
 use model
 use pilot
@@ -37,7 +38,6 @@ use trial
 
 const MAX_JOBS = 8
 const PILOT_MAX_JOBS = 2
-const MAX_EXCLUDED_IN_A_ROW = 3
 const BACKOFF_BUDGET_S = 7200
 const VAULT_TIMEOUT = 120s
 const KEY_NAME = "CODEX_API_KEY"
@@ -57,19 +57,9 @@ type TrialOptions = {
   retry_infra: Bool,
 }
 
-type Pin = {file: Str, sha256: Str}
-
-type StoredPlan = {split: plan.Split, tasks: Map[Str], samples: Int, jobs: Int, contexts: Map[Pin], schedule: List[plan.Cell], budget: Budget}
+type StoredPlan = {split: plan.Split, tasks: Map[Str], samples: Int, jobs: Int, contexts: Map[luna_queue.Pin], schedule: List[plan.Cell], budget: Budget}
 
 type Budget = {programs: Int, output_tokens_per_call: Int, author_seconds_per_call: Int}
-
-## What every cell of a live run shares.
-type Run = {out: Path, paths: config.Paths, plan: StoredPlan, ready: Map[trial.Ready], judge: evaluate.Judge, author: trial.LiveAuthor, rerun_unscored: Bool, state: Path}
-
-## The outcome shared by the cells of a live run: the exit status and how many cells in a row stayed unscored.
-type RunState = {code: Int, excluded_in_a_row: Int}
-
-type Job = {live: Run, item: plan.Cell}
 
 type TaskOptions = {split: Str, task: List[Str]}
 
@@ -244,10 +234,6 @@ proc plan_luna(paths: config.Paths, wanted: Request) [env, fs, io, error] {
   print f"{cells} planned cells at {file}; provider availability unverified"
 }
 
-pure status_list(record: luna.TrialRecord) -> Str {
-  "[" + [f"'{attempt.status}'" for attempt in record.attempts].join(", ") + "]"
-}
-
 proc smoke_luna(paths: config.Paths, wanted: Request) [env, fs, io, process, time, error] {
   if wanted.route != .Luna {
     usage_error("luna-smoke", "the smoke replays fixed programs as the Luna author; it takes no --route")
@@ -284,105 +270,6 @@ proc smoke_luna(paths: config.Paths, wanted: Request) [env, fs, io, process, tim
   let failed = [row for row in rows if !row.passed].len()
   print f"{rows.len() - failed} of {rows.len()} smoke controls hold; records: {wanted.out} (synthetic, never scored)"
   exit 1 unless failed == 0
-}
-
-proc read_state(live: Run) [fs, error] -> Result[RunState, Error] {
-  json.read(live.state)?.require()
-}
-
-proc set_aside(out: Path, item: plan.Cell, directory: Path, reason: Str) [fs, time, error] {
-  let kept = fp"{out}/discarded/{item.task}/{directory.name()}-{reason}-{time.now() / 1000}"
-  kept.parent().mkdir()
-  directory.rename(to: kept)
-}
-
-proc rerun_spent(out: Path, item: plan.Cell, directory: Path) [fs, error] -> Result[Bool, Error] {
-  let discarded = fp"{out}/discarded/{item.task}"
-  guard discarded.exists() else {
-    return Ok(false)
-  }
-  let prefix = f"{directory.name()}-unscored-"
-  Ok(fs.children(discarded)? |> any { |entry| entry.name.starts_with(prefix) })
-}
-
-proc run_cell(live: Run, item: plan.Cell) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
-  let ready = live.ready.get(item.task)?
-  let cell = trial.Cell(
-    ...ready, condition: prompts.luna_condition(item.condition),
-    sample: item.sample, out: live.out, contexts: fp"{live.paths.bench}/contexts",
-    expected_context: live.plan.contexts.get(f"{item.condition}")?.sha256, judge: live.judge,
-  )
-  trial.run_trial(cell, .Live(live.author), false)
-}
-
-pure last_status(record: luna.TrialRecord) -> Str? {
-  if record.attempts.is_empty() { null } else { record.attempts[-1].status }
-}
-
-proc stop(live: Run, code: Int, event: List[pyjson.Member], message: Str) [fs, io, time, error] {
-  let state = read_state(live)?
-  live.state.write_atomic(json.encode(RunState(code:, excluded_in_a_row: state.excluded_in_a_row))?)
-  manifest.log_event(live.out, event)
-  print $message
-  io.flush_stdout()
-}
-
-proc work(job: Job) [fs, io, process, time, error] {
-  let {live, item, ..} = job
-  return when read_state(live)?.code != 0
-  let directory = trial.trial_directory(live.out, item.task, item.condition, item.sample)
-  let first = match run_cell(live, item) {
-    Ok(record) => record
-    Err(failure is model.AuthorError) => {
-      let lock = fs.lock(fp"{live.state}.lock")?
-      stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
-      fs.unlock(lock)
-      return
-    }
-    Err(failure) => {
-      return Err(failure)
-    }
-  }
-  var record = first
-  if live.rerun_unscored and record.state == .Unscored and !rerun_spent(live.out, item, directory) {
-    let lock = fs.lock(fp"{live.state}.lock")?
-    print f"{item.order:>3} {item.cell:<44} unscored    rerun once: {last_status(record) ?? "-"}"
-    io.flush_stdout()
-    fs.unlock(lock)
-    set_aside(live.out, item, directory, "unscored")
-    record = match run_cell(live, item) {
-      Ok(again) => again
-      Err(failure is model.AuthorError) => {
-        let held = fs.lock(fp"{live.state}.lock")?
-        stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "provider_stop", value: json.encode(failure.message)?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"provider unavailable: {failure.message}")
-        fs.unlock(held)
-        return
-      }
-      Err(failure) => {
-        return Err(failure)
-      }
-    }
-  }
-  let lock = fs.lock(fp"{live.state}.lock")?
-  print f"{item.order:>3} {item.cell:<44} {f"{record.state}":<11} {status_list(record)}"
-  io.flush_stdout()
-  let state = read_state(live)?
-  if live.rerun_unscored and record.state == .Unscored {
-    let excluded = state.excluded_in_a_row + 1
-    live.state.write_atomic(json.encode(RunState(code: state.code, excluded_in_a_row: excluded))?)
-    let status = if let found = last_status(record) { json.encode(found)? } else { "null" }
-    manifest.log_event(live.out, [manifest.event_name("luna-exclude")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "status", value: status)])
-    if excluded >= MAX_EXCLUDED_IN_A_ROW {
-      stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode("excluded-in-a-row")?)], f"stopping: {excluded} cells in a row stayed unscored after their rerun; fix the cause before resuming")
-    }
-    fs.unlock(lock)
-    return
-  }
-  live.state.write_atomic(json.encode(RunState(code: state.code, excluded_in_a_row: 0))?)
-  if record.state != .Done {
-    stop(live, 3, [manifest.event_name("luna-stop")?, pyjson.Member(key: "cell", value: json.encode(item.cell)?), pyjson.Member(key: "state", value: json.encode(f"{record.state}")?), pyjson.Member(key: "backoff", value: model.backoff_log(live.author.backoff)?)], f"stopping: {item.cell} ended {record.state}; fix the cause, remove its trial directory to retry the cell, then resume")
-  }
-  fs.unlock(lock)
 }
 
 proc luna_key(who: Str) [process, time, error] -> Result[Str, Error] {
@@ -470,29 +357,7 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
     ready[task.id] = found
   }
   let rerun_unscored = stored.split != .Dev
-  var pending: List[plan.Cell] = []
-  for item in stored.schedule {
-    continue when ! wanted.task.is_empty() and item.task not in wanted.task
-    let directory = trial.trial_directory(out, item.task, item.condition, item.sample)
-    var record = trial.load(fp"{directory}/trial.json")?
-    if let found = record {
-      if retry_infra and found.state == .InfraError {
-        set_aside(out, item, directory, "infra")
-        record = null
-      }
-    }
-    if let found = record {
-      continue when found.state == .Done
-      if rerun_unscored and found.state == .Unscored {
-        continue when rerun_spent(out, item, directory)
-        set_aside(out, item, directory, "unscored")
-      }
-    }
-    pending += [item]
-    if let most = limit {
-      break when pending.len() >= most
-    }
-  }
+  let pending = luna_queue.pending_cells(out, stored.schedule, wanted.task, limit, retry_infra, rerun_unscored)?
   let budget = stored.budget
   let wanted_route = model.requested(route)
   let banner = match route {
@@ -504,17 +369,11 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   tempdir scratch {
     let shared = model.new_backoff(fp"{scratch}/backoff.json", BACKOFF_BUDGET_S)?
     let state = fp"{scratch}/run.json"
-    state.write(json.encode(RunState(code: 0, excluded_in_a_row: 0))?)
     let author = trial.LiveAuthor(caller:, backoff: shared)
-    let live = Run(out:, paths:, plan: stored, ready:, judge: trial.judge_for(paths), author:, rerun_unscored:, state:)
+    let live = luna_queue.Run(out:, paths:, contexts: stored.contexts, ready:, judge: trial.judge_for(paths), author:, rerun_unscored:, state:)
     let task_names = stored.tasks.keys() |> sort()
     manifest.log_event(out, [manifest.event_name("luna-start")?, pyjson.Member(key: "tasks", value: pyjson.array([json.encode(name)? for name in task_names])), pyjson.Member(key: "pending", value: f"{pending.len()}")])
-    let jobs = [Job(live:, item:) for item in pending]
-    let _ = jobs |> par-map(jobs: stored.jobs) { |job|
-      work(job)
-      job.item.order
-    }
-    let code = read_state(live)?.code
+    let code = luna_queue.run_pending(live, pending, stored.jobs)?
     exit code unless code == 0
     manifest.log_event(out, [manifest.event_name("luna-finish")?, pyjson.Member(key: "ran", value: f"{pending.len()}")])
   }?

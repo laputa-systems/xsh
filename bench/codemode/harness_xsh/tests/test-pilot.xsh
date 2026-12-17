@@ -47,3 +47,27 @@ test a_provider_outage_past_the_backoff_budget_stops_the_call { |_|
   let message = stopped?
   assert "stayed unavailable" in message and "rate limit" in message.lower()
 }
+
+type Delay = {delay_s: Int}
+
+proc record_wait(shared: model.Backoff) [fs, time, error] {
+  let turns = fp"{shared.state}.wait"
+  let before = if turns.exists() { turns.read_text()? } else { "" }
+  turns.write(before + "turn\n")
+}
+
+test a_third_unexplained_interruption_returns_the_last_reply_without_another_backoff { |_|
+  let result = tempdir scratch {
+    let pi = fake_pi(scratch, REPLY_LIMIT.replace("Rate limit exceeded", with: "kaput"))?
+    let shared = model.new_backoff(fp"{scratch}/backoff.json", 180)?
+    let asked = model.pilot_waiting(pi, "go", fp"{scratch}/room", fp"{scratch}/room/events.jsonl", shared, record_wait)?
+    assert fp"{shared.state}.wait".read_text()? == "turn\nturn\nturn\n"
+    let log = json.decode(model.backoff_log(shared)?)?.require(List[Delay])?
+    assert (log |> map .delay_s) == [60, 120]
+    asked
+  }
+  let asked = result?
+  assert asked.reply.provider_interruption and asked.reply.error == "the model stopped with error: kaput"
+  assert asked.interruptions.len() == 3 and (asked.interruptions |> all { |entry| entry.error == asked.reply.error })
+  assert asked.interruptions[-1].usage.input == 1
+}

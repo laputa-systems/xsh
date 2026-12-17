@@ -874,7 +874,8 @@ export pure accounting_rows(cells: List[Cell], conditions: List[Str]) -> Result[
   Ok(rows)
 }
 
-pure margin_reading(bounds: Bounds?, margin: Float, ratio: Bool) -> Str {
+## Read the confidence bounds against the registered strict difference or ratio margin.
+export pure margin_reading(bounds: Bounds?, margin: Float, ratio: Bool) -> Str {
   guard bounds != null else {
     return "undefined"
   }
@@ -887,7 +888,8 @@ pure difference_of(a: List[Cell], b: List[Cell], tasks: List[Str], key: Key) -> 
   Ok(Difference(rate_table(a, tasks, key)?, rate_table(b, tasks, key)?))
 }
 
-pure decision_rows(
+## Render the registered comparisons, or reject excessive exclusions before sampling.
+export pure decision_rows(
   cells: List[Cell],
   xsh: Str,
   registration: Registration,
