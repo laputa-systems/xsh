@@ -57,12 +57,13 @@ fn indexed_select_items(
     items: &mut IndexedPipelineItems,
     tag: FullStageTag,
     span: Span,
+    mut poll: impl FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     let mut selected = None;
     let mut completed = 0usize;
     loop {
         if completed & 1023 == 0 {
-            evaluator.check_within_deadline(span)?;
+            poll(evaluator, span)?;
         }
         let Some(item) = items.next(evaluator, span)? else { return Ok(selected) };
         if tag != FullStageTag::Last {
@@ -180,6 +181,7 @@ mod deadline_tests {
     fn materialized_selectors_honor_deadlines_without_consuming_input() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         let mut evaluator = Evaluator::new(Vec::new());
+        let poll = |evaluator: &mut Evaluator, span| evaluator.check_within_deadline(span);
         for (tag, expected) in [
             (FullStageTag::Last, 4),
             (FullStageTag::Min, 2),
@@ -191,7 +193,7 @@ mod deadline_tests {
                 LoweredValue::Int(4),
             ].into_iter());
             let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
-            let Err(error) = indexed_select_items(&mut evaluator, &mut items, tag, span) else {
+            let Err(error) = indexed_select_items(&mut evaluator, &mut items, tag, span, poll) else {
                 panic!("selector completed after its deadline");
             };
             assert_eq!(error.within, Some(deadline));
@@ -202,10 +204,42 @@ mod deadline_tests {
                 IndexedPipelineItems::Materialized(input) if input.len() == 3
             ));
             assert!(matches!(
-                indexed_select_items(&mut evaluator, &mut items, tag, span).unwrap(),
+                indexed_select_items(&mut evaluator, &mut items, tag, span, poll).unwrap(),
                 Some(LoweredValue::Int(value)) if value == expected
             ));
-            assert!(indexed_select_items(&mut evaluator, &mut items, tag, span).unwrap().is_none());
+            assert!(indexed_select_items(&mut evaluator, &mut items, tag, span, poll).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn materialized_selectors_poll_inside_long_inputs() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for tag in [FullStageTag::Last, FullStageTag::Min, FullStageTag::Max] {
+            let mut items = IndexedPipelineItems::Materialized(
+                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = indexed_select_items(&mut evaluator, &mut items, tag, span, |evaluator, span| {
+                polls += 1;
+                if polls == 2 {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let Err(error) = result else {
+                panic!("selector did not poll after its first batch");
+            };
+            assert_eq!(polls, 2);
+            let deadline = deadline.expect("second poll established a deadline");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            assert!(matches!(
+                &items,
+                IndexedPipelineItems::Materialized(input) if input.len() == 1025
+            ));
+            evaluator.close_within_deadline(deadline);
         }
     }
 
@@ -2048,7 +2082,9 @@ impl IndexedMaterializedStage {
             }
             FullStageTag::Last | FullStageTag::Min | FullStageTag::Max => {
                 let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-                let selected = indexed_select_items(evaluator, &mut items, self.tag, span);
+                let selected = indexed_select_items(evaluator, &mut items, self.tag, span, |evaluator, span| {
+                    evaluator.check_within_deadline(span)
+                });
                 let close = items.cancel(evaluator, span);
                 match selected {
                     Ok(Some(value)) => {
