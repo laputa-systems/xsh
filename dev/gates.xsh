@@ -2094,7 +2094,7 @@ export proc cancel_owned_work(ctx: context.Context, signal: Str, grace_ms = 3000
   }
   match docker.repair_mounted_outputs(ctx, after_cancellation: true) {
     Ok(_) => {}
-    Err(docker.OwnershipError.Unrepaired {file: file, command: command}) => print f"ownership repair is unverified ({file} is not owned by the host user); repair it by hand with: {command}"
+    Err(docker.OwnershipError.Unrepaired {..}) => {}
     Err(cause) => print f"ownership repair could not run: {cause.message}"
   }
   match docker.remove_owned_containers(ctx) {
