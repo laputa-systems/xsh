@@ -3511,8 +3511,8 @@ impl Checker {
             ArenaStmtKind::Yield(value) => {
                 self.check_yield_arena(arena, source, value, stmt.span);
             }
-            ArenaStmtKind::Defer(value, _) => {
-                self.check_defer_arena(arena, source, value, stmt.span);
+            ArenaStmtKind::Defer(value, trigger) => {
+                self.check_defer_arena(arena, source, value, trigger, stmt.span);
             }
             ArenaStmtKind::Break { value } => {
                 if self.boundary.in_signal_hook {
@@ -6511,6 +6511,7 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         value: ArenaExprOrRun,
+        trigger: DeferTrigger,
         span: Span,
     ) {
         if self.boundary.in_pure {
@@ -6523,7 +6524,7 @@ impl Checker {
         if let ArenaExprOrRun::Expr(expr) = value
             && let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(expr)
         {
-            let saved_capture_scopes = self.scopes.clone();
+            let mut saved_capture_scopes = self.scopes.clone();
             let mut cleanup = self.boundary.clone();
             cleanup.in_defer_block = true;
             cleanup.loop_depth = 0;
@@ -6547,6 +6548,8 @@ impl Checker {
                 }
             }
             self.current_scope_mut().extend(captures);
+            // Snapshot after widening mutable captures: that reset is not a write.
+            let captured = self.scopes.last().expect("cleanup captures").clone();
             let body = arena.arena.block(block);
             if let Some(param) = arena.arena.block_params(body.params).first() {
                 self.error(
@@ -6577,6 +6580,25 @@ impl Checker {
             }
             self.boundary.block_depth -= 1;
             self.pop_scope();
+            // Reuse the checked mutation stamps, including nested cleanups, rather
+            // than scanning assignment names. Only defer runs on a normal exit.
+            if trigger == DeferTrigger::Exit {
+                let owner = saved_capture_scopes.last_mut().expect("defer has an enclosing scope");
+                for (&name, before) in &captured {
+                    if before.mutable && let Some(after) = self.current_scope().get(&name)
+                        && after.proof.same_binding(&before.proof)
+                    {
+                        let paths = after.proof.mutation_paths_since(&before.proof);
+                        if !paths.is_empty() {
+                            owner.deferred_writes.push(super::DeferredWrite {
+                                name,
+                                proof: before.proof.clone(),
+                                paths,
+                            });
+                        }
+                    }
+                }
+            }
             self.pop_scope();
             self.scopes = saved_capture_scopes;
             self.leave_cleanup_boundary(enclosing_boundary);
@@ -6726,6 +6748,8 @@ impl Checker {
             self.definitely_exiting_block_spans
                 .insert(arena.arena.span(block.span));
         } else if capture_exit {
+            // The branch join reads this snapshot before the usual scope pop.
+            self.apply_deferred_writes();
             self.block_exit_bindings.insert(block_id, self.scopes.clone());
         }
         self.boundary.block_depth -= 1;
