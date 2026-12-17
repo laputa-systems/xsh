@@ -558,20 +558,23 @@ export pure evaluate(statistic: Statistic, sample: List[Int]) -> Result[Float?, 
   }
 }
 
-# Select the requested order statistic without sorting all 4,000 draws. Every copy of
-# the pivot counts towards its rank. A resampled rate often has only a few distinct values.
+# Select without sorting every draw. Each bucket keeps the input order, including equal
+# values: the previous stable sort preserved the sign of each zero at its original tie rank.
 pure select_rank(values: List[Float], rank: Int) -> Float {
   var rest = values
   var wanted = rank
   while rest.len() > 1 {
     let pivot = rest[rest.len() / 2]
     var lower = []
+    var equal = []
     var higher = []
     for value in rest {
       if value < pivot {
         lower += [value]
       } else if value > pivot {
         higher += [value]
+      } else {
+        equal += [value]
       }
     }
     let upper = rest.len() - higher.len()
@@ -581,7 +584,7 @@ pure select_rank(values: List[Float], rank: Int) -> Float {
       rest = higher
       wanted -= upper
     } else {
-      return pivot
+      return equal[wanted - lower.len()]
     }
   }
   rest[0]

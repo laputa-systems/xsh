@@ -1,4 +1,5 @@
 use bench.codemode.harness_xsh.luna
+use bench.codemode.harness_xsh.pynum
 use bench.codemode.harness_xsh.report
 
 const XSH_CODE = "run docker ps\nrun git status\n"
@@ -173,4 +174,21 @@ test a_multi_condition_report_matches_the_reference_on_every_byte { |ctx|
     report.render([root], [], null)?
   }
   assert rendered? == fp"{ctx.file.parent()}/report-two.expected".read_text()?
+}
+
+test percentile_ranks_preserve_the_sign_of_each_zero_tie {
+  let candidate = luna.TokenTable(tokens: [0, 0], solved: [1, 1], unknown: [false, false])
+  let baseline = luna.TokenTable(tokens: [-1, 1], solved: [1, 1], unknown: [false, false])
+  let stat: luna.Statistic = .TokenRatio(candidate, baseline)
+  let draws: List[Float] = collect {
+    for round in range(4000) {
+      let pick = if round < 2000 { 0.0 } else { 0.5 }
+      yield pick
+      yield pick
+    }
+  }
+  let bounds = luna.bootstrap(2, stat, draws)?
+  guard let found = bounds else { fail "missing percentile bounds" }
+  assert pynum.fixed(found.low, 2) == "-0.00"
+  assert pynum.fixed(found.high, 2) == "0.00"
 }
