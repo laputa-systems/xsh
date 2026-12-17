@@ -3,7 +3,7 @@ type Captured = {status: Status, stdout: Str, stderr: Str}
 proc capture_help(tool: Path, root: Path, args: List[Str]) -> Result[Captured] {
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
-  let command = process.command_argv(tool, [tool, @args], cwd: root, env_clear: true, stdout: stdout, stderr: stderr)
+  let command = process.command_argv(tool, [tool, @args], cwd: root, env_clear: true, stdout:, stderr:)
   let status = process.run(command)?
   Ok({status, stdout: stdout.read_text()?, stderr: stderr.read_text()?})
 }
