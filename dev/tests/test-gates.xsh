@@ -2064,6 +2064,122 @@ main()?
   assert "--no-run" in compile_calls[0]
   assert "--message-format=json-render-diagnostics" in compile_calls[0]
   assert harness_calls.read_lines()? == ["runtime::eval::route_witness::tests", "runtime_env_route_witness_tests"]
+  # Simulate per-Cargo-invocation collection: preparing a distinct harness
+  # deletes the first one after its selected tests finished.
+  let cargo = fp"{root}/tools/cargo"
+  let usual_cargo = cargo.read_text()?
+  let first_program = harness.read_text()?
+  let recorded_calls = harness_calls.read_text()?
+  let template = fp"{root}/target/harness-source"
+  template.write(first_program, mode: 0o755)
+  let other = fp"{root}/target/other-test"
+  other.write(first_program.replace("let name = args[0] + \"::case\"", with: "let name = \"ambient_case\""), mode: 0o755)
+  cargo.write(usual_cargo.replace(
+    f"  print json.encode({{reason: \"compiler-artifact\", profile: {{test: true}}, executable: \"{harness}\"}})?",
+    with: f"""  let executable = if "ambient_fs_policy" in args {{
+    p"{harness}".remove()
+    "{other}"
+  }} else {{
+    let desired = p"{harness}"
+    if ! desired.exists()? {{ desired.write(p"{template}".read_text()?, mode: 0o755) }}
+    "{harness}"
+  }}
+  print json.encode({{reason: "compiler-artifact", profile: {{test: true}}, executable: executable}})?
+""",
+  ), mode: 0o755)
+  let scope = ["--case", "test-route-witness-unit", "--case", "test-ambient-fs-policy"]
+  let invocation = f"""
+use gates
+use fixtures
+proc main(checkout: Path, ...argv: List[Str]) [fs, process, env, time, error, io] {{
+  let owner = fixtures.linux_context(checkout)?
+  let ctx = {{...owner, target_dir: p"{root}/target"}}
+  if "--status" in argv {{
+    gates.execute(ctx, argv)?
+  }} else {{
+    gates.lane(ctx, argv)?
+  }}
+}}
+"""
+  let environment = {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+    XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"}
+  test.expect(ctx, invocation, status: 0, args: [root, @scope], env: environment)?
+  assert ! harness.exists()?
+  let readback = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
+  assert "test-route-witness-unit: current" in readback.stdout, readback.stdout
+  assert "test-ambient-fs-policy: current" in readback.stdout, readback.stdout
+
+  let evidence = fp"{root}/target/.gate-evidence"
+  let evicted_link = evidence.glob("*/test-route-witness-unit")?[0]
+  evicted_link.write("tampered retained executable\n", mode: 0o755)
+  let evicted_changed = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
+  assert f"test-route-witness-unit: stale (product changed: {evicted_link})" in evicted_changed.stdout, evicted_changed.stdout
+  evicted_link.write(first_program, mode: 0o755)
+
+  # A present replacement is not an eviction, and modifying the shared inode
+  # in place cannot leave either the original or its evidence link current.
+  harness.write("wrong executable\n", mode: 0o755)
+  let replaced = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
+  assert "test-route-witness-unit: stale (product changed" in replaced.stdout, replaced.stdout
+  harness.write(first_program, mode: 0o755)
+  let other_source = other.read_text()?
+  other.write("mutated in place\n", mode: 0o755)
+  let changed = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
+  assert f"test-ambient-fs-policy: stale (product changed: {other})" in changed.stdout, changed.stdout
+  other.write(other_source, mode: 0o755)
+
+  # A live, correct original does not excuse bad retained evidence.
+  let other_link = evidence.glob("*/test-ambient-fs-policy")?[0]
+  other_link.unlink()
+  other_link.write("wrong retained executable\n", mode: 0o755)
+  let retained_changed = test.expect(ctx, invocation, status: 0, args: [root, @scope, "--status"], env: environment)?
+  assert f"test-ambient-fs-policy: stale (product changed: {other_link})" in retained_changed.stdout, retained_changed.stdout
+
+  # The last filter needs the first harness again; the fake Cargo must be
+  # invoked a third time to recreate it, never execute the saved link.
+  cargo_calls.write("")
+  test.expect(ctx, invocation, status: 0, args: [root, @scope, "--case", "test-route-witness-inherited-env"], env: environment)?
+  assert (cargo_calls.read_lines()? |> where .starts_with("test ")).len() == 3
+  assert harness.exists()?
+  let shared = fp"{root}/target"
+  let links = fp"{shared}/.gate-evidence".glob("*/test-route-witness-unit")?
+  assert links.len() == 1
+  let retained = links[0]
+  assert retained.exists()?
+  assert hash.sha256(harness)? == hash.sha256(retained)?
+
+  cargo.write(usual_cargo, mode: 0o755)
+  let second = test.temp_dir(ctx, name: "gate-second-checkout")?
+  for name in ["Cargo.toml", "rust-toolchain.toml", "xsht-config.ini"] { fp"{second}/{name}".write("") }
+  fp"{second}/dev".mkdir()
+  for name in ["gate_case.xsh", "gate_product.xsh"] {
+    fp"{second}/dev/{name}".write(fp"{repository}/dev/{name}".read_bytes()?)
+  }
+  init_gate_repository(second, repository)
+  let first_scope = ["--case", "test-route-witness-unit"]
+  test.expect(ctx, invocation, status: 0, args: [second, @first_scope], env: environment)?
+  let siblings = fp"{shared}/.gate-evidence".glob("*/test-route-witness-unit")?
+  assert siblings.len() == 2 and retained in siblings
+  let second_link = [link for link in siblings if link != retained][0]
+  let first_status = test.expect(ctx, invocation, status: 0, args: [root, @first_scope, "--status"], env: environment)?
+  assert "test-route-witness-unit: current" in first_status.stdout, first_status.stdout
+
+  let obsolete = fp"{retained.parent()}/obsolete-case"
+  let second_obsolete = fp"{second_link.parent()}/obsolete-case"
+  retained.hardlink(at: obsolete)
+  second_link.hardlink(at: second_obsolete)
+  # A gate-owned evidence link is not an eligible prepared executable, even
+  # when a Cargo fixture reports a path in the shared target directory.
+  cargo.write(usual_cargo.replace(harness.display(), with: second_link.display()), mode: 0o755)
+  test.expect(ctx, invocation, status: 2, args: [root, @first_scope], stdout: ["reserved gate evidence directory"], env: environment)?
+  assert ! obsolete.exists()? and second_obsolete.exists()?
+  assert second_link.exists()?
+  let second_status = test.expect(ctx, invocation, status: 0, args: [second, @first_scope, "--status"], env: environment)?
+  assert "test-route-witness-unit: current" in second_status.stdout, second_status.stdout
+  cargo.write(usual_cargo, mode: 0o755)
+  test.expect(ctx, invocation, status: 0, args: [root, @first_scope], env: environment)?
+  assert retained.exists()?
+  harness_calls.write(recorded_calls)
   harness.write(f"""#!{ctx.xsh_bin}
 p"{harness}".write("changed")?
 """, mode: 0o755)
@@ -2071,6 +2187,7 @@ p"{harness}".write("changed")?
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
   }})?
+  assert ! retained.exists()?, "a failed rerun cleans the prior harness receipt and link"
   fp"{root}/tools/cargo".write(f"""#!{ctx.xsh_bin}
 if args[0] == "test" {{
   for index in range(17) {{

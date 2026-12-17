@@ -1003,15 +1003,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-398 · P4 · `shlex` renders shell words but cannot split them
-
-- **Area:** stdlib
-- **Where:** src/modules (shlex)
-- **Problem:** `shlex.join` and `shlex.quote` exist, but there is no `shlex.split`, and `process.argv_words` refuses shell operators and `$` (for example `a && b` or `echo "$X"`), so it cannot read a shell line that it does not run. `dev/check_workflows.xsh` keeps a local quote-aware splitter (`shell_words`) to read workflow `run:` lines, as Python's `shlex.split` did.
-- **Recommendation:** Add `shlex.split(text) -> Result[List[Str], Error]` with POSIX quoting, no expansion, and operators kept inside words unless spaces separate them; replace `shell_words` with it.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-400 · P4 · json.encode sorts record keys and has no option to keep field order or escape non-ASCII text
 
 - **Area:** stdlib, JSON
