@@ -442,15 +442,6 @@ match total() {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-328 · P3 · Calling an export directly on a chained `.require` result fails to build
-
-- **Area:** Lowering, IR
-- **Where:** lowering of a typed callable call whose callee is a field of an unbound receiver (`src/runtime/eval/lower.rs`, `src/runtime/eval/lower/calls.rs`); the typed callee verifier in `src/runtime/eval/indexed/full.rs` (`typed callee receiver has no checked type`)
-- **Problem:** Reproduced on `a8af81e72` and `ff77466be`, narrowed: only a contract's value entry that holds a callable fails. With `VALUE_PICK` from `tests/xsh/module-contract-parameters.xsh`, `print raw.require(Tunes)?.tune(value_pick.Settings(name: "a")).level` (a callable entry) works, and `print raw.require(Tunes)?.tuned(value_pick.Settings(name: "a")).level` (`export let tuned: pure(...)`) fails to build. `let tunes = raw.require(Tunes)?` then `tunes.tuned(...)` works. Lane 95 tried two fixes and withdrew both: recording a checked contract fact for every expression of a module type that holds a typed callable (the verifier refuses such facts, `checked expression type row is neither callable, a structured error, nor a With error source`, and accepting them in the two verifier sites was not enough), and recording the receiver's module type at the two `typed_callable_calls` lowering sites (`calls.rs` and the scheme path in `lower.rs`); the build still fails, so this call is lowered through another path.
-- **Recommendation:** Find the lowering path that builds this `TypedCall` (trace `typed callee receiver has no checked type` back to the producing row), then record the unwrapped `.require` result's checked type there, as a binding's slot type does for the `let` form. Failing test first: add the `?.tuned(...)` line to `test_value_callable_export_takes_the_rule_of_a_callable_export`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-354 · P3 · fs.copy_file blocks in open() on a FIFO with no peer
 
 - **Area:** fs, signals
