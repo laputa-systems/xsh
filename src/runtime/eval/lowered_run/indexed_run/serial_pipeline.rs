@@ -29,6 +29,49 @@ fn compare_lowered_sort_direction(
     if descending { ordering.reverse() } else { ordering }
 }
 
+// Keep long materialized sum stages interruptible without reading the clock
+// for every element. The caller still owns closing the input.
+fn indexed_sum_items(
+    evaluator: &mut Evaluator,
+    items: &mut IndexedPipelineItems,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    let mut sum = 0i64;
+    let mut completed = 0usize;
+    loop {
+        if completed & 1023 == 0 {
+            evaluator.check_within_deadline(span)?;
+        }
+        let Some(item) = items.next(evaluator, span)? else { return Ok(sum) };
+        let LoweredValue::Int(value) = item else {
+            return Err(RuntimeError::new("type-error", "sum expected Int stream").with_span(span));
+        };
+        sum = checked_int_binary(crate::syntax::node::BinaryOp::Add, sum, value, span)?;
+        completed = completed.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn materialized_sum_honors_the_enclosing_deadline_without_draining_input() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let mut items = IndexedPipelineItems::Materialized(vec![
+            LoweredValue::Int(17),
+            LoweredValue::Int(25),
+        ].into_iter());
+        let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+        let error = indexed_sum_items(&mut evaluator, &mut items, span).unwrap_err();
+        assert_eq!(error.within, Some(deadline));
+        assert_eq!(error.span, Some(span));
+        evaluator.close_within_deadline(deadline);
+        assert_eq!(indexed_sum_items(&mut evaluator, &mut items, span).unwrap(), 42);
+    }
+}
+
 // Serial stages run on each live source item before the next pull. Bounded
 // terminals close a producer when they have enough input.
 pub(super) enum IndexedPipelineItems {
@@ -1836,17 +1879,7 @@ impl IndexedMaterializedStage {
             }
             FullStageTag::Sum => {
                 let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-                let driven = (|| -> Result<i64, RuntimeError> {
-                    let mut sum = 0i64;
-                    while let Some(item) = items.next(evaluator, span)? {
-                        let LoweredValue::Int(value) = item else {
-                            return Err(RuntimeError::new("type-error", "sum expected Int stream")
-                                .with_span(span));
-                        };
-                        sum = checked_int_binary(crate::syntax::node::BinaryOp::Add, sum, value, span)?;
-                    }
-                    Ok(sum)
-                })();
+                let driven = indexed_sum_items(evaluator, &mut items, span);
                 let close = items.cancel(evaluator, span);
                 match driven {
                     Ok(sum) => {
