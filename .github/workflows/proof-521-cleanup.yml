@@ -1,0 +1,69 @@
+name: Qualify exact producer cleanup witness literals 521
+on:
+  push:
+    branches: [dot/proof-521-witness-literals]
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Trace exact ordinary witness in scratch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 81740165820ff2e7fc89851346436d8a59ce954e
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/proof-521-cleanup.yml
+          prefix="$RUNNER_TEMP/proof521"
+          mkdir -p "$prefix"
+          curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst -o "$prefix/lean.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$prefix/lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf "$prefix/lean.tar.zst" -C "$prefix"
+          export PATH="$prefix/lean-4.35.0-linux/bin:$PATH"
+          lean --version
+          cd formal
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("Xsh/Proofs/Core/Producers.lean")
+          s=p.read_text()
+          start=s.index("theorem delegated_failure_cleanup_witness :")
+          end=s.index("theorem stream_value_witness :",start)
+          original=s[start:end]
+          setup="""def delegatedFailureInteger : String → Option IntValue
+            | "5" => validateInt? 5
+            | "9" => validateInt? 9
+            | lexeme => scriptMachine.context.literals.integer lexeme
+
+          def runDelegatedFailure (script : List Xsh.Syntax.Statement) : Exec witnessWorld :=
+            runScript { scriptMachine with context := { scriptMachine.context with
+              literals := { scriptMachine.context.literals with integer := delegatedFailureInteger } } }
+              90 fullStart script
+
+          #eval ((scriptMachine.context.literals.integer "5").isSome,
+            (scriptMachine.context.literals.integer "9").isSome)
+
+          #eval (capturedProducerFailure "inner failed" (runDelegatedFailure delegatedFailureScript),
+            readList traceVar (runDelegatedFailure delegatedFailureScript))
+
+          """
+          body=s[s.index("def delegatedFailureScript :"):start]
+          a='.defer .exit (.valueBlock [note "7"]), .defer .error (.valueBlock [note "8"]),'
+          b='.defer .error (.valueBlock [note "8"]), .defer .exit (.valueBlock [note "7"]),'
+          assert body.count(a)==1
+          mutant=body.replace(a,b).replace("delegatedFailureScript","wrongCleanupOrderScript")
+          rejected="""theorem wrong_cleanup_order_rejected :
+              readList traceVar (runDelegatedFailure wrongCleanupOrderScript) = some [1, 2, 7, 8, 5] ∧
+              readList traceVar (runDelegatedFailure wrongCleanupOrderScript) ≠ some [1, 2, 8, 7, 5] := by
+            decide +kernel
+
+          """
+          p.write_text(s[:start]+setup+original.replace("runCanonical", "runDelegatedFailure")+mutant+rejected+s[end:])
+          PY
+          lake build Xsh.Proofs.Core.Producers | tee "$prefix/trace.log"
+          grep -F '(false, false)' "$prefix/trace.log"
+          grep -F '(true, some [1, 2, 8, 7, 5])' "$prefix/trace.log"
