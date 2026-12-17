@@ -345,14 +345,15 @@ export pure tune(s: settings.Settings) -> settings.Settings { s }
 test test_map_collects_modules_at_the_declared_contract { |ctx|
   let root = test.temp_dir(ctx, name: "module-map-contract")?
   fp"{root}/plugin.xsh".write("##! Plugin.\n## A value.\nexport pure value() -> Int { 7 }\n")
-  let source = """use plugin
-type C = module { export pure value() -> Int }
-let ms: List[C] = [1] |> map { plugin }
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let contract = "use plugin\ntype C = module { export pure value() -> Int }\n"
+  let source = """let ms: List[C] = [1] |> map { plugin }
 let m = ms[0]
 print f"{m.value()}"
 """
-  let output = test.expect(ctx, source, status: 0, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+  let output = test.expect(ctx, contract + source, status: 0, env: vars)?
   assert output.stdout == "7\n", output.stdout
+  test.expect(ctx, contract + "let stored = [plugin]\nlet ms: List[C] = stored\n", status: 2, stderr: ["check.type-mismatch"], env: vars)?
 }
 
 # A statically imported module bound to a contract is held to the

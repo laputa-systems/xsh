@@ -1,7 +1,7 @@
 use super::{Binding, Checker, FxHashSet, Name};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Label};
 use crate::source::Span;
-use crate::sema::types::Type;
+use crate::sema::types::{ModuleOrigin, Type};
 use crate::syntax::arena::{
     ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaStreamStage, ExprId,
 };
@@ -22,6 +22,7 @@ impl Checker {
         source: &str,
         input: ExprId,
         stages: crate::syntax::arena::ArenaRange,
+        expected: Option<&Type>,
     ) -> Type {
         let pipeline_input = input;
         let input_ty = self.check_expr_arena(arena, source, input, None);
@@ -97,6 +98,19 @@ impl Checker {
                     output: current.clone(),
                 },
             );
+        }
+        // A final map constructs a fresh list. Check its module at the item
+        // boundary, as for a list literal, without widening a stored list or
+        // changing the types recorded for intermediate stages.
+        if previous_stage.kind == StreamStageKind::Map
+            && let Some(Type::List(expected_item)) = expected
+            && let Type::Module(contract) = expected_item.as_ref()
+            && matches!(contract.origin, ModuleOrigin::Contract(_))
+            && let Type::Stream(item) = &current
+            && matches!(item.as_ref(), Type::Module(_))
+        {
+            self.expect_type(expected_item, item, arena.arena.span(previous_stage.span));
+            return Type::List(expected_item.clone());
         }
         match current {
             Type::Stream(item) => Type::List(item),
