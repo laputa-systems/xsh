@@ -332,20 +332,20 @@ fn signal_recorded_before_the_first_statement_cancels_the_run() {
             let hook_source = if hook { format!("on {name} [] {{\n  print \"hook\"\n}}\n") } else { String::new() };
             let entry = format!("{hook_source}use shared\nprint \"ran\"\n");
             let mut run = PreparationRun::blocked_on_module(&format!("pending-{name}-{hook}"), &entry, &[], true);
+            let pid = run.child.id();
             run.signal_then_send_module(signal);
             let (status, _, stdout, stderr, receipt) = run.finish(Duration::from_secs(20));
             assert_eq!(status.code(), Some(3), "{name} hook={hook}: {stderr}");
             assert_eq!(stdout, "", "{name} hook={hook}: a statement ran");
             assert_eq!(stderr, "", "{name} hook={hook}");
-            let receipt: serde_json::Value = serde_json::from_str(
-                &receipt.expect("canceled preparation wrote its requested receipt"),
-            ).expect("exactly one valid JSON receipt");
-            assert_eq!(receipt["receipt"], "xsh-prepared-cache");
-            assert_eq!(receipt["version"], 1);
-            assert_eq!(receipt["policy"], "off");
-            assert_eq!(receipt["entry"]["lookup"], "disabled");
-            assert_eq!(receipt["entry"]["store"], "none");
-            assert_eq!(receipt["canceled"], true);
+            let receipt = receipt.expect("canceled preparation wrote its requested receipt");
+            let line = receipt.strip_suffix('\n').expect("receipt ends with a newline");
+            assert!(!line.contains('\n'), "{name} hook={hook}: duplicate receipt: {receipt}");
+            xsh::host::json::parse(line).expect("valid JSON receipt");
+            let expected = format!(
+                r#"{{"receipt":"xsh-prepared-cache","version":1,"pid":{pid},"policy":"off","entry":{{"lookup":"disabled","store":"none","proof":"none"}},"canceled":true,"#
+            );
+            assert!(line.starts_with(&expected), "{name} hook={hook}: {line}");
         }
     }
 }
