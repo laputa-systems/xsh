@@ -80,7 +80,9 @@ test test_gnu_tail_assert_2_log { |ctx|
     defer stop(child)
     uu.write(s, "a", "x\n")
     seen(s, "out", "x\n")
+    seen(s, "err", "cannot open 'foo'")
     uu.write(s, "foo", "ok ok ok\n")
+    seen(s, "err", "has appeared")
     seen(s, "out", "ok ok ok\n")
   }
 }
