@@ -114,17 +114,17 @@ pub(crate) fn optional_witnesses() -> String {
 }
 
 impl ModuleOrigin {
-    fn is_static(self) -> bool {
-        matches!(self, Self::Static(_))
+    fn is_static(&self) -> bool {
+        !self.static_keys().is_empty()
     }
 
-    fn is_contract(self) -> bool {
+    fn is_contract(&self) -> bool {
         matches!(self, Self::Contract(_))
     }
 }
 
 /// Whether a module whose origin satisfies `test` sits anywhere in `ty`.
-fn holds_origin(ty: &Type, test: fn(ModuleOrigin) -> bool) -> bool {
+fn holds_origin(ty: &Type, test: fn(&ModuleOrigin) -> bool) -> bool {
     let callable = |sig: &CallableType| {
         sig.params.iter().any(|param| holds_origin(&param.ty, test)) || holds_origin(&sig.return_ty, test)
     };
@@ -136,7 +136,7 @@ fn holds_origin(ty: &Type, test: fn(ModuleOrigin) -> bool) -> bool {
         Type::Callable(typed) => callable(&typed.sig),
         Type::Validated(validated) => holds_origin(validated.base(), test),
         Type::Module(module) => {
-            test(module.origin)
+            test(&module.origin)
                 || module.exports.values().any(|export| match export {
                     ModuleExportType::Value { ty, .. } => holds_origin(ty, test),
                     ModuleExportType::Callable { sig, .. } => callable(sig),

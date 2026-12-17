@@ -577,7 +577,7 @@ pub struct ModuleType {
 /// be held to a contract's schema declarations, which the exports' ground
 /// types do not carry. Two module types with the same exports are the same
 /// type whatever their origin; a program image keeps no origin.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum ModuleOrigin {
     #[default]
     Unknown,
@@ -585,6 +585,18 @@ pub enum ModuleOrigin {
     Contract(crate::syntax::arena::TypeDefId),
     /// The statically imported user module with this key.
     Static(Name),
+    /// Every statically imported module that can reach this joined type.
+    JoinedStatic(std::sync::Arc<[Name]>),
+}
+
+impl ModuleOrigin {
+    pub(crate) fn static_keys(&self) -> &[Name] {
+        match self {
+            Self::Static(key) => std::slice::from_ref(key),
+            Self::JoinedStatic(keys) => keys,
+            _ => &[],
+        }
+    }
 }
 
 impl PartialEq for ModuleType {
@@ -621,7 +633,7 @@ impl ModuleType {
     /// module contract `expected` once the program is checked, instantiating
     /// each generalized export at the contract's entry.
     fn instantiated_at(&self, expected: &ModuleType) -> bool {
-        matches!((self.origin, expected.origin), (ModuleOrigin::Static(_), ModuleOrigin::Contract(_)))
+        !self.origin.static_keys().is_empty() && matches!(expected.origin, ModuleOrigin::Contract(_))
     }
 }
 
