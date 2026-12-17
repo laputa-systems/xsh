@@ -49,7 +49,10 @@ impl RootedDownload {
         let staged = xsh_root::staging::atomic_temp_builder(&prefix)
             // RootedDownload owns cleanup through the already-open directory.
             .disable_cleanup(true)
-            .make_in(".", |candidate| {
+            // tempfile anchors relative bases to the ambient CWD. This
+            // absolute placeholder is never opened: only the generated name
+            // is used, and all filesystem work uses the retained parent.
+            .make_in("/", |candidate| {
                 let name = candidate.file_name().expect("generated staging leaf");
                 self.parent.open_with(Path::new(name), &options)
             })
@@ -167,6 +170,37 @@ mod tests {
         assert_eq!(op.finish(cancel()).unwrap_err().kind, "net-canceled");
         assert!(op.prepare().is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preparation_does_not_require_the_ambient_cwd() {
+        const CHILD_ROOT: &str = "XSH_TEST_DOWNLOAD_WITHOUT_CWD_ROOT";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root);
+            let op = RootedDownload::new(Root::open(&root).unwrap(), Path::new("out"), false).unwrap();
+            fs::remove_dir(root.join("detached-cwd")).unwrap();
+            assert!(std::env::current_dir().is_err(), "the child still has a named working directory");
+            op.prepare().unwrap();
+            op.append(b"retained").unwrap();
+            op.finish(response()).unwrap();
+            assert_eq!(fs::read(root.join("out")).unwrap(), b"retained");
+            return;
+        }
+
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let cwd = root.join("detached-cwd");
+        fs::create_dir(&cwd).unwrap();
+        let receipt = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(&cwd)
+            .env(CHILD_ROOT, &root)
+            .args(["--exact", "rooted_download::tests::preparation_does_not_require_the_ambient_cwd"])
+            .output()
+            .unwrap();
+        assert!(receipt.status.success(), "{}", String::from_utf8_lossy(&receipt.stdout));
+        // Independently require publication in the child, not merely its exit.
+        assert_eq!(fs::read(root.join("out")).unwrap(), b"retained");
     }
 
     #[test]
