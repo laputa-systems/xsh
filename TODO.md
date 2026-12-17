@@ -934,12 +934,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 
-### XSH-476 · P4 · The dev/performance harnesses still report no child CPU time
+### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
 
 - **Area:** stdlib · process
-- **Where:** dev/performance/consolidation_harness.xsh (`cpu_ns`, `max_rss_bytes`, `resource_scope`); `Status.usage` from `5d9d9b32c`
-- **Problem:** `Status.usage()` now returns `user_ns`, `system_ns` and `max_rss_bytes` for `run.status` and `wait handle` (`5d9d9b32c`, #229; `tests/xsh/stdlib/process_usage.xsh`), so a spawned handle's wait exposes rusage. The XSH ports (`dev/performance/consolidation_harness.xsh`, `stdlib_run.xsh`) still report `cpu_ns` as null, and the consolidation harness takes `max_rss_bytes` from `/usr/bin/time` instead of `Status.usage()`.
-- **Recommendation:** Adopt `Status.usage()` in the consolidation and stdlib-port harnesses so `cpu_ns` and `max_rss_bytes` come from the child's wait; keep the native process-usage test as the guard.
+- **Where:** `dev/performance/consolidation_harness.xsh` (`max_rss_bytes`, `resource_scope`); `Status.usage()`; `bench/consolidation/README.md`
+- **Done:** #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
+- **Remaining:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified.
+- **Recommendation:** Demonstrate an equivalent child peak using a high-RSS launcher, a small child, and a child that touches a large allocation. Compare against the existing dedicated Linux samples before removing the wrapper. Keep the original CPU and output/effect checks; neither raw wait RSS nor aggregate tree memory is a substitute.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 

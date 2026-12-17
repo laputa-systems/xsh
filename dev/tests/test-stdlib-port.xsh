@@ -466,7 +466,21 @@ test test_the_run_command_times_parity_checked_workloads_and_writes_the_report {
   assert entry.get("samples_per_round")? == 2
   assert entry.get("verdict")? == "inconclusive"
   assert entry.get("passed")? == null
-  assert entry.get("round_data")?.require(List[Any])?.len() == 2
+  let rounds = entry.get("round_data")?.require(List[Any])?
+  assert rounds.len() == 2
+  for round in rounds {
+    let record = round.require(Map[Any])?
+    for side in ["reference", "candidate"] {
+      let wall = record.get(f"{side}_samples_ms")?.require(List[Any])?
+      let resources = record.get(f"{side}_resources")?.require(List[Any])?
+      assert resources.len() == wall.len() and resources.len() == 2
+      for sample in resources {
+        let usage = sample.require(Map[Any])?
+        assert usage.get("cpu_ns")?.require(Int)? >= 0
+        assert usage.get("status_max_rss_bytes")?.require(Int)? >= 0
+      }
+    }
+  }
   assert report.get("reference_sha256")? == hash.sha256(binary)?.hex()
 }
 
