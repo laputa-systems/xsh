@@ -318,8 +318,9 @@ Write in the notes where each target was built and tested, and name any test
 that failed on a host for a host reason. Compare each uploaded asset's size and
 `sha256` digest with the local file.
 
-On an x86-64 Linux host, leave the outer target `RUSTFLAGS` unset; the Docker
-dist sets its own. Hosts that differ from the hosted runners produce known
+Build each target on a host of its architecture. Only macOS hosts may run arm64
+emulation; Linux hosts never register binfmt or qemu. On an x86-64 Linux host,
+leave the outer target `RUSTFLAGS` unset; the Docker dist sets its own. Hosts that differ from the hosted runners produce known
 failures:
 
 - **arm64 Linux built under Docker Desktop on macOS.** Running the Linux
