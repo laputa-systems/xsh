@@ -440,8 +440,8 @@ test test_prefer_collect_uses_project_width_for_replacement_layout { |ctx|
   assert "yield combine(\n" in report.stderr, report.stderr
 }
 
-test test_set_from_accepts_a_collect_expression { |ctx|
-  let output = test.expect(
+test test_set_from_collect_at_script_scope { |ctx|
+  test.expect(
     ctx,
     """let names = ["amy", "bea", "amy"]
 let immediate = set.from(collect {
@@ -453,8 +453,15 @@ assert immediate.len() == 2
 assert "amy" in immediate
 assert "bea" in immediate
 assert "absent" not in immediate
+""",
+    status: 0,
+  )?
+}
 
-proc unique_names(values: List[Str]) -> Result[Set[Str], Error] {
+test test_set_from_collect_in_a_typed_proc { |ctx|
+  test.expect(
+    ctx,
+    """proc unique_names(values: List[Str]) -> Result[Set[Str], Error] {
   let unique = set.from(collect {
     for name in values {
       yield name
@@ -462,21 +469,30 @@ proc unique_names(values: List[Str]) -> Result[Set[Str], Error] {
   })
   Ok(unique)
 }
-let unique = unique_names(names)?
-assert unique == immediate
+let unique = unique_names(["amy", "bea", "amy"])?
+assert unique.len() == 2
+assert "amy" in unique
+assert "bea" in unique
 assert (unique_names([])?).is_empty()
+""",
+    status: 0,
+  )?
+}
 
-let listed = collect {
+test test_set_from_a_bound_collect_list_remains_supported { |ctx|
+  test.expect(
+    ctx,
+    """let listed = collect {
   yield 7
   yield 7
 }
 assert set.from(listed).len() == 1
-print "collect-to-set ok"
 """,
     status: 0,
   )?
-  assert output.stdout == "collect-to-set ok\n"
+}
 
+test test_set_from_collect_rejects_an_incompatible_yield { |ctx|
   test.expect(
     ctx,
     "let bad: Set[Str] = set.from(collect { yield 7 })\n",
