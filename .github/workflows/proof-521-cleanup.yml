@@ -12,13 +12,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Trace exact ordinary witness in scratch only
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 81740165820ff2e7fc89851346436d8a59ce954e
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/proof-521-cleanup.yml
+          test "$(git rev-parse HEAD^^)" = 81740165820ff2e7fc89851346436d8a59ce954e
+          test "$(git diff --name-only HEAD^^ HEAD)" = .github/workflows/proof-521-cleanup.yml
           prefix="$RUNNER_TEMP/proof521"
           mkdir -p "$prefix"
           curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst -o "$prefix/lean.tar.zst"
@@ -39,6 +39,11 @@ jobs:
             | .normal _ => "normal"
             | .failed _ _ => "failed"
             | .stuck => "stuck"
+            | .unsupported => "unsupported"
+            | .internal _ _ => "internal"
+            | .broke _ => "broke"
+            | .continued _ => "continued"
+            | .returned _ _ => "returned"
             | .outOfFuel => "fuel"
             | _ => "other"
 
@@ -57,6 +62,14 @@ jobs:
                 let actions := pendingOf inner
                 trace521Pass ("trace521 leave " ++ trace521Tag inner ++ " pending=" ++ toString actions.length ++ " error=" ++ toString (exitsWithError inner))
                   (fun _ => withinScope outer (runDeferred machine fuel inner actions))"""
+          s=replace_once(s,a,b)
+          a="            match runBlock machine fuel (entry.frame scope) entry.body with"
+          b="""            match (let observed := runBlock machine fuel (entry.frame scope) entry.body
+                   trace521Pass ("trace521 deferred body " ++ trace521Tag observed ++
+                     " writable=" ++ toString scope.writable.length ++
+                     " caller=" ++ toString scope.callerStore.isSome ++
+                     " consumers=" ++ toString scope.consumers.length ++
+                     " body=" ++ toString entry.body.length) (fun _ => observed)) with"""
           p.write_text(replace_once(s,a,b))
           p=Path("Xsh/Proofs/Core/Producers.lean")
           s=p.read_text()
