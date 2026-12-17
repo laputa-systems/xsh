@@ -519,6 +519,12 @@ proc parent_missing(name: Str) [fs] -> Bool {
   }
 }
 
+# An operand that failed before acquiring its initial generation. A retrying
+# follower still watches the name and can acquire it in the next pass.
+proc pending_name(name: Str, label: Str, symlink: Bool, state = "waiting") [fs] -> NameFile {
+  {name: name, label: label, state: state, symlink: symlink, dir_watched: ! parent_missing(name), dev: 0, ino: 0, offset: 0, fd: -1}
+}
+
 # A name that is missing or dangling. A previously tailed name stays eligible for
 # reopening while another operand is live; retrying also keeps a name that was
 # missing at startup.
@@ -848,7 +854,7 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
       follow_classes += ["unwatchable"]
 
       if retrying and following and follow_mode == "name" {
-        name_files += [{name: name, label: label, state: "waiting", symlink: is_link(name), dir_watched: ! parent_missing(name), dev: 0, ino: 0, offset: 0, fd: -1}]
+        name_files += [pending_name(name, label, is_link(name))]
       } else if retrying and following {
         waiting += [name]
       }
@@ -869,17 +875,23 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
       guard let fd = unix.open_fd(source.path, nonblock: true, flags: ["nofollow"]) else { |failure|
         gnu.cannot_open(name, failure)
         failed = true
+        follow_classes += ["unwatchable"]
+        if retrying { name_files += [pending_name(name, label, name_link)] }
         continue
       }
       name_fd = fd
       guard let anchored = unix.fd_stat(fd) else { |failure|
         gnu.cannot_open(name, failure)
         failed = true
+        follow_classes += ["unwatchable"]
+        if retrying { name_files += [pending_name(name, label, name_link)] }
         continue
       }
       if anchored.kind != "file" {
         gnu.error(f"{gnu.quote(label)} has been replaced with an untailable file")
         failed = true
+        follow_classes += ["unwatchable"]
+        if retrying { name_files += [pending_name(name, label, name_link, state: "untailable")] }
         continue
       }
       dev = anchored.dev
@@ -937,7 +949,7 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
         }
 
         if following and retrying and follow_mode == "name" {
-          name_files += [{name: name, label: label, state: "untailable", symlink: is_link(name), dir_watched: ! parent_missing(name), dev: 0, ino: 0, offset: 0, fd: -1}]
+          name_files += [pending_name(name, label, is_link(name), state: "untailable")]
         }
       } else {
         gnu.cannot_open(name, failure)
