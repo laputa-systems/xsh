@@ -906,15 +906,6 @@ proc main() {
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-341 · P4 · The driver's return row resolves its return application after evaluating the value, frames before
-
-- **Area:** Runtime, evaluator
-- **Where:** `run_return_row` against the `StmtView::Return` arm of `step_statement` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** From the first review of lane 90, read against `a8af81e72` and still true; not run. Frames call `execution.program().application_return(instruction, applications)` while building the `FrameContinuation::Return`, before the returned expression is evaluated. The driver's `run_return_row` evaluates the immediate operand first and resolves the application afterwards. If `application_return` can fail, the two routes would report different errors or the driver would run the operand first; immediate operands have no effects, so no observable difference is known.
-- **Recommendation:** Resolve the application before evaluating the operand in `run_return_row`, matching frames, or prove `application_return` cannot fail for an admitted return row and assert that in the verifier. Add a default-against-forced-frames test if a failing case exists.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### XSH-342 · P4 · A driver let in a nested block records its slot under the enclosing scope
 
 - **Area:** Runtime, evaluator, resources
