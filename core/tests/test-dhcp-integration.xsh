@@ -270,7 +270,7 @@ test test_link_flap_and_interface_recreation_are_survived_without_a_new_discover
       scenario.server_link_up(),
       scenario.wait_for("again.requests", "\"kind\":\"request\"", 30000),
       scenario.wait_for("run/eth0.status", "\"state\":\"bound\"", 30000),
-      scenario.snapshot("recreated"),
+      scenario.snapshot_bound("recreated", "192.168.50.100", "192.168.50.1", 30000),
       scenario.kill("client", "TERM"),
       scenario.sleep(500),
     ],
