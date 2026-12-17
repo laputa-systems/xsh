@@ -1229,6 +1229,39 @@ test test_descriptor_duplication_is_a_fallible_redirection { |ctx|
   }
 }
 
+test test_descriptor_duplication_in_an_inferred_proc { |ctx|
+  let statement = """  run sh -c "echo plain-err" >&2
+  run cat <&0"""
+  let status = """  let sent = run.status sh -c "echo status-err; exit 7" >&2
+  assert sent.exited_with(7)
+  let read = run.status cat <&0
+  assert read.success"""
+  let text = r"""  let sent = run.text sh -c "echo text-err" >&2
+  assert sent == ""
+  let read = run.text cat <&0
+  assert read == "in\n"
+"""
+  let cases = [
+    {body: statement, stdout: "in\n11\n", stderr: "plain-err\n"},
+    {body: status, stdout: "in\n11\n", stderr: "status-err\n"},
+    {body: text, stdout: "11\n", stderr: "text-err\n"},
+  ]
+  for suffix in [": Int", ""] {
+    for row in cases {
+      let source = f"""proc use_descriptors(value{suffix}) [process, error] {{
+{row.body}
+  value
+}}
+let answer = use_descriptors(11)?
+print $answer
+"""
+      let result = test.expect(ctx, source, status: 0, stdin: b"in\n", stdout: ["11"], stderr: [row.stderr])?
+      assert result.stdout == row.stdout, result.stdout
+      assert result.stderr == row.stderr, result.stderr
+    }
+  }
+}
+
 proc redirected_success(target: Path) [process, error] -> Bool {
   let status = run true > $target
   status.success
