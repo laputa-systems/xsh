@@ -286,9 +286,37 @@ def delegatedFailureScript : List Xsh.Syntax.Statement :=
    letOf resultVar (.capture
      [.forStmt (.name xItem) (.call (ident outerFn) []) [note "2"]])]
 
+/-- Extend the proof fixture's finite literal reader for this witness.
+The skipped suffix must also be readable, so failure cannot hide a resumed run. -/
+def delegatedFailureInteger : String → Option IntValue
+  | "5" => validateInt? 5
+  | "9" => validateInt? 9
+  | lexeme => scriptMachine.context.literals.integer lexeme
+
+def runDelegatedFailure (script : List Xsh.Syntax.Statement) : Exec witnessWorld :=
+  runScript { scriptMachine with context := { scriptMachine.context with
+    literals := { scriptMachine.context.literals with integer := delegatedFailureInteger } } }
+    90 fullStart script
+
 theorem delegated_failure_cleanup_witness :
-    capturedProducerFailure "inner failed" (runCanonical delegatedFailureScript) = true ∧
-    readList traceVar (runCanonical delegatedFailureScript) = some [1, 2, 8, 7, 5] := by
+    capturedProducerFailure "inner failed" (runDelegatedFailure delegatedFailureScript) = true ∧
+    readList traceVar (runDelegatedFailure delegatedFailureScript) = some [1, 2, 8, 7, 5] := by
+  decide +kernel
+
+def wrongCleanupOrderScript : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream countFn [] none none
+     [.defer .error (.valueBlock [note "8"]), .defer .exit (.valueBlock [note "7"]),
+      note "1", .yield (int "0"),
+      .assert (.literal (.bool false)) (some (.literal (.string "inner failed")))] none false,
+   .functionDef .stream outerFn [] none none
+     [.defer .exit (.valueBlock [note "5"]), .yieldDelegate (.call (ident countFn) []), note "9"] none false,
+   letOf resultVar (.capture
+     [.forStmt (.name xItem) (.call (ident outerFn) []) [note "2"]])]
+
+theorem wrong_cleanup_order_rejected :
+    readList traceVar (runDelegatedFailure wrongCleanupOrderScript) = some [1, 2, 7, 8, 5] ∧
+    readList traceVar (runDelegatedFailure wrongCleanupOrderScript) ≠ some [1, 2, 8, 7, 5] := by
   decide +kernel
 
 theorem stream_value_witness :
