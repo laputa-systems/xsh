@@ -1,0 +1,104 @@
+name: Measure XSH-225 context-scope allocation
+'on':
+  push:
+    branches: [dot/proof-289-env-scaling]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          lfs: true
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: x86_64-unknown-linux-musl
+      - name: Build exact native x86 XSH and XSHT only
+        shell: bash -euo pipefail {0}
+        run: |
+          base=4e18ed89175b4845475da2f68156b0e5cb1d86fe
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = .github/workflows/proof-289-env-scaling.yml
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          triple=x86_64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$triple" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          forge="$(realpath "$(command -v forge)")"
+          readelf -h "$forge" | grep -E 'Machine:.*X86-64'
+          forge_root="$(dirname "$(dirname "$forge")")"
+          test -f "$forge_root/lib/librustc_codegen_forge.so"
+          test -d "${FORGE_STORE:?}"
+          docker run --rm --init --platform linux/amd64 \
+            -v "$PWD:/work" -w /work -v "$forge_root:/opt/forge-install:ro" \
+            -v "$FORGE_STORE:/forge-store" \
+            -e XSH_CODEGEN=forge -e XSH_FORGE=/opt/forge/bin/forge \
+            -e FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so \
+            -e FORGE_HOME=/tmp/forge-home -e FORGE_STORE=/forge-store \
+            -e FORGE_NO_LLVM_FALLBACK=1 -e CARGO_INCREMENTAL=0 \
+            -e "CARGO_BUILD_TARGET=$triple" -e "TARGET=$triple" \
+            -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+            --entrypoint /bin/sh "$image" -ec \
+            'cp -RP /opt/forge-install /opt/forge; /opt/forge/bin/forge build --release --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht'
+          dir="$(mktemp -d)"
+          cp "target/$triple/release/xsh" "target/$triple/release/xsht" "$dir"
+          cd "$dir"
+          sha256sum xsh xsht
+          ./xsh --version
+          cat > bench.py <<'PY'
+          import pathlib, subprocess as s, json, resource, statistics
+          p=pathlib.Path.cwd()
+          def src(n, ctx):
+           return '''type Row = {id: Int, label: Str, value: Int}
+          pure twice(n: Int) -> Int { n * 2 }
+          var rows: List[Row] = []
+          var snapshot: List[Row] = []
+          var i = 0
+          '''+('env ({XSH_CONTEXT_BENCH: "inert"}) {\n' if ctx else '')+f'''while i < {n} {{
+            let label = f"  row {{i}}  ".trim()
+            match i % 2 {{
+              0 => {{ rows = rows.push({{id: i, label: label, value: twice(i)}}) }}
+              else => {{ rows += [{{id: i, label: label, value: twice(i) + 1}}] }}
+            }}
+            i += 1
+            if i == {n//2} {{ snapshot = rows }}
+          }}
+          '''+('}\n' if ctx else '')+f'''assert rows.len() == {n}
+          assert snapshot.len() == {n//2}
+          for j in range({n}) {{
+            let row = rows[j]
+            assert row.id == j
+            assert row.label == f"row {{j}}"
+            assert row.value == j * 2 + j % 2
+            if j < {n//2} {{ assert snapshot[j] == row }}
+          }}
+          print f"{{rows.len()}} {{snapshot.len()}} {{rows[{n-1}].value}}"
+          '''
+          def cpu():
+           r=resource.getrusage(resource.RUSAGE_CHILDREN);return r.ru_utime+r.ru_stime
+          for n in (2000,4000,8000):
+           for c in (0,1): (p/f'b{c}.xsh').write_text(src(n,c))
+           vals=[[],[]]
+           expected=f'{n} {n//2} {2*(n-1)+(n-1)%2}\n'
+           for i in range(5):
+            for c in (i%2,1-i%2):
+             f=p/f'b{c}.xsh'; b=cpu()
+             r=s.run([p/'xsh',f],capture_output=True,text=True)
+             dt=cpu()-b
+             assert (r.returncode,r.stdout,r.stderr)==(0,expected,''),r
+             r=s.run([p/'xsht','runtime-stats','--json',p/'report.json',f],capture_output=True,text=True)
+             assert (r.returncode,r.stdout,r.stderr)==(0,expected,''),r
+             vals[c].append((dt*1000,json.loads((p/'report.json').read_text())['execution']['alloc_bytes']))
+           print(n, vals, [tuple(statistics.median(z) for z in zip(*x)) for x in vals],flush=True)
+          PY
+          python3 bench.py
