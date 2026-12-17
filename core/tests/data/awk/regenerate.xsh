@@ -10,28 +10,7 @@
 ##! test need no container. Expected output is whatever gawk 5.3.2 (default mode, UTF-8 locale) produced: the
 ##! directory of the run is rendered as @DIR@, and every argument spelled @DIR@/name is substituted before the run.
 use cases
-
-## One row of cases.json, as the native test reads it. Mappings are lists of [key, value] pairs; text that is not
-## valid UTF-8 is in the matching `_b64` field instead.
-type Stored = {
-  name: Str,
-  args: List[Str],
-  stdin: Str,
-  stdin_b64: Str,
-  files: List[List[Str]],
-  files_b64: List[List[Str]],
-  modes: List[List[Str]],
-  links: List[List[Str]],
-  dirs: List[Str],
-  env: List[List[Str]],
-  stdout: Str,
-  stdout_b64: Str,
-  stderr: Str,
-  stderr_b64: Str,
-  status: Int,
-  xsh: List[List[Str]],
-  loose: List[Str],
-}
+use fixture_json
 
 # What GNU awk printed for one case.
 type Outcome = {stdout: Bytes, stderr: Bytes, status: Int}
@@ -230,7 +209,7 @@ pure joined(data: Bytes) -> Str {
 }
 
 # The committed shape of one case: every field present, typed uniformly.
-pure stored(case: cases.Case, outcome: Outcome) -> Stored {
+pure stored(case: cases.Case, outcome: Outcome) -> fixture_json.Stored {
   let stdin = split_text(case.stdin)
   let stdout = split_text(outcome.stdout)
   let stderr = split_text(outcome.stderr)
@@ -256,7 +235,7 @@ pure stored(case: cases.Case, outcome: Outcome) -> Stored {
 }
 
 # What determines the oracle's answer for a case, to reuse a recorded one.
-proc key(row: Stored) [error] -> Result[Str] {
+proc key(row: fixture_json.Stored) [error] -> Result[Str] {
   let parts = [
     json.encode(row.args)?,
     json.encode(row.stdin)?,
@@ -271,17 +250,8 @@ proc key(row: Stored) [error] -> Result[Str] {
   Ok(parts.join("\n"))
 }
 
-# One row as Python's json.dump wrote it: fields in declaration order, compact separators, non-ASCII text kept.
-proc encoded(row: Stored) [error] -> Result[Str] {
-  json.encode(row, field_order: [
-    "name", "args", "stdin", "stdin_b64", "files", "files_b64", "modes", "links", "dirs", "env",
-    "stdout", "stdout_b64", "stderr", "stderr_b64", "status", "xsh", "loose",
-  ])
-}
-
-proc write_rows(file: Path, rows: List[Stored]) [fs, error] {
-  let texts = [encoded(row)? for row in rows]
-  file.write("[" + texts.join(",") + "]\n")
+proc write_rows(file: Path, rows: List[fixture_json.Stored]) [fs, error] {
+  file.write(fixture_json.encode_rows(rows)?)
 }
 
 pure bytes_replaced(data: Bytes, old: Bytes, new: Bytes) -> Bytes {
@@ -365,7 +335,7 @@ proc data_dir() [fs, error] -> Result[Path] {
   Ok(fp"{fs.cwd()?}/core/tests/data/awk")
 }
 
-proc recorded() [fs, error] -> Result[List[Stored]] {
+proc recorded() [fs, error] -> Result[List[fixture_json.Stored]] {
   let file = fp"{data_dir()?}/cases.json"
   return Ok([]) unless file.exists()
   let decoded = json.decode(file.read_text()?)?
@@ -373,8 +343,8 @@ proc recorded() [fs, error] -> Result[List[Stored]] {
 }
 
 # The rows of each group, in the order of `families`. Every case belongs to exactly one group.
-proc groups_of(rows: List[Stored]) [error] -> Result[List[List[Stored]]] {
-  var grouped: List[List[Stored]] = [[] for _ in families]
+proc groups_of(rows: List[fixture_json.Stored]) [error] -> Result[List[List[fixture_json.Stored]]] {
+  var grouped: List[List[fixture_json.Stored]] = [[] for _ in families]
   for row in rows {
     let owners = [
       index
@@ -388,7 +358,7 @@ proc groups_of(rows: List[Stored]) [error] -> Result[List[List[Stored]]] {
   Ok(grouped)
 }
 
-proc write_groups(rows: List[Stored]) [fs, error] -> Result[Int] {
+proc write_groups(rows: List[fixture_json.Stored]) [fs, error] -> Result[Int] {
   let grouped = groups_of(rows)?
   let directory = fp"{data_dir()?}/matrix"
   directory.mkdir()
@@ -443,7 +413,7 @@ cli main generate(reuse = false, stable = false) {
     answers = answers.set(key(stored(case, empty_outcome()))?, first ?? empty_outcome())
   }
 
-  let out: List[Stored] = collect {
+  let out: List[fixture_json.Stored] = collect {
     for case in all {
       continue when dropped.get(case.name) is Ok(_)
       yield stored(case, answers.get(key(stored(case, empty_outcome()))?)?)
@@ -478,7 +448,7 @@ cli main check_groups() {
   for index in range(families.len()) {
     let file = fp"{directory}/{families[index].family}.json"
     assert file.exists()?, f"missing AWK matrix group file: {file}"
-    let actual: List[Stored] = json.decode(file.read_text()?)?.require()?
+    let actual: List[fixture_json.Stored] = json.decode(file.read_text()?)?.require()?
     assert actual == grouped[index], f"AWK matrix group {families[index].family} differs from cases.json"
   }
 
