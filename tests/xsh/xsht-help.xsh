@@ -1,0 +1,41 @@
+type Captured = {status: Status, stdout: Str, stderr: Str}
+
+proc capture_help(tool: Path, root: Path, args: List[Str]) -> Result[Captured] {
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let command = process.command_argv(tool, [tool, @args], cwd: root, env_clear: true, stdout: stdout, stderr: stderr)
+  let status = process.run(command)?
+  Ok({status, stdout: stdout.read_text()?, stderr: stderr.read_text()?})
+}
+
+test xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let short = capture_help(tool, root, ["-h"])?
+  let long = capture_help(tool, root, ["--help"])?
+  let bare = capture_help(tool, root, [])?
+  for output in [short, long, bare] {
+    assert output.status.exited_with(0), output.stderr
+    assert output.stderr.is_empty()
+    assert output.stdout == short.stdout
+  }
+  let footer = "Maintained by Joshua Li: https://github.com/laputa-systems/xsh\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n"
+  assert short.stdout.split(footer).len() == 2
+  assert short.stdout.ends_with(footer)
+  for command in ["help", "check", "fmt", "lint", "ast", "highlight", "desugar", "grammar", "profile", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
+    assert "{command} — " in short.stdout, "missing {command}"
+    for flag in ["-h", "--help"] {
+      let output = capture_help(tool, root, [command, flag])?
+      assert output.status.exited_with(0), "{command} {flag}: {output.stderr}"
+      assert output.stderr.is_empty()
+      assert "xsht --help" in output.stdout
+    }
+  }
+  assert "xsht help config" in short.stdout
+  let config = capture_help(tool, root, ["help", "config"])?
+  assert config.status.exited_with(0), config.stderr
+  assert config.stderr.is_empty()
+  assert config.stdout.starts_with("xsht help config — ")
+  let unknown = capture_help(tool, root, ["help", "nope"])?
+  assert unknown.status.exited_with(2)
+}
