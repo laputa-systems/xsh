@@ -352,10 +352,12 @@ impl ProfileState {
         self.enter_with_clock(key, Instant::now);
     }
 
-    pub fn record_completed(&mut self, key: SiteKey, started: SiteStart) {
+    /// Records an already finished phase after its acceptance is known.
+    /// Work performed between the end sample and the decision is not part of it.
+    pub fn record_completed_between(&mut self, key: SiteKey, started: SiteStart, ended: SiteStart) {
         let site = self.site_id(key);
         self.push_frame(site, CallRoute::Frame, || (started.at, started.alloc_count, started.alloc_bytes));
-        self.exit();
+        self.pop_frame(ended.at, ended.alloc_count, ended.alloc_bytes);
     }
 
     fn call_site_id(&mut self, kind: SiteKind, function: LoweredFunctionKey, definition: Span, call: Span, sources: &SourceMap) -> u32 {
@@ -463,6 +465,20 @@ mod tests {
 
     fn key(kind: SiteKind) -> SiteKey {
         SiteKey { kind, definition: None, call_site: None, module: None, function_name: None }
+    }
+
+    #[test]
+    fn completed_phase_uses_its_end_sample_not_the_later_acceptance_time() {
+        let now = Instant::now();
+        let mut state = ProfileState::default();
+        state.record_completed_between(
+            key(SiteKind::PrepareLower),
+            SiteStart { at: now, alloc_count: 11, alloc_bytes: 100 },
+            SiteStart { at: now + std::time::Duration::from_nanos(17), alloc_count: 13, alloc_bytes: 124 },
+        );
+        let phase = &state.sites[0];
+        assert_eq!((phase.calls, phase.inclusive_ns, phase.exclusive_ns), (1, 17, 17));
+        assert_eq!((phase.alloc_count, phase.alloc_bytes), (2, 24));
     }
 
     #[test]
