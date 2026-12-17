@@ -418,8 +418,8 @@ Linux x86_64.
   in a `defer` that acts only while a state variable says the run is still in
   flight.
 - **Ask for the kind once when a path may be missing.** Use
-  `path.kind()? == "symlink"` to include dangling links, or
-  `path.kind(follow_symlinks: true)? == "file"` to test the target.
+  `entry.kind()? == "symlink"` to include dangling links, or
+  `entry.kind(follow_symlinks: true)? == "file"` to test the target.
   A missing component or non-directory prefix gives null. Permission errors
   and loops encountered during lookup still fail.
 - **Python `flock` and `fs.lock` coordinate.** Both take `flock(2)` on the
