@@ -227,7 +227,7 @@ export proc package_core(ctx: context.Context, tag: Str) [fs, error] -> Result[U
 export proc validate_artifacts(
   ctx: context.Context,
   tag: Str,
-  triples: List[Str] = targets.release_triples,
+  triples = targets.release_triples,
 ) [fs, error] -> Result[Unit, Error] {
   if tag.trim() == "" {
     return Err(
@@ -301,7 +301,7 @@ export proc validate_artifacts(
 export proc package_archives(
   artifact_dir: Path,
   tag: Str,
-  triples: List[Str] = targets.release_triples,
+  triples = targets.release_triples,
 ) [fs, error] -> Result[Unit, Error] {
   if tag.trim() == "" {
     return Err(
