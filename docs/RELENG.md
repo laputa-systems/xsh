@@ -282,11 +282,11 @@ contain, whose Test and Lint runs passed.
 
 ### With the workflow
 
-`.github/workflows/release.yml` runs by itself when the Test workflow
-succeeds on a push to master, and releases that commit; a commit that already
-has its release is skipped. It publishes the prerelease as soon as the Linux
-assets are built, using `cargo dev release validate|archive --targets` for the
-Linux triples. The Darwin assets, their archive and the full `SHA256SUMS` are
+`.github/workflows/release.yml` checks when Test or Lint finishes on a push to
+master. Publication requires the latest exact-commit push run of both workflows
+to pass. A commit that already has its release is skipped. The prerelease
+publishes as soon as the Linux assets are built, using `cargo dev release
+validate|archive --targets` for the Linux triples. The Darwin assets, their archive and the full `SHA256SUMS` are
 added when the hosted macOS build finishes, after a check that the Linux
 archive checksums are unchanged. Dispatch the workflow to release a master
 commit by hand; dispatch requires every other workflow on the commit to be
