@@ -174,12 +174,16 @@ test test_ss_udp_unconnected_and_connected { |ctx|
 test test_ss_unix_sockets_print_inodes_as_ports { |ctx|
   let c = linux.net_constants()
   let root = test.temp_dir(ctx, name: "ss-unix")?
-  let socket_path = fp"{root}/ss.sock"
-  # sun_path holds 107 bytes; a long scratch directory cannot host the socket.
-  if socket_path.display().byte_len() > 100 { test.skip("the scratch path is too long for a unix socket"); return }
+  let directory = unix.open_fd(root, flags: ["directory"])?
+  defer unix.close_fd(directory)
+  # Keep the name short without moving the socket out of private scratch. The
+  # PID keeps the name distinct from a concurrent runner using the same fd.
+  let pid = p"/proc/self".readlink()?.display()
+  let socket_path = fp"/proc/{pid}/fd/{directory}/ss.sock"
   let server = linux.socket(c.AF_UNIX, c.SOCK_STREAM)?
   defer unix.close_fd(server)
   linux.bind(server, {family: "unix", address: socket_path.display()})
+  assert fs.stat(fp"{root}/ss.sock")?.kind == "socket"
   linux.listen(server, 5)
   let client = linux.socket(c.AF_UNIX, c.SOCK_STREAM)?
   defer unix.close_fd(client)
