@@ -726,15 +726,6 @@ proc main() {
 - **Fix with:** architect
 - **Effort:** M
 
-### XSH-472 · P3 · Three argparse-style option parsers live in dev/performance
-
-- **Area:** dev tooling · performance harnesses
-- **Where:** dev/performance/cli_options.xsh, dev/performance/corpus/pycompat.xsh, dev/performance/corpus/arguments.xsh
-- **Problem:** The Python-to-XSH port of dev/performance needed argparse-compatible usage text, prefix abbreviations, `--` folding and error order. It produced three parsers: `cli_options.xsh` (abbreviations, int rules, negative numbers), `corpus/pycompat.xsh` (argparse emulator with no boolean flags or two-value options) and `corpus/arguments.xsh` (booleans and two-value options, no abbreviations). They overlap and drift.
-- **Recommendation:** Merge them into one module (`cli_options.xsh`), cover the union of their features with the existing tests of the three, and switch the entries. Alternatively move the shared part to `cli` generation if the generated interface can match the old usage text.
-- **Fix with:** single-source-of-truth
-- **Effort:** M
-
 ### XSH-479 · P3 · Code mode orchestration paths have no native test after the Python unittests retired
 
 - **Area:** Bench codemode, tests
@@ -1236,15 +1227,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Add `resolve_lenient` (or a `strict` flag defaulting to the current behavior) that resolves the existing prefix and appends the remaining components. Acceptance: an api entry, a test with symlinked and missing components, and the helper goes.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
-
-### XSH-489 · P4 · Compression cannot read zlib-wrapped or raw DEFLATE streams
-
-- **Area:** stdlib compression
-- **Where:** `xsht api --details full api:compression.transform enum:archive.Compression`, `tests/xsh/stdlib/compression.xsh`
-- **Problem:** Neither format list includes the data produced by Node's deflateSync or deflateRawSync. A gzip stream uses different framing, so substituting gzip breaks consumers.
-- **Recommendation:** Support explicit zlib and raw DEFLATE formats in compression.transform. Check both directions with fixed vectors and reject mismatched framing.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
 
 ### XSH-490 · P4 · A script cannot set the creation mask for a child
 
