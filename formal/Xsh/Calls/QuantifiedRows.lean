@@ -24,6 +24,14 @@ def inferPayload (outer payload : NameId) (row : MonoType) : Except Rejection Mo
     | none => .error .typeMismatch
   | some _ => .error .typeMismatch
 
+/-- A fixed two-peer component forwards one row to both bodies. Each peer
+requires its own named field, and both base branches return a common type. -/
+def inferPeerPayload (outer first second : NameId) (row : MonoType) :
+    Except Rejection MonoType := do
+  let left ← inferPayload outer first row
+  let right ← inferPayload outer second row
+  if left == right then .ok left else .error .typeMismatch
+
 def checkResult (inferred : MonoType) (expected : Option MonoType) :
     Except Rejection MonoType :=
   if expected.all (· == inferred) then .ok inferred else .error .typeMismatch
