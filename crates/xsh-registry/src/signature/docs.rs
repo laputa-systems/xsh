@@ -302,6 +302,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Untyped INI fields remain strings. TOML dates, times and date-times decode to normalized strings.",
             &["codec", "text", "dynamic"],
         )),
+        ("yaml", "source") => Some((
+            "Read a YAML stream as one list of positioned YamlSourceNode records per document.",
+            "Like yaml.compose with distinct nodes for alias occurrences. Follow target to the definition or edit the occurrence at its own span. The same syntax and alias replay limits apply.",
+            &["yaml", "text", "order"],
+        )),
         ("yaml", "compose") => Some((
             "Compose a YAML 1.2 stream into one list of positioned YamlNode records per document.",
             "Index zero is the root. Aliases reuse the original index and span. Mapping entries retain order, duplicate and complex keys and merge keys. Scalar text precedes type resolution. Block scalar spans start at the indicator. CodecError carries the problem message, line and column.",
@@ -364,12 +369,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "write") => Some((
             "Writes one JSON-compatible value to a path.",
-            "Serialization is explicit at the persistence boundary; unsupported values return an error.",
+            "Uses json.encode formatting (pretty, ensure_ascii, spaced and field_order). Unsupported values fail before writing.",
             &["json", "file"],
         )),
         ("json", "write_lines") => Some((
             "Writes one JSON document per output line.",
-            "Each value must be JSON-compatible. At most 1,000,000 items and 128 MiB of total output are accepted; encoding completes before the destination is overwritten.",
+            "Each compact row accepts the ensure_ascii and field_order options of json.encode. At most 1,000,000 items and 128 MiB of total output are accepted; encoding completes before the destination is overwritten.",
             &["json", "lines"],
         )),
         ("archive", "list") => Some((
@@ -459,7 +464,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "spawn") => Some((
             "Starts a typed command in the background and returns its pid record.",
-            "The command's stdin, stdout, and stderr redirections apply; a stream it does not redirect is connected to /dev/null. A redirection that cannot be opened is an error and the command does not start. The record's command is the target and its argv is the vector the child received, argv[0] first. The returned pid record does not carry lexical ownership. The child is released to the background reaper; use the spawn language form when a scope must own a ProcessHandle.",
+            "The command's stdin, stdout, and stderr redirections apply; a stream it does not redirect is connected to /dev/null. A redirection that cannot be opened is an error and the command does not start. The record's command is the target and its argv is the vector the child received, argv[0] first. The returned pid record does not carry lexical ownership. The child is released to the background reaper; use the spawn language form when a scope must own a ProcessHandle. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
             &["process", "ownership", "handle"],
         )),
         ("process", "wait") => Some((
@@ -805,7 +810,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "temp_sibling") => Some((
             "Names a hidden temporary path beside a path, for producing a file that is then renamed over it.",
-            "The result is `.NAME.RANDOM.tmp` in the same directory, where NAME is the path's final component and RANDOM is drawn anew by every call, as `write_atomic` names its temporary file. NAME is shortened when the full name would not fit: a NAME longer than 243 bytes is cut from its end so the name stays within 255 bytes. Nothing exists at the result when the call returns, and the call creates nothing, so the name is not reserved: two calls get different names by chance, not by a lock. A path without a final component is an error. RANDOM is six ASCII letters and digits. Every writer that stages a file beside its destination and publishes it by rename uses this name: both write_atomic forms, fs.install, fs.root_install_file and its _sha256 form, the compression module's output file, and the three module indexes that linux.depmod replaces (modules.dep, modules.alias, modules.softdep). Those writers create the file exclusively, so a name that exists is drawn again; a write that is killed leaves its file under that name, and a cleanup matches that form for each destination NAME. net.download is the exception: it stages as NAME.tmp.PID.COUNT.",
+            "The result is `.NAME.RANDOM.tmp` in the same directory, where NAME is the path's final component and RANDOM is drawn anew by every call, as `write_atomic` names its temporary file. NAME is shortened when the full name would not fit: a NAME longer than 243 bytes is cut from its end so the name stays within 255 bytes. Nothing exists at the result when the call returns, and the call creates nothing, so the name is not reserved: two calls get different names by chance, not by a lock. A path without a final component is an error. RANDOM is six ASCII letters and digits. Every writer that stages a file beside its destination and publishes it by rename uses this name: both write_atomic forms, fs.install, fs.root_install_file and its _sha256 form, the compression module's output file, atomic net.download, and the three module indexes that linux.depmod replaces (modules.dep, modules.alias, modules.softdep). Those writers create the file exclusively, so a name that exists is drawn again; a write that is killed leaves its file under that name, and a cleanup matches that form for each destination NAME.",
             &["filesystem", "temporary", "rename"],
         )),
         ("fs", "children") => Some((
@@ -1208,7 +1213,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "encode") => Some((
             "Serializes one JSON-compatible value to text.",
-            "Unsupported dynamic values return an error instead of being stringified implicitly.",
+            "Keys sort by default. field_order names leading keys of the outer record or Str-keyed map; the first occurrence wins, unknown names are ignored and remaining keys stay sorted. Nested keys stay sorted. ensure_ascii escapes non-ASCII scalars and DEL with lowercase UTF-16 escapes. spaced adds one space after commas and colons on one line; pretty takes precedence. Unsupported dynamic values return an error instead of being stringified implicitly.",
             &["json", "encoding", "dynamic"],
         )),
         ("json", "encode_lines") => Some((
@@ -1390,7 +1395,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "download") => Some((
             "Downloads one HTTP response to a destination path; timeouts must be positive.",
-            "All request timeouts must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed. With the default atomic: true the body is staged beside the destination as NAME.tmp.PID.COUNT, created exclusively, and renamed into place; this is not the .NAME.RANDOM.tmp form of the filesystem writers, so a cleanup of killed downloads matches it separately.",
+            "All request timeouts must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed. With the default atomic: true the body is staged beside the destination as .NAME.RANDOM.tmp, created exclusively, and published atomically. Its name has the same random suffix and NAME byte limit as fs.temp_sibling.",
             &["net", "http", "filesystem"],
         )),
         ("net", "upload") => Some((
@@ -1515,7 +1520,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "run") => Some((
             "Runs a typed command and returns its process status.",
-            "A nonzero child status is status data unless the plan has an explicit accept policy; policy rejection returns ProcessError.UnexpectedExit with the actual status. Setup and execution failures remain errors.",
+            "A nonzero child status is status data unless the plan has an explicit accept policy; policy rejection returns ProcessError.UnexpectedExit with the actual status. Setup and execution failures remain errors. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
             &["process", "status-data", "execution"],
         )),
         ("process", "wait_any") => Some((
@@ -1543,7 +1548,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Defaults to basic, case-sensitive regular expressions. Extended syntax and case folding are explicit. Offsets are half-open; empty matches advance one byte. NUL input returns an error on platforms whose POSIX engine cannot match it.",
             &["regex", "bytes", "search"],
         )),
-        ("compression", "transform") => Some(("Compresses or decompresses a byte stream.", "Null source/destination select standard input/output. Formats are gzip, bzip2, xz, lzma and zstd. When decoding, format may also be \"auto\" or a comma-separated list such as \"xz,lzma\": the codec is then chosen from the first bytes of the input, which are replayed so a pipe is read once. Input that matches no listed format fails as unrecognized. Level defaults to 6, metadata to true; test requires decode and no destination. pass_through requires decoding, test false and null destination, and copies input that is not in the named (or any listed) format; a raw lzma stream is recognized by its header, strictly when the format was detected and leniently when lzma was named. gzip/xz/lzma levels are 0..9; bzip2 levels are 1..9; zstd levels are -131072..22, with 0 selecting the codec default. Named destinations publish through a temporary file; failures preserve the existing destination. Standard output may contain a partial stream. File mode and times are preserved; gzip header timestamps are used only with metadata true.", &["compression", "io", "filesystem"])),
+        ("compression", "transform") => Some(("Compresses or decompresses a byte stream.", "Null source/destination select standard input/output. Explicit zlib (RFC 1950) and deflate-raw (RFC 1951) each take one complete stream with no trailing input, levels 0..9 and no pass_through. Raw DEFLATE has no checksum. Neither format participates in detection. For gzip, bzip2, xz, lzma and zstd, decoding also accepts \"auto\" or a comma-separated list such as \"xz,lzma\": the codec is then chosen from the first bytes of the input, which are replayed so a pipe is read once. Input that matches no listed format fails as unrecognized. Level defaults to 6, metadata to true; test requires decode and no destination. pass_through requires decoding, test false and null destination, and copies input that is not in the named (or any listed) format; a raw lzma stream is recognized by its header, strictly when the format was detected and leniently when lzma was named. gzip/xz/lzma levels are 0..9; bzip2 levels are 1..9; zstd levels are -131072..22, with 0 selecting the codec default. Named destinations publish through a temporary file; failures preserve the existing destination. Standard output may contain a partial stream. File mode and times are preserved; gzip header timestamps are used only with metadata true.", &["compression", "io", "filesystem"])),
         ("compression", "gzip_name") => Some(("Reads a gzip header filename.", "Returns only a safe filename component, or null when the header has no usable filename.", &["compression", "filesystem"])),
         ("linux", "sample") => Some(("Samples Linux CPU, memory, process and disk counters.", "Cross-file snapshots are not atomic. Times use milliseconds; disk sectors are 512 bytes, paging counters use KiB and swap counters use host pages. PID and start_ticks identify a process. proc_root selects a fixture root; missing or malformed required counters fail.", &["linux", "sampling"])),
         ("linux", name) if super::linux_storage::function_doc(name).is_some() => {
@@ -2245,10 +2250,20 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Use resolve only when symlink-aware canonical host resolution is required; it may fail for missing paths.",
             &["path", "filesystem", "resolution"],
         )),
+        ("Path", "resolve_lenient") => Some((
+            "Resolves an existing prefix before appending missing path components.",
+            "Use for a path planned for later creation. Existing prefixes are resolved like resolve. A dangling symlink, non-directory, loop, permission error, or parent component in the missing suffix is an error. The result is not proof of containment or authorization.",
+            &["path", "filesystem", "resolution"],
+        )),
         ("Path", "read_text") => Some((
             "Reads a UTF-8 file into Str.",
             "Use read_bytes when invalid or opaque byte content is valid input.",
             &["path", "filesystem", "utf8"],
+        )),
+        ("Path", "write_new") => Some((
+            "Creates a new file and writes text or bytes without replacing an entry.",
+            "Fails with EEXIST for any existing final entry, including a dangling symlink. Exclusive creation is atomic, but the file is visible while data is written. This does not synchronize data or the parent directory.",
+            &["path", "filesystem", "exclusive"],
         )),
         ("Path", "write_atomic") => Some((
             "Atomically replaces a path with text or bytes.",
@@ -2375,9 +2390,14 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "True for a regular file with any execute bit set. It follows symbolic links, as test -x does, so a link answers for what it names; a dangling link and a link loop are false. Unlike test -x it reads the mode bits and does not ask whether this process may execute the file. The result describes the host at lookup time; permission and other lookup failures remain errors. A missing path fails with kind fs-executable. is_dir, is_file, is_symlink and metadata do not follow a link in the last component.",
             &["path", "filesystem", "metadata"],
         )),
+        ("Path", "kind") => Some((
+            "Returns the entry kind or null for a missing path.",
+            "One lookup returns the kind from fs.stat: file, dir, symlink, fifo, socket, block, char or other. By default it inspects the final link itself, even if dangling. With follow_symlinks: true it inspects the target. A missing component (ENOENT) or a non-directory prefix (ENOTDIR) gives null. Other failures, including permission errors and link loops during lookup, remain fs-stat errors.",
+            &["path", "filesystem", "metadata", "kind"],
+        )),
         ("Path", "is_dir" | "is_file" | "is_symlink") => Some((
             "Tests what kind of filesystem entry a path is.",
-            "The answer is the kind metadata reports for the path itself: a symbolic link in the last component is not followed, so only is_symlink is true for a link. A path that does not exist is an error, as it is for metadata. p.is_dir() is exactly p.metadata()?.kind == \"dir\", and likewise for \"file\" and \"symlink\", without building the entry. A missing path fails with kind fs-metadata, not false; ask exists() first where absence is expected. Every other kind of entry, such as a socket or a device, is false for all three. lint.prefer-path-kind rewrites a kind comparison to the call, and != to the negated call.",
+            "The answer is the kind metadata reports for the path itself: a symbolic link in the last component is not followed, so only is_symlink is true for a link. A path that does not exist is an error, as it is for metadata. p.is_dir() is exactly p.metadata()?.kind == \"dir\", and likewise for \"file\" and \"symlink\", without building the entry. A missing path fails with kind fs-metadata, not false; ask kind() when absence is expected. Every other kind of entry, such as a socket or a device, is false for all three. lint.prefer-path-kind rewrites a kind comparison to the call, and != to the negated call.",
             &["path", "filesystem", "metadata", "kind"],
         )),
         ("Path", "du") => Some((

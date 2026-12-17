@@ -29,6 +29,140 @@ fn compare_lowered_sort_direction(
     if descending { ordering.reverse() } else { ordering }
 }
 
+// Keep long materialized sum stages interruptible without reading the clock
+// for every element. The caller still owns closing the input.
+fn indexed_sum_items(
+    evaluator: &mut Evaluator,
+    items: &mut IndexedPipelineItems,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    let mut sum = 0i64;
+    let mut completed = 0usize;
+    loop {
+        if completed & 1023 == 0 {
+            evaluator.check_within_deadline(span)?;
+        }
+        let Some(item) = items.next(evaluator, span)? else { return Ok(sum) };
+        let LoweredValue::Int(value) = item else {
+            return Err(RuntimeError::new("type-error", "sum expected Int stream").with_span(span));
+        };
+        sum = checked_int_binary(crate::syntax::node::BinaryOp::Add, sum, value, span)?;
+        completed = completed.wrapping_add(1);
+    }
+}
+
+// Poll inside a single repetition as well as between repetitions.
+fn indexed_repeat_items(
+    items: &[LoweredValue],
+    count: usize,
+    repeated: &mut Vec<LoweredValue>,
+    mut check_deadline: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut remaining = 0;
+    for _ in 0..count {
+        let mut input = items;
+        while !input.is_empty() {
+            if remaining == 0 {
+                check_deadline()?;
+                remaining = 1024;
+            }
+            let take = input.len().min(remaining);
+            let (chunk, rest) = input.split_at(take);
+            repeated.extend(chunk.iter().cloned());
+            remaining -= take;
+            input = rest;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn materialized_repeat_checks_deadline_inside_one_copy() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let items: Vec<_> = (0..2049).map(LoweredValue::Int).collect();
+        let mut repeated = Vec::new();
+        let mut batches = 0;
+        let mut deadline = None;
+        let error = indexed_repeat_items(&items, 1, &mut repeated, || {
+            batches += 1;
+            if batches == 2 {
+                deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+            }
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap_err();
+        assert_eq!(error.within, deadline);
+        assert_eq!(error.span, Some(span));
+        assert_eq!(repeated.len(), 1024);
+        evaluator.close_within_deadline(deadline.unwrap());
+
+        repeated.clear();
+        indexed_repeat_items(&items, 1, &mut repeated, || {
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap();
+        assert!(repeated.iter().zip(&items).all(|(actual, expected)| {
+            matches!((actual, expected), (LoweredValue::Int(a), LoweredValue::Int(b)) if a == b)
+        }));
+        assert_eq!(repeated.len(), items.len());
+
+        repeated.clear();
+        indexed_repeat_items(&items[..2], 2, &mut repeated, || Ok(())).unwrap();
+        assert!(matches!(
+            repeated.as_slice(),
+            [
+                LoweredValue::Int(0),
+                LoweredValue::Int(1),
+                LoweredValue::Int(0),
+                LoweredValue::Int(1),
+            ]
+        ));
+    }
+
+    #[test]
+    fn materialized_repeat_bounds_poll_count_across_small_copies() {
+        let item = [LoweredValue::Int(5)];
+        let mut repeated = Vec::new();
+        let mut polls = 0;
+        indexed_repeat_items(&item, 2049, &mut repeated, || {
+            polls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(polls, 3);
+        assert_eq!(repeated.len(), 2049);
+
+        repeated.clear();
+        indexed_repeat_items(&item, 0, &mut repeated, || panic!("zero count polled")).unwrap();
+        indexed_repeat_items(&[], 2049, &mut repeated, || panic!("empty input polled")).unwrap();
+        assert!(repeated.is_empty());
+    }
+
+    #[test]
+    fn materialized_sum_honors_the_enclosing_deadline_without_draining_input() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let mut items = IndexedPipelineItems::Materialized(vec![
+            LoweredValue::Int(17),
+            LoweredValue::Int(25),
+        ].into_iter());
+        let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+        let error = indexed_sum_items(&mut evaluator, &mut items, span).unwrap_err();
+        assert_eq!(error.within, Some(deadline));
+        assert_eq!(error.span, Some(span));
+        evaluator.close_within_deadline(deadline);
+        assert_eq!(indexed_sum_items(&mut evaluator, &mut items, span).unwrap(), 42);
+    }
+}
+
 // Serial stages run on each live source item before the next pull. Bounded
 // terminals close a producer when they have enough input.
 pub(super) enum IndexedPipelineItems {
@@ -1808,9 +1942,9 @@ impl IndexedMaterializedStage {
                 repeated
                     .try_reserve_exact(capacity)
                     .map_err(|_| indexed_allocation_error("repeat", span))?;
-                for _ in 0..count {
-                    repeated.extend(items.iter().cloned());
-                }
+                indexed_repeat_items(&items, count, &mut repeated, || {
+                    evaluator.check_within_deadline(span)
+                })?;
                 Ok(LoweredValue::List(repeated))
             }
             FullStageTag::Range => {
@@ -1836,17 +1970,7 @@ impl IndexedMaterializedStage {
             }
             FullStageTag::Sum => {
                 let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-                let driven = (|| -> Result<i64, RuntimeError> {
-                    let mut sum = 0i64;
-                    while let Some(item) = items.next(evaluator, span)? {
-                        let LoweredValue::Int(value) = item else {
-                            return Err(RuntimeError::new("type-error", "sum expected Int stream")
-                                .with_span(span));
-                        };
-                        sum = checked_int_binary(crate::syntax::node::BinaryOp::Add, sum, value, span)?;
-                    }
-                    Ok(sum)
-                })();
+                let driven = indexed_sum_items(evaluator, &mut items, span);
                 let close = items.cancel(evaluator, span);
                 match driven {
                     Ok(sum) => {

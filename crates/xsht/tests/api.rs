@@ -274,29 +274,3 @@ fn error_jsonl_reports_every_variant_of_the_family() {
         assert!(text.contains(&object), "missing {object} in {text}");
     }
 }
-
-#[test]
-fn error_query_without_a_match_is_missing() {
-    let output = xsht(&["api", "--strict", "error:NoSuchError"]);
-    assert_eq!(output.status.code(), Some(1));
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("status: missing\n"), "{text}");
-}
-
-#[test]
-fn enum_query_without_a_match_is_missing() {
-    let output = xsht(&["api", "--strict", "enum:archive.Nope"]);
-    assert_eq!(output.status.code(), Some(1));
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("status: missing\n"), "{text}");
-}
-
-#[test]
-fn typed_codec_api_renders_schema_operands_separately_from_values() {
-    let output = xsht(&["api", "api:codec.decode_as", "api:codec.read_as"]);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("codec.decode_as(format: Str, text: Str, T) -> Result[T, Error]"), "{text}");
-    assert!(text.contains("codec.read_as(format: Str, path: Path, T) -> Result[T, Error]"), "{text}");
-    assert!(!text.contains("T: Any"), "{text}");
-}

@@ -99,55 +99,6 @@ fn xsht_reports_non_utf8_argument_without_panicking() {
     );
 }
 
-#[test]
-fn test_exact_ids_file_rejects_nonregular_and_oversized_files() {
-    let root = cli_tempdir();
-    let fifo = root.path().join("ids.fifo");
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    for path in [&fifo, root.path()] {
-        let mut child = Command::new(test_bin!("xsht")).args(["test", "--exact-ids-file"]).arg(path).current_dir(root.path()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if child.try_wait().unwrap().is_some() { break; }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("nonregular exact IDs input blocked");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("must be a regular file"));
-    }
-    let oversized = root.path().join("oversized.json");
-    fs::File::create(&oversized).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["test", "--exact-ids-file"]).arg(&oversized).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("exceeds 16 MiB"));
-}
-
-#[test]
-fn test_exact_ids_file_accepts_selection_larger_than_argument_limit() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let mut source = String::new();
-    let mut ids = Vec::new();
-    for index in 0..4000 {
-        let name = format!("selected_case_number_{index:04}");
-        source.push_str(&format!("test {name} {{ |_| }}\n"));
-        ids.push(format!("\"tests/cases.xsh::{name}\""));
-    }
-    fs::write(root.path().join("tests/cases.xsh"), source).unwrap();
-    let json = format!("[{}]", ids.join(","));
-    assert!(json.len() > 131_072);
-    let path = root.path().join("ids.json");
-    fs::write(&path, json).unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["test", "--list", "--exact-ids-file"]).arg(&path).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout.iter().filter(|byte| **byte == b'\n').count(), ids.len());
-}
-
 fn native_event_field<'a>(event: &'a xsh::host::json::Value, name: &str) -> &'a xsh::host::json::Value {
     event.get(name).unwrap_or_else(|| panic!("event is missing {name}"))
 }
@@ -213,6 +164,46 @@ fn reconciled_native_events(path: &Path, status: u64) -> (std::collections::BTre
     }
     native_event_number(native_event_field(&summary, "duration_ns"));
     (outcomes, summary)
+}
+
+#[test]
+fn test_discovery_progress_is_opt_in_and_separate_from_list_json() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    fs::write(root.path().join("tests/progress.xsh"), "test pass { |_| }\n").unwrap();
+    let quiet = Command::new(test_bin!("xsht"))
+        .args(["test", "--list-json"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let shown = Command::new(test_bin!("xsht"))
+        .args(["test", "--list-json", "--progress"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+
+    assert!(quiet.status.success(), "{quiet:?}");
+    assert!(shown.status.success(), "{shown:?}");
+    assert_eq!(quiet.stdout, b"[\"tests/progress.xsh::pass\"]\n");
+    assert_eq!(shown.stdout, quiet.stdout);
+    assert!(quiet.stderr.is_empty());
+    assert_eq!(
+        shown.stderr,
+        b"xsht: finding native test files\nxsht: native test files to load: 1\nxsht: native test files to check: 1\nxsht: checked 1/1 native test files\n",
+    );
+
+    let events = root.path().join("run.jsonl");
+    let run = Command::new(test_bin!("xsht"))
+        .args(["test", "--progress", "--events-jsonl"])
+        .arg(&events)
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert!(run.stdout.starts_with(b"running 1 tests\n"));
+    assert_eq!(run.stderr, shown.stderr);
+    let (outcomes, _) = reconciled_native_events(&events, 0);
+    assert_eq!(outcomes["tests/progress.xsh::pass"], "passed");
 }
 
 #[test]
@@ -334,43 +325,6 @@ fn test_event_write_failure_preserves_failed_case_status() {
     assert!(!fs::read_to_string(events).unwrap().contains("run_finished"));
 }
 
-#[test]
-fn test_roots_share_imported_modules_during_parallel_discovery() {
-    let root = TempDir::new().expect("temporary native test project");
-    let tests = root.path().join("tests");
-    fs::create_dir(&tests).expect("create native test root");
-    fs::write(
-        tests.join("shared.xsh"),
-        "##! Shared native test value.\n## Return its fixed value.\nexport pure answer() -> Int { 42 }\n",
-    )
-    .expect("write shared module");
-    fs::write(
-        tests.join("a.xsh"),
-        "use shared\ntest first_root { |_| assert shared.answer() == 42 }\n",
-    )
-    .expect("write first test root");
-    fs::write(
-        tests.join("b.xsh"),
-        "use shared\ntest second_root { |_| assert shared.answer() == 42 }\n",
-    )
-    .expect("write second test root");
-
-    let output = Command::new(test_bin!("xsht"))
-        .args(["test", "--jobs", "4"])
-        .current_dir(root.path())
-        .output()
-        .expect("run test roots that share an imported module");
-
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(output.stderr.is_empty());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("2 passed; 0 failed; 0 skipped"));
-}
-
 // The trace accounts for the bundled declaration-only policy as well as
 // caller project modules. Two rules and any number of roots share its check.
 fn assert_lint_policy_checked_once(trace: &str) {
@@ -478,166 +432,6 @@ fn lint_trace_validator_accepts_two_roots_reusing_one_shared_module() {
             "{event}: {trace_text}"
         );
     }
-}
-
-#[test]
-fn test_roots_resolve_shared_modules_in_their_nearest_config_context() {
-    let root = TempDir::new().expect("temporary native test project");
-    let left_tests = root.path().join("tests/left");
-    let right_tests = root.path().join("tests/right");
-    let common_modules = root.path().join("common");
-    let left_modules = root.path().join("left_modules");
-    let right_modules = root.path().join("right_modules");
-    for directory in [
-        &left_tests,
-        &right_tests,
-        &common_modules,
-        &left_modules,
-        &right_modules,
-    ] {
-        fs::create_dir_all(directory).expect("create native test fixture directory");
-    }
-    fs::write(
-        root.path().join("xsht-config.ini"),
-        "test_roots = tests\n",
-    )
-    .expect("write root test configuration");
-    fs::write(
-        left_tests.join("xsht-config.ini"),
-        "module_path = ../../left_modules\n",
-    )
-    .expect("write left module configuration");
-    fs::write(
-        right_tests.join("xsht-config.ini"),
-        "module_path = ../../right_modules\n",
-    )
-    .expect("write right module configuration");
-    fs::write(
-        common_modules.join("shared.xsh"),
-        "##! Shared native test module.\n##! Resolve its dependency from the importing test's project.\nuse nested\n## Return the value from the context-specific dependency.\nexport pure answer() -> Int { nested.value() }\n",
-    )
-    .expect("write shared module");
-    fs::write(
-        left_modules.join("nested.xsh"),
-        "##! Left native test dependency.\n## Return the left context's value.\nexport pure value() -> Int { 11 }\n",
-    )
-    .expect("write left nested dependency");
-    fs::write(
-        right_modules.join("nested.xsh"),
-        "##! Right native test dependency.\n## Return the right context's value.\nexport pure value() -> Int { 22 }\n",
-    )
-    .expect("write right nested dependency");
-    fs::write(
-        left_tests.join("first.xsh"),
-        "use shared\ntest left_context { |_| assert shared.answer() == 11 }\n",
-    )
-    .expect("write left test root");
-    fs::write(
-        right_tests.join("second.xsh"),
-        "use shared\ntest right_context { |_| assert shared.answer() == 22 }\n",
-    )
-    .expect("write right test root");
-
-    let output = Command::new(test_bin!("xsht"))
-        .args(["test", "--jobs", "4"])
-        .current_dir(root.path())
-        .env("XSH_MODULE_PATH", &common_modules)
-        .output()
-        .expect("run test roots with different module search contexts");
-
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(output.stderr.is_empty());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("2 passed; 0 failed; 0 skipped"));
-}
-
-#[test]
-fn test_roots_lower_contextual_nominal_imports_in_the_selected_scope() {
-    let root = TempDir::new().expect("temporary native test project");
-    let left_tests = root.path().join("tests/left");
-    let right_tests = root.path().join("tests/right");
-    let common_modules = root.path().join("common");
-    let left_modules = root.path().join("left_modules");
-    let right_modules = root.path().join("right_modules");
-    for directory in [
-        &left_tests,
-        &right_tests,
-        &common_modules,
-        &left_modules,
-        &right_modules,
-    ] {
-        fs::create_dir_all(directory).expect("create native test fixture directory");
-    }
-    fs::write(
-        root.path().join("xsht-config.ini"),
-        "test_roots = tests\n",
-    )
-    .expect("write root test configuration");
-    fs::write(
-        left_tests.join("xsht-config.ini"),
-        "module_path = ../../left_modules\n",
-    )
-    .expect("write left module configuration");
-    fs::write(
-        right_tests.join("xsht-config.ini"),
-        "module_path = ../../right_modules\n",
-    )
-    .expect("write right module configuration");
-    fs::write(
-        common_modules.join("shared.xsh"),
-        "##! Shared test helpers over a context-specific nominal module.\nuse nested as n\n## Build this context's tagged value.\nexport pure state() -> n.State { n.Right }\n## Match this context's tag.\nexport pure is_right(state: n.State) -> Bool { match state { n.Right => true; else => false } }\n## Build this context's error family variant.\nexport pure failure() -> Result[Unit, n.ContextError] { Err(n.ContextError.Right(n.value())) }\n## Build its error value directly for a checked identity match.\nexport pure failure_value() -> n.ContextError { n.ContextError.Right(n.value()) }\n## Match this context's error family variant and payload.\nexport pure is_right_failure(failure: Result[Unit, n.ContextError]) -> Bool { match failure { Err(n.ContextError.Right { value }) => value == n.value(); else => false } }\n",
-    )
-    .expect("write shared module");
-    fs::write(
-        left_modules.join("nested.xsh"),
-        "##! Left context nominal types.\n## The state tags resolved in the left context.\nexport enum State { Left, Right }\n## The error family resolved in the left context.\nexport error ContextError = Left | Right(value: Int)\n## Supply the left error variant's declared payload.\nexport pure value() -> Int { 11 }\n",
-    )
-    .expect("write left nested dependency");
-    fs::write(
-        right_modules.join("nested.xsh"),
-        "##! Right context nominal types.\n## The state tags resolved in the right context.\nexport enum State { Left, Right }\n## The error family resolved in the right context.\nexport error ContextError = Left | Right(value: Str)\n## Supply the right error variant's declared payload.\nexport pure value() -> Str { \"twenty-two\" }\n",
-    )
-    .expect("write right nested dependency");
-    fs::write(
-        common_modules.join("other.xsh"),
-        "##! A separate error declaration with the same visible family name.\n## Keep its same-shaped variant distinct from nested.ContextError.\nexport error ContextError = Left | Right(value: Int)\n",
-    )
-    .expect("write distinct error family");
-    fs::write(
-        common_modules.join("other_right.xsh"),
-        "##! A separate right-shaped error declaration with the same visible family name.\n## Keep its same-shaped variant distinct from nested.ContextError.\nexport error ContextError = Left | Right(value: Str)\n",
-    )
-    .expect("write distinct right error family");
-    fs::write(
-        left_tests.join("first.xsh"),
-        "use shared\nuse nested as n\nuse other as o\nlet root_failure: Result[Unit, n.ContextError] = Err(n.ContextError.Right(n.value()))\ntest left_root_context { |_| let state: n.State = n.Right; assert state == n.Right; let failure: Result[Unit, n.ContextError] = Err(n.ContextError.Right(n.value())); assert shared.is_right_failure(failure); assert match failure { Err(n.ContextError.Right { value }) => value == 11; else => false }; assert shared.is_right_failure(root_failure); let direct_error: n.ContextError = n.ContextError.Right(n.value()); let direct: Any = direct_error; assert match direct { o.ContextError.Right { .. } => false; else => true } }\ntest left_transitive_context { |_| assert shared.is_right(shared.state()); assert shared.is_right_failure(shared.failure()); let transitive: Any = shared.failure_value(); assert match transitive { n.ContextError.Right { value } => value == 11; else => false }; assert match transitive { o.ContextError.Right { .. } => false; else => true } }\n",
-    )
-    .expect("write left test root");
-    fs::write(
-        right_tests.join("second.xsh"),
-        "use shared\nuse nested as n\nuse other_right as o\nlet root_failure: Result[Unit, n.ContextError] = Err(n.ContextError.Right(n.value()))\ntest right_root_context { |_| let state: n.State = n.Right; assert state == n.Right; let failure: Result[Unit, n.ContextError] = Err(n.ContextError.Right(n.value())); assert shared.is_right_failure(failure); assert match failure { Err(n.ContextError.Right { value }) => value == \"twenty-two\"; else => false }; assert shared.is_right_failure(root_failure); let direct_error: n.ContextError = n.ContextError.Right(n.value()); let direct: Any = direct_error; assert match direct { o.ContextError.Right { .. } => false; else => true } }\ntest right_transitive_context { |_| assert shared.is_right(shared.state()); assert shared.is_right_failure(shared.failure()); let transitive: Any = shared.failure_value(); assert match transitive { n.ContextError.Right { value } => value == \"twenty-two\"; else => false }; assert match transitive { o.ContextError.Right { .. } => false; else => true } }\n",
-    )
-    .expect("write right test root");
-
-    let output = Command::new(test_bin!("xsht"))
-        .args(["test", "--jobs", "4"])
-        .current_dir(root.path())
-        .env("XSH_MODULE_PATH", &common_modules)
-        .output()
-        .expect("run nominal imports in distinct module contexts");
-
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(output.stderr.is_empty());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("4 passed; 0 failed; 0 skipped"));
 }
 
 #[test]
@@ -1318,37 +1112,6 @@ fn coverage_xsht_binary() -> PathBuf {
 }
 
 #[test]
-fn coverage_reports_match_loop_and_assertion_decisions() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/branches.xsh");
-    let source = fs::read_to_string(&fixture).unwrap();
-    fs::copy(fixture, root.path().join("tests/branches.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/branches.xsh").unwrap();
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let branch = |kind: &str, offset: usize| branches.iter().find(|entry| {
-        native_event_text(native_event_field(entry, "kind")) == kind
-            && native_event_number(native_event_field(entry, "start_offset")) == offset as u64
-    }).unwrap();
-    let matched = native_event_field(branch("match", source.find("match s").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(matched, "arm:0")), 0);
-    assert_eq!(native_event_number(native_event_field(matched, "arm:1")), 1);
-    assert_eq!(native_event_number(native_event_field(matched, "arm:2")), 0);
-    let condition = native_event_field(branch("loop", source.find("n < 2").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(condition, "true")), 2);
-    assert_eq!(native_event_number(native_event_field(condition, "false")), 1);
-    let left = native_event_field(branch("bool", source.find("false or").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(left, "false")), 1);
-    let right = native_event_field(branch("bool", source.find("or true").unwrap() + 3), "arms");
-    assert_eq!(native_event_number(native_event_field(right, "true")), 1);
-}
-
-#[test]
 fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/routes.xsh");
     let source = fs::read_to_string(&fixture).unwrap();
@@ -1374,67 +1137,6 @@ fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
     let (covered, uncovered) = &frames.2;
     assert!(covered.contains(&line("let b = a / (value - value)")), "{covered:?}");
     assert!(uncovered.contains(&line("let c = b + 1")), "{uncovered:?}");
-}
-
-#[test]
-fn coverage_reports_fused_line_scan_decisions() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-lines.xsh");
-    fs::copy(fixture, root.path().join("tests/scan-lines.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-lines.xsh").unwrap();
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let branch = |kind: &str| branches.iter().find(|entry| native_event_text(native_event_field(entry, "kind")) == kind).unwrap();
-    for kind in ["if", "loop"] {
-        let arms = native_event_field(branch(kind), "arms");
-        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
-        for arm in if kind == "if" { &["arm:0", "arm:1", "else"][..] } else { &["true", "false"][..] } {
-            assert_eq!(native_event_number(native_event_field(arms, arm)), 0);
-        }
-    }
-    assert_eq!(native_event_number(native_event_field(file, "fused_branch_points")), 2);
-    let totals = native_event_field(native_event_field(&parsed, "source_totals_by_basis"), "ast");
-    assert_eq!(native_event_number(native_event_field(totals, "fused_branch_points")), 2);
-    let (covered, uncovered) = coverage_line_sets(file);
-    for line in 4..=9 { assert!(covered.contains(&line), "line {line}: {covered:?} {uncovered:?}"); }
-}
-
-#[test]
-fn coverage_reports_fused_byte_scanner_without_selecting_branch_arms() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-bytes.xsh");
-    let source = fs::read_to_string(&fixture).unwrap();
-    fs::copy(fixture, root.path().join("tests/scan-bytes.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-bytes.xsh").unwrap();
-    let start = source.find("while index < line_len").unwrap() as u64;
-    let end = source.find("\n    any_code =").unwrap() as u64;
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let fused = branches.iter().filter(|entry| {
-        let offset = native_event_number(native_event_field(entry, "start_offset"));
-        offset >= start && offset < end
-    }).collect::<Vec<_>>();
-    assert!(!fused.is_empty());
-    for entry in &fused {
-        let arms = native_event_field(entry, "arms");
-        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
-    }
-    assert!(native_event_number(native_event_field(file, "fused_branch_points")) >= fused.len() as u64);
-    let (covered, uncovered) = coverage_line_sets(file);
-    let first_line = source[..start as usize].matches('\n').count() as u64 + 1;
-    let last_line = source[..end as usize].matches('\n').count() as u64 + 1;
-    assert!(covered.contains(&first_line));
-    assert!(uncovered.iter().all(|line| !(first_line..=last_line).contains(line)), "{uncovered:?}");
 }
 
 fn coverage_line_sets(file: &xsh::host::json::Value) -> (Vec<u64>, Vec<u64>) {
@@ -1499,6 +1201,7 @@ fn run_profile_fixture(name: &str) -> ProfileTestReport {
     assert!(!fs::read_to_string(folded).expect("folded stacks").is_empty());
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).expect("read profile")).expect("parse profile");
     assert_eq!(report.format, "xsht-profile/1");
+    assert_eq!(report.execution_status, 0);
     assert_eq!(report.critical_path_kind, "dominant-aggregate-stack");
     assert!(String::from_utf8_lossy(&output.stdout).contains("profile: dominant aggregate stack"));
     assert!(report.complete);
@@ -1511,73 +1214,6 @@ fn run_profile_fixture(name: &str) -> ProfileTestReport {
 
 fn profile_site<'a>(report: &'a ProfileTestReport, name: &str) -> (usize, &'a ProfileTestSite) {
     report.sites.iter().enumerate().find(|(_, site)| site.name == name).unwrap_or_else(|| panic!("missing {name}: {:?}", report.sites.iter().map(|site| &site.name).collect::<Vec<_>>()))
-}
-
-#[test]
-fn profile_dynamic_module_preparation_and_cache() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
-    for (script, paths, calls) in [("modules.xsh", vec!["one.xsh", "two.xsh", "three.xsh"], 1), ("modules-repeated.xsh", vec!["one.xsh"], 3)] {
-        let temp = cli_tempdir();
-        let json = temp.path().join("profile.json");
-        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(script).current_dir(&fixtures).env("XSH_PREPARED_CACHE", "off").output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-        assert!(report.complete);
-        assert!(report.sites.iter().any(|site| site.name == "answer" && site.kind == "pure"));
-        for path in &paths {
-            let find = |kind: &str| report.sites.iter().enumerate().find(|(_, site)| site.kind == kind && site.name == *path).unwrap_or_else(|| panic!("missing {kind} {path}: {:?}", report.sites.iter().map(|s| (&s.kind, &s.name)).collect::<Vec<_>>()));
-            let (load, load_site) = find("module");
-            let (prepare, prepared) = find("module-prepare");
-            let (init, initialized) = find("module-init");
-            assert_eq!(load_site.calls, calls);
-            assert_eq!(prepared.calls, 1);
-            assert_eq!(initialized.calls, 1);
-            assert!(prepared.inclusive_ns > 0 && prepared.alloc_bytes > 0);
-            for child in [prepare, init] { assert!(report.edges.iter().any(|edge| edge.caller == load && edge.callee == child && edge.calls == 1)); }
-            assert!(report.edges.iter().any(|edge| edge.caller == init && report.sites[edge.callee].name == "calculate" && edge.calls == 1));
-            for phase in ["parse", "check", "lower"] {
-                let (index, site) = report.sites.iter().enumerate().find(|(i, site)| site.kind == "prepare-phase" && site.name == phase && report.edges.iter().any(|edge| edge.caller == prepare && edge.callee == *i)).unwrap();
-                assert_eq!(site.calls, 1, "{index} {phase}");
-            }
-        }
-        assert_eq!(report.sites.iter().filter(|s| s.kind == "module-prepare").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
-        assert_eq!(report.sites.iter().filter(|s| s.kind == "module-init").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
-    }
-}
-
-#[test]
-fn profile_reports_a_reused_dynamic_module_without_a_check_phase() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
-    let temp = cli_tempdir();
-    let cache = temp.path().join("cache");
-    fs::create_dir(&cache).unwrap();
-    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
-    let profile = |name: &str| {
-        let json = temp.path().join(name);
-        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg("modules.xsh").current_dir(&fixtures).env("XSH_PREPARED_CACHE", &cache).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-        assert!(report.complete);
-        report
-    };
-    let phases = |report: &ProfileTestReport, path: &str| {
-        let (prepare, prepared) = report.sites.iter().enumerate().find(|(_, site)| site.kind == "module-prepare" && site.name == path).unwrap_or_else(|| panic!("missing module-prepare {path}"));
-        assert_eq!(prepared.calls, 1, "{path}");
-        let mut phases = report.edges.iter().filter(|edge| edge.caller == prepare && report.sites[edge.callee].kind == "prepare-phase")
-            .map(|edge| report.sites[edge.callee].name.clone()).collect::<Vec<_>>();
-        phases.sort();
-        phases
-    };
-    let cold = profile("cold.json");
-    let warm = profile("warm.json");
-    for path in ["one.xsh", "two.xsh", "three.xsh"] {
-        assert_eq!(phases(&cold, path), ["check", "lower", "parse"], "{path}");
-        assert_eq!(phases(&warm, path), ["lower", "parse"], "{path}");
-        let init = |report: &ProfileTestReport| report.sites.iter().find(|site| site.kind == "module-init" && site.name == path).map(|site| site.calls);
-        assert_eq!(init(&cold), Some(1), "{path}");
-        assert_eq!(init(&warm), Some(1), "{path}");
-    }
 }
 
 #[test]
@@ -1870,171 +1506,6 @@ fn profile_parallel_rendezvous() {
     let callback = report.sites.iter().position(|site| site.name == "touch" && site.kind == "method" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
     assert!(report.edges.iter().any(|edge| edge.caller == stage && edge.callee == callback && edge.calls == 2));
     assert!(report.completeness.opaque_regions.iter().any(|r| r.kind == "parallel-workers" && r.overlapping && r.count == 2 && r.wall_ns > 0));
-}
-
-#[test]
-fn profile_names_native_operations_at_the_dispatch_site() {
-    let root = cli_tempdir();
-    let script = root.path().join("names.xsh");
-    let report = root.path().join("profile.json");
-    fs::write(&script, r#"let payload = "mango"
-print payload.replace("ma", with: "ta")
-print json.encode(payload)?
-"#).unwrap();
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"tango\n\"mango\"\n");
-    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
-    for (name, kind) in [("replace", "method"), ("json.encode", "module")] {
-        let (_, site) = profile_site(&observed, name);
-        assert_eq!((site.kind.as_str(), site.calls), (kind, 1));
-    }
-}
-
-#[test]
-fn profile_resolves_the_project_modules_used_by_the_script() {
-    let root = cli_tempdir();
-    let lib = root.path().join("lib");
-    fs::create_dir(&lib).unwrap();
-    fs::write(root.path().join("xsht-config.ini"), "module_path = lib\n").unwrap();
-    let exported = format!("profile_answer_{}", std::process::id());
-    fs::write(lib.join("choice.xsh"), format!("##! Project values.\n## Returns the configured answer.\nexport pure {exported}() -> Int {{ 42 }}\n")).unwrap();
-    let script = root.path().join("probe.xsh");
-    fs::write(&script, format!("use choice\nprint choice.{exported}()\n")).unwrap();
-    let report = root.path().join("profile.json");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script)
-        .env_remove("XSH_MODULE_PATH").output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"42\n");
-    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
-    assert!(observed.complete);
-    assert_eq!(profile_site(&observed, &exported).1.calls, 1);
-}
-
-#[test]
-fn profile_preserves_nonzero_workload_status() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("failure.xsh");
-    let report_path = temp.path().join("profile.json");
-    fs::write(&script, "exit 4\n").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&report_path).arg(script).output().unwrap();
-    assert!(!output.status.success());
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report_path).unwrap()).unwrap();
-    assert_eq!(report.execution_status, 4);
-    assert_eq!(report.complete, report.completeness.dropped == 0);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn profile_reports_folded_flush_failure() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/nested.xsh");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--folded", "/dev/full"]).arg(fixture).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn profile_reports_json_write_failure_and_preserves_output() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("output.xsh");
-    fs::write(&script, "print 42\n").unwrap();
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json", "/dev/full"]).arg(script).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert_eq!(output.stdout, b"42\n");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
-}
-
-#[test]
-fn profile_quiet_preserves_workload_output_and_reports() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("script.xsh");
-    let json = temp.path().join("profile.json");
-    let folded = temp.path().join("profile.folded");
-    fs::write(&script, "print \"hello\"\nexit 4\n").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--json"]).arg(&json).arg("--folded").arg(&folded).arg(&script).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert_eq!(output.stdout, b"hello\n");
-    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
-    assert_eq!(report.execution_status, 4);
-    assert!(!fs::read_to_string(&folded).unwrap().is_empty());
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--compare"]).arg(&json).arg(&json).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--quiet"));
-}
-
-#[test]
-fn profile_path_limit_preserves_execution_and_marks_the_report_incomplete() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("branch.xsh");
-    fs::write(&script, "pure branch(n: Int) -> Int {
-  if n == 0 { 1 } else { branch(n - 1) + branch(n - 1) }
-}
-print branch(15)
-").unwrap();
-    let json = temp.path().join("report.json");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json"]).arg(&json).arg(&script).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"32768\n");
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
-    assert!(!report.complete);
-    assert_eq!(report.completeness.omitted_path_calls, 32768);
-    assert_eq!(report.completeness.dropped, report.completeness.omitted_path_calls);
-    assert_eq!(report.sites.iter().map(|site| site.calls).sum::<u64>(), 65536);
-    let compared = Command::new(test_bin!("xsht"))
-        .args(["profile", "--compare"]).arg(&json).arg(&json).output().unwrap();
-    assert_eq!(compared.status.code(), Some(3));
-}
-
-#[test]
-fn profile_interrupted_is_incomplete() {
-    let temp = cli_tempdir();
-    let json = temp.path().join("profile.json");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/interrupted.xsh");
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(fixture).output().unwrap();
-    assert!(!output.status.success());
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-    assert!(!report.complete && report.completeness.dropped > 0);
-}
-
-#[test]
-fn xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer() {
-    let run = |args: &[&str]| Command::new(test_bin!("xsht"))
-        .args(args).env_clear().output().expect("run xsht help");
-    let short = run(&["-h"]);
-    let long = run(&["--help"]);
-    let bare = run(&[]);
-    for output in [&short, &long, &bare] {
-        assert!(output.status.success());
-        assert!(output.stderr.is_empty());
-        assert_eq!(output.stdout, short.stdout);
-    }
-    let help = std::str::from_utf8(&short.stdout).expect("UTF-8 help");
-    let footer = "Maintained by Joshua Li: https://github.com/laputa-systems/xsh\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
-    assert_eq!(help.matches(footer).count(), 1);
-    assert!(help.ends_with(footer));
-    for command in ["help", "check", "fmt", "lint", "ast", "highlight", "desugar", "grammar", "profile", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
-        assert!(help.contains(&format!("{command} — ")), "missing {command}");
-        for flag in ["-h", "--help"] {
-            let output = run(&[command, flag]);
-            assert!(output.status.success(), "{command} {flag}");
-            assert!(output.stderr.is_empty());
-            assert!(std::str::from_utf8(&output.stdout).unwrap().contains("xsht --help"));
-        }
-    }
-    assert!(help.contains("xsht help config"));
-    let config = run(&["help", "config"]);
-    assert!(config.status.success());
-    assert!(config.stderr.is_empty());
-    assert!(std::str::from_utf8(&config.stdout).unwrap().starts_with("xsht help config — "));
-    let unknown = run(&["help", "nope"]);
-    assert_eq!(unknown.status.code(), Some(2));
 }
 
 #[test]

@@ -141,7 +141,8 @@ pub fn record_schemas() -> BTreeMap<&'static str, Type> {
         ("UnixUtmp", unix_utmp_type()),
         ("UnixWindowSize", unix_window_size_type()),
         ("User", user_record_type()),
-        ("YamlNode", yaml_node_type()),
+        ("YamlNode", yaml_node_type(false)),
+        ("YamlSourceNode", yaml_node_type(true)),
     ])
 }
 static RECORD_SCHEMAS: LazyLock<BTreeMap<&'static str, Type>> = LazyLock::new(record_schemas);
@@ -324,9 +325,9 @@ pub fn regex_match_type() -> Type {
     ]))
 }
 
-pub(crate) fn yaml_node_type() -> Type {
+pub(crate) fn yaml_node_type(source: bool) -> Type {
     let pair = Type::Record(name_type_map(vec![("key", Type::Int), ("value", Type::Int)]));
-    Type::Record(name_type_map(vec![
+    let mut fields = name_type_map(vec![
         ("kind", Type::Str),
         ("style", Type::Str),
         ("text", Type::Str),
@@ -336,7 +337,13 @@ pub(crate) fn yaml_node_type() -> Type {
         ("end_column", Type::Int),
         ("items", Type::List(Box::new(Type::Int))),
         ("entries", Type::List(Box::new(pair))),
-    ]))
+    ]);
+    if source {
+        fields.insert("anchor".into(), Type::Optional(Box::new(Type::Str)));
+        fields.insert("tag".into(), Type::Optional(Box::new(Type::Str)));
+        fields.insert("target".into(), Type::Optional(Box::new(Type::Int)));
+    }
+    Type::Record(fields)
 }
 
 pub fn diff_result_type() -> Type {

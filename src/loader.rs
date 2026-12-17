@@ -743,6 +743,12 @@ impl<'path> EntryOperand<'path> {
         if path.to_str().is_none() {
             operand.importer = entry_import_path(Path::new(path.to_string_lossy().as_ref()));
             operand.cacheable = false;
+        } else if path.components().any(|part| part == std::path::Component::ParentDir)
+            && let Some(resolved) = operand.cache_path()
+        {
+            // Keep relative import probes valid after an alternate spelling's
+            // intermediate directory is removed. The OS resolves symlinks before `..`.
+            operand.importer = resolved.to_owned();
         }
         operand
     }

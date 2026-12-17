@@ -123,6 +123,10 @@ passes them to a command without splitting a name that contains a space:
   Compare scalar `.text` before type conversion. The one-based `.line` and
   `.column` already include the adjustment from Python's zero-based
   `start_mark`. A block script starts at its `|` or `>` indicator.
+  For an edit that must distinguish `*build` from its definition, use
+  `yaml.source(text)?`. Slice the alias at its own coordinates and follow
+  `.target` to inspect the anchored node. A flow collection span includes
+  its anchor and tag. A scalar span starts at its content or indicator.
 - **Check for a codec before porting a parser.** `dev/check_workflows.py`
   carried its own parser for a YAML subset; the XSH port calls `yaml.decode`
   and narrows the result. YAML 1.2 resolution keeps a key such as `on` a
@@ -417,11 +421,11 @@ Linux x86_64.
   logic in a module and the hooks in a thin entry script. Write the cleanup
   in a `defer` that acts only while a state variable says the run is still in
   flight.
-- **Path kind tests fail on a missing path.** Python's `is_dir`, `is_file` and
-  `is_symlink` answer `False`; XSH's fail with `No such file or directory`
-  (XSH-421). `exists()` answers `false` but follows symlinks. Use one helper
-  that calls `fs.stat(path, follow_symlinks: false)` and maps `ENOENT` and
-  `ENOTDIR` to null, as `leases.entry_kind` does.
+- **Ask for the kind once when a path may be missing.** Use
+  `entry.kind()? == "symlink"` to include dangling links, or
+  `entry.kind(follow_symlinks: true)? == "file"` to test the target.
+  A missing component or non-directory prefix gives null. Permission errors
+  and loops encountered during lookup still fail.
 - **Python `flock` and `fs.lock` coordinate.** Both take `flock(2)` on the
   same file, so a Python holder makes the XSH port report busy and the
   reverse; test both directions. Nonblocking contention is a failure with
@@ -605,8 +609,8 @@ these lessons.
   (XSH-470), so keep a short insertion sort for medians. `f"{x:.2f}"` is
   rejected: use `Float.format` and pad with `:>N`. Build a multi-line
   string with a list and `join("\n")`.
-- **`Path.exists()` before `is_file()`.** A missing path is an error, not
-  false (XSH-421). `Path.resolve()` of a missing path also fails (XSH-477).
+- **`is_file()`, `is_dir()` and `is_symlink()` are strict.** Use `kind()` for
+  missing paths. `Path.resolve()` of a missing path still fails (XSH-477).
 - **Do not branch on `Any == false`.** It failed the compile with
   `compact.indexed-build` (XSH-475); read the value into a `Bool?` first.
 - **Test host orchestration with a fake `docker` first on `PATH`.** The

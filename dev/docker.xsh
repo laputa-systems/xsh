@@ -25,8 +25,8 @@ export error ImageError = InvalidIdentity(detail: Str) | Unavailable(raw_status:
 ## A container the gate started could not be shown to be gone.
 export error ContainerError = InvalidIdentity(detail: Str) | Survived(id: Str) | Unverified(id: Str, detail: Str)
 
-## The mounted outputs still held a file the host user does not own after a repair.
-export error OwnershipError = Unrepaired(file: Str, command: Str)
+## Mounted-output ownership could not be verified after a repair.
+export error OwnershipError = Unrepaired(file: Str, command: Str, failures: Int) | VerificationFailed(status: Int, detail: Str)
 
 proc host_link_tools(ctx: context.Context) [env, fs, error] -> Result[HostLinkTools?, Error] {
   return null when ctx.host_os != .Linux or ctx.host_arch != .X86_64
@@ -67,9 +67,24 @@ proc forge_settings(ctx: context.Context) [fs, error] -> Result[List[Str], Error
 ## for the container's target, as `buildlib tools install forge --target`
 ## installs it. Without one the container builds with LLVM, and with
 ## `XSH_CODEGEN=forge` that is an error. `XSH_CODEGEN=llvm` mounts none.
-export proc container_forge(ctx: context.Context) [env, fs, error] -> Result[ContainerForge?, Error] {
+## A dist container mounts Forge only for explicit `XSH_CODEGEN=forge` on a
+## Linux target; default dist and Darwin stay on LLVM.
+export proc container_forge(ctx: context.Context, dist = false) [env, fs, error] -> Result[ContainerForge?, Error] {
   let choice = env.get_or(codegen.variable, "")?.trim()
-  return null when choice == "llvm"
+  if dist {
+    return null when choice in ["", "llvm"]
+    guard choice == "forge" else {
+      return Err(codegen.CodegenError.UnknownBackend(value: choice))
+    }
+    guard ctx.target.os == "linux" else {
+      return Err(codegen.CodegenError.UnsupportedTarget(target: ctx.target.triple))
+    }
+  } else {
+    return null when choice == "llvm"
+    guard choice in ["", "forge"] else {
+      return Err(codegen.CodegenError.UnknownBackend(value: choice))
+    }
+  }
   let named = env.get_or("XSH_DOCKER_FORGE", "")?.trim()
   var root = null
   if named != "" {
@@ -221,12 +236,18 @@ pure container_command(ctx: context.Context, operation: Str, build_only: Bool, f
   return command when forge == null
   let copy = f"cp -R {forge_mount} {forge_root}"
   let tool = f"{forge_root}/bin/forge"
+  let strict = if operation == "dist" { " --no-store --no-llvm-fallback" } else { "" }
   if command[0] == "cargo" and command[1] == "run" {
-    let build = f"{tool} build --quiet --target {ctx.target.triple} -p xsh --bin xsh"
+    let build = f"{tool} build --quiet --target {ctx.target.triple} -p xsh --bin xsh{strict}"
     let interpreter = f"/work/target/{ctx.target.triple}/debug/xsh"
     return ["sh", "-c", f"{copy} && {build} && exec \"$@\"", "sh", interpreter, "dev/main.xsh", "--", "internal", operation]
   }
-  let rewritten = if command[0] == "cargo" { [tool, @command[1..]] } else { command }
+  let rewritten = if command[0] == "cargo" {
+    let base = [tool, @command[1..]]
+    if operation == "dist" { [@base, "--no-store", "--no-llvm-fallback"] } else { base }
+  } else {
+    command
+  }
   ["sh", "-c", f"{copy} && exec \"$@\"", "sh", @rewritten]
 }
 
@@ -310,6 +331,8 @@ export pure internal_argv(
     forge_arguments = [
       "-v",
       f"{selected.root}:{forge_mount}:ro",
+      "-e",
+      f"{codegen.variable}=forge",
       "-e",
       f"XSH_FORGE={forge_root}/bin/forge",
       "-e",
@@ -444,7 +467,7 @@ proc internal_command(
   let stress_repeat = if operation == "test-linux" { env.get_or("XSH_OS_STRESS_REPEAT", "")? } else { "" }
   let source_identity = if operation == "dist" { dist_source_identity()? } else { [] }
   let available_link_tools = host_link_tools(ctx)?
-  let forge = if operation == "dist" { null } else { container_forge(ctx)? }
+  let forge = container_forge(ctx, dist: operation == "dist")?
   var common_git = null
   let git_entry = fp"{ctx.root}/.git"
   if gate_operation(operation) or (linux_test_operation(operation) and git_entry.exists() and git_entry.is_file()) {
@@ -516,12 +539,24 @@ export proc repair_mounted_outputs(ctx: context.Context, after_cancellation = fa
   }
   let container_written = [fp"{ctx.root}/.work/gate", fp"{ctx.root}/.work/consolidation", fp"{ctx.root}/.work/test-records"]
   let outputs = [ctx.target_dir.display(), @[output.display() for output in container_written if output.exists()?]]
-  stages.execute(
-    stages.command("container-ownership-repair", ctx.target.triple, "chown", ["chown", "-R", f"{uid}:{gid}", @outputs], ctx.root, {}),
-  )
-  let stray = run.capture --text find @outputs ! -uid $uid -print -quit
+  let owner = f"{uid}:{gid}"
+  let repair = run.capture --text chown -R $owner @outputs
+  let failures = [line for line in repair.stderr.split("\n") if line != ""].len()
+  # Alpine BusyBox and GNU find both accept a numeric UID via -user.
+  let stray = run.capture --text find @outputs ! -user $uid -print -quit
   let first = stray.stdout.trim()
-  return Err(OwnershipError.Unrepaired(file: first, command: f"chown -R {uid}:{gid} {outputs.join(" ")}")) when first != ""
+  if first != "" {
+    let command = f"chown -R {uid}:{gid} {outputs.join(" ")}"
+    eprint f"ownership repair is unverified ({failures} chown failures; {first} is not owned by the host user); repair it by hand with: {command}"
+    return Err(OwnershipError.Unrepaired(file: first, command:, failures:))
+  }
+  let status = stray.status.shell_code()?
+  if status != 0 {
+    let detail = stray.stderr.trim().replace("\r", with: "\\r").replace("\n", with: "\\n")[..512]
+    eprint f"ownership verification: find exit {status}: {detail}"
+    return Err(OwnershipError.VerificationFailed(status:, detail:))
+  }
+  print "ownership repair verified"
   if after_cancellation {
     stages.ensure_dir(fp"{ctx.root}/.work/tmp")
     marker.write("repaired")

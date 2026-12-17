@@ -1,7 +1,7 @@
 use super::{Binding, Checker, FxHashSet, Name};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Label};
 use crate::source::Span;
-use crate::sema::types::Type;
+use crate::sema::types::{ModuleOrigin, Type};
 use crate::syntax::arena::{
     ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaStreamStage, ExprId,
 };
@@ -22,6 +22,7 @@ impl Checker {
         source: &str,
         input: ExprId,
         stages: crate::syntax::arena::ArenaRange,
+        expected: Option<&Type>,
     ) -> Type {
         let pipeline_input = input;
         let input_ty = self.check_expr_arena(arena, source, input, None);
@@ -97,6 +98,19 @@ impl Checker {
                     output: current.clone(),
                 },
             );
+        }
+        // A final map constructs a fresh list. Check its module at the item
+        // boundary, as for a list literal, without widening a stored list or
+        // changing the types recorded for intermediate stages.
+        if previous_stage.kind == StreamStageKind::Map
+            && let Some(Type::List(expected_item)) = expected
+            && let Type::Module(contract) = expected_item.as_ref()
+            && matches!(contract.origin, ModuleOrigin::Contract(_))
+            && let Type::Stream(item) = &current
+            && matches!(item.as_ref(), Type::Module(_))
+        {
+            self.expect_type(expected_item, item, arena.arena.span(previous_stage.span));
+            return Type::List(expected_item.clone());
         }
         match current {
             Type::Stream(item) => Type::List(item),
@@ -1369,7 +1383,7 @@ mod inferred_sort_key_tests {
         assert!(!checked.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error), "{:?}", checked.diagnostics);
 
         for source in [
-            "pure unsupported() { [1] |> map { |item| 1.5 } |> sort }\n",
+            "pure unsupported() { [1] |> map { |item| 1ms } |> sort }\n",
             "pure unresolved() { [] |> sort }\n",
             "pure empty_source() -> Int { let ignored = [] |> map { |item| return 1 } |> sort |> take(0); 0 }\n",
             "pure maybe_source(items: List[Int]) -> Int { let ignored = items |> map { |item| return 1 } |> sort |> take(0); 0 }\n",
@@ -1470,7 +1484,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
     #[test]
     fn deferred_sort_key_domains_reject_unsupported_and_dynamic_siblings() {
         for (key_type, key_value, expected) in [
-            ("Float", "1.5", DiagnosticCode::CheckStreamSort),
+            ("Duration", "1ms", DiagnosticCode::CheckStreamSort),
             ("List[Str]", "[\"a\"]", DiagnosticCode::CheckStreamSort),
             ("Str?", "null", DiagnosticCode::CheckStreamSort),
             ("Any", "key", DiagnosticCode::CheckDynamicBoundary),
@@ -1498,7 +1512,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
     #[test]
     fn generic_key_predicates_reject_distinct_invalid_domains_and_row_tails() {
         for (body, rejected) in [
-            ("[value] |> sort", "Float"),
+            ("[value] |> sort", "Duration"),
             ("[value] |> sort", "UInt"),
             ("[value] |> sort", "Bytes"),
             ("[value] |> sort", "List[Int]"),

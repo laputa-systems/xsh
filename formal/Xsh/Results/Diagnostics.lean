@@ -54,6 +54,42 @@ theorem returned_err_retains_existing_frames (region : SourceSpan S) (descriptio
     leaveContext description region (.ok (.err (.error error))) = .ok (.err (.error error)) :=
   rfl
 
+/-- A secondary cleanup diagnostic uses a copy of the failure with its active
+    contexts attached innermost-first. The projection does not revise either
+    the stored cleanup failure or the primary outcome. -/
+def cleanupReportMessage (active : List (ErrorContext S)) (original : ErrorData D I S) : String :=
+  if original.abort.isSome then original.message
+  else (active.reverse.foldl (fun error context => appendContext context error) original).message
+
+theorem cleanup_report_innermost_first (outer inner : ErrorContext S) (error : ErrorData D I S)
+    (ordinary : error.abort = none) :
+    cleanupReportMessage [outer, inner] error = (appendContext outer (appendContext inner error)).message := by
+  simp [cleanupReportMessage, ordinary]
+
+private def cleanupReportSample : ErrorData String Unit Unit :=
+  { family := "AssertionError", variant := "Failed", kind := "AssertionError.Failed"
+    message := "assertion failed: false: cleanup failure", payload := [], facets := [], span := none
+    contexts := [], cause := none, abort := none }
+
+/-- The native control observes these strings with and without active scopes. -/
+theorem cleanup_report_messages :
+    cleanupReportMessage [] cleanupReportSample = "assertion failed: false: cleanup failure" ∧
+    cleanupReportMessage [⟨"ctx", some "outer", none⟩, ⟨"ctx", some "inner", none⟩] cleanupReportSample =
+      "assertion failed: false: cleanup failure (ctx: inner) (ctx: outer)" := by
+  decide
+
+/-- The comparison operands are rendered separately; the nominal error's
+    message records the condition and the optional user message. A supplied
+    empty string is still a supplied message. -/
+def assertionFailureMessage (condition : String) (detail : Option String) : String :=
+  "assertion failed: " ++ condition ++ (detail.map (": " ++ ·)).getD ""
+
+theorem comparison_assertion_message_observations :
+    assertionFailureMessage "1 + 1 == 3" none = "assertion failed: 1 + 1 == 3" ∧
+    assertionFailureMessage "1 + 1 == 3" (some "entrée") = "assertion failed: 1 + 1 == 3: entrée" ∧
+    assertionFailureMessage "1 + 1 == 3" (some "") = "assertion failed: 1 + 1 == 3: " := by
+  decide
+
 inductive Surface where
   | exportedDeclaration
   | moduleContract

@@ -28,7 +28,7 @@ if args[0] == "run" {{
   p"{probe}".write("writable")?
 }}
 """, mode: 0o755)
-    env ({PATH: tools, XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "fixture"}) {
+    env ({PATH: tools, XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "fixture", XSH_CODEGEN: "llvm"}) {
       docker_workflows.run_internal({...fixtures.linux_context(checkout)?, host_arch: target_policy.Aarch64}, operation, false, [])
     }
     assert probe.read_text()? == "writable"
@@ -325,7 +325,7 @@ log.write(previous + args.join("|") + "\\n")?
     target_dir: fp"{root}/host-target-x86",
   }
   let inherited_path = env.get_or("PATH", "")?
-  env ({PATH: f"{tools}:{inherited_path}", XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:linux-isolation", DIST_PROFILE: "release"}) {
+  env ({PATH: f"{tools}:{inherited_path}", XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:linux-isolation", DIST_PROFILE: "release", XSH_CODEGEN: "llvm"}) {
     workflows.linux_test(mac_arm, true)
     workflows.linux_test(linux_arm_override, true)
     workflows.linux_test(mac_x86_override, true)
@@ -596,6 +596,30 @@ test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
 
   match releases.validate_artifacts(release_ctx, tag) {
     Ok(_) => test.fail("unexpected artifact passed validation")
+    Err(error) => assert "StageError.Failed" in error.message, error.message
+  }
+}
+
+test test_a_validated_target_subset_treats_other_targets_as_unexpected { |ctx|
+  let root = test.temp_dir(ctx, name: "release-subset-validate")?
+  let artifact_dir = fp"{root}/dist"
+  artifact_dir.mkdir()
+  let release_ctx = fixtures.linux_context(root)?
+  let tag = "release-test"
+  let linux = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+  for triple in linux {
+    let suffix = target_policy.release_suffix(triple)?
+    for product in target_policy.products {
+      let artifact = fp"{artifact_dir}/{product}-{tag}-{suffix}"
+      artifact.write("release artifact", mode: 0o755)
+      fp"{artifact}.sha256".write(releases.checksum_line(artifact)?)
+    }
+  }
+
+  releases.validate_artifacts(release_ctx, tag, linux)
+  match releases.validate_artifacts(release_ctx, tag) {
+    Ok(_) => test.fail("the full set validated without Darwin products")
     Err(error) => assert "StageError.Failed" in error.message, error.message
   }
 }
@@ -969,6 +993,79 @@ test test_container_forge_finds_the_locked_release_in_the_buildlib_cache { |ctx|
   }
 }
 
+test test_container_forge_for_dist_requires_explicit_linux_forge { |ctx|
+  let root = test.temp_dir(ctx, name: "dist-container-forge")?
+  fp"{root}/.github".mkdir()
+  let digest = "88555b3088555b3088555b3088555b3088555b3088555b3088555b3088555b30"
+  fp"{root}/.github/tools.lock.json".write(
+    f"{{\"schema\": 1, \"tools\": {{\"forge\": {{\"assets\": {{\"aarch64-unknown-linux-musl\": {{\"sha256\": \"{digest}\"}}}}}}}}}}",
+  )
+  fp"{root}/.github/forge.env".write("# comment\n\nFORGE_NO_LLVM_FALLBACK=1\n")
+  let lifecycle_ctx = fixtures.linux_aarch64_context(root, "dist")?
+  let install = fp"{root}/cache/laputa-tools/forge/{digest}"
+  fp"{install}/bin".mkdir()
+  fp"{install}/lib".mkdir()
+  fp"{install}/bin/forge".write("")
+  fp"{install}/lib/librustc_codegen_forge.so".write("")
+  env ({XDG_CACHE_HOME: fp"{root}/cache".display(), XSH_DOCKER_FORGE: "", XSH_CODEGEN: ""}) {
+    assert docker_workflows.container_forge(lifecycle_ctx, dist: true)? == null
+    assert docker_workflows.container_forge(lifecycle_ctx)?.require(docker_workflows.ContainerForge)?.root == install
+  }
+  env ({XDG_CACHE_HOME: fp"{root}/cache".display(), XSH_DOCKER_FORGE: "", XSH_CODEGEN: "llvm"}) {
+    assert docker_workflows.container_forge(lifecycle_ctx, dist: true)? == null
+  }
+  env ({XDG_CACHE_HOME: fp"{root}/cache".display(), XSH_DOCKER_FORGE: "", XSH_CODEGEN: "forge"}) {
+    let found = docker_workflows.container_forge(lifecycle_ctx, dist: true)?.require(docker_workflows.ContainerForge)?
+    assert found.root == install
+    assert found.settings == ["FORGE_NO_LLVM_FALLBACK=1"]
+    let darwin_ctx = fixtures.darwin_context(root, "dist")?
+    match docker_workflows.container_forge(darwin_ctx, dist: true) {
+      Ok(_) => test.fail("Darwin dist accepted Forge")
+      Err(cause) => assert "UnsupportedTarget" in cause.message
+    }
+    let missing = fp"{root}/missing-forge"
+    missing.mkdir()
+    env ({XSH_DOCKER_FORGE: missing.display()}) {
+      match docker_workflows.container_forge(lifecycle_ctx, dist: true) {
+        Ok(_) => test.fail("dist Forge accepted an install without its plugin")
+        Err(cause) => assert "MissingForge" in cause.message
+      }
+    }
+  }
+  env ({XDG_CACHE_HOME: fp"{root}/cache".display(), XSH_DOCKER_FORGE: "", XSH_CODEGEN: "gcc"}) {
+    match docker_workflows.container_forge(lifecycle_ctx, dist: true) {
+      Ok(_) => test.fail("dist Forge accepted an unknown backend")
+      Err(cause) => assert "UnknownBackend" in cause.message
+    }
+  }
+}
+
+test test_dist_docker_mounts_forge_and_passes_strict_flags {
+  let ctx = fixtures.linux_context(p"/repo", "dist")?
+  let forge = {root: p"/host/cache/laputa-tools/forge/abc", settings: ["FORGE_NO_LLVM_FALLBACK=1"]}
+  let argv = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "dist", false, 1000, 1000, "", [], forge:)?
+  assert "/host/cache/laputa-tools/forge/abc:/opt/forge-install:ro" in argv
+  assert "XSH_CODEGEN=forge" in argv
+  assert "XSH_FORGE=/opt/forge/bin/forge" in argv
+  assert "FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so" in argv
+  assert "FORGE_HOME=/tmp/forge-home" in argv
+  assert "FORGE_STORE=/work/target/forge-store" in argv
+  assert "FORGE_NO_LLVM_FALLBACK=1" in argv
+  assert argv[argv.len() - 9..] == [
+    "sh",
+    "-c",
+    "cp -R /opt/forge-install /opt/forge && /opt/forge/bin/forge build --quiet --target x86_64-unknown-linux-musl -p xsh --bin xsh --no-store --no-llvm-fallback && exec \"$@\"",
+    "sh",
+    "/work/target/x86_64-unknown-linux-musl/debug/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "dist",
+  ]
+  let build = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "dist", false, 1000, 1000, "", [], forge:, build_only: true)?
+  assert build[build.len() - 2..] == ["--no-store", "--no-llvm-fallback"]
+}
+
 test test_musl_linker_translates_direct_linker_arguments_and_preserves_others { |ctx|
   let root = test.temp_dir(ctx, name: "musl-linker-adapter")?
   let tools = fp"{root}/tools"
@@ -1019,7 +1116,7 @@ test test_gate_docker_uses_linked_worktree_common_dir_despite_git_overrides { |c
   let log = fp"{root}/docker.log"
   fp"{tools}/docker".write(f"#!/bin/sh\nif [ \"$1\" = image ]; then printf 'sha256:%064d\\n' 0; else printf '%s\\n' \"$@\" > '{log}'; fi\n", mode: 0o755)
   let inherited_path = env.get_or("PATH", "")?
-  env ({PATH: f"{tools}:{inherited_path}", XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "fixture", GIT_DIR: f"{root}/foreign", GIT_COMMON_DIR: f"{root}/other"}) {
+  env ({PATH: f"{tools}:{inherited_path}", XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "fixture", GIT_DIR: f"{root}/foreign", GIT_COMMON_DIR: f"{root}/other", XSH_CODEGEN: "llvm"}) {
     for operation in ["gate-lane", "test-linux"] {
       let status = docker_workflows.run_internal_status({...fixtures.linux_context(linked)?, host_arch: target_policy.Aarch64}, operation, false, [])?
       assert status.exited_with(0)

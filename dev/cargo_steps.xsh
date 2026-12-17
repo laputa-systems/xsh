@@ -324,13 +324,20 @@ proc execute_linux_test(step: Step, lock_file: Path, runner: Path) [process, env
   }
 }
 
-## Forwards musl aliases through the selected mold C driver.
+## Forwards x86-64 musl link flags through an explicitly selected Clang driver.
 export proc mold_driver_spec(spec: contract.CommandSpec) [env, error] -> Result[contract.CommandSpec, Error] {
   return spec when spec.target != "x86_64-unknown-linux-musl"
   let linker = if "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER" in spec.environment.keys() {
     spec.environment.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER")?.require(Str)?
   } else { env.get_or("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "")? }
-  return spec when linker != "/usr/local/bin/xsh-mold-linker"
+  return spec when linker not in [
+    "/usr/local/bin/xsh-mold-linker",
+    "clang",
+    "clang-23",
+    "/usr/bin/clang",
+    "/usr/bin/clang-23",
+    "/opt/llvm/bin/clang-23",
+  ]
   return spec when "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS" not in spec.environment.keys()
   let environment = spec.environment.require(MuslFlags)?
   let flags = environment.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS

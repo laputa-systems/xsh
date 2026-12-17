@@ -879,6 +879,7 @@ impl ProcessInvocationBuilder {
             redirections: self.redirections,
             timeout: self.timeout,
             cpu_max: self.cpu_max,
+            child_umask: None,
             accepted_exit_codes: self.accepted_exit_codes,
             namespaces: None,
             confinement: None,
@@ -6364,12 +6365,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     #[cold]
     #[inline(never)]
     fn run_return_row(&mut self, index: usize, row: u32, value: ImmediateOperand, call_span: Span) -> Result<(), RuntimeError> {
-        let Some(value) = self.eval_immediate_operand(index, value, call_span)? else {
-            return Ok(());
-        };
         let instruction = self.calls[index].execution.immediate_statement(row);
         let application = self.calls[index].execution.program().application_return(instruction, &self.calls[index].applications)
             .map_err(|error| indexed_error(error, call_span))?;
+        let Some(value) = self.eval_immediate_operand(index, value, call_span)? else {
+            return Ok(());
+        };
         self.complete_return(index, value, false, application)
     }
 

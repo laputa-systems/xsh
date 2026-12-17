@@ -13,21 +13,6 @@ const CHUNK_BYTES = 65536
 
 type YesOptions = {help: Bool, version: Bool, words: List[Str]}
 
-# LINE repeated COUNT times, built by doubling.
-pure repeated(line: Bytes, count: Int) -> Bytes {
-  var out = line
-  var copies = 1
-
-  while copies * 2 <= count {
-    out = bytes.concat([out, out])
-    copies *= 2
-  }
-
-  return out when copies == count
-
-  bytes.concat([out, out[..(count - copies) * line.len()]])
-}
-
 # GNU yes names the stream in its write diagnostic, so a full or failed stdout
 # reads `yes: standard output: STRERROR` rather than the generic `write error`.
 proc write_chunk(chunk: Bytes) [process, env, io] {
@@ -85,7 +70,7 @@ proc main(...argv: List[Bytes]) [process, env, error, io] {
   let line = bytes.concat(pieces)
   let line_len = line.len()
   let count = if line_len > CHUNK_BYTES { 1 } else { CHUNK_BYTES / line_len }
-  let chunk = repeated(line, count)
+  let chunk = line.repeat(count)?
 
   # Keep writes bounded so a closed pipe can stop the producer before it
   # accumulates output in memory.

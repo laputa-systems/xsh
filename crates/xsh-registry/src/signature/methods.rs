@@ -121,6 +121,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Effectful,
                     RuntimeOp::PathResolve,
                 ),
+                method(
+                    "resolve_lenient",
+                    Vec::new(),
+                    result(Type::Path),
+                    Effectful,
+                    RuntimeOp::PathResolveLenient,
+                ),
                 method_with_arg_check(
                     "strip_prefix",
                     vec![param("prefix", Type::Path)],
@@ -256,6 +263,20 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     result(Type::Unit),
                     Effectful,
                     RuntimeOp::FsWrite,
+                ),
+                method(
+                    "write_new",
+                    vec![param("data", Type::Bytes)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsWriteNew,
+                ),
+                method(
+                    "write_new",
+                    vec![param("data", Type::Str)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsWriteNew,
                 ),
                 method(
                     "write_atomic",
@@ -421,6 +442,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     result(Type::Bool),
                     Effectful,
                     RuntimeOp::FsIsSymlink,
+                ),
+                method(
+                    "kind",
+                    vec![default_param("follow_symlinks", Type::Bool)],
+                    result(Type::Optional(Box::new(Type::Str))),
+                    Effectful,
+                    RuntimeOp::FsPathKind,
                 ),
             ]),
         },

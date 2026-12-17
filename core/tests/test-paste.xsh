@@ -98,3 +98,44 @@ test test_paste_trailing_backslash_diagnostic_matches_gnu { |ctx|
   let expected = bytes.concat([bytes.from_text("paste: delimiter list ends with an unescaped backslash: "), b"\\\n"])
   assert err.read_bytes()? == expected
 }
+
+test test_paste_parallel_read_error_preserves_columns_and_rows { |ctx|
+  let root = test.temp_dir(ctx, name: "paste-read-error")?
+  let directory = fp"{root}/directory"
+  directory.mkdir()
+  let left = fp"{root}/left"
+  let right = fp"{root}/right"
+  let script = fp"{ctx.core_dir}/paste.xsh"
+  left.write(b"a\nb\n")
+  right.write(b"1\n2\n3\n")
+  let diagnostic = bytes.from_text(f"paste: {directory}: Is a directory\n")
+  for item in [
+    {paths: [directory, left, right], expected: b",a:1\n,b:2\n,:3\n"},
+    {paths: [left, directory, right], expected: b"a,:1\nb,:2\n,:3\n"},
+    {paths: [left, right, directory], expected: b"a,1:\nb,2:\n,3:\n"},
+  ] {
+    let paths = item.paths
+    let output = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} $script -- -d ",:" @paths
+    assert output.status.exited_with(1)
+    assert output.stdout == item.expected
+    assert output.stderr == diagnostic
+  }
+
+  left.write(b"a\0b\0")
+  right.write(b"1\0")
+  let nul = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} $script -- -z -d ",:" $left $directory $right
+  assert nul.status.exited_with(1)
+  assert nul.stdout == b"a,:1\0b,:\0"
+  assert nul.stderr == diagnostic
+}
+
+test test_paste_open_failure_still_aborts_before_output { |ctx|
+  let root = test.temp_dir(ctx, name: "paste-open-error")?
+  let left = fp"{root}/left"
+  let missing = fp"{root}/missing"
+  left.write(b"a\nb\n")
+  let output = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/paste.xsh" -- $left $missing $left
+  assert output.status.exited_with(1)
+  assert output.stdout == b""
+  assert output.stderr == bytes.from_text(f"paste: {missing}: No such file or directory\n")
+}

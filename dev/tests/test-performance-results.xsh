@@ -597,6 +597,12 @@ test test_cli_matches_the_python_usage_and_exit_contract [fs, process, net, erro
   assert ran.stdout == "Selected scope: passed (1 cases; cargo)\nResults: passed=1\nChild status: 0\nCoverage: complete\nUnresolved: none\nFull: not run\n", ran.stdout
 }
 
+test test_result_rendering_keeps_python_unicode_escapes {
+  let text = "a\u{1f}\u{7f}\u{85}é中🦀e\u{301}\u{2028}\u{2029}"
+  assert results.py_quote(text) == "\"a\\u001f\\u007f\\u0085\\u00e9\\u4e2d\\ud83e\\udd80e\\u0301\\u2028\\u2029\""
+  assert results.py_repr(text) == "'a\\x1f\\x7f\\x85é中🦀e\u{301}\\u2028\\u2029'"
+}
+
 test test_json_parity_details_follow_python [error] {
   assert results.decode_json("""{"a": 1, "a": 2}""", true) is Err(_)
   assert results.decode_json("""{"a": 1, "a": 2}""", false) is Ok(_)
@@ -615,4 +621,31 @@ test test_json_parity_details_follow_python [error] {
   assert results.py_splitlines_keepends("a\r\nb\x0bc\u{2028}d\ne") == ["a\r\n", "b\x0b", "c\u{2028}", "d\n", "e"]
   assert results.py_splitlines_keepends("").is_empty() and results.py_splitlines_keepends("\n\n") == ["\n", "\n"]
   assert results.py_path("./a//b/") == "a/b"
+}
+
+test test_json_native_float_results_match_python [error] {
+  for text in [
+    "[1.0, -0.0, -1e-999, 2e2, 5e-324, 1.7976931348623157e308]",
+    "[9007199254740993, 9007199254740993e0, 9007199254740993.00000000001]",
+    "[0.500000000000000055511151231257827021181583404541015625, 0.500000000000000055511151231257827021181583404541015626]",
+    """{"10.0 in a key": {"value": -3.125, "text": "1.0 in a value"}, "other": [false, {"negative": -0e900}]}""",
+  ] {
+    let decoded = results.decode_json(text, true)?
+    assert json.encode(decoded)? == json.encode(results.py_loads(text, true)?)?, text
+    assert json.encode(decoded)? == json.encode(json.decode(text)?)?, text
+  }
+}
+
+test test_json_native_rejections_keep_python_values_and_messages [error] {
+  let wide = results.decode_json("9223372036854775808", true)?
+  assert wide.require(Map[Any])?[results.BIG_INT_KEY] == "9223372036854775808"
+  let duplicate = results.decode_json(r"""{"n": 1.5, "\u006e": 2.5}""", false)?
+  assert json.encode(duplicate)? == """{"n":2.5}"""
+  if let Err(failure) = results.decode_json("[1.5,]", true) {
+    assert failure.message == "Illegal trailing comma before end of array: line 1 column 5 (char 4)", failure.message
+  } else {
+    test.fail("invalid JSON was accepted")
+  }
+
+  assert results.py_dumps(results.decode_json("[NaN, Infinity, -Infinity, 1e999]", false)?)? == "[NaN, Infinity, -Infinity, Infinity]"
 }

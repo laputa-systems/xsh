@@ -21,6 +21,8 @@ pure single(reference: Float, candidate: Float) -> stdrun.Round {
     sample_order: [],
     reference_samples_ms: [reference],
     candidate_samples_ms: [candidate],
+    reference_resources: [],
+    candidate_resources: [],
     reference_median_ms: reference,
     candidate_median_ms: candidate,
   )
@@ -91,7 +93,8 @@ test test_a_status_other_than_the_expected_one_fails_timing { |ctx|
   let script = fp"{room}/cold_trivial.xsh"
   script.write("")
   let elapsed = stdrun.run_once(binary.display(), script, 7, room, room)?
-  assert elapsed >= 0.0
+  assert elapsed.wall_ms >= 0.0
+  assert elapsed.resources.cpu_ns >= 0 and elapsed.resources.status_max_rss_bytes > 0
   match stdrun.run_once(binary.display(), script, 0, room, room) {
     Ok(_) => fail "the unexpected status was accepted"
     Err(failure) => {
@@ -112,6 +115,8 @@ test test_a_measured_round_alternates_the_sides_and_keeps_every_sample { |ctx|
   assert first.warmup_order == ["reference", "candidate"]
   assert first.sample_order == [["reference", "candidate"], ["candidate", "reference"], ["reference", "candidate"]]
   assert first.reference_samples_ms.len() == 3 and first.candidate_samples_ms.len() == 3
+  assert first.reference_resources.len() == 3 and first.candidate_resources.len() == 3
+  assert [sample.cpu_ns >= 0 and sample.status_max_rss_bytes > 0 for sample in first.reference_resources] == [true, true, true]
   let second = stdrun.measure(binary.display(), binary.display(), "cold_trivial", 2, 1, here, room)?
   assert second.warmup_order == ["candidate", "reference"]
   assert second.sample_order == [["candidate", "reference"], ["reference", "candidate"]]
@@ -338,13 +343,13 @@ proc one_linux_round(held: Rows) [fs, process, env, error] -> Result[Map[stdrun.
 test test_a_linux_round_is_read_from_the_container_rows_in_their_exact_order { |ctx|
   # Round 1 flips the sides: the candidate runs first in the warmup and in the
   # first sample, the reference first in the second.
-  let rows = ["linux_uptime\twarmup\t0\tcandidate\t1000000", "linux_uptime\twarmup\t0\treference\t2000000"]
+  let rows = ["linux_uptime\twarmup\t0\tcandidate\t1000000\t1000\t65536", "linux_uptime\twarmup\t0\treference\t2000000\t2000\t65536"]
   var all = rows
   for index in range(30) {
     let flipped = (1 + index) % 2 != 0
     let first = if flipped { "candidate" } else { "reference" }
     let second = if flipped { "reference" } else { "candidate" }
-    all += [f"linux_uptime\tsample\t{index}\t{first}\t3000000", f"linux_uptime\tsample\t{index}\t{second}\t5000000"]
+    all += [f"linux_uptime\tsample\t{index}\t{first}\t3000000\t3000\t65536", f"linux_uptime\tsample\t{index}\t{second}\t5000000\t5000\t65536"]
   }
 
   let held = linux_round_docker(ctx, "stdlib-linux-round", all)?
@@ -353,19 +358,23 @@ test test_a_linux_round_is_read_from_the_container_rows_in_their_exact_order { |
   assert round.sample_order.len() == 30
   assert round.sample_order[0] == ["candidate", "reference"]
   assert round.reference_samples_ms.len() == 30
+  assert round.reference_resources.len() == 30 and round.candidate_resources.len() == 30
+  assert round.reference_resources[0].cpu_ns == 5000
+  assert round.candidate_resources[0].cpu_ns == 3000
+  assert round.reference_resources[0].status_max_rss_bytes == 65536
   assert round.index == 1
   let calls = fp"{held.root}/docker-log".read_text()?
   assert f"run --rm --privileged --platform linux/arm64 -v {held.root}:/work:ro -v /ref/xsh:/bench/reference/xsh:ro" in calls
 }
 
 test test_a_reordered_or_short_linux_round_is_refused { |ctx|
-  let held = linux_round_docker(ctx, "stdlib-linux-short", ["linux_uptime\twarmup\t0\tcandidate\t1000000"])?
+  let held = linux_round_docker(ctx, "stdlib-linux-short", ["linux_uptime\twarmup\t0\tcandidate\t1000000\t1000\t65536"])?
   match try { one_linux_round(held)? } {
     Ok(_) => fail "the short round was accepted"
     Err(failure) => assert "incomplete or reordered" in failure.message
   }
 
-  let broken = linux_round_docker(ctx, "stdlib-linux-bad", ["linux_uptime\twarmup\tzero\tcandidate\t1"])?
+  let broken = linux_round_docker(ctx, "stdlib-linux-bad", ["linux_uptime\twarmup\tzero\tcandidate\t1\t0\t65536"])?
   match try { one_linux_round(broken)? } {
     Ok(_) => fail "the bad row was accepted"
     Err(failure) => assert "invalid Linux benchmark" in failure.message
@@ -457,7 +466,21 @@ test test_the_run_command_times_parity_checked_workloads_and_writes_the_report {
   assert entry.get("samples_per_round")? == 2
   assert entry.get("verdict")? == "inconclusive"
   assert entry.get("passed")? == null
-  assert entry.get("round_data")?.require(List[Any])?.len() == 2
+  let rounds = entry.get("round_data")?.require(List[Any])?
+  assert rounds.len() == 2
+  for round in rounds {
+    let record = round.require(Map[Any])?
+    for side in ["reference", "candidate"] {
+      let wall = record.get(f"{side}_samples_ms")?.require(List[Any])?
+      let resources = record.get(f"{side}_resources")?.require(List[Any])?
+      assert resources.len() == wall.len() and resources.len() == 2
+      for sample in resources {
+        let usage = sample.require(Map[Any])?
+        assert usage.get("cpu_ns")?.require(Int)? >= 0
+        assert usage.get("status_max_rss_bytes")?.require(Int)? >= 0
+      }
+    }
+  }
   assert report.get("reference_sha256")? == hash.sha256(binary)?.hex()
 }
 

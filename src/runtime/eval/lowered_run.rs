@@ -20,7 +20,7 @@ use crate::runtime::process::{timeval_ns,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
     ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, WAIT_POLL, cancel_managed, path_bytes, poll_managed,
     resolve_executable, run_capture_with_stderr_policy, run_inherit_with_policy,
-    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed,
+    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed_with_cancellation,
 };
 use crate::runtime::run::execute_run_with_policy;
 use crate::prepared_cache::Unread;
@@ -1532,15 +1532,6 @@ fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteK
     result
 }
 
-fn profile_accepted_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteKind, span: Span, module: &Option<Arc<str>>, operation: impl FnOnce() -> Option<T>) -> Option<T> {
-    let started = profile.is_some().then(super::profile::SiteStart::now);
-    let result = operation()?;
-    if let (Some(profile), Some(started)) = (profile.as_mut(), started) {
-        profile.record_completed(SiteKey { kind, definition: None, call_site: Some(span), module: module.clone(), function_name: None }, started);
-    }
-    Some(result)
-}
-
 fn prepare_dynamic_module(
     operand: &crate::loader::EntryOperand<'_>,
     display_path: &str,
@@ -1681,7 +1672,9 @@ fn prepare_dynamic_module(
             Ok((checked, contracts))
         };
         let units = units::Units::new(program, &module_sources, module_roots, &owner, byte_script_arguments, cache);
-        let hit = image.and_then(|bytes| profile_accepted_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+        let mut hit_lower_samples = None;
+        let hit = image.and_then(|bytes| {
+            let started = profile.is_some().then(super::profile::SiteStart::now);
             let (store, layout) = publication.as_ref()?;
             let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
                 &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
@@ -1692,8 +1685,9 @@ fn prepare_dynamic_module(
                 Some((ModuleTailBinding::Bound(derived), tail)) => Some((tail, derived)),
                 Some((ModuleTailBinding::Unbound, _)) | None => None,
             };
+            hit_lower_samples = started.map(|started| (started, super::profile::SiteStart::now()));
             Some((decoded, tail))
-        }));
+        });
         let implicit_pure_effects = implicit_pure_effects(program);
         let mut refused_check = None;
         let hit = match hit {
@@ -1730,9 +1724,15 @@ fn prepare_dynamic_module(
                     }
                     let (derived_contracts, checked_contracts) = (keyed(&derived.checked_contracts), keyed(&checked.checked_contracts));
                     let differing = derived_contracts.keys().chain(checked_contracts.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
-                        .filter(|key| derived_contracts.get(key) != checked_contracts.get(key))
-                        .map(|key| (key, derived_contracts.get(key), checked_contracts.get(key))).collect::<Vec<_>>();
-                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
+                        .filter(|key| match (derived_contracts.get(key), checked_contracts.get(key)) {
+                            (Some(derived), Some(checked)) => !derived.matches_prepared_cache_oracle(checked),
+                            _ => true,
+                        })
+                        .map(|key| {
+                            let (derived, checked) = (derived_contracts.get(key), checked_contracts.get(key));
+                            (key, derived, checked, derived.map(|contract| contract.to_string()), checked.map(|contract| contract.to_string()))
+                        }).collect::<Vec<_>>();
+                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked, derived spelling, checked spelling): {differing:#?}");
                     assert!(checked.qualified_schemes == derived.qualified_schemes,
                         "module `{display_path}`: the derived qualified schemes differ from the checked ones\nderived: {:#?}\nchecked: {:#?}", derived.qualified_schemes, checked.qualified_schemes);
                     assert!(checked.local_schemes.is_empty(), "module `{display_path}`: a bound module has local schemes: {:#?}", checked.local_schemes);
@@ -1744,10 +1744,17 @@ fn prepare_dynamic_module(
             }
             None => None,
         };
-        if hit.is_some()
-            && let Some((store, _)) = publication.as_ref()
-        {
-            store.restore_manifest();
+        if hit.is_some() {
+            if let (Some(profile), Some((started, ended))) = (profile.as_mut(), hit_lower_samples) {
+                profile.record_completed_between(
+                    SiteKey { kind: SiteKind::PrepareLower, definition: None, call_site: Some(span), module: module.clone(), function_name: None },
+                    started,
+                    ended,
+                );
+            }
+            if let Some((store, _)) = publication.as_ref() {
+                store.restore_manifest();
+            }
         }
         let (mut module_program, interface) = match hit {
             Some(hit) => hit,
@@ -2051,19 +2058,27 @@ fn module_tail_binding(
         return ModuleTailBinding::Disagrees;
     }
     let Ok(identities) = program.function_identities() else { return ModuleTailBinding::Disagrees };
-    if program.has_scheme_contracts()
-        || !exported_functions.iter().all(|&(name, kind)| identities.contains(&(LoweredFunctionKey::Name(name), kind)))
-    {
+    if program.has_scheme_contracts() {
+        return ModuleTailBinding::Unbound;
+    }
+    let named_identities: std::collections::BTreeSet<_> = identities.iter().filter_map(|&(key, kind)| {
+        match key {
+            LoweredFunctionKey::Name(name) => Some((name, kind)),
+            LoweredFunctionKey::Qualified(_) => None,
+        }
+    }).collect();
+    if !exported_functions.iter().all(|identity| named_identities.contains(identity)) {
         return ModuleTailBinding::Unbound;
     }
     let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new(), verified: std::cell::RefCell::default() };
     let mut interface = DerivedModuleInterface { checked_contracts: Vec::new(), qualified_schemes: Vec::new() };
+    let definitions = source_function_definitions(source);
     for &(key, kind) in &identities {
         let (namespace, name) = match key {
             LoweredFunctionKey::Name(name) => (None, name),
             LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
         };
-        let Some((definition, exported)) = source_function_definition(source, namespace, name, kind)
+        let Some((definition, exported)) = definitions.get(&(namespace, name, kind)).copied()
             .filter(|(definition, _)| !definition.test_declaration)
         else {
             return ModuleTailBinding::Unbound;
@@ -2192,31 +2207,41 @@ fn derived_ground_contract(
     Some(crate::sema::check::CheckedCallableContract::from_parts(Arc::new(scheme), schemas.source.symbol_owner().clone(), identities))
 }
 
-fn source_function_definition(
-    source: &ArenaProgram,
-    namespace: Option<Name>,
-    name: Name,
-    kind: CallableKind,
-) -> Option<(&crate::syntax::arena::ArenaFunctionDef, bool)> {
+type SourceFunctionDefinitions<'a> = BTreeMap<
+    (Option<Name>, Name, CallableKind),
+    (&'a crate::syntax::arena::ArenaFunctionDef, bool),
+>;
+
+fn source_function_definitions(source: &ArenaProgram) -> SourceFunctionDefinitions<'_> {
     use crate::syntax::arena::ArenaStmtKind;
-    let statements = match namespace {
-        None => source.statement_ids().collect::<Vec<_>>(),
-        Some(namespace) => source.module_statements(source.modules.iter().find(|module| module.name == namespace)?).collect(),
+    let mut definitions = BTreeMap::new();
+    let mut collect = |namespace, statements: &mut dyn Iterator<Item = _>| {
+        for statement in statements {
+            let statement = source.arena.core_stmt_id(statement);
+            let (statement, exported) = match source.arena.stmt_kind(statement) {
+                ArenaStmtKind::Export(inner) => (source.arena.core_stmt_id(inner), true),
+                _ => (statement, false),
+            };
+            let (kind, definition) = match source.arena.stmt_kind(statement) {
+                ArenaStmtKind::PureDef(definition) => (CallableKind::Pure, definition),
+                ArenaStmtKind::ProcDef(definition) => (CallableKind::Proc, definition),
+                ArenaStmtKind::StreamDef(definition) => (CallableKind::Stream, definition),
+                _ => continue,
+            };
+            let definition = source.arena.function_def(definition);
+            // Retain the first match, including test declarations. The
+            // caller applies its existing test-declaration guard afterward.
+            definitions.entry((namespace, definition.name, kind)).or_insert((definition, exported));
+        }
     };
-    statements.into_iter().find_map(|statement| {
-        let statement = source.arena.core_stmt_id(statement);
-        let (statement, exported) = match source.arena.stmt_kind(statement) {
-            ArenaStmtKind::Export(inner) => (source.arena.core_stmt_id(inner), true),
-            _ => (statement, false),
-        };
-        let definition = match (source.arena.stmt_kind(statement), kind) {
-            (ArenaStmtKind::PureDef(definition), CallableKind::Pure)
-            | (ArenaStmtKind::ProcDef(definition), CallableKind::Proc)
-            | (ArenaStmtKind::StreamDef(definition), CallableKind::Stream) => source.arena.function_def(definition),
-            _ => return None,
-        };
-        (definition.name == name).then_some((definition, exported))
-    })
+    collect(None, &mut source.statement_ids());
+    let mut namespaces = std::collections::BTreeSet::new();
+    for module in &source.modules {
+        if namespaces.insert(module.name) {
+            collect(Some(module.name), &mut source.module_statements(module));
+        }
+    }
+    definitions
 }
 
 fn validate_dynamic_module_top_level(
@@ -2465,6 +2490,28 @@ fn lowered_json_path_arg(
         )
         .with_span(span)),
     }
+}
+
+fn json_encoding(
+    values: &NativeArgumentValues, start: usize, lines: bool, operation: &str, span: Span,
+) -> Result<super::json::Encoding, RuntimeError> {
+    let flag = |slot| lowered_bool_arg_or(values.get(slot).cloned(), false, operation, span);
+    let mut options = super::json::Encoding::default();
+    let order_slot = if lines {
+        options.ensure_ascii = flag(start)?;
+        start + 1
+    } else {
+        options.pretty = flag(start)?;
+        options.ensure_ascii = flag(start + 1)?;
+        options.spaced = flag(start + 2)?;
+        start + 3
+    };
+    if let Some(names) = values.get(order_slot) {
+        for (index, name) in lowered_str_list_arg(Some(names.clone()), operation, span)?.into_iter().enumerate() {
+            options.field_order.entry(name).or_insert(index);
+        }
+    }
+    Ok(options)
 }
 
 fn lowered_str_list_arg(
@@ -4816,21 +4863,9 @@ impl Evaluator {
     // Reading the descriptor directly keeps every stdin operation on one cursor.
     // Polling gives the evaluator a checkpoint even when a signal is delivered
     // to another thread and therefore cannot interrupt this thread's read.
-    fn stdin_shutdown_abort(&self, span: Span) -> RuntimeError {
-        match self.signal_state.shutdown_status {
-            Some(status) => RuntimeError::abort(status, self.signal_state.shutdown_force)
-                .with_span(span),
-            None => RuntimeError::new("canceled", "stdin read was interrupted during shutdown")
-                .with_span(span),
-        }
-    }
-
     fn service_stdin_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
         self.service_pending_signal(span)?;
-        if self.signal_state.shutdown_complete {
-            return Err(self.stdin_shutdown_abort(span));
-        }
-        Ok(())
+        self.blocking_wait_abort(span)
     }
 
     fn read_stdin_chunk(
@@ -5524,7 +5559,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::FsReadlink
+            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::PathResolveLenient | RuntimeOp::FsReadlink
                 | RuntimeOp::FsReadLines | RuntimeOp::FsStreamLines | RuntimeOp::FsBytesLines
                 | RuntimeOp::FsRemoveDir | RuntimeOp::FsUnlink if values.len() == 1 =>
             {
@@ -5592,6 +5627,19 @@ impl Evaluator {
                     span,
                 ))
             }
+            callable; RuntimeOp::FsWriteNew if values.len() == 2 => {
+                let data = lowered_bytes_or_str_owned(
+                    values.pop().expect("checked value length"),
+                    "Path.write_new",
+                    span,
+                )?;
+                let path = lowered_path_arg(
+                    values.pop().expect("checked value length"),
+                    "Path.write_new",
+                    span,
+                )?;
+                lowered_unit_result(fs_module::create_path(self.host_path(&path), &data, span))
+            }
             callable; RuntimeOp::FsWriteAtomic if (2..=3).contains(&values.len()) => {
                 let durability = lowered_durability_arg(values.get(2), "fs.write_atomic", span)?;
                 values.truncate(2);
@@ -5646,6 +5694,17 @@ impl Evaluator {
                 )?;
                 match fs_module::exists(self.host_path(&path), follow_symlinks, span) {
                     Ok(exists) => lowered_result_ok(LoweredValue::Bool(exists)),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::FsPathKind if values.len() == 1 || values.len() == 2 => {
+                let follow_symlinks =
+                    lowered_bool_arg_or(values.get(1).cloned(), false, "Path.kind", span)?;
+                let path = lowered_path_arg(values.remove(0), "Path.kind", span)?;
+                match fs_module::path_kind(&self.host_path(&path), follow_symlinks, span) {
+                    Ok(kind) => lowered_result_ok(
+                        kind.map_or(LoweredValue::Null, |kind| LoweredValue::Str(kind.into())),
+                    ),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -6584,9 +6643,7 @@ impl Evaluator {
                 let deadline = std::time::Instant::now() + Duration::from_millis(duration.millis);
                 while std::time::Instant::now() < deadline {
                     self.service_pending_signal(span)?;
-                    if self.shutting_down() {
-                        break;
-                    }
+                    self.blocking_wait_abort(span)?;
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     let profile_wait = self.profile.as_ref().map(|_| Instant::now());
                     std::thread::sleep(std::cmp::min(WAIT_POLL, remaining));
@@ -6869,9 +6926,9 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Path(path))
             }
             callable; RuntimeOp::EnvPathEntries if values.len() == 1 => return self.eval_lowered_env_path_entries_values(values, span),
-            callable; RuntimeOp::YamlCompose if values.len() == 1 => {
-                let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "yaml.compose expected Str").with_span(span))?;
-                lowered_runtime_result(crate::modules::codec::yaml_compose(text, span), span)?
+            callable; RuntimeOp::YamlCompose | RuntimeOp::YamlSource if values.len() == 1 => {
+                let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "YAML source expected Str").with_span(span))?;
+                lowered_runtime_result(crate::modules::codec::yaml_compose(text, op == RuntimeOp::YamlSource, span), span)?
             }
             callable; RuntimeOp::JsonDeclaredKeys | RuntimeOp::TomlDeclaredKeys if values.len() == 1 || values.len() == 2 => return self.eval_lowered_declared_keys_values(op, values, span),
             callable; RuntimeOp::CsvDecode | RuntimeOp::CsvEncode | RuntimeOp::CsvRead | RuntimeOp::CsvWrite => return self.eval_lowered_csv_values(op, values, span),
@@ -6921,19 +6978,17 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonEncode if values.len() == 1 || values.len() == 2 => {
-                let pretty =
-                    lowered_bool_arg_or(values.get(1).cloned(), false, "json.encode", span)?;
-                match super::encode_lowered_json(&values[0], pretty, span) {
+            callable; RuntimeOp::JsonEncode if (1..=5).contains(&values.len()) => {
+                let options = json_encoding(&values, 1, false, "json.encode", span)?;
+                match super::json::encode_lowered(&values[0], &options, span) {
                     Ok(text) => lowered_result_ok(LoweredValue::Str(text.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonWrite if values.len() == 2 || values.len() == 3 => {
-                let pretty =
-                    lowered_bool_arg_or(values.get(2).cloned(), false, "json.write", span)?;
+            callable; RuntimeOp::JsonWrite if (2..=6).contains(&values.len()) => {
+                let options = json_encoding(&values, 2, false, "json.write", span)?;
                 let path = lowered_path_arg(values.remove(0), "json.write", span)?;
-                match super::encode_lowered_json_for_write(&values[0], pretty, span) {
+                match super::json::encode_lowered(&values[0], &options, span) {
                     Ok(text) => lowered_unit_result(fs_module::write_path(
                         self.host_path(&path),
                         text.as_bytes(),
@@ -6942,9 +6997,10 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::JsonWriteLines if values.len() == 2 => {
+            callable; RuntimeOp::JsonWriteLines if (2..=4).contains(&values.len()) => {
+                let options = json_encoding(&values, 2, true, "json.write_lines", span)?;
                 let path = lowered_path_arg(values.remove(0), "json.write_lines", span)?;
-                match super::encode_lowered_json_lines_for_write(&values[0], span) {
+                match super::json::encode_lowered_lines_for_write(&values[0], &options, span) {
                     Ok(text) => lowered_unit_result(fs_module::write_path(
                         self.host_path(&path),
                         text.as_bytes(),
@@ -7187,13 +7243,15 @@ impl Evaluator {
                 let pid = lowered_int_arg(values.pop(), "process.kill", span)?;
                 lowered_module_result_value(self.process_kill(pid, &signal, span), span)?
             }
-            callable; RuntimeOp::ProcessRun if values.len() == 1 => {
-                let plan = lowered_command_arg(
-                    values.pop().expect("checked value length"),
-                    "process.run",
-                    span,
-                )?;
-                let invocation = self.invocation_from_command_plan(&plan, span)?;
+            callable; RuntimeOp::ProcessRun if matches!(values.len(), 1 | 2) => {
+                let mask = lowered_optional_int_arg(values.get(1), "process.run", span)?;
+                let mask = match module_process::parse_child_umask(mask) {
+                    Ok(mask) => mask,
+                    Err(error) => return Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span)))),
+                };
+                let plan = lowered_command_arg(values.remove(0), "process.run", span)?;
+                let mut invocation = self.invocation_from_command_plan(&plan, span)?;
+                invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
@@ -7213,7 +7271,7 @@ impl Evaluator {
                 let pid = lowered_optional_int_arg(values.get(0), "linux.namespaces", span)?;
                 lowered_runtime_result(linux_module::namespaces(pid, span), span)?
             }
-            callable; RuntimeOp::ProcessSpawn if values.len() == 1 => return self.eval_lowered_process_spawn_values(values, span),
+            callable; RuntimeOp::ProcessSpawn if matches!(values.len(), 1 | 2) => return self.eval_lowered_process_spawn_values(values, span),
             callable; RuntimeOp::ProcessWaitAny | RuntimeOp::ProcessWaitTimeout
                 if values.len() == 1 || values.len() == 2 =>
             return self.eval_lowered_process_wait_any_values(op, values, span),
@@ -8912,7 +8970,16 @@ impl Evaluator {
         self.trace_spawn_start(span, &invocation, options.detach);
         self.flush_shared_stdio();
         let profile_wait = self.profile.as_ref().map(|_| Instant::now());
-        let spawned = spawn_managed(&invocation, managed_options);
+        let spawned = spawn_managed_with_cancellation(&invocation, managed_options, &mut || {
+            if self.due_within_deadline().is_some()
+                || self.stage_abandonment_pending()
+                || self.test_cancel_request() != super::TestCancelRequest::None
+            {
+                Some(libc::SIGTERM)
+            } else {
+                self.signal_ending_wait()
+            }
+        });
         self.profile_opaque("spawn", span, profile_wait, false);
         match spawned {
             Ok(child) => {
@@ -8930,9 +8997,13 @@ impl Evaluator {
                     LoweredValue::ProcessHandle(Box::new(handle)),
                 )))
             }
-            Err(error) => Ok(ControlFlow::Continue(lowered_process_run_error(
-                error.with_span(span),
-            ))),
+            Err(error) => {
+                if error.kind == "canceled" {
+                    self.service_pending_signal(span)?;
+                    self.blocking_wait_abort(span)?;
+                }
+                Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span))))
+            }
         }
     }
 
@@ -8949,6 +9020,10 @@ impl Evaluator {
                 Err(error) => lowered_result_err_value(error),
             }),
             RuntimeOp::PathResolve => Ok(match fs_module::resolve_path(self.host_path(&path), span) {
+                Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
+                Err(error) => lowered_result_err_value(error),
+            }),
+            RuntimeOp::PathResolveLenient => Ok(match fs_module::resolve_path_lenient(self.host_path(&path), span) {
                 Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
                 Err(error) => lowered_result_err_value(error),
             }),

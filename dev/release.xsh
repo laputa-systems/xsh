@@ -222,8 +222,13 @@ export proc package_core(ctx: context.Context, tag: Str) [fs, error] -> Result[U
   fp"{ctx.artifact_dir}/core-{tag}.sha256".write(checksum_line(core_archive)?)
 }
 
-## Validates the full nine-product release artifact set and checksum sidecars.
-export proc validate_artifacts(ctx: context.Context, tag: Str) [fs, error] -> Result[Unit, Error] {
+## Validates the release artifact set and checksum sidecars for `triples`,
+## by default every release target.
+export proc validate_artifacts(
+  ctx: context.Context,
+  tag: Str,
+  triples = targets.release_triples,
+) [fs, error] -> Result[Unit, Error] {
   if tag.trim() == "" {
     return Err(
       stages.StageError.Failed(stage: "release-validate", target: ctx.target.triple, detail: "missing release tag"),
@@ -231,7 +236,7 @@ export proc validate_artifacts(ctx: context.Context, tag: Str) [fs, error] -> Re
   }
 
   let expected_files: List[Str] = collect {
-    for triple in targets.release_triples {
+    for triple in triples {
       let suffix = targets.release_suffix(triple)?
 
       for product in targets.products {
@@ -288,11 +293,16 @@ export proc validate_artifacts(ctx: context.Context, tag: Str) [fs, error] -> Re
   }
 }
 
-## Bundles each target's validated binaries into a deterministic platform
-## archive and lists the archives in `SHA256SUMS`, in `sha256sum -c` format.
+## Bundles the validated binaries of each of `triples` (by default every
+## release target) into a deterministic platform archive and lists the
+## archives in `SHA256SUMS`, in `sha256sum -c` format.
 ## Entries carry mode 0755 and zero owner and time; the per-product release
 ## assets are left unchanged.
-export proc package_archives(artifact_dir: Path, tag: Str) [fs, error] -> Result[Unit, Error] {
+export proc package_archives(
+  artifact_dir: Path,
+  tag: Str,
+  triples = targets.release_triples,
+) [fs, error] -> Result[Unit, Error] {
   if tag.trim() == "" {
     return Err(
       stages.StageError.Failed(stage: "release-archive", target: "", detail: "missing release tag"),
@@ -301,7 +311,7 @@ export proc package_archives(artifact_dir: Path, tag: Str) [fs, error] -> Result
 
   let entries = [fp"{product}" for product in targets.products |> sort]
   var listing = ""
-  for triple in targets.release_triples {
+  for triple in triples {
     let suffix = targets.release_suffix(triple)?
     let archive_path = fp"{artifact_dir}/xsh-{tag}-{triple}.tar.xz"
     let handle = fs.tempdir()?

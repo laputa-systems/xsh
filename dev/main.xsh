@@ -49,7 +49,7 @@ enum RunnerPlatform {
     DarwinRunner,
 }
 
-type ReleaseOptions = {action: Str, platform: Str, tag: Str}
+type ReleaseOptions = {action: Str, platform: Str, tag: Str, targets: Str}
 
 pure test_kind(value: Str) -> Result[TestKind] {
   match value {
@@ -71,6 +71,19 @@ pure release_operation(value: Str) -> Result[ReleaseOperation] {
     "test-runner" => TestRunner
     else => Err(usage(f"unsupported release action {value}"))
   }
+}
+
+## The release targets a comma-separated `--targets` value names; empty means
+## every release target.
+pure release_targets(value: Str) -> Result[List[Str]] {
+  return Ok(target_policy.release_triples) when value == ""
+  let triples = value.split(",")
+  for triple in triples {
+    guard triple in target_policy.release_triples else {
+      return Err(usage(f"unsupported release target {triple}"))
+    }
+  }
+  triples
 }
 
 pure runner_platform(value: Str) -> Result[RunnerPlatform] {
@@ -113,6 +126,7 @@ usage: cargo dev COMMAND [OPTIONS]
 
 commands:
   build
+  pr-batch [PR...] [--base REF] [--exclude N...] [--skip-label LABEL] [--push]
   image build  build the Linux OCI layout under .work/ (cargo dev image build)
   profile  build xsh and xsht with line tables and frame pointers
   test-health [--record]  rank the timings of the latest full test run
@@ -129,7 +143,7 @@ commands:
   bench --tier TIER | --workload NAME [--full] | --fast | --syscalls
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
-  release smoke|package|core|validate|archive|test-runner [linux|darwin] [--tag RELEASE-TAG]
+  release smoke|package|core|validate|archive|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
 
 internal container commands are intentionally omitted from public help.
 """
@@ -175,6 +189,12 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
   let ctx = lifecycle.create()?
 
   match command {
+    "pr-batch" => {
+      let executable = applet.current_exe()?
+      let script = fp"{ctx.root}/dev/pr_batch.xsh"
+      run $executable $script -- @args
+      return
+    }
     "image" => {
       guard args == ["build"] else { return Err(usage("image requires build")) }
       return images.build(ctx.root)
@@ -343,6 +363,10 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
             form: "--tag RELEASE-TAG",
             default: default_tag,
           },
+          targets: {
+            form: "--targets TRIPLE,...",
+            default: "",
+          },
         },
       )?
 
@@ -350,13 +374,17 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       guard options.platform == "" or options.action == "test-runner" else {
         return Err(usage(f"release {options.action} accepts no platform"))
       }
+      guard options.targets == "" or options.action in ["validate", "archive"] else {
+        return Err(usage(f"release {options.action} accepts no --targets"))
+      }
+      let triples = release_targets(options.targets)?
 
       match release_operation(options.action)? {
         Smoke => return releases.smoke(ctx)
         Package => return releases.package_binaries(ctx, options.tag)
         Core => return releases.package_core(ctx, options.tag)
-        Validate => return releases.validate_artifacts(ctx, options.tag)
-        Archive => return releases.package_archives(ctx.artifact_dir, options.tag)
+        Validate => return releases.validate_artifacts(ctx, options.tag, triples)
+        Archive => return releases.package_archives(ctx.artifact_dir, options.tag, triples)
         TestRunner => {
           match runner_platform(options.platform)? {
             LinuxRunner => return releases.test_runner_linux(ctx)

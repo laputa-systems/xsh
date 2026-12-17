@@ -7,14 +7,20 @@
 ##!
 ##! This is the port of `dev/performance/results.py`. `cli_main` gives the old
 ##! command line's standard output, standard error and exit status. The
-##! readers decode JSON as Python's `json.loads` did: a number written with a
-##! fraction or an exponent is a `Float` even when it is integral (`1.0`),
-##! `NaN` and `Infinity` are accepted, a repeated object key is the error
-##! `duplicate field: KEY`, and a malformed document gives Python's
-##! `JSONDecodeError` text. An integer outside the 64-bit range is kept as an
-##! object with the single key `BIG_INT_KEY`, which no check accepts; Python
-##! accepted it where only a nonnegative integer was required. A `\uXXXX`
-##! escape of an unpaired surrogate is rejected, as XSH text cannot hold it.
+##! readers use `json.decode` for every document it accepts, including
+##! integral `Float` tokens such as `1.0`. The native codec rejects repeated
+##! keys and reports `CodecError.Overflow` for integers outside signed i64;
+##! the fallback does not change that public contract.
+##!
+##! On native refusal, check inputs, selected case files, runner events and
+##! trace records keep Python's `duplicate field: KEY` error and malformed
+##! JSON messages and positions. Cargo diagnostics, resumed workload reports,
+##! and inference frontend and sampled runtime reports use the last value
+##! for repeated keys, as Python did. Their raw input can contain values the
+##! native codec refuses even outside the fields the readers inspect.
+##! The fallback accepts `NaN` and `Infinity` and preserves wide integers as
+##! `BIG_INT_KEY` objects; a `\uXXXX` escape of an unpaired surrogate is still
+##! rejected because XSH text cannot hold it.
 ##! File and decoding failures carry Python's `OSError` and
 ##! `UnicodeDecodeError` text.
 
@@ -144,18 +150,6 @@ export pure ensure(condition: Bool, message: Str) -> Result[Unit, Error] {
 
 # Python-compatible text.
 
-# The Unicode scalar value of one character.
-pure code_point(character: Str) -> Int {
-  let data = bytes.from_text(character)
-  let first = data.byte_at(0) ?? 0
-  return first when first < 128
-  let second = (data.byte_at(1) ?? 128) - 128
-  return (first - 192) * 64 + second when first < 224
-  let third = (data.byte_at(2) ?? 128) - 128
-  return (first - 224) * 4096 + second * 64 + third when first < 240
-  (first - 240) * 262144 + second * 4096 + third * 64 + (data.byte_at(3) ?? 128) - 128
-}
-
 # The character with Unicode scalar value `value`.
 pure character_of(value: Int) -> Result[Str, Error] {
   let units = if value < 128 {
@@ -201,7 +195,7 @@ pure json_escape(character: Str) -> Str {
     "\u{8}" => "\\b"
     "\u{c}" => "\\f"
     else => {
-      let value = code_point(character)
+      let value = character.ord() ?? 0
       if value >= 65536 {
         let offset = value - 65536
         f"\\u{hex(55296 + offset / 1024, 4)}\\u{hex(56320 + offset % 1024, 4)}"
@@ -352,7 +346,7 @@ export pure py_repr(text: Str) -> Str {
   let quote = if "'" in text and "\"" not in text { "\"" } else { "'" }
   var result = quote
   for character in text {
-    let value = code_point(character)
+    let value = character.ord() ?? 0
     result += if character == "\\" {
       "\\\\"
     } else if character == quote {
@@ -856,18 +850,12 @@ export pure py_loads(text: Str, unique: Bool) -> Result[Any, Error] {
   Ok(scanned.value)
 }
 
-# Whether a JSON text may hold a number with a fraction or an exponent
-# outside its strings.
-pure may_hold_float(text: Str) -> Bool {
-  return false unless rx"(?:^|[:,\[])[ \t\n\r]*-?[0-9]+[.eE]".matches(text)
-  rx"[0-9][.eE]".matches(rx"\x22(?:[^\x22\\\n]|\\.)*\x22".replace(text, with: "\"\""))
-}
-
-## `text` decoded as `py_loads` decodes it. Text that `json.decode` accepts
-## and that holds no fraction or exponent takes the native decoder.
-export pure decode_json(text: Str, unique: Bool, floats = true) -> Result[Any, Error] {
+## Decode accepted JSON with the native codec, which preserves integer and
+## floating-point tokens. On refusal, use Python-compatible values and
+## diagnostics, including the caller's duplicate-key policy.
+export pure decode_json(text: Str, unique: Bool) -> Result[Any, Error] {
   if let Ok(value) = json.decode(text) {
-    return Ok(value) unless floats and may_hold_float(text)
+    return Ok(value)
   }
 
   py_loads(text, unique)
@@ -880,10 +868,9 @@ export pure decode_json(text: Str, unique: Bool, floats = true) -> Result[Any, E
 ## and a malformed line is `malformed event stream: ...`.
 export pure records(text: Str) -> Result[List[Map[Any]], Error] {
   ensure(text != "" and text.ends_with("\n"), "truncated or empty event stream")
-  let floats = may_hold_float(text)
   let values: List[Any] = collect {
     for line in py_splitlines(text) {
-      match decode_json(line, true, floats:) {
+      match decode_json(line, true) {
         Ok(value) => yield value
         Err(ResultError.Json {message}) => return Err(ResultError.Invalid(f"malformed event stream: {message}"))
         Err(failure) => return Err(failure)
@@ -1512,7 +1499,7 @@ export proc cargo_diagnostics(file: Path) [fs, process, net, error] -> Result[St
     continue unless line.starts_with(b"{")
     continue when (line.byte_at(1) ?? 1) == 0
     guard let text = line.utf8() else { continue }
-    guard let value = decode_json(text, false, floats: false) else { continue }
+    guard let value = decode_json(text, false) else { continue }
     guard let record = object_of(value) else { continue }
     continue unless str_of(field(record, "reason")) == "compiler-message"
     let message = object_of(field(record, "message"))

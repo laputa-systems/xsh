@@ -497,10 +497,8 @@ off a Spotlight-indexed directory and free of symlinks, for example
 `$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)/xsh-tmp`: indexing reads new
 files and resets their access time, which breaks the `touch` and `test -N`
 atime checks, and a symlinked root such as `/var` breaks the `realpath`-style
-path checks. The HTTPS fixtures need a Rustls-backed
-`python3.15` on `PATH`, the pinned `cpython` from `.github/tools.lock.json`. A
-detached run must restore default SIGINT, SIGTERM, SIGQUIT and SIGHUP before
-starting the suite, for the reason given above, and a launcher written in
+path checks. A detached run must restore default SIGINT, SIGTERM, SIGQUIT and
+SIGHUP before starting the suite, for the reason given above, and a launcher written in
 Python must also restore SIGPIPE and SIGXFSZ, which Python ignores: XSH passes
 an inherited ignored SIGPIPE on to every child, so writers then fail with
 EPIPE instead of dying by SIGPIPE.
@@ -913,7 +911,8 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 `cargo dev dist` creates packaging products under `target/$TARGET/dist`.
 `tools/copied_product_smoke.xsh` checks copied distribution binaries against a
 core archive from `cargo dev release core`. Run it from the repository root and
-use its `--help` for archive and output paths. Keep test runs in
+use its `--help` for archive and output paths. It verifies that the copied `xshi`
+rejects interactive execution with the disabled distribution stub diagnostic. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with

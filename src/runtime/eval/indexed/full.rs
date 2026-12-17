@@ -7641,7 +7641,7 @@ fn executable_type(ty: &Type) -> Type {
         ),
         Type::Module(module) => Type::Module(Composite::new(crate::sema::types::ModuleType {
             exact: module.exact,
-            origin: module.origin,
+            origin: module.origin.clone(),
             exports: module
                 .iter()
                 .map(|(name, export)| {
@@ -40970,6 +40970,57 @@ assert pairs([RECORDS]) == 1952\n".replace("RECORDS", &(0..64).map(|a| format!("
             for step in asserted {
                 assert!(opened[0][step] <= 1, "step {step}: frames opened {:?}, the immediate route {:?}", opened[1], opened[0]);
             }
+        });
+    }
+
+    #[test]
+    fn nested_driver_let_hands_enclosing_env_scope_to_frames() {
+        run_with_large_stack(|| {
+            let program = Arc::new(fixture("nested-driver-scope.xsh", r#"proc scoped(n: Int) [env, error] -> Result[Int] {
+  var total = 0
+  for i in range(n) {
+    if i >= 0 {
+      let nested = i * 2 + 1
+      total += nested
+    }
+    env ({XSH_DRIVER_SCOPE_ORACLE: "5"}) {
+      total += (e"XSH_DRIVER_SCOPE_ORACLE"?).parse_int()? + i
+    }?
+  }
+  Ok(total)
+}
+print ${scoped(8)?}
+"#));
+            FullVerifier::verify(&program).unwrap();
+            let rows = &program.store.in_place.get().unwrap().immediate;
+            let branches = function_instruction_indices(&program, "scoped", FullTag::StmtIfBool)
+                .into_iter().chain(function_instruction_indices(&program, "scoped", FullTag::StmtIf))
+                .collect::<Vec<_>>();
+            let &[branch] = branches.as_slice() else { panic!("one nested branch: {branches:?}") };
+            let parent_row = rows.statements.iter().position(|&site| site == branch as u32).unwrap();
+            let in_place::ImmediateRow::If { branches, count: 1, .. } = rows.rows[parent_row] else {
+                panic!("the loop enters the driver before the context scope");
+            };
+            let selected = rows.branches[branches as usize].body as usize;
+            assert!(matches!(rows.rows[selected], in_place::ImmediateRow::Let { .. }));
+            assert_eq!(function_instruction_indices(&program, "scoped", FullTag::ExprContextScope).len(), 1);
+            assert_eq!(rows.rows[parent_row + 1], in_place::ImmediateRow::Frames,
+                "the enclosing env scope is handed to frames");
+
+            let scopes = [false, true].map(|force_frames| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let before = evaluator.next_runtime_scope_id;
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
+                }
+                assert_eq!(evaluator.stdout, b"132\n");
+                assert!(evaluator.stderr.is_empty());
+                evaluator.next_runtime_scope_id - before
+            });
+            assert!(scopes[0] < scopes[1],
+                "default must skip at least one nested statement scope, not just match another frame run: {scopes:?}");
         });
     }
 

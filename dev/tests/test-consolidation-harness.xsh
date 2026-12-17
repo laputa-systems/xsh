@@ -396,19 +396,41 @@ test test_a_missing_memory_report_is_unresolved_cleanup_and_a_failed_launch_remo
 
 test test_an_exited_parent_with_a_descendant_holding_the_pipes_hits_the_deadline { |ctx|
   let room = arena(ctx, "descendant")?
-  let row = launch(room, "sleep 30 & echo ready", 100000000)?
-  assert row["timed_out"] == true
-  assert row["status"] == 0
-  assert output_of(row, "stdout_base64")? == b"ready\n"
-  assert ! harness.equivalent(row, b"ready\n")?
+  test.expect(ctx, r"""
+use performance.consolidation_harness as harness
+
+let row = harness.invoke(["/bin/sh", "-c", "sleep 30 & echo ready"], Path(args[0]), Path(args[1]), {}, 100000000)?
+assert row["timed_out"] == true
+assert row["status"] == 0
+assert row["stdout_base64"].require(Str)?.base64_decode()? == b"ready\n"
+assert ! harness.equivalent(row, b"ready\n")?
+""", status: 0, args: [room.work, room.capture], env: {XSH_MODULE_PATH: fp"{repository(ctx)?}/dev"})?
 }
 
-test test_resource_fields_are_null_without_the_time_wrapper { |ctx|
+test test_resource_fields_are_null_for_unmeasured_runs { |ctx|
   let room = arena(ctx, "resources")?
   let row = launch(room, "echo ready")?
   assert row["cpu_ns"] == null
+  assert row["status_max_rss_bytes"] == null
   assert row["max_rss_bytes"] == null
   assert row["resource_scope"] == null
+}
+
+test test_child_cpu_excludes_sleep_and_keeps_waited_usage { |ctx|
+  let room = arena(ctx, "child-cpu")?
+  let script = fp"{room.work}/busy.xsh"
+  script.write("let deadline = time.monotonic()? + 200 * 1000 * 1000\nvar i = 0\nwhile time.monotonic()? < deadline { i += 1 }\nassert i > 0\n")
+  let idle = harness.invoke(
+    ["/bin/sh", "-c", "sleep 0.2"], room.work, room.capture, {}, 10 * SECOND, measured: true,
+  )?
+  let busy = harness.invoke(
+    [ctx.xsh_bin.display(), script.display()], room.work, room.capture, {}, 10 * SECOND, measured: true,
+  )?
+  assert idle["status"] == 0 and busy["status"] == 0
+  assert idle["wall_ns"].require(Int)? >= 150 * 1000 * 1000
+  assert busy["cpu_ns"].require(Int)? >= idle["cpu_ns"].require(Int)? + 20 * 1000 * 1000
+  assert busy["status_max_rss_bytes"].require(Int)? > 0
+  assert busy["max_rss_bytes"] == null and busy["resource_scope"] == null
 }
 
 test test_consolidation_exec_replaces_image_environment_and_process { |ctx|
@@ -492,16 +514,21 @@ test test_an_escaped_descendant_holding_the_pipes_rejects_unresolved_cleanup { |
   let room = arena(ctx, "escaped")?
   let pids = fp"{room.base}/escaped.pid"
   let script = f"setsid sh -c 'echo $$ > {pids}; exec sleep 30' & sleep 0.2; exit 1"
-  var seen = null
-  if let Err(harness.HarnessError.CleanupUnresolved {message, child_status}) = launch(room, script, 500000000) {
-    assert child_status == 1
-    assert "cleanup unresolved" in message
-  } else {
-    assert false, "an escaped holder of the pipes must fail the cleanup"
-  }
+  let outcome = test.expect(ctx, r"""
+use performance.consolidation_harness as harness
 
-  if pids.exists() { seen = pids.read_text()?.trim() as Int }
-  if let pid = seen { let _ = try { process.kill(pid, "KILL") } }
+if let Err(harness.HarnessError.CleanupUnresolved {message, child_status}) = harness.invoke(["/bin/sh", "-c", args[2]], Path(args[0]), Path(args[1]), {}, 500000000) {
+  assert child_status == 1
+  assert "cleanup unresolved" in message
+} else {
+  assert false, "an escaped holder of the pipes must fail the cleanup"
+}
+""", status: 0, args: [room.work, room.capture, script], env: {XSH_MODULE_PATH: fp"{repository(ctx)?}/dev"})
+  if pids.exists() {
+    let pid = pids.read_text()?.trim() as Int
+    let _ = try { process.kill(pid, "KILL") }
+  }
+  let _ = outcome?
 }
 
 test test_a_command_line_reads_as_the_python_runner_read_it { |_|

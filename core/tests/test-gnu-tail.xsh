@@ -44,6 +44,10 @@ test test_gnu_tail_F_vs_missing_log { |ctx|
     uu.mkdir(s, "missing")
     uu.write(s, "missing/file", "x\n")
     seen(s, "err", "has appeared")
+    seen(s, "out", "x\n")
+    uu.append(s, "missing/file", "continued\n")
+    seen(s, "out", "x\ncontinued\n")
+    assert uu.read(s, "out")? == b"x\ncontinued\n"
   }
 }
 # origin: gnu tail/F-vs-rename.log
@@ -80,7 +84,9 @@ test test_gnu_tail_assert_2_log { |ctx|
     defer stop(child)
     uu.write(s, "a", "x\n")
     seen(s, "out", "x\n")
+    seen(s, "err", "cannot open 'foo'")
     uu.write(s, "foo", "ok ok ok\n")
+    seen(s, "err", "has appeared")
     seen(s, "out", "ok ok ok\n")
   }
 }
@@ -93,10 +99,12 @@ test test_gnu_tail_assert_log { |ctx|
     uu.touch(s, "foo")
     let child = following(s, fast(["--follow=name", "a", "foo"], mode))?
     defer stop(child)
+    # Wait for both initial opens before the first write can trigger removal.
+    seen(s, "out", "==> foo <==")
     uu.write(s, "a", "x\n")
     seen(s, "out", "x\n")
     uu.remove(s, "foo")
-    seen(s, "err", "No such file")
+    seen(s, "err", "has become inaccessible: No such file")
     uu.write(s, "foo", "ok ok ok\n")
     seen(s, "out", "ok ok ok\n")
   }
@@ -175,17 +183,71 @@ test test_gnu_tail_inotify_hash_abuse_log { |ctx|
 test test_gnu_tail_inotify_hash_abuse2_log { |ctx|
   for mode in modes() {
     let s = uu.scene(ctx)?
-    uu.touch(s, "f")
+    uu.write(s, "f", "ready\n")
     let child = following(s, fast(["-F", "f"], mode))?
     defer stop(child)
+    seen(s, "out", "ready\n")
     for _ in range(200) {
       live(child)
       uu.touch(s, "g")
       uu.at(s, "g").rename(to: uu.at(s, "f"), overwrite: true)
     }
+    uu.append(s, "f", "after rename churn\n")
+    seen(s, "out", "after rename churn\n")
     live(child)
   }
 }
+# The applet must pin the inode whose offset it retains, including while
+# the name has changed but the follower has not observed that change.
+proc tail_generation_links(pid: Int, name: Path) [fs, error] -> Result[List[Path]] {
+  let deleted = fp"{name} (deleted)"
+  let links: List[Path] = collect {
+    for fd in fs.children(fp"/proc/{pid}/fd")? {
+      if let Ok(target) = fd.path.readlink() {
+        yield target when target == name or target == deleted
+      }
+    }
+  }
+  Ok(links)
+}
+
+test test_tail_follow_name_pins_and_releases_rotated_generations { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("requires Linux procfs descriptor links"); return }
+  for mode in modes() {
+    let s = uu.scene(ctx)?
+    uu.write(s, "f", "ready\n")
+    let name = uu.at(s, "f").resolve()?
+    let child = following(s, fast(["-F", "f"], mode))?
+    defer stop(child)
+    seen(s, "out", "ready\n")
+    wait until tail_generation_links(child.pid, name)? == [name] within 5s every 10ms
+    process.kill(child.pid, signal: "STOP")
+    wait until "State:\tT" in fp"/proc/{child.pid}/status".read_text()? within 5s every 10ms
+
+    for _ in range(50) {
+      uu.touch(s, "g")
+      uu.at(s, "g").rename(to: name, overwrite: true)
+    }
+    uu.append(s, "f", "after rename churn\n")
+    assert tail_generation_links(child.pid, name)? == [fp"{name} (deleted)"]
+
+    process.kill(child.pid, signal: "CONT")
+    seen(s, "out", "after rename churn\n")
+    assert uu.read(s, "out")? == b"ready\nafter rename churn\n"
+    wait until tail_generation_links(child.pid, name)? == [name] within 5s every 10ms
+
+    uu.mkfifo(s, "fifo")
+    uu.at(s, "fifo").rename(to: name, overwrite: true)
+    seen(s, "err", "untailable file")
+    wait until tail_generation_links(child.pid, name)?.is_empty() within 5s every 10ms
+    uu.write(s, "g", "after FIFO\n")
+    uu.at(s, "g").rename(to: name, overwrite: true)
+    seen(s, "out", "after FIFO\n")
+    assert uu.read(s, "out")? == b"ready\nafter rename churn\nafter FIFO\n"
+    live(child)
+  }
+}
+
 # origin: gnu tail/inotify-rotate.log
 test test_gnu_tail_inotify_rotate_log { |ctx|
   for _ in range(50) {

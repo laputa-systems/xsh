@@ -2010,10 +2010,17 @@ impl<'a> Parser<'a> {
             value: first.id,
             splice_span: first_splice.then(|| self.span(first_start, first.span.end())),
         });
+        let mut parsed = 1usize;
         while self.consume(TokenKindMatch::Comma).is_some() {
             self.skip_comp_layout();
             if self.at(TokenKindMatch::RBracket) || self.at(TokenKindMatch::Eof) {
                 break;
+            }
+            // Keep a single large list from delaying the preparation gate.
+            if parsed.is_multiple_of(256)
+                && let Some(checkpoint) = self.list_preparation_checkpoint
+            {
+                checkpoint();
             }
             let item_start = self.current_start();
             let splice = self.consume(TokenKindMatch::At).is_some();
@@ -2026,6 +2033,7 @@ impl<'a> Parser<'a> {
                 value: item.id,
                 splice_span: splice.then(|| self.span(item_start, item.span.end())),
             });
+            parsed += 1;
             self.skip_comp_layout();
         }
         self.skip_comp_layout();

@@ -4,6 +4,7 @@ on:
   push:
     branches: [master]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       x86_64_pilot:
@@ -14,8 +15,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
-  cancel-in-progress: true
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 defaults:
   run:
@@ -26,6 +27,7 @@ env:
 
 jobs:
   test:
+    if: ${{ github.event.pull_request.draft != true }}
     name: Test on Ubuntu (${{ matrix.part }})
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
@@ -164,6 +166,7 @@ jobs:
         run: sudo chown -R "$(id -u):$(id -g)" .
 
   formal:
+    if: ${{ github.event.pull_request.draft != true }}
     name: Build and audit the Lean formal project
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60

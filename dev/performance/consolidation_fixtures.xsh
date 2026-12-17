@@ -50,23 +50,9 @@ const HEADER_LINES = [
   "#define CAP_TRAILING 11 // ignored\n",
 ]
 
-# `block` repeated `count` times, by doubling.
-pure repeated(block: Bytes, count: Int) -> Bytes {
-  var result = b""
-  var piece = block
-  var left = count
-  while left > 0 {
-    result = bytes.concat([result, piece]) when left % 2 == 1
-    left = left / 2
-    piece = bytes.concat([piece, piece]) when left > 0
-  }
-
-  result
-}
-
-pure header_block() -> Str {
-  let comment = "/* " + ["x" for position in range(120)].join("") + " */\n"
-  HEADER_LINES.join("") + [comment for position in range(8)].join("")
+pure header_block() -> Result[Str, Error] {
+  let comment = "/* " + "x".repeat(120)? + " */\n"
+  Ok(HEADER_LINES.join("") + comment.repeat(8)?)
 }
 
 # The pipeline oracle of one header block: the lower-case name and the number
@@ -200,8 +186,8 @@ export proc generate(root: Path, package_rows = 2048) [fs, error] -> Result[Unit
   }
   fail f"[Errno 17] File exists: '{root}'" when entry_present(root)
   root.mkdir()
-  let block = header_block()
-  fp"{root}/capability.h".write(repeated(bytes.from_text(block), package_rows * 4))
+  let block = header_block()?
+  fp"{root}/capability.h".write(bytes.from_text(block).repeat(package_rows * 4)?)
   write_tree(fp"{root}/tree", package_rows)
   fp"{root}/index.json".write(rows_text(index_rows(package_rows)))
   fp"{root}/replacement.json".write(row_text(package_name(REPLACED_INDEX), 9000) + "\n")
@@ -210,7 +196,7 @@ export proc generate(root: Path, package_rows = 2048) [fs, error] -> Result[Unit
   expected.mkdir()
   fp"{expected}/startup".write("ready\n")
   fp"{expected}/spawn".write([f"probe {index}\n" for index in range(128)].join(""))
-  fp"{expected}/pipeline".write(repeated(bytes.from_text(pipeline_block(block)), package_rows * 4))
+  fp"{expected}/pipeline".write(bytes.from_text(pipeline_block(block)).repeat(package_rows * 4)?)
   let entries = snapshot(fp"{root}/tree")?
   var listing = ""
   for {key, value} in entries {

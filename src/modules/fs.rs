@@ -86,7 +86,7 @@ pub(crate) use xattr::{xattr_get, xattr_list, xattr_remove, xattr_set};
 pub(crate) use prims::chmod as chmod_path;
 pub(crate) use prims::{
     CopyFile, Policy, SetTimes, TimeRequest, copy_file as copy_file_with, data_ranges, dev_major, dev_minor,
-    fd_stat, file_kind, link, makedev, mknod, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat, stat_root_entry,
+    fd_stat, file_kind, link, makedev, mknod, path_kind, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat, stat_root_entry,
     statvfs_record, umask,
 };
 
@@ -991,7 +991,7 @@ pub(crate) fn rooted_exists(
     span: Span,
 ) -> Result<bool, RuntimeError> {
     let looked_up = if follow_symlinks {
-        root.open_file(path).map(drop)
+        root.open_stat_target(path).map(drop)
     } else {
         stat_root_entry(root, path, false).map(drop)
     };
@@ -1840,6 +1840,40 @@ pub(crate) fn resolve_path(path: PathBuf, span: Span) -> Result<PathValue, Runti
     let resolved = std::fs::canonicalize(path)
         .map_err(|error| RuntimeError::host("path-resolve", &error).with_span(span))?;
     PathValue::new(path_bytes(&resolved)).map_err(|error| error.with_span(span))
+}
+
+// This is a convenience for a path planned for later creation, not an
+// atomic filesystem or containment check. Do not infer missing from failures
+// other than NotFound, or guess what an existing dangling symlink meant.
+pub(crate) fn resolve_path_lenient(path: PathBuf, span: Span) -> Result<PathValue, RuntimeError> {
+    let host_error = |error| RuntimeError::host("path-resolve", &error).with_span(span);
+    let mut head = path.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        match std::fs::canonicalize(head) {
+            Ok(mut base) => {
+                for name in suffix.into_iter().rev() {
+                    base.push(name);
+                }
+                return PathValue::new(path_bytes(&base)).map_err(|error| error.with_span(span));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(head) {
+                    Ok(_) => return Err(host_error(error)),
+                    Err(metadata) if metadata.kind() != ErrorKind::NotFound => {
+                        return Err(host_error(metadata));
+                    }
+                    Err(_) => {}
+                }
+                let (Some(name), Some(parent)) = (head.file_name(), head.parent()) else {
+                    return Err(host_error(error));
+                };
+                suffix.push(name);
+                head = parent;
+            }
+            Err(error) => return Err(host_error(error)),
+        }
+    }
 }
 
 pub(crate) fn filesystem_stats(path: &Path, span: Span) -> Result<FilesystemStats, RuntimeError> {
@@ -3691,6 +3725,29 @@ mod tests {
         std::fs::remove_file(&target).unwrap();
         assert!(super::create_path(link, b"replacement", test_span()).is_err());
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn create_path_has_exactly_one_concurrent_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target");
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let workers = [b"first", b"other"].map(|data| {
+                let target = target.clone();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    (data, super::create_path(target, data, test_span()))
+                })
+            });
+            workers.map(|worker| worker.join().unwrap())
+        });
+        let winners: Vec<_> = results.iter().filter(|(_, result)| result.is_ok()).collect();
+        assert_eq!(winners.len(), 1);
+        assert_eq!(std::fs::read(target).unwrap(), winners[0].0);
+        let loser = results.iter().find_map(|(_, result)| result.as_ref().err()).unwrap();
+        assert_eq!(loser.errno(), Some(i64::from(libc::EEXIST)));
     }
 
     fn install_options(overwrite: bool) -> super::RootedInstallOptions {

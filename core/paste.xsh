@@ -65,11 +65,11 @@ proc delimiters(data: Bytes) -> List[Bytes] {
 }
 
 type Reader = {source: text.TextSource, buffer: Bytes, eof: Bool}
-type Step = {reader: Reader, found: Bool}
+type Step = {reader: Reader, found: Bool, read_error: Error?}
 
 # Emit bytes as they arrive, so a record without a terminator cannot delay
 # stdout errors or require memory proportional to an unbounded device.
-proc next_record(reader: Reader, mark: Int, prefix: Bytes) -> Result[Step] {
+proc next_record(reader: Reader, mark: Int, prefix: Bytes) -> Step {
   var current = reader
   var held_prefix = prefix
   var found = false
@@ -80,7 +80,7 @@ proc next_record(reader: Reader, mark: Int, prefix: Bytes) -> Result[Step] {
     }
     if end >= 0 {
       gnu.write_bytes(bytes.concat([held_prefix, current.buffer[..end]]))
-      return Ok({reader: {source: current.source, buffer: current.buffer[end + 1..], eof: current.eof}, found: true})
+      return {reader: {source: current.source, buffer: current.buffer[end + 1..], eof: current.eof}, found: true, read_error: null}
     }
     if ! current.buffer.is_empty() {
       gnu.write_bytes(bytes.concat([held_prefix, current.buffer]))
@@ -88,10 +88,12 @@ proc next_record(reader: Reader, mark: Int, prefix: Bytes) -> Result[Step] {
       current = {source: current.source, buffer: b"", eof: current.eof}
     }
     break when current.eof
-    let chunk = text.read_source(current.source, 8192)?
+    guard let chunk = text.read_source(current.source, 8192) else { |failure|
+      return {reader: {source: current.source, buffer: b"", eof: true}, found: found, read_error: failure}
+    }
     current = {source: current.source, buffer: chunk, eof: chunk.is_empty()}
   }
-  Ok({reader: current, found: found})
+  {reader: current, found: found, read_error: null}
 }
 
 proc main(...argv: List[Bytes]) {
@@ -120,7 +122,8 @@ proc main(...argv: List[Bytes]) {
       var index = 0
       loop {
         let prefix = if index == 0 { b"" } else { separators[(index - 1) % separators.len()] }
-        guard let step = next_record(reader, mark, prefix) else { |failure| text.name_error_bytes(name, failure); failed = true; break }
+        let step = next_record(reader, mark, prefix)
+        if let failure = step.read_error { text.name_error_bytes(name, failure); failed = true; break }
         reader = step.reader
         break when ! step.found
         index += 1
@@ -145,7 +148,9 @@ proc main(...argv: List[Bytes]) {
       for column in range(readers.len()) {
         if column > 0 { prefix = bytes.concat([prefix, separators[(column - 1) % separators.len()]]) }
         let reader = if paths[column] == b"-" { stdin } else { readers[column] }
-        guard let step = next_record(reader, mark, prefix) else { |failure| text.name_error_bytes(paths[column], failure); exit 1 }
+        let step = next_record(reader, mark, prefix)
+        # Retire a failed read as EOF, but complete this row and the remaining inputs.
+        if let failure = step.read_error { text.name_error_bytes(paths[column], failure); failed = true }
         if paths[column] == b"-" { stdin = step.reader } else { readers = [@readers[..column], step.reader, @readers[column + 1..]] }
         if step.found { found = true; prefix = b"" }
       }

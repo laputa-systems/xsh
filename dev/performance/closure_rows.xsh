@@ -15,6 +15,7 @@
 ##!       [--candidate PATH/xsh@REVISION] --profile verification \
 ##!       --target x86_64-unknown-linux-musl [--repeats 6] [--json FILE]
 
+use performance.cache_receipts
 use performance.closure_fixture as fixture
 use performance.measure
 
@@ -245,14 +246,27 @@ export pure receipt_state(row: Str, raw: Map[Any]) -> Result[Str, Error] {
   }
 
   let {entry, modules, ..} = receipt
-  guard entry.lookup != "rejected" and count(modules, "rejected")? == 0 else {
+  let preparations = cache_receipts.ordered_entries(text, entry)?
+  let entries = preparations ?? [entry]
+  guard !(entries |> any { |item| item.lookup == "rejected" }) and count(modules, "rejected")? == 0 else {
     return reject(f"{row}: runtime receipt reports a rejected prepared entry: {text}")
   }
 
-  guard entry.store != "store_failed" and count(modules, "store_failed")? == 0 else {
+  guard !(entries |> any { |item| item.store == "store_failed" }) and count(modules, "store_failed")? == 0 else {
     return reject(f"{row}: runtime receipt reports a failed store: {text}")
   }
 
+  if preparations != null {
+    let wanted = expected_state(row)
+    let allowed = match wanted {
+      "disabled" => {lookup: "disabled", store: "none"}
+      "reused" => {lookup: "hit", store: "none"}
+      else => {lookup: "miss", store: "stored"}
+    }
+    guard entries |> all { |item| item == allowed } else {
+      return reject(f"{row}: not every entry preparation agrees with {wanted}: {text}")
+    }
+  }
   return Ok("stored") when entry.store == "stored" or count(modules, "stored")? != 0
   var loads = 0
   for name in ["disabled", "hit", "hit_checked", "miss", "rejected"] {

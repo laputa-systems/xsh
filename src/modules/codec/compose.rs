@@ -5,8 +5,17 @@ use crate::source::Span;
 use deser_yaml::events::{CollectionStyle, ErrorKind, EventKind, Mark, Parser};
 use deser_yaml::style::ScalarStyle;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Default)]
+struct Properties {
+    anchor: Option<Arc<str>>,
+    tag: Option<Arc<str>>,
+    target: Option<usize>,
+}
 
 struct Collection {
+    properties: Properties,
     index: usize,
     start: Mark,
     children: Vec<usize>,
@@ -48,7 +57,7 @@ impl Collection {
     }
 }
 
-pub(crate) fn yaml_compose(text: &str, span: Span) -> Result<Value, RuntimeError> {
+pub(crate) fn yaml_compose(text: &str, source: bool, span: Span) -> Result<Value, RuntimeError> {
     if text.len() > INPUT_LIMIT {
         return Err(failure("Limit", "yaml", "codec input exceeds 64 MiB", span));
     }
@@ -70,7 +79,8 @@ pub(crate) fn yaml_compose(text: &str, span: Span) -> Result<Value, RuntimeError
             problem(variant, error.mark, error.message)
         })?;
         let start = event.start;
-        let (index, value) = match event.kind {
+        let mut properties = Properties::default();
+        let (index, mut value) = match event.kind {
             EventKind::StreamStart | EventKind::StreamEnd => continue,
             EventKind::DocumentStart { version, .. } => {
                 if version.is_some_and(|v| v != (1, 2)) {
@@ -102,11 +112,21 @@ pub(crate) fn yaml_compose(text: &str, span: Span) -> Result<Value, RuntimeError
                 if replayed > YAML_ALIAS_LIMIT || bytes > OUTPUT_LIMIT {
                     return Err(problem("Limit", start, "YAML alias replay limit exceeded".into()));
                 }
-                stack.last_mut().expect("aliases reference a preceding node").children.push(index);
-                continue;
+                let parent = stack.last_mut().expect("aliases reference a preceding node");
+                if !source {
+                    parent.children.push(index);
+                    continue;
+                }
+                properties.target = Some(index);
+                let occurrence = nodes.len();
+                parent.children.push(occurrence);
+                costs.push((count, size));
+                nodes.push(Value::Null);
+                (occurrence, node(start, event.end, "alias", "", &anchor, Vec::new(), Vec::new()))
             }
             EventKind::MappingEnd(style) | EventKind::SequenceEnd(style) => {
-                let frame = stack.pop().expect("balanced YAML events");
+                let mut frame = stack.pop().expect("balanced YAML events");
+                properties = std::mem::take(&mut frame.properties);
                 let index = frame.index;
                 events += 1;
                 costs[index] = (events - frame.events_before, bytes - frame.bytes_before);
@@ -114,6 +134,10 @@ pub(crate) fn yaml_compose(text: &str, span: Span) -> Result<Value, RuntimeError
             }
             EventKind::Scalar { ref props, .. } | EventKind::MappingStart { ref props, .. } | EventKind::SequenceStart { ref props, .. } => {
                 let index = nodes.len();
+                if source {
+                    properties.anchor = props.anchor.as_deref().map(Arc::from);
+                    properties.tag = props.tag.as_deref().map(Arc::from);
+                }
                 if let Some(name) = &props.anchor {
                     anchors.insert(name.clone(), index);
                 }
@@ -124,7 +148,7 @@ pub(crate) fn yaml_compose(text: &str, span: Span) -> Result<Value, RuntimeError
                 events += 1;
                 let EventKind::Scalar { value, style, .. } = event.kind else {
                     costs.push((0, 0));
-                    stack.push(Collection { index, start, children: Vec::new(), events_before: events - 1, bytes_before: bytes });
+                    stack.push(Collection { properties, index, start, children: Vec::new(), events_before: events - 1, bytes_before: bytes });
                     continue;
                 };
                 bytes += value.len();
@@ -144,6 +168,11 @@ pub(crate) fn yaml_compose(text: &str, span: Span) -> Result<Value, RuntimeError
             }
             _ => return Err(problem("UnsupportedValue", start, "unknown YAML event".into())),
         };
+        if source && let Value::Record(fields) = &mut value {
+            fields.insert("anchor".into(), properties.anchor.map_or(Value::Null, Value::Str));
+            fields.insert("tag".into(), properties.tag.map_or(Value::Null, Value::Str));
+            fields.insert("target".into(), properties.target.map_or(Value::Null, integer));
+        }
         output += sequence::emitted_cost(&value);
         if output > OUTPUT_LIMIT as u64 {
             return Err(problem("Limit", start, "YAML composition exceeds output limit".into()));

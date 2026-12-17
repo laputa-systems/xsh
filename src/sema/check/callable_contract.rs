@@ -206,13 +206,21 @@ impl Checker {
         self.pending_static_module_contracts.extend(pairs.into_iter().map(|(definition, met)| (definition, met, span)));
     }
 
-    /// The pairs of a join that takes a module contract's type for a branch
-    /// or list item that holds a statically imported module, or a value of
-    /// another contract.
-    pub(super) fn defer_joined_static_module_contracts(&mut self, merged: &Type, previous: &Type, actual: &Type, span: crate::source::Span) {
-        if !self.module_contracts_declared { return; }
-        self.defer_static_module_contracts(merged, previous, span);
-        self.defer_static_module_contracts(merged, actual, span);
+    /// Hold both inputs to any contract taken by this join. If it instead
+    /// keeps a static type, retain the origins for a later contract check.
+    pub(super) fn keep_joined_static_module_contracts(&mut self, mut merged: Type, previous: &Type, actual: &Type, span: crate::source::Span) -> Type {
+        if self.module_contracts_declared {
+            self.defer_static_module_contracts(&merged, previous, span);
+            self.defer_static_module_contracts(&merged, actual, span);
+        }
+        if merged.summary().static_module {
+            for input in [previous, actual] {
+                if let Some(joined) = joined_static_module_origins(&merged, input) {
+                    merged = joined;
+                }
+            }
+        }
+        merged
     }
 
     /// The pairs of an expectation met under inference, read once the
@@ -236,9 +244,21 @@ impl Checker {
         let innermost = pending.iter().filter(|(definition, met, span)| !pending.iter().any(|(other_definition, other_met, other)|
             other != span && other_definition == definition && other_met == met && other.source_id == span.source_id
                 && span.start() <= other.start() && other.end() <= span.end())).copied().collect::<Vec<_>>();
-        for (definition, met, span) in innermost {
-            let reasons = self.static_module_contract_reasons(program, definition, met);
-            if reasons.is_empty() { continue; }
+        let refusals = innermost.into_iter().filter_map(|(definition, met, span)| {
+            let (reasons, covered_pairs) = self.static_module_contract_reasons(program, definition, met)?;
+            (!reasons.is_empty()).then_some((definition, met, span, reasons, covered_pairs))
+        }).collect::<Vec<_>>();
+        for (definition, met, span, reasons, _) in &refusals {
+            // Only drop a nested report when the same span's refused outer
+            // pair actually contains it and explains all its reasons.
+            if refusals.iter().any(|(_, _, outer_span, outer_reasons, covered_pairs)| {
+                outer_span == span && covered_pairs.iter().any(|(outer_definition, outer_met, prefix)| {
+                    outer_definition == definition && outer_met == met
+                        && reasons.iter().all(|(path, detail)| outer_reasons.iter().any(|(outer_path, outer_detail)|
+                            outer_path.strip_prefix(prefix.as_slice()) == Some(path.as_slice()) && outer_detail == detail))
+                })
+            }) { continue; }
+            let (definition, met, span) = (*definition, *met, *span);
             let contract = program.arena.type_def(definition).name;
             let found = match met {
                 ContractMet::Static(key) => format!("module `{}`", self.static_module_name(key)),
@@ -247,7 +267,13 @@ impl Checker {
             let mut diagnostic = crate::diagnostic::Diagnostic::error("type mismatch")
                 .with_code(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
                 .with_label(crate::diagnostic::Label::primary(span, format!("expected {contract}, found {found}")));
-            for reason in reasons { diagnostic = diagnostic.with_note(reason); }
+            for (path, reason) in reasons {
+                let name = path.iter().filter_map(|part| match part {
+                    SchemaComponent::Field(name) => Some(name.to_string()),
+                    _ => None,
+                }).collect::<Vec<_>>().join(".");
+                diagnostic = diagnostic.with_note(format!("mismatched export `{name}`: {reason}"));
+            }
             self.diagnostics.push(diagnostic);
         }
     }
@@ -307,12 +333,12 @@ impl Checker {
         Some((contract, context, identities, requirements))
     }
 
-    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Vec<String> {
-        let Some((contract, context, identities, mut requirements)) = self.module_contract_requirements(program, definition) else { return Vec::new() };
+    fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>)> {
+        let Some((contract, context, identities, mut requirements)) = self.module_contract_requirements(program, definition) else { return None };
         let (actual, declarations) = match met {
             ContractMet::Static(key) => {
-                let Some(module) = self.user_modules.get(key.as_str().as_str()) else { return Vec::new() };
-                let Some((actual, _)) = module.module_type.get() else { return Vec::new() };
+                let Some(module) = self.user_modules.get(key.as_str().as_str()) else { return None };
+                let Some((actual, _)) = module.module_type.get() else { return None };
                 let mut declarations = module.value_contracts.clone();
                 for (name, signature) in module.pures.iter().chain(&module.procs).chain(&module.streams) {
                     declarations.insert(vec![SchemaComponent::Field(*name)], self.scheme_value_contract(program, signature));
@@ -333,7 +359,7 @@ impl Checker {
                 (actual.clone(), declarations)
             }
             ContractMet::Contract(other) => {
-                let Some((actual, _, _, declarations)) = self.module_contract_requirements(program, other) else { return Vec::new() };
+                let Some((actual, _, _, declarations)) = self.module_contract_requirements(program, other) else { return None };
                 (actual, declarations)
             }
         };
@@ -355,13 +381,53 @@ impl Checker {
             if (generalized || requirement.keeps_schemas_of(declaration))
                 && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
             {
-                let Some(SchemaComponent::Field(name)) = path.first() else { continue };
-                reasons.push(format!("mismatched export `{name}`: the export does not satisfy the contract's schema declarations"));
+                if !matches!(path.first(), Some(SchemaComponent::Field(_))) { continue; }
+                let mut detail = "the export does not satisfy the contract's schema declarations".to_string();
+                if let Some(specific) = declaration.and_then(|declaration| self.module_contract_schema_difference(&requirement, declaration)) {
+                    detail.push_str("; ");
+                    detail.push_str(&specific);
+                }
+                reasons.push((path, detail));
             }
         }
         reasons.dedup();
-        reasons
+        let mut covered_pairs = Vec::new();
+        if !reasons.is_empty() {
+            nested_module_contract_paths(&contract, &actual, &mut Vec::new(), &mut covered_pairs);
+        }
+        Some((reasons, covered_pairs))
     }
+
+    // These are notes on an already-refused binding, not a second admission
+    // test. Only identify a schema when both sides give a concrete name.
+    fn module_contract_schema_difference(&self, requirement: &CheckedCallableContract, declaration: &CheckedCallableContract) -> Option<String> {
+        let mut equivalence = BoundEquivalence::new(&requirement.schema_identities, &declaration.schema_identities, None, None);
+        equivalence.schema_content = true;
+        let name = |schema: Option<&SchemaExpectation<SchemeType>>, identities: &BTreeMap<TypeDefId, SchemaIdentity>| {
+            let identity = identities.get(&schema?.instances.first()?.definition)?;
+            Some(match &identity.module {
+                Some(module) => format!("{}.{}", self.static_module_name(crate::symbol::Name::intern(module)), identity.name),
+                None => identity.name.to_string(),
+            })
+        };
+        let mut difference = |expected, actual, expected_ty, actual_ty| {
+            if equivalence.interface_schema(expected, actual, expected_ty, actual_ty) { return None; }
+            let expected = name(expected, &requirement.schema_identities)?;
+            let actual = name(actual, &declaration.schema_identities)?;
+            (expected != actual).then_some((expected, actual))
+        };
+        for (expected, actual) in requirement.scheme.params().iter().zip(declaration.scheme.params()) {
+            if expected.name == actual.name
+                && let Some((expected_schema, actual_schema)) = difference(
+                    expected.schema_expectation.as_ref(), actual.schema_expectation.as_ref(), &expected.ty, &actual.ty,
+                ) {
+                return Some(format!("parameter `{}` expects schema `{expected_schema}`, found `{actual_schema}`", expected.name));
+            }
+        }
+        difference(requirement.scheme.return_schema(), declaration.scheme.return_schema(), requirement.scheme.return_type(), declaration.scheme.return_type())
+            .map(|(expected, actual)| format!("return expects schema `{expected}`, found `{actual}`"))
+    }
+
 }
 
 /// What a module contract meets: a statically imported module, by its
@@ -372,6 +438,86 @@ pub(super) enum ContractMet {
     Contract(TypeDefId),
 }
 
+/// Copy only the paths with new static origins; this does not change the
+/// structural type the join chose or turn it into a declared contract.
+fn joined_static_module_origins(selected: &Type, peer: &Type) -> Option<Type> {
+    use crate::sema::types::{ModuleExportType, ModuleOrigin};
+    match (selected, peer) {
+        (Type::Module(selected), Type::Module(peer)) => {
+            if Composite::ptr_eq(selected, peer) { return None; }
+            let left = selected.origin.static_keys();
+            let right = peer.origin.static_keys();
+            let mut joined = None;
+            if !left.is_empty() && right.iter().any(|key| !left.contains(key)) {
+                let mut keys = left.iter().chain(right).copied().collect::<Vec<_>>();
+                keys.sort_unstable();
+                keys.dedup();
+                joined = Some(selected.as_ref().clone().with_origin(ModuleOrigin::JoinedStatic(keys.into())));
+            }
+            for (name, entry) in selected.iter() {
+                if let (ModuleExportType::Value { ty, optional }, Some(ModuleExportType::Value { ty: peer, .. })) = (entry, peer.get(name))
+                    && let Some(ty) = joined_static_module_origins(ty, peer)
+                {
+                    joined.get_or_insert_with(|| selected.as_ref().clone()).exports.insert(*name, ModuleExportType::Value { ty, optional: *optional });
+                }
+            }
+            joined.map(|module| Type::Module(Composite::new(module)))
+        }
+        (Type::Record(selected), Type::Record(peer)) => {
+            if Composite::ptr_eq(selected, peer) { return None; }
+            let mut fields = None;
+            for (name, ty) in selected.iter() {
+                if let Some(ty) = peer.get(name).and_then(|peer| joined_static_module_origins(ty, peer)) {
+                    fields.get_or_insert_with(|| selected.as_ref().clone()).insert(*name, ty);
+                }
+            }
+            fields.map(|fields| Type::Record(Composite::new(fields)))
+        }
+        (Type::List(selected), Type::List(peer)) =>
+            joined_static_module_origins(selected, peer).map(|item| Type::List(Box::new(item))),
+        (Type::Stream(selected), Type::Stream(peer)) =>
+            joined_static_module_origins(selected, peer).map(|item| Type::Stream(Box::new(item))),
+        (Type::Map(key, selected), Type::Map(_, peer)) =>
+            joined_static_module_origins(selected, peer).map(|item| Type::Map(key.clone(), Box::new(item))),
+        (Type::Optional(selected), peer) => {
+            let peer = match peer { Type::Optional(peer) => peer.as_ref(), peer => peer };
+            joined_static_module_origins(selected, peer).map(|item| Type::Optional(Box::new(item)))
+        }
+        (Type::Result(selected_ok, selected_err), Type::Result(peer_ok, peer_err)) => {
+            let ok = joined_static_module_origins(selected_ok, peer_ok);
+            let err = joined_static_module_origins(selected_err, peer_err);
+            if ok.is_none() && err.is_none() { return None; }
+            Some(Type::Result(ok.map_or_else(|| selected_ok.clone(), Box::new), err.map_or_else(|| selected_err.clone(), Box::new)))
+        }
+        _ => None,
+    }
+}
+
+fn module_contract_targets(definition: TypeDefId, origin: &crate::sema::types::ModuleOrigin) -> impl Iterator<Item = ContractMet> + '_ {
+    let contract = match origin {
+        crate::sema::types::ModuleOrigin::Contract(other) if definition != *other => Some(ContractMet::Contract(*other)),
+        _ => None,
+    };
+    origin.static_keys().iter().copied().map(ContractMet::Static).chain(contract)
+}
+
+/// Descendant pairs reached through module value exports, with the exact path
+/// prefix an outer diagnostic must cover before it can replace the inner one.
+fn nested_module_contract_paths(expected: &Type, actual: &Type, path: &mut Vec<SchemaComponent>, pairs: &mut Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>) {
+    use crate::sema::types::{ModuleExportType, ModuleOrigin};
+    let (Type::Module(expected), Type::Module(actual)) = (expected, actual) else { return };
+    if !path.is_empty() && let ModuleOrigin::Contract(definition) = &expected.origin {
+        pairs.extend(module_contract_targets(*definition, &actual.origin).map(|met| (*definition, met, path.clone())));
+    }
+    for (name, entry) in expected.iter() {
+        if let (ModuleExportType::Value { ty: expected, .. }, Some(ModuleExportType::Value { ty: actual, .. })) = (entry, actual.get(name)) {
+            path.push(SchemaComponent::Field(*name));
+            nested_module_contract_paths(expected, actual, path, pairs);
+            path.pop();
+        }
+    }
+}
+
 /// The module contracts below `expected` paired with what `actual` puts in
 /// their place: a statically imported module, or a value another contract
 /// types. A contract meeting itself holds.
@@ -379,11 +525,8 @@ fn static_module_contract_pairs(expected: &Type, actual: &Type, pairs: &mut Vec<
     use crate::sema::types::{ModuleExportType, ModuleOrigin};
     match (expected, actual) {
         (Type::Module(contract), Type::Module(module)) => {
-            match (contract.origin, module.origin) {
-                (ModuleOrigin::Contract(definition), ModuleOrigin::Static(key)) => pairs.push((definition, ContractMet::Static(key))),
-                (ModuleOrigin::Contract(definition), ModuleOrigin::Contract(other)) if definition != other =>
-                    pairs.push((definition, ContractMet::Contract(other))),
-                _ => {}
+            if let ModuleOrigin::Contract(definition) = &contract.origin {
+                pairs.extend(module_contract_targets(*definition, &module.origin).map(|met| (*definition, met)));
             }
             for (name, entry) in contract.iter() {
                 if let (ModuleExportType::Value { ty: expected, .. }, Some(ModuleExportType::Value { ty: actual, .. })) = (entry, module.get(name)) {
@@ -1232,6 +1375,13 @@ impl CheckedCallableContract {
 }
 
 impl CheckedCallableContract {
+    // This oracle also checks the diagnostic spelling selected by each owner.
+    // Production contract equality deliberately ignores owner bookkeeping.
+    pub(crate) fn matches_prepared_cache_oracle(&self, other: &Self) -> bool {
+        self == other
+            && (self.symbol_owner.same_owner(&other.symbol_owner) || self.to_string() == other.to_string())
+    }
+
     pub(crate) fn from_parts(
         scheme: Arc<TypeScheme>, symbol_owner: SymbolOwner, schema_identities: Arc<BTreeMap<TypeDefId, SchemaIdentity>>,
     ) -> Self {
@@ -1869,6 +2019,23 @@ mod tests {
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         parsed.arena.symbol_owner().with_current(|| checked.checked_declarations.functions.values()
             .find(|declaration| declaration.name.as_str() == "describe").unwrap().callable_contract().unwrap())
+    }
+
+    #[test]
+    fn prepared_cache_oracle_compares_resolved_contract_names() {
+        let preserved = "pure describe(cache_oracle_sample: Int) -> Int { cache_oracle_sample }";
+        let renamed = "pure describe(cache_oracle_other: Int) -> Int { cache_oracle_other }";
+        let first = root_schema_contract(preserved);
+        let independent = root_schema_contract(preserved);
+        let other = root_schema_contract(renamed);
+
+        assert!(!first.symbol_owner.same_owner(&independent.symbol_owner));
+        assert!(first.to_string().contains("cache_oracle_sample"));
+        assert!(other.to_string().contains("cache_oracle_other"));
+        assert_eq!(first, independent);
+        assert!(first.matches_prepared_cache_oracle(&first.clone()));
+        assert!(first.matches_prepared_cache_oracle(&independent));
+        assert!(!first.matches_prepared_cache_oracle(&other));
     }
 
     #[test]

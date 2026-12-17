@@ -71,19 +71,32 @@ products and runs clippy, `xsht check`, `xsht lint`, the core contracts, the
 generated-documentation check, the deprecated-import contract and
 `git diff --check`.
 
+## Batch integration
+
+Use `cargo dev pr-batch` to integrate several pull requests together by default.
+The command reports included and skipped requests; pass `--push` to publish the
+integration branch and dispatch its test and lint workflows. Run `cargo dev
+pr-batch --help` for selection options.
+
+If the batch fails, identify the failing pull request from the test name, drop
+it, comment on that pull request, and rebuild the batch. When the batch is
+green, merge its head into master with a merge commit and close the included
+pull requests with a pointer to that commit.
+
 ## Codegen backend
 
 The dev tooling compiles every Cargo step with
 [Forge](https://github.com/laputa-systems/forge) instead of rustc's LLVM
 backend: builds, tests, clippy, benchmarks and the tools themselves, in CI and
-locally. Releases are the exception. `dist` steps, coverage steps and the
-Release workflow stay on LLVM, so the binaries XSH ships are built as before.
-`dev/codegen.xsh` makes the choice for each step:
+locally. Coverage steps and the Release workflow stay on LLVM. `dist` steps
+also stay on LLVM by default; explicit `XSH_CODEGEN=forge` selects them on a
+Linux target, passing `--no-store --no-llvm-fallback` through the build.
+Darwin stays on LLVM. `dev/codegen.xsh` makes the choice for each step:
 
 | `XSH_CODEGEN` | Backend |
 | --- | --- |
-| unset | Forge when `forge` is on `PATH` with its backend in `../lib` beside it, LLVM otherwise |
-| `forge` | Forge, and an error when it is missing |
+| unset | Forge for ordinary steps when `forge` is on `PATH` with its backend in `../lib` beside it, otherwise LLVM; `dist` stays LLVM |
+| `forge` | Forge, and an error when it is missing; for `dist`, only Linux targets are accepted, and Darwin is an error |
 | `llvm` | LLVM |
 
 `XSH_FORGE` names a `forge` executable to use instead of the one on `PATH`.
@@ -120,7 +133,8 @@ python -m buildlib tools install forge --target aarch64-unknown-linux-musl --loc
 ```
 
 Without it the container builds with LLVM, and `XSH_CODEGEN=forge` makes
-that an error. Docker `dist` runs never use Forge. The container keeps its
+that an error. A Docker `dist` run mounts Forge only for explicit
+`XSH_CODEGEN=forge` on a Linux target, and builds its interpreter and distribution products with `--no-store --no-llvm-fallback`; default `dist`, Darwin and coverage mount none. The container keeps its
 Forge store in `target/forge-store`. Run the dev tool as `cargo dev`, not under `forge run`:
 a program `forge run` starts inherits its wrapper settings, and the Cargo steps
 that stay on LLVM would pick them up.

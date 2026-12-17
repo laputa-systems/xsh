@@ -531,6 +531,7 @@ pub(crate) fn preparation_checkpoint() {
 #[inline(never)]
 fn end_canceled_preparation() {
     if PREPARING.load(Ordering::SeqCst) {
+        crate::prepared_cache::receipt::write_canceled();
         std::process::exit(3);
     }
 }
@@ -1025,6 +1026,8 @@ pub struct ProcessInvocation {
     pub redirections: Vec<ProcessRedirection>,
     pub timeout: Option<Duration>,
     pub cpu_max: Option<i64>,
+    /// Optional creation mask installed only in the new child.
+    pub child_umask: Option<u16>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
     pub namespaces: Option<crate::runtime::namespace::NamespaceEntry>,
@@ -1845,7 +1848,7 @@ fn run_capture_stdio(
     let deadline = invocation.timeout.map(|timeout| Instant::now() + timeout);
     let mut captured_stdout = Vec::new();
     let mut captured_stderr = Vec::new();
-    let mut cancellation = None;
+    let mut cancellation: Option<Cancellation> = None;
     let mut capture_limit_hit = false;
     let mut buf = [0u8; 8192];
 
@@ -1874,7 +1877,12 @@ fn run_capture_stdio(
             );
         }
 
-        if let Some(status) = child.try_wait().map_err(map_wait_error)? {
+        // Keep the group leader unreaped until cancellation has escalated.
+        // Otherwise a leader that exits on the first signal can leave a
+        // descendant alive, and its group ID is no longer safe to signal.
+        if (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed))
+            && let Some(status) = child.try_wait().map_err(map_wait_error)?
+        {
             if !capture_limit_hit {
                 if let Some(stdout_fd) = stdout_fd {
                     drain_capture_fd(
@@ -1942,6 +1950,7 @@ fn run_capture_stdio(
         ));
     }
     if let Some(cancellation) = cancellation {
+        policy.process_group_finished(group);
         return Err(cancellation.error(Some(status)));
     }
     policy.process_group_finished(group);
@@ -2006,7 +2015,24 @@ pub fn spawn_managed(
     invocation: &ProcessInvocation,
     options: SpawnManagedOptions,
 ) -> Result<ManagedChild, RunError> {
-    spawn_managed_inner(invocation, options, false).map(|(child, _, _)| child)
+    spawn_managed_inner(invocation, options, false, &mut file_redirection_file)
+        .map(|(child, _, _)| child)
+}
+
+pub(crate) fn spawn_managed_with_cancellation(
+    invocation: &ProcessInvocation,
+    options: SpawnManagedOptions,
+    canceled: &mut dyn FnMut() -> Option<i32>,
+) -> Result<ManagedChild, RunError> {
+    let mut open = |path: &Path, mode| {
+        #[cfg(target_os = "linux")]
+        if mode != FileRedirectionMode::Read {
+            return open_output_redirection_waiting_for_reader(path, mode, canceled);
+        }
+        let _ = &canceled;
+        file_redirection_file(path, mode)
+    };
+    spawn_managed_inner(invocation, options, false, &mut open).map(|(child, _, _)| child)
 }
 
 fn spawn_stream_managed(
@@ -2017,13 +2043,14 @@ fn spawn_stream_managed(
     Option<ProcessTimeoutWatch>,
     TimedChildIdentity,
 ), RunError> {
-    spawn_managed_inner(invocation, options, true)
+    spawn_managed_inner(invocation, options, true, &mut file_redirection_file)
 }
 
 fn spawn_managed_inner(
     invocation: &ProcessInvocation,
     options: SpawnManagedOptions,
     watch_stream_timeout: bool,
+    open_redirection: &mut dyn FnMut(&Path, FileRedirectionMode) -> Result<std::fs::File, RunError>,
 ) -> Result<(
     ManagedChild,
     Option<ProcessTimeoutWatch>,
@@ -2037,7 +2064,7 @@ fn spawn_managed_inner(
     }
     let executable = invocation_program(invocation)?;
     let cgroup = CgroupScope::cpu_max(invocation.cpu_max, "xsh-spawn").map_err(map_cgroup_error)?;
-    let command = command_with_managed_stdio(invocation, executable, options)?;
+    let command = command_with_managed_stdio(invocation, executable, options, open_redirection)?;
     let timed_stream = watch_stream_timeout && invocation.timeout.is_some();
     let mut launch_authority = if timed_stream {
         begin_timed_child_launch().map_err(map_wait_error)?
@@ -4273,12 +4300,21 @@ fn change_process_signal_action(
     Ok(())
 }
 
-fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Command {
+fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Result<Command, RunError> {
     let mut command = Command::new(executable);
     command
         .arg0(OsStr::from_bytes(&invocation.argv0))
         .args(invocation.argv.iter().map(|arg| OsStr::from_bytes(arg)));
-    command
+    if let Some(mask) = invocation.child_umask {
+        #[cfg(target_os = "linux")]
+        command.child_umask(mask);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = mask;
+            return Err(RunError::new("spawn", "child umask requires Linux"));
+        }
+    }
+    Ok(command)
 }
 
 fn command_with_stdio(
@@ -4290,7 +4326,7 @@ fn command_with_stdio(
     group: ProcessGroupConfig,
     inherited: u8,
 ) -> Result<Command, RunError> {
-    let mut command = invocation_command(invocation, executable);
+    let mut command = invocation_command(invocation, executable)?;
     command
         .current_dir(&invocation.cwd)
         .stdin(stdin)
@@ -4318,8 +4354,9 @@ fn command_with_managed_stdio(
     invocation: &ProcessInvocation,
     executable: PathBuf,
     options: SpawnManagedOptions,
+    open_redirection: &mut dyn FnMut(&Path, FileRedirectionMode) -> Result<std::fs::File, RunError>,
 ) -> Result<Command, RunError> {
-    let mut command = invocation_command(invocation, executable);
+    let mut command = invocation_command(invocation, executable)?;
     command
         .current_dir(&invocation.cwd)
         .stdin(managed_stdio(options.stdin))
@@ -4333,7 +4370,7 @@ fn command_with_managed_stdio(
         | (if options.stdout == ManagedStdio::Inherit { 2 } else { 0 })
         | (if options.stderr == ManagedStdio::Inherit { 4 } else { 0 });
     inherit_standard_streams(&mut command, inherited, &invocation.redirections);
-    apply_redirections(&mut command, &invocation.redirections)?;
+    apply_redirections_with(&mut command, &invocation.redirections, open_redirection)?;
     if let Some(entry) = &invocation.namespaces {
         crate::runtime::namespace::prepare(entry, &mut command)?;
     }
@@ -4711,6 +4748,14 @@ pub(crate) fn apply_redirections(
     command: &mut Command,
     redirections: &[ProcessRedirection],
 ) -> Result<(), RunError> {
+    apply_redirections_with(command, redirections, &mut file_redirection_file)
+}
+
+fn apply_redirections_with(
+    command: &mut Command,
+    redirections: &[ProcessRedirection],
+    open_redirection: &mut dyn FnMut(&Path, FileRedirectionMode) -> Result<std::fs::File, RunError>,
+) -> Result<(), RunError> {
     validate_input_sources(redirections)?;
     // A `ChildDup` copies whatever its source descriptor is at that point in
     // the list, so it and everything after it must run in the child, in order,
@@ -4721,14 +4766,14 @@ pub(crate) fn apply_redirections(
         .position(|redirection| matches!(redirection, ProcessRedirection::ChildDup { .. } | ProcessRedirection::ChildClose { .. }))
         .unwrap_or(redirections.len());
     let (parent_side, child_side) = redirections.split_at(split);
-    apply_parent_redirections(command, parent_side)?;
+    apply_parent_redirections(command, parent_side, open_redirection)?;
     for redirection in child_side {
         match redirection {
             ProcessRedirection::Input { .. } => {
                 command.stdin(ChildStdio::Piped);
             }
             ProcessRedirection::File { stream, mode, path } => {
-                let file = file_redirection_file(path, *mode)?;
+                let file = open_redirection(path, *mode)?;
                 child_dup_owned(command, *stream, rustix::fd::OwnedFd::from(file));
             }
             ProcessRedirection::Dup { stream, fd } => {
@@ -4758,6 +4803,7 @@ pub(crate) fn apply_redirections(
 fn apply_parent_redirections(
     command: &mut Command,
     redirections: &[ProcessRedirection],
+    open_redirection: &mut dyn FnMut(&Path, FileRedirectionMode) -> Result<std::fs::File, RunError>,
 ) -> Result<(), RunError> {
     let mut index = 0;
     while index < redirections.len() {
@@ -4777,7 +4823,7 @@ fn apply_parent_redirections(
             && first_mode == second_mode
             && first_path == second_path
         {
-            let file = file_redirection_file(first_path, *first_mode)?;
+            let file = open_redirection(first_path, *first_mode)?;
             let cloned = file.try_clone().map_err(map_redirection_error)?;
             apply_file_stdio(command, *first_stream, ChildStdio::from(OwnedFd::from(file)));
             apply_file_stdio(command, *second_stream, ChildStdio::from(OwnedFd::from(cloned)));
@@ -4791,8 +4837,8 @@ fn apply_parent_redirections(
                 command.stdin(ChildStdio::Piped);
             }
             ProcessRedirection::File { stream, mode, path } => {
-                let stdio = file_redirection(path, *mode)?;
-                apply_file_stdio(command, *stream, stdio);
+                let file = open_redirection(path, *mode)?;
+                apply_file_stdio(command, *stream, ChildStdio::from(OwnedFd::from(file)));
             }
             ProcessRedirection::Dup { stream, fd } => {
                 let stdio = duplicate_fd(*fd)?;
@@ -4882,8 +4928,63 @@ fn file_redirection_file(
     options.open(path).map_err(map_redirection_error)
 }
 
-fn file_redirection(path: &Path, mode: FileRedirectionMode) -> Result<ChildStdio, RunError> {
-    file_redirection_file(path, mode).map(|file| ChildStdio::from(OwnedFd::from(file)))
+#[cfg(target_os = "linux")]
+fn open_output_redirection_waiting_for_reader(
+    path: &Path,
+    mode: FileRedirectionMode,
+    canceled: &mut dyn FnMut() -> Option<i32>,
+) -> Result<std::fs::File, RunError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let Ok(initial) = std::fs::metadata(path) else {
+        return file_redirection_file(path, mode);
+    };
+    if !initial.file_type().is_fifo() {
+        return file_redirection_file(path, mode);
+    }
+    let check_identity = |metadata: std::fs::Metadata| {
+        if metadata.file_type().is_fifo()
+            && (metadata.dev(), metadata.ino()) == (initial.dev(), initial.ino())
+        {
+            Ok(())
+        } else {
+            Err(RunError::new("redirection", "output FIFO changed while waiting for a reader"))
+        }
+    };
+    // Do not create or truncate a replacement encountered while waiting.
+    let mut options = OpenOptions::new();
+    options.write(true).append(mode == FileRedirectionMode::Append)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK);
+    let wake = signal_wake_reader().map_err(map_redirection_error)?;
+    let timeout = revent::Timespec::try_from(WAIT_POLL).expect("a wait poll fits Timespec");
+    loop {
+        if let Some(signal) = canceled() {
+            return Err(RunError::canceled(signal, None));
+        }
+        check_identity(std::fs::metadata(path).map_err(map_redirection_error)?)?;
+        match options.open(path) {
+            Ok(file) => {
+                check_identity(file.metadata().map_err(map_redirection_error)?)?;
+                let flags = rfs::fcntl_getfl(&file)
+                    .map_err(|error| map_redirection_error(error.into()))?;
+                rfs::fcntl_setfl(&file, flags - rfs::OFlags::NONBLOCK)
+                    .map_err(|error| map_redirection_error(error.into()))?;
+                if let Some(signal) = canceled() {
+                    return Err(RunError::canceled(signal, None));
+                }
+                return Ok(file);
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(map_redirection_error(error)),
+        }
+        let mut descriptors = [revent::PollFd::new(&wake, revent::PollFlags::IN)];
+        match revent::poll(&mut descriptors, Some(&timeout)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => {}
+            Ok(_) => drain_signal_wake(),
+            Err(error) => return Err(map_redirection_error(error.into())),
+        }
+    }
 }
 
 fn duplicate_fd(fd: i32) -> Result<ChildStdio, RunError> {
@@ -5012,6 +5113,7 @@ mod tests {
             redirections: Vec::new(),
             timeout: None,
             cpu_max: None,
+            child_umask: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -5430,6 +5532,7 @@ mod tests {
             }],
             timeout: None,
             cpu_max: None,
+            child_umask: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -5501,6 +5604,7 @@ mod tests {
                 redirections,
                 timeout: None,
                 cpu_max: None,
+                child_umask: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -5522,6 +5626,59 @@ mod tests {
         std::fs::remove_file(output_path).expect("remove output");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fifo_output_redirection_keeps_append_and_clears_nonblocking() {
+        let root = tempfile::tempdir().unwrap();
+        let fifo = root.path().join("output");
+        rfs::mknodat(rfs::CWD, &fifo, rfs::FileType::Fifo, rfs::Mode::from_raw_mode(0o600), 0)
+            .unwrap();
+        let _reader = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)
+            .open(&fifo).unwrap();
+        let output = open_output_redirection_waiting_for_reader(
+            &fifo, FileRedirectionMode::Append, &mut || None,
+        ).unwrap();
+        let flags = rfs::fcntl_getfl(&output).unwrap();
+        assert!(flags.contains(rfs::OFlags::APPEND));
+        assert!(!flags.contains(rfs::OFlags::NONBLOCK));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fifo_output_redirection_does_not_create_or_truncate_after_rename() {
+        use std::os::unix::fs::FileTypeExt;
+
+        for replace in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let fifo = root.path().join("output");
+            let moved = root.path().join("moved-output");
+            rfs::mknodat(rfs::CWD, &fifo, rfs::FileType::Fifo, rfs::Mode::from_raw_mode(0o600), 0)
+                .unwrap();
+            let mut checks = 0;
+            let error = open_output_redirection_waiting_for_reader(
+                &fifo, FileRedirectionMode::Write, &mut || {
+                    checks += 1;
+                    if checks == 2 {
+                        std::fs::rename(&fifo, &moved).unwrap();
+                        if replace {
+                            std::fs::write(&fifo, b"keep this").unwrap();
+                        }
+                    }
+                    None
+                },
+            ).unwrap_err();
+            assert_eq!(checks, 2, "the first open must wait for a reader");
+            assert_eq!(error.kind, "redirection");
+            assert!(std::fs::metadata(&moved).unwrap().file_type().is_fifo());
+            if replace {
+                assert!(error.message.contains("output FIFO changed"));
+                assert_eq!(std::fs::read(&fifo).unwrap(), b"keep this");
+            } else {
+                assert!(!fifo.exists());
+            }
+        }
+    }
+
     #[test]
     fn managed_cancel_reaps_process_group_child() {
         let env = std::env::vars_os()
@@ -5538,6 +5695,7 @@ mod tests {
             redirections: Vec::new(),
             timeout: None,
             cpu_max: None,
+            child_umask: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

@@ -438,6 +438,7 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
                 exact_ids,
                 exact_ids_file,
                 events_jsonl,
+                progress: parsed.flag("--progress"),
                 nocapture: parsed.flag("--nocapture"),
                 fail_fast: parsed.flag("--fail-fast"),
                 keep_temp: parsed.flag("--keep-temp"),

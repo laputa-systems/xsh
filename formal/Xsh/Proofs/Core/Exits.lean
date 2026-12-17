@@ -287,6 +287,16 @@ theorem final_int_status :
     scriptEnd [varOf logVar "0", .defer .error (.valueBlock [bumpBy "7"]), .expression (code "4")] = (some 4, some 0) := by
   decide +kernel
 
+/-- A final integer selects a process status without failing the script's
+scope. An explicit nonzero exit starts error cleanup. -/
+theorem matching_status_distinguishes_cleanup :
+    let cleanupPrefix := [varOf logVar "0", .defer .exit (.valueBlock [bumpBy "1"]),
+      .defer .error (.valueBlock [bumpBy "7"])]
+    scriptEnd (cleanupPrefix ++ [.expression (code "4")]) = (some 4, some 1) ∧
+    scriptEnd (cleanupPrefix ++ [.exit (code "4")]) = (some 4, some 8) ∧
+    scriptEnd (cleanupPrefix ++ [.expression (code "0")]) = (some 0, some 1) := by
+  decide +kernel
+
 /-- The model without the script's scope would end `defer { log += 1 }; log += 10`
 with the counter at 10. -/
 theorem unscoped_script_rejected :

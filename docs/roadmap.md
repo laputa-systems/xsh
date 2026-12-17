@@ -4,6 +4,36 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Owner direction, 2026-12-17: stabilization above features.** XSH is the
+center of the fleet's [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
+and takes its largest share of engineering. A temporary feature freeze holds.
+The exceptions are capabilities that Stuff, Buildlib or Laputa need, deficiencies
+that any approved fleet migration demonstrates, and fixes those consumers find,
+which proceed immediately. XSH is to become the fleet's sole first-party
+scripting, automation and orchestration language
+([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
+the Python, TypeScript, shell and Makefile ports report the deficiencies they
+find here. Write a shell-to-XSH porting guide beside
+[the TypeScript guide](typescript-porting-guide.md). Work these areas first:
+
+| Area | Tickets |
+| --- | --- |
+| Type and semantic correctness | XSH-481, XSH-446, XSH-376 |
+| Runtime integrity | XSH-465, XSH-380, XSH-235 |
+| Process control and liveness | XSH-461, XSH-274 |
+| Performance | XSH-225, XSH-191, XSH-483 |
+| Tooling and formal verification | XSH-443, XSH-149 |
+
+XSH-225 (quadratic collection growth) and XSH-273 (fast-path and ordinary
+evaluation disagree) lead. These tickets are also the groundwork for
+[native compilation](#campaign-native-compilation); see its prerequisites.
+
+The phase ends at a qualified revision on which every known Linux-relevant P1
+and P2 semantic and runtime-integrity defect is resolved, each deferred platform
+issue has an explicit disposition, and representative consumer acceptance tests
+pass. Defects found after that revision do not reopen the gate. Profiling and
+read-only compiler research may proceed during stabilization.
+
 **Owner priority, 2026-12-16: Forge is on the critical path.** Qualify the owned Forge backend on native Linux XSH builds, with exact Buildlib toolchain provenance, no target fallback, existing release correctness gates and a pinned reference/rollback artifact. Fix backend defects in Forge; promote only the reviewed, qualified candidate. Do not block unrelated correctness work or waive gates to switch the compiler.
 
 **Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every normative rule moves into Lean or into a table in code that a test ties to the implementation, and the prose that stated it is deleted. [`formal/SPEC-PLAN.md`](../formal/SPEC-PLAN.md) orders the work, records what is done and lists the documents that may stay prose. It runs in parallel lanes and does not wait on the performance order in **Sequence**. The Lint job's prose guard (`dev/prose.xsh`) keeps new normative prose out.
@@ -1579,6 +1609,171 @@ remain observable despite requiring no effect. No persistent-collection mandate,
 new language syntax, public API, or application-policy subsystem follows from
 this implementation work. Pure administration and service policy stay in
 ordinary XSH libraries over narrow host operations.
+
+## Campaign: native compilation
+
+### Goal and state
+
+Compile XSH ahead of time into specialized native code, so that expressive
+XSH runs close to handwritten loops and fleet policy and algorithms can stay in
+XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
+as a major architectural research priority. It starts after the
+[stabilization phase](#status) meets its acceptance. Nothing here is measured
+yet: the attainable speedup and the right code generator are unproven.
+
+XSH already has most of a compiler frontend: parser, checker (types, effects,
+inference, overload resolution) and a verified indexed IR with layouts,
+ownership and call identities. Today the indexed interpreter executes that IR.
+Inference carries generic substitutions, producer identities, capture types,
+ownership and effects into prepared execution, which a native backend can use
+directly. Several interpreter optimizations (scalar fast paths, static call
+binding, specialized collection operations) are hand-written versions of what a
+compiler does systematically.
+
+### Prerequisites from stabilization
+
+The stabilization tickets are compiler groundwork, not chores before it:
+
+| Ticket | What it establishes for a native backend |
+| --- | --- |
+| XSH-225: quadratic collection growth | A canonical value and storage model |
+| XSH-273: execution routes disagree | Backend-independent observable semantics |
+| XSH-235: verified store provenance | A trustworthy compiler input boundary |
+| XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
+| XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
+| XSH-376: module identity loss | Sound static linking and specialization |
+| XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
+| XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |
+
+XSH-273 shows the risk: routes already disagree on tracebacks, resource
+lifetimes, method observations and call-depth limits, and a further backend
+would multiply that. Judge the XSH-225 redesign by whether it removes the
+quadratic behavior and also by whether its storage model suits native
+compilation. The interpreter and the compiler may use different physical
+representations, but they must agree on value identity, mutation, aliasing,
+ownership and publication. Do not run another campaign of interpreter-only fast
+paths around the current slot and binding split.
+
+Keep investing in typed intermediate representations, canonical storage, static
+callable identities, accurate semantic summaries, allocation elimination and
+differential correctness tests. Avoid overinvesting in hand-written scalar
+interpreter specializations, more dispatch shortcuts, interpreter-only inlining
+and fast-path exceptions, which native inlining solves more generally. XSH-191's
+1.25× helper-to-inline target stands, but meet it with reusable work. The
+interpreter stays fast; it no longer has to reach near-native speed by itself.
+
+When stabilization work touches the relevant code, record what the effect
+system does not express. An empty effect bound does not imply purity: `print`
+and `eprint` stay observable without an effect. Note failure, divergence,
+allocation, output, cancellation, resource release and mutation in internal
+summaries as they come up, without new syntax or a separate effect redesign.
+
+### Two separate costs
+
+[XSH-483](rfc/XSH-483-proof-carrying-prepared-images.md) found decoding and
+verification to be roughly 80–100% of the excess CPU of some warm Buildlib
+invocations over an empty script. That is a preparation cost. Native code
+removes it only if the product skips repeated parsing, checking, lowering and
+verification. Treat preparation elimination and native execution as separate
+objectives, each with its own measurement. Amdahl's law bounds the gain: when a
+workload spends 20% of its time in interpreted execution, replacing the
+interpreter cannot speed it up by more than 1.25×.
+
+Expected benefit by workload: high for Buildlib dependency resolution, Laputa
+package planning, XSHT linting and AST processing, and repomod transformations;
+very high for pure collection-heavy computation; moderate for coreutils
+orchestration; low for compression, cryptography and network- or disk-bound work.
+
+### Sequence
+
+Deliver one end-to-end vertical slice early rather than building horizontal
+layers: compile one small, realistic XSH utility completely before compiling
+every pure expression. This exposes runtime-integration and deployment mistakes
+while they are cheap.
+
+1. **Stabilize XSH:** canonical storage, route equivalence, verifier
+   integrity, liveness and consumer correctness ([Status](#status)).
+2. **Baseline:** measure preparation, execution, allocation and host-operation
+   costs separately on real consumer workloads.
+3. **Minimal native vertical slice:** typed SSA, scalar computation, direct
+   calls, one host operation, checked failure with cleanup, and an executable.
+4. **Qualify on fleet workloads:** interpreter parity, generated code quality,
+   startup, throughput, memory and binary size.
+5. **Expand optimization:** generics, native layouts, escape analysis,
+   ownership inference, collection and stream fusion.
+6. **Expand deployment:** complex resources, dynamic modules, standalone
+   binaries and runtime trimming.
+
+Target Linux x86-64 and AArch64 first, with the interpreter as the reference
+backend. Evaluate Cranelift, generated Rust and Bun's AOT architecture before
+choosing a backend. Generated Rust can serve as an early feasibility oracle and
+a Forge workload without becoming the production backend. Do not write an
+assembler, register allocator or optimizer from scratch before the semantics and
+representation model have shown the gains.
+
+### Correctness
+
+The interpreter and compiler implement one language. Checked arithmetic,
+ordered maps, collection snapshot semantics, errors, deferred cleanup, resource
+ownership, source-order effects and dynamic modules must agree exactly. The
+interpreter, differential tests and fleet benchmarks are the practical oracle;
+Lean correspondence proofs for selected lowering and optimization passes
+supplement them. `xsht compile --explain` should report why a function was not
+specialized, why an allocation remains, which values need a dynamic
+representation and which pipelines did not fuse.
+
+### Design questions
+
+These come from the campaign but are language design, each needing its own RFC:
+
+- **Zero-cost abstraction.** A pipeline such as `items |> where .enabled |> map .size |> sum`
+  should compile to one checked loop with no intermediate collections, callback
+  dispatch or reference counting where the semantics allow. This needs
+  specialization, inlining, fusion and escape analysis together, and selective
+  monomorphization of profitable generic instances. Prefer this to adopting
+  TypeScript's type-level programming.
+- **Representation.** Statically known records become native structs,
+  nonescaping records need no allocation, an optional integer becomes a value
+  and a presence bit, and enums become compact tagged unions. This needs no new
+  syntax.
+- **A compiler effect algebra.** Keep the language-level effects (`fs`, `net`,
+  `process`, `env`, `time`) concise and inferred. Underneath, infer reads and
+  writes per region, may-fail, may-allocate, may-block, may-call-back,
+  consumes-resource and observes-identity, which decide whether reordering,
+  elimination, fusion, parallelization and allocation placement are legal.
+  `xsh-registry` and the Lean effect definitions are the starting point.
+- **Capabilities, not only effects.** An effect says what kind of operation code
+  may perform; a capability says which authority it holds. Move toward code
+  whose authority comes from the resources passed to it (`FsRoot`, `FsLock`,
+  process handles) rather than ambient process authority. This serves
+  agent-written code, deterministic tests, build isolation, caching and safe
+  concurrency.
+- **Ownership.** Static consumption tracking excludes aliases, resources in
+  containers, projections and several indirect control-flow cases. Investigate
+  inferred uniqueness, escape analysis and light affine resource semantics to
+  move instead of copy, allocate on the stack, reuse storage and drop redundant
+  checks. Do not add a Rust-style borrow checker to ordinary XSH.
+
+### Principles
+
+Source files stay directly executable. High-level code need not cost more at
+run time. Types, effects and ownership are inferred where possible. Host
+interactions and resource access stay legible. Optimization preserves the
+executable language contracts. Deployed executables do not need the full
+compiler.
+
+### Execution modes
+
+Immediate execution is a defining property of XSH; interpretation is not.
+`xsh script.xsh` always works, and the user need not know whether it runs the
+interpreter, a prepared image or cached native code. Three modes implement
+exactly the same language:
+
+| Mode | Purpose |
+| --- | --- |
+| Interpreted | Immediate execution, development and the reference semantics |
+| Cached native | Repeated execution of stable scripts |
+| Standalone AOT | Deployment, system utilities, services and performance-critical programs |
 
 ## Later
 

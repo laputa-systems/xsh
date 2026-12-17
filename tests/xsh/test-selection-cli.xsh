@@ -9,11 +9,15 @@ proc project(ctx: TestContext, files: Map[Str, Str]) -> Result[Path] {
   Ok(root)
 }
 
-proc invoke(ctx: TestContext, root: Path, args: List[Str]) -> Result[Captured] {
+proc invoke(ctx: TestContext, root: Path, args: List[Str], timeout: Duration? = null) -> Result[Captured] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
-  let command = process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+  let command = if let budget = timeout {
+    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err, timeout: budget)
+  } else {
+    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+  }
   let status = process.run(command)?
   Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
 }
@@ -126,19 +130,23 @@ test test_selection_file_matches_repeated_ids_and_events_reconcile { |ctx|
   assert file.stdout == repeated.stdout and file.stdout == f"{alpha}\n{beta}\n"
   let executed = invoke(ctx, root, ["--exact-ids-file", "ids.json", "--events-jsonl", "events.jsonl"])?
   assert executed.status.exited_with(0), executed.stderr
-  let ledger = fp"{root}/events.jsonl".read_text()?
+  assert_passed_events(fp"{root}/events.jsonl".read_text()?, [alpha, beta])
+}
+
+proc assert_passed_events(ledger: Str, selected: List[Str]) {
   assert ledger.ends_with("\n")
   let rows = ledger.split("\n")
-  assert rows.len() == 7
+  assert rows.len() == 3 + 2 * selected.len()
   let first = json.decode(rows[0])?
   let run_header = first.require(Header)?
   let started = first.require(Started)?
   assert run_header.event == "run_started"
   assert started.workers > 0
-  assert started.selected.len() == 2 and alpha in started.selected and beta in started.selected
+  assert started.selected.len() == selected.len()
+  for id in selected { assert id in started.selected }
   var active = []
   var done = []
-  for line in rows[1..5] {
+  for line in rows[1..-2] {
     let row = json.decode(line)?
     let header = row.require(Header)?
     assert header.schema == 1 and header.run_id == run_header.run_id
@@ -157,13 +165,14 @@ test test_selection_file_matches_repeated_ids_and_events_reconcile { |ctx|
     }
   }
 
-  let last = json.decode(rows[5])?
+  let last = json.decode(rows[-2])?
   let header = last.require(Header)?
   let end = last.require(Finished)?
   assert run_header.schema == 1 and header.event == "run_finished" and header.schema == 1 and header.run_id == run_header.run_id
-  assert active.is_empty() and done.len() == 2 and alpha in done and beta in done
-  assert end.status == 0 and end.selected == 2 and end.completed == 2 and end.duration_ns >= 0
-  assert end.counts == {passed: 2, failed: 0, skipped: 0, timed_out: 0, cancelled: 0, not_executed: 0}
+  assert active.is_empty() and done.len() == selected.len()
+  for id in selected { assert id in done }
+  assert end.status == 0 and end.selected == selected.len() and end.completed == selected.len() and end.duration_ns >= 0
+  assert end.counts == {passed: selected.len(), failed: 0, skipped: 0, timed_out: 0, cancelled: 0, not_executed: 0}
 }
 
 test test_selection_rejects_invalid_exact_id_files_and_conflicting_options { |ctx|
@@ -196,6 +205,40 @@ test test_selection_rejects_invalid_exact_id_files_and_conflicting_options { |ct
   assert "cannot read exact IDs file" in unreadable.stderr, unreadable.stderr
 }
 
+test test_exact_ids_file_rejects_nonregular_and_oversized_files { |ctx|
+  let root = project(ctx, {})?
+  fs.mkfifo(fp"{root}/ids.fifo", 0o600)
+  for name in ["ids.fifo", "."] {
+    let output = invoke(ctx, root, ["--exact-ids-file", name], timeout: 5s)?
+    assert output.status.exited_with(2), output.stderr
+    assert output.stdout.is_empty(), output.stdout
+    assert "must be a regular file" in output.stderr, output.stderr
+  }
+
+  let oversized = fp"{root}/oversized.json"
+  oversized.write("")
+  oversized.truncate(16MiB + 1)
+  let refused = invoke(ctx, root, ["--exact-ids-file", "oversized.json"], timeout: 5s)?
+  assert refused.status.exited_with(2), refused.stderr
+  assert refused.stdout.is_empty(), refused.stdout
+  assert "exceeds 16 MiB" in refused.stderr, refused.stderr
+}
+
+test test_exact_ids_file_accepts_selection_larger_than_argument_limit { |ctx|
+  let names = [f"selected_case_number_{index + 10000}" for index in range(4000)]
+  let source = [f"test {name} {{ |_| }}\n" for name in names].join("")
+  let root = project(ctx, {"cases.xsh": source})?
+  let ids = [f"tests/cases.xsh::{name}" for name in names]
+  let json = json.encode(ids)?
+  assert json.byte_len() > 131072
+  fp"{root}/ids.json".write(json)
+
+  let listed = invoke(ctx, root, ["--list", "--exact-ids-file", "ids.json"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert listed.stderr.is_empty(), listed.stderr
+  assert listed.stdout == ids.join("\n") + "\n"
+}
+
 test test_selection_preserves_selected_module_diagnostics { |ctx|
   let root = project(ctx, {
     "good.xsh": "test good { |_| }\n",
@@ -226,4 +269,47 @@ test test_selection_exact_requires_filter_for_listing_and_execution { |ctx|
   let populated = invoke(ctx, root, ["--list", "--exact"])?
   assert populated.status.exited_with(2) and populated.stdout.is_empty()
   assert populated.stderr == "xsht: `--exact` requires FILTER\n"
+}
+
+test test_discovery_progress_is_opt_in_and_separate_from_list_json { |ctx|
+  let root = project(ctx, {"progress.xsh": "test pass { |_| }\n"})?
+  let quiet = invoke(ctx, root, ["--list-json"])?
+  let shown = invoke(ctx, root, ["--list-json", "--progress"])?
+  assert quiet.status.exited_with(0), quiet.stderr
+  assert shown.status.exited_with(0), shown.stderr
+  assert quiet.stdout == "[\"tests/progress.xsh::pass\"]\n"
+  assert shown.stdout == quiet.stdout
+  assert quiet.stderr.is_empty()
+  assert shown.stderr == "xsht: finding native test files\nxsht: native test files to load: 1\nxsht: native test files to check: 1\nxsht: checked 1/1 native test files\n"
+
+  let ran = invoke(ctx, root, ["--progress", "--events-jsonl", "run.jsonl"])?
+  assert ran.status.exited_with(0), ran.stderr
+  assert ran.stdout.starts_with("running 1 tests\n"), ran.stdout
+  assert ran.stderr == shown.stderr
+  assert_passed_events(fp"{root}/run.jsonl".read_text()?, ["tests/progress.xsh::pass"])
+}
+
+test test_runner_admits_another_file_while_one_file_is_at_its_active_limit { |ctx|
+  let names = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+  let hot = [f"""test hot_{name} [fs, time, error] {{
+  p"markers/hot-{name}".write("")?
+  wait until p"markers/release".exists()? within 5s every 10ms
+}}
+""" for name in names].join("")
+  let cold = r"""test cold_file_progresses_while_hot_file_runs [fs, time, error] {
+  wait until p"markers/hot-08".exists()? within 5s every 10ms
+  let ninth = try {
+    wait until p"markers/hot-09".exists()? within 2s every 10ms
+  }
+  p"markers/release".write("")?
+  assert ninth is Err(_), "the hot file must not exceed its active limit"
+}
+"""
+  let root = project(ctx, {"hot.xsh": hot, "cold.xsh": cold})?
+  fp"{root}/markers".mkdir()
+  let output = invoke(ctx, root, ["--jobs", "16", "--timeout", "10s"], timeout: 15s)?
+  assert output.status.exited_with(0), output.stdout + output.stderr
+  assert output.stderr.is_empty(), output.stderr
+  assert "13 passed; 0 failed; 0 skipped" in output.stdout, output.stdout
+  assert fp"{root}/markers/hot-12".exists()?
 }

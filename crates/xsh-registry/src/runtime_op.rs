@@ -359,6 +359,7 @@ pub enum RuntimeOp {
     FsIsDir,
     FsIsFile,
     FsIsSymlink,
+    FsPathKind,
     FsTempSibling,
     FsSymlinkAt,
     FsCloseRootIfOpen,
@@ -400,6 +401,7 @@ pub enum RuntimeOp {
     CodecWrite,
     CodecFormats,
     YamlCompose,
+    YamlSource,
     YamlDecode,
     YamlEncode,
     YamlRead,
@@ -783,4 +785,6 @@ pub enum RuntimeOp {
     TextTrimEnd,
     ShlexSplit,
     FsWatch,
+    PathResolveLenient,
+    FsWriteNew,
 }

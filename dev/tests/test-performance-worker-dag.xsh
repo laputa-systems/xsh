@@ -264,6 +264,17 @@ test test_receipts_join_the_directory_evidence {
   assert "directory only" in dag.cache_evidence("off", {}, {}, {})?.evidence
 }
 
+test test_worker_dag_counts_all_ordered_preparations { |ctx|
+  let file = fp"{ctx.temp_root}/selected.jsonl"
+  file.write(r"""{"receipt":"xsh-prepared-cache","version":1,"policy":"directory","entry":{"lookup":"hit","store":"none"},"preparations":[{"kind":"interface","lookup":"miss","store":"stored"},{"kind":"command","lookup":"hit","store":"none"}]}
+""")
+  let receipts = dag.read_receipts(file)? ?? []
+  assert receipts.len() == 1
+  let outcome = dag.receipt_summary("empty", receipts, 1)?
+  assert outcome == dag.ReceiptSummary(1, {"hit/none": 1, "miss/stored": 1})
+  assert "contradict the primed cache" in evidence_rejected(dag.cache_evidence("primed", primed(), primed(), {}, receipts, 1))
+}
+
 test test_rejects_receipts_that_contradict_the_label {
   let miss = receipt(lookup: "miss", store: "stored")
   assert "contradict the primed cache" in evidence_rejected(

@@ -76,24 +76,6 @@ pure is_space(c: Bytes) -> Bool {
   c in [b" ", b"\t", b"\n", b"\r", b"\x0b", b"\x0c"]
 }
 
-# N spaces.
-pure spaces(count: Int) -> Str {
-  var out = ""
-  var chunk = " "
-  var left = count
-
-  while left > 0 {
-    if left % 2 == 1 {
-      out = out + chunk
-    }
-
-    chunk = chunk + chunk
-    left = left / 2
-  }
-
-  out
-}
-
 pure shorter(a: Int, b: Int) -> Int {
   if a > b { a - b } else { 0 }
 }
@@ -248,33 +230,42 @@ pure join_fields(first: Bytes, second: Bytes) -> Bytes {
   bytes.concat([first, b" ", second])
 }
 
-pure render(layout: Layout, chunks: Chunks, reference: Str) -> Bytes {
+pure render(layout: Layout, chunks: Chunks, reference: Str) -> Result[Bytes] {
   if layout.format == "tex" {
     let fields = [chunks.tail, chunks.before, chunks.keyword, chunks.after, chunks.head]
     let base = bytes.concat([bytes.from_text(f"\\{layout.macro_name} "), bytes.concat([bytes.concat([b"{", tex_field(field), b"}"]) for field in fields])])
-    return if layout.refs { bytes.concat([base, b"{", tex_field(bytes.from_text(reference)), b"}"]) } else { base }
+    return Ok(if layout.refs { bytes.concat([base, b"{", tex_field(bytes.from_text(reference)), b"}"]) } else { base })
   }
 
   if layout.format == "roff" {
     let fields = [chunks.tail, chunks.before, bytes.concat([chunks.keyword, chunks.after]), chunks.head]
     let base = bytes.concat([bytes.from_text(f".{layout.macro_name}"), bytes.concat([bytes.concat([b" \"", roff_field(field), b"\""]) for field in fields])])
-    return if layout.refs { bytes.concat([base, b" \"", roff_field(bytes.from_text(reference)), b"\""]) } else { base }
+    return Ok(if layout.refs { bytes.concat([base, b" \"", roff_field(bytes.from_text(reference)), b"\""]) } else { base })
   }
 
   let left = join_fields(chunks.tail, chunks.before)
   let half = if ! layout.refs and layout.width / 2 < layout.gap { layout.gap } else { layout.width / 2 }
-  let right = if chunks.head == b"" { chunks.after } else { bytes.concat([chunks.after, bytes.from_text(spaces(shorter(half, chunks.keyword.len() + chunks.after.len() + chunks.head.len()))), chunks.head]) }
+  let right = if chunks.head == b"" {
+    chunks.after
+  } else {
+    let padding = shorter(half, chunks.keyword.len() + chunks.after.len() + chunks.head.len())
+    bytes.concat([chunks.after, b" ".repeat(padding)?, chunks.head])
+  }
   let left_len = if left == bytes.from_text(layout.truncation) and layout.truncation != "" {
     left.len() - layout.truncation.byte_len()
   } else {
     left.len()
   }
   let pad = if left.len() < half { half - left_len } else { 0 }
-  let line = bytes.concat([bytes.from_text(spaces(pad)), left, bytes.from_text(spaces(layout.gap)), chunks.keyword, right])
+  let gap = b" ".repeat(layout.gap)?
+  let line = bytes.concat([b" ".repeat(pad)?, left, gap, chunks.keyword, right])
 
-  return line when ! layout.refs
+  return Ok(line) when ! layout.refs
+  return Ok(bytes.concat([line, bytes.from_text(f" {reference}")])) when layout.right
 
-  if layout.right { bytes.concat([line, bytes.from_text(f" {reference}")]) } else { bytes.concat([bytes.from_text(reference + (if layout.auto { ":" + spaces(shorter(layout.gap, 1)) } else { spaces(layout.gap) })), line]) }
+  # The automatic colon occupies the first byte of the positive gap.
+  let separator = if layout.auto { bytes.concat([b":", gap[1..]]) } else { gap }
+  Ok(bytes.concat([bytes.from_text(reference), separator, line]))
 }
 
 # Text with invalid UTF-8 replaced by U+FFFD, as GNU ptx tolerates any bytes.
@@ -718,7 +709,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
       let after_cs = [after_data[at..at + 1] for at in range(after_data.len())]
       let chunks = make_chunks(layout, before_cs, keyword, after_cs)
 
-      yield render(layout, chunks, reference)
+      yield render(layout, chunks, reference)?
     }
   }
 

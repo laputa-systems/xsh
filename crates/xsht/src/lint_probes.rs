@@ -583,22 +583,20 @@ impl<'a> Linter<'a> {
         &self,
         source: &str,
         source_id: xsh::frontend::source::SourceId,
+        require_lowerability: bool,
     ) -> Option<CheckedLocalAnnotationFacts> {
         if self.source_id != Some(source_id) {
             return None;
         }
-        let snapshot = if let Some(context) = self.return_proof.as_ref() {
-            LintProbeTransport::loaded(
-                context,
-                source,
-                xsh::frontend::check::CheckOptions::default(),
-            )?
+        let options = if require_lowerability {
+            xsh::frontend::check::CheckOptions::for_execution()
         } else {
-            LintProbeTransport::standalone(
-                source_id,
-                source,
-                xsh::frontend::check::CheckOptions::default(),
-            )
+            xsh::frontend::check::CheckOptions::default()
+        };
+        let snapshot = if let Some(context) = self.return_proof.as_ref() {
+            LintProbeTransport::loaded(context, source, options)?
+        } else {
+            LintProbeTransport::standalone(source_id, source, options)
         };
         if !snapshot.parse_diagnostics.is_empty() {
             return None;
@@ -609,15 +607,38 @@ impl<'a> Linter<'a> {
             return None;
         }
         let checked = snapshot.checked.as_ref()?;
-        snapshot.program.symbol_owner().with_current(|| {
+        let facts = snapshot.program.symbol_owner().with_current(|| {
             checked_local_annotation_facts_from_output(checked, snapshot.source_id)
-        })
+        })?;
+        // Checked type equality does not alone guarantee that a dynamic-list
+        // local survives indexed lowering after its annotation is removed.
+        if require_lowerability {
+            let sources = snapshot.sources?;
+            let checked = snapshot.checked?;
+            let declarations = xsh::frontend::check::Checker::compact_declarations(
+                &snapshot.program, checked,
+            );
+            let file = self.return_proof.as_ref().map_or("lint-probe.xsh", |context| context.file.as_str());
+            let diagnostics = xsh::execution::evaluator::Evaluator::compact_lowerability_diagnostics_with_parts(
+                &snapshot.program,
+                snapshot.source_id,
+                sources,
+                declarations,
+                Vec::new(),
+                xsh::execution::script::script_command_name(file),
+            );
+            if !diagnostics.is_empty() {
+                return None;
+            }
+        }
+        Some(facts)
     }
 
     pub(super) fn local_annotation_removal_preserves_contract(
         &mut self,
         deletion: Span,
         binding: Span,
+        require_lowerability: bool,
     ) -> bool {
         if self.local_annotation_before.is_none() {
             self.local_annotation_before =
@@ -646,7 +667,7 @@ impl<'a> Linter<'a> {
         rewritten.replace_range(deletion.range(), "");
         #[cfg(test)]
         local_annotation_probe_tests::record_candidate();
-        let Some(after) = self.local_annotation_candidate_facts(&rewritten, deletion.source_id)
+        let Some(after) = self.local_annotation_candidate_facts(&rewritten, deletion.source_id, require_lowerability)
         else {
             return false;
         };

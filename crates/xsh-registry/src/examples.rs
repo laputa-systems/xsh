@@ -71,7 +71,7 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "method.Path.glob" | "method.Path.rglob" => {
             include_str!("../../../docs/snippets/api/path-glob.xsh")
         }
-        "method.Path.is_dir" | "method.Path.is_file" | "method.Path.is_symlink" => {
+        "method.Path.kind" | "method.Path.is_dir" | "method.Path.is_file" | "method.Path.is_symlink" => {
             include_str!("../../../docs/snippets/api/path-kind.xsh")
         }
         "method.Path.copy"

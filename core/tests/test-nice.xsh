@@ -95,6 +95,8 @@ test test_nice_out_of_range_adjustments_are_clamped_not_rejected { |ctx|
 
   let low = nice_run(ctx, ["-n", "-9999999999"].extend(reporter(ctx)?))?
   assert low.status == 0, low.stderr
+  let expected = if low.stderr == "" { -20 } else { base }
+  assert low.stdout == f"{expected}\n", low.stdout
 }
 
 test test_nice_invalid_adjustment_is_reported_without_a_hint { |ctx|
@@ -177,8 +179,7 @@ test test_nice_refused_change_warns_and_still_runs_the_command { |ctx|
   let result = nice_run(ctx, ["-n", "-20", "echo", "ran"])?
   assert result.status == 0
   assert result.stdout == "ran\n"
-  let expected = if system.uname()?.sysname == "Linux" { "nice: cannot set niceness: Permission denied\n" } else { "nice: cannot set niceness: Operation not permitted\n" }
-  assert result.stderr == expected, result.stderr
+  assert result.stderr == "nice: cannot set niceness: Permission denied\n", result.stderr
 }
 
 test test_nice_help_and_version_go_to_stdout { |ctx|

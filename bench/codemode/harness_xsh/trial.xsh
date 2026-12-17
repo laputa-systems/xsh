@@ -43,7 +43,8 @@ export enum Author { Live(LiveAuthor), Replay(List[Str]), Pilot(PilotAuthor) }
 
 type Identity = {schema: Str, model: Str, thinking: Str}
 
-type Called = {authored: model.Authored, interruptions: List[model.Interruption]}
+## The author reply plus any interruptions that preceded it.
+export type Called = {authored: model.Authored, interruptions: List[model.Interruption]}
 
 ## What a trial needs beyond the task: where it writes, the judge, and the plan's context digest.
 export type Cell = {
@@ -163,6 +164,14 @@ pure extension(arm: luna.Arm) -> Str {
 ## trial.run_trial: resumes a record, asks for up to three programs, judges each. A Luna author's replies are attested; the
 ## pilot route's are recorded as they came.
 export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
+  run_with(cell, author, synthetic, author_call, evaluate.containers())
+}
+
+## One turn of the author. The trial still owns attestation, budgets and program extraction.
+export type Ask = proc(author: Author, prompt: Str, index: Int, cell: Cell, directory: Path) [fs, io, process, time, error] -> Result[Called, Error]
+
+## Run the same trial with explicit author and execution boundaries.
+export proc run_with(cell: Cell, author: Author, synthetic: Bool, ask: Ask, engine: evaluate.Engine) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
   let {task, condition, ..} = cell
   let directory = trial_directory(cell.out, task.id, condition.name, cell.sample)
   directory.mkdir()
@@ -212,7 +221,7 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, proc
     let prompt_file = fp"{directory}/prompt-{index}.md"
     prompt_file.write(prompt)
     let started = now_seconds()
-    let called = author_call(author, prompt, index, cell, directory)?
+    let called = ask(author, prompt, index, cell, directory)?
     let reply = called.authored.reply
     var evidence = attest(author, reply, called.authored.source, synthetic)
     let reply_file = fp"{directory}/reply-{index}.md"
@@ -253,7 +262,7 @@ export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, proc
     }
     let code_name = f"code-{index}{extension(condition.arm)}"
     fp"{directory}/{code_name}".write(extracted.code + "\n")
-    let evaluation = evaluate.evaluate(cell.judge, arm_text, cell.judged, extracted.code, fp"{directory}/attempt-{index}")?
+    let evaluation = evaluate.evaluate_with(engine, cell.judge, arm_text, cell.judged, extracted.code, fp"{directory}/attempt-{index}")?
     let evaluated: Any = evaluation
     record.attempts += [luna.Attempt(
       index:, prompt_file: prompt_file.name(), prompt_chars: prompt.count_chars(), prompt_sections: sections,

@@ -1,6 +1,9 @@
 use fixtures
 use targets as target_policy
 
+const adapter_cleanup = "dev/tests/test-lifecycle.xsh::test_a_cancelled_gate_gives_its_adapters_the_time_their_cleanup_needs"
+const container_cleanup = "dev/tests/test-lifecycle.xsh::test_a_cancelled_gate_removes_a_container_only_after_its_children_had_their_grace"
+
 pure context_source(root: Path, host_os: target_policy.HostOs = target_policy.Linux) -> Str {
   let host = if host_os == .Linux { "target_policy.Linux" } else { "target_policy.Darwin" }
   f"""{{
@@ -1217,10 +1220,24 @@ proc main() [fs, process, env, time, error, io] {{
   assert chown_at >= 0 and rm_at > chown_at
 }
 
+pure cancelled_fixture_args(host: target_policy.HostOs) -> List[Str] {
+  match host {
+    target_policy.Linux => ["--exact-id", adapter_cleanup, "--exact-id", container_cleanup]
+    target_policy.Darwin => ["--exact-id", adapter_cleanup]
+  }
+}
+
+test test_cancelled_gate_fixtures_select_the_container_only_on_linux {
+  assert cancelled_fixture_args(target_policy.Darwin) == ["--exact-id", adapter_cleanup]
+  assert cancelled_fixture_args(target_policy.Linux) == ["--exact-id", adapter_cleanup, "--exact-id", container_cleanup]
+}
+
 test test_cancelled_gate_fixtures_accept_temp_directory_names_that_start_like_numbers { |ctx|
   test.timeout(ctx, 180s)
   let repository = fs.cwd()?
   let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let host = target_policy.host_os_tag(system.uname()?.sysname)?
+  let selection = cancelled_fixture_args(host)
   for prefix in ["0o", "0x", "0b"] {
     let tmp = fp"{ctx.temp_root}/{prefix}tmp"
     tmp.mkdir()
@@ -1228,16 +1245,7 @@ test test_cancelled_gate_fixtures_accept_temp_directory_names_that_start_like_nu
     let err = fp"{tmp}/stderr"
     let plan = process.command_argv(
       xsht,
-      [
-        xsht,
-        "test",
-        "--jobs",
-        "1",
-        "--exact-id",
-        "dev/tests/test-lifecycle.xsh::test_a_cancelled_gate_gives_its_adapters_the_time_their_cleanup_needs",
-        "--exact-id",
-        "dev/tests/test-lifecycle.xsh::test_a_cancelled_gate_removes_a_container_only_after_its_children_had_their_grace",
-      ],
+      [xsht, "test", "--jobs", "1", @selection],
       cwd: repository,
       env: {
         TMPDIR: tmp,

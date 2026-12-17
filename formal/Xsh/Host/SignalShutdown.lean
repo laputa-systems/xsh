@@ -1,6 +1,7 @@
 import Xsh.Host.Trace
 import Xsh.Host.ExitStatus
 import Xsh.Host.SignalNames
+import Xsh.Host.SignalBindingFixture
 import Xsh.Core.CleanupOrder
 
 /-!
@@ -504,5 +505,36 @@ theorem ignored_cancel_signals_stay_ignored :
 theorem child_status_never_ignored (inherited : Disposition) :
     startupDisposition .chld inherited ≠ .ignore := by
   cases inherited <;> simp [startupDisposition]
+
+/-- Lexical binding observations at the three boundaries of a hook.
+This model says nothing about external effects or values reached through them. -/
+structure HookBindingObservation (α : Type) where
+  hookBefore : α
+  hookAfter : α
+  cleanup : α
+  deriving DecidableEq, Repr
+
+/-- Enter with the value saved at arming, assignment changes only the hook's
+binding, and return to the live-at-delivery binding for outer cleanup. -/
+def observeHookBinding (armed live : α) (assign : α → α) : HookBindingObservation α :=
+  ⟨armed, assign armed, live⟩
+
+theorem hook_binding_is_local (armed live : α) (assign : α → α) :
+    (observeHookBinding armed live assign).hookBefore = armed ∧
+    (observeHookBinding armed live assign).hookAfter = assign armed ∧
+    (observeHookBinding armed live assign).cleanup = live :=
+  ⟨rfl, rfl, rfl⟩
+
+private def bindingRows (observation : HookBindingObservation Nat) : String :=
+  s!"hook before {observation.hookBefore}\nhook after {observation.hookAfter}\ndefer live {observation.cleanup}\n"
+
+theorem signal_hook_binding_fixture :
+    bindingRows (observeHookBinding 40 50 (fun _ => 1000)) = bindingFixture := by decide
+
+theorem signal_hook_binding_fixture_rejects_live_read :
+    bindingRows (observeHookBinding 50 50 (fun _ => 1000)) ≠ bindingFixture := by decide
+
+theorem signal_hook_binding_fixture_rejects_copy_back :
+    bindingRows (⟨40, 1000, 1000⟩ : HookBindingObservation Nat) ≠ bindingFixture := by decide
 
 end Xsh.Host.SignalShutdown

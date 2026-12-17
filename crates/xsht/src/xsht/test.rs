@@ -45,6 +45,7 @@ pub(crate) struct TestOptions {
     pub(crate) exact_ids: Vec<String>,
     pub(crate) exact_ids_file: Option<PathBuf>,
     pub(crate) events_jsonl: Option<std::path::PathBuf>,
+    pub(crate) progress: bool,
     pub(crate) nocapture: bool,
     pub(crate) fail_fast: bool,
     pub(crate) keep_temp: bool,
@@ -234,25 +235,25 @@ impl TestRunLedger {
         };
         let selected = cases.keys().cloned().map(json_string).collect::<xsh::host::json::Value>();
         let mut ledger = Self { run_id: run_id.to_owned(), cases, output, finished: false };
-        ledger.emit(RUN_STARTED, [("selected", selected), ("workers", json_number(workers as u64))])?;
+        Self::emit(&mut ledger.output, &ledger.run_id, RUN_STARTED, [("selected", selected), ("workers", json_number(workers as u64))])?;
         Ok(ledger)
     }
 
-    fn emit(&mut self, event: &'static str, fields: impl IntoIterator<Item = (&'static str, xsh::host::json::Value)>) -> Result<(), String> {
+    fn emit(output: &mut EventOutput, run_id: &str, event: &'static str, fields: impl IntoIterator<Item = (&'static str, xsh::host::json::Value)>) -> Result<(), String> {
         let mut record = BTreeMap::from([
             ("schema".to_owned(), json_number(1)),
-            ("run_id".to_owned(), json_string(&self.run_id)),
+            ("run_id".to_owned(), json_string(run_id)),
             ("event".to_owned(), json_string(event)),
         ]);
         record.extend(fields.into_iter().map(|(key, value)| (key.to_owned(), value)));
-        match &mut self.output {
+        match output {
             EventOutput::Disabled => Ok(()),
             EventOutput::Failed(message) => Err(message.clone()),
             EventOutput::Open(file) => {
                 let line = xsh::host::json::encode(&record.into_iter().collect())?;
                 if let Err(error) = file.write_all(line.as_bytes()).and_then(|()| file.write_all(b"\n")).and_then(|()| file.flush()) {
                     let message = format!("cannot write test events: {error}");
-                    self.output = EventOutput::Failed(message.clone());
+                    *output = EventOutput::Failed(message.clone());
                     return Err(message);
                 }
                 Ok(())
@@ -264,8 +265,9 @@ impl TestRunLedger {
         if self.finished { return Err("test started after the final summary".into()); }
         let state = self.cases.get_mut(id).ok_or_else(|| format!("unselected test started: {id}"))?;
         if !matches!(state, CaseLifecycle::Pending) { return Err(format!("test started more than once: {id}")); }
+        Self::emit(&mut self.output, &self.run_id, CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])?;
         *state = CaseLifecycle::Running;
-        self.emit(CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])
+        Ok(())
     }
 
     fn finish(&mut self, id: &str, outcome: &TestOutcome) -> Result<(), String> {
@@ -286,7 +288,7 @@ impl TestRunLedger {
             return Err(format!("test has an invalid terminal transition: {id}"));
         }
         *state = CaseLifecycle::Finished(terminal);
-        self.emit(CASE_FINISHED, [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
+        Self::emit(&mut self.output, &self.run_id, CASE_FINISHED, [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
     }
 
     fn settle(&mut self, reason: &str) -> Result<(), String> {
@@ -326,7 +328,7 @@ impl TestRunLedger {
         }
         self.finished = true;
         let counts = TestTerminal::ALL.into_iter().zip(counts).map(|(terminal, count)| (terminal.name(), json_number(count)));
-        self.emit(RUN_FINISHED, [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
+        Self::emit(&mut self.output, &self.run_id, RUN_FINISHED, [("status", json_number(u64::from(status))), ("reason", completion.reason()), ("selected", json_number(self.cases.len() as u64)), ("completed", json_number(self.cases.len() as u64)), ("counts", json_fields(counts)), ("duration_ns", duration_ns(elapsed)?)])
     }
 }
 
@@ -801,7 +803,16 @@ where F: FnMut(TestRunEvent) -> bool {
     let run_id = Arc::new(run_id.to_owned());
     let mut workers = Vec::new();
     let mut failure = None;
+    // With an event file, a queued start isn't enough: an abort in the
+    // evaluator could kill the writer before it names the running test.
+    // Reuse one reply channel per worker, only when recording events.
+    let mut admissions = Vec::new();
     for worker in 0..jobs {
+        let admitted = options.events_jsonl.as_ref().map(|_| {
+            let (reply, admitted) = mpsc::sync_channel(1);
+            admissions.push(reply);
+            admitted
+        });
         let queue = Arc::clone(&queue);
         let tx = tx.clone();
         let options = Arc::clone(&options);
@@ -824,6 +835,7 @@ where F: FnMut(TestRunEvent) -> bool {
                 let _lease = ActiveTestLease { queue: &queue, file_index };
                 let id = case.id().to_owned();
                 if tx.send(TestRunEvent::Started(id.clone(), worker, Instant::now())).is_err() { break; }
+                if let Some(reply) = &admitted && reply.recv() != Ok(true) { break; }
                 let outcome = run_test_case(case, index, &run_id, &options, route_witness.as_ref().as_ref(), &worker_stopped);
                 if tx.send(TestRunEvent::Finished(id, outcome)).is_err() { break; }
             }
@@ -836,7 +848,13 @@ where F: FnMut(TestRunEvent) -> bool {
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(event) => {
-                if !on_event(event) && !stopped.swap(true, Ordering::AcqRel) {
+                let reply = match &event {
+                    TestRunEvent::Started(_, worker, _) => admissions.get(*worker),
+                    TestRunEvent::Finished(..) => None,
+                };
+                let accepted = on_event(event);
+                if let Some(reply) = reply { let _ = reply.send(accepted); }
+                if !accepted && !stopped.swap(true, Ordering::AcqRel) {
                     queue.1.notify_all();
                     terminate_child_groups();
                 }
@@ -1210,6 +1228,9 @@ fn discover_native_tests(
     configs: &ConfigCache,
     options: &TestOptions,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
+    if options.progress {
+        write_test_error("xsht: finding native test files\n");
+    }
     let mut files = Vec::new();
     for root in roots {
         if root.exists() {
@@ -1241,7 +1262,13 @@ fn discover_native_tests(
         });
     }
     if test_files.is_empty() {
+        if options.progress {
+            write_test_error("xsht: no native test files selected\n");
+        }
         return Ok(Vec::new());
+    }
+    if options.progress {
+        write_test_error(&format!("xsht: native test files to load: {}\n", test_files.len()));
     }
 
     let mut reports: Vec<Option<Vec<TestCase>>> =
@@ -1288,12 +1315,16 @@ fn discover_native_tests(
 
     // Loading uses one immutable workspace so roots can share module records.
     // Keep checking bounded and restore sorted file order after workers finish.
+    let total = workspace.entries.len();
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
         .min(32)
-        .min(workspace.entries.len());
+        .min(total);
     let next_entry = AtomicUsize::new(0);
+    if options.progress {
+        write_test_error(&format!("xsht: native test files to check: {total}\n"));
+    }
     let mut entry_reports = std::thread::scope(|scope| {
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
         for _ in 0..worker_count {
@@ -1332,16 +1363,30 @@ fn discover_native_tests(
                 .expect("spawn native test discovery worker");
         }
         drop(report_tx);
-        report_rx.iter().collect::<Vec<_>>()
+        if !options.progress {
+            return report_rx.iter().collect::<Vec<_>>();
+        }
+        let mut last_update = Instant::now();
+        report_rx.iter().enumerate().map(|(index, report)| {
+            let checked = index + 1;
+            if checked < total && last_update.elapsed() >= Duration::from_secs(1) {
+                write_test_error(&format!("xsht: checked {checked}/{total} native test files\n"));
+                last_update = Instant::now();
+            }
+            report
+        }).collect::<Vec<_>>()
     });
     if native_cancellation_output().is_some() {
         return Err(NativeTestDiscoveryError::Cancelled);
     }
     assert_eq!(
         entry_reports.len(),
-        workspace.entries.len(),
+        total,
         "native test discovery worker panicked"
     );
+    if options.progress {
+        write_test_error(&format!("xsht: checked {total}/{total} native test files\n"));
+    }
     entry_reports.sort_unstable_by_key(|(file_index, _)| *file_index);
     for (file_index, cases) in entry_reports {
         reports[file_index] = Some(cases);
@@ -2608,7 +2653,7 @@ mod tests {
 
     fn runner_options() -> super::TestOptions {
         super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
-            nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
+            progress: false, nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }
 
@@ -2704,6 +2749,53 @@ mod tests {
         assert!(matches!(ledger.output, super::EventOutput::Failed(_)));
         assert!(ledger.settle("event output failed").is_err());
         assert!(ledger.final_summary(super::RunCompletion::Success, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn parallel_runner_never_runs_a_case_whose_start_could_not_be_recorded() {
+        let ids = ["a::one", "b::two"];
+        let cases = ids.map(invalid_case).into_iter().collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let mut options = runner_options();
+        options.events_jsonl = Some(path.clone());
+        let mut ledger = super::TestRunLedger::new("rejected-start", ids.map(str::to_owned), Some(&path), 2).unwrap();
+        // Keep the run header, then force the first case write to fail.
+        ledger.output = super::EventOutput::Open(std::fs::File::open(&path).unwrap());
+        let mut finishes = 0;
+        super::run_test_cases(cases, "rejected-start", &options, None, |event| {
+            match event {
+                super::TestRunEvent::Started(id, worker, _) => ledger.start(&id, worker, Duration::ZERO).is_ok(),
+                super::TestRunEvent::Finished(..) => { finishes += 1; false }
+            }
+        }).unwrap();
+        assert_eq!(finishes, 0);
+        assert!(matches!(ledger.output, super::EventOutput::Failed(_)));
+        assert!(ledger.cases.values().all(|state| matches!(state, super::CaseLifecycle::Pending)));
+        assert!(ledger.settle("runner lifecycle failed").is_err());
+        assert!(ledger.cases.values().all(|state| matches!(state, super::CaseLifecycle::Finished(super::TestTerminal::NotExecuted))));
+        assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn parallel_runner_reuses_admission_replies_for_later_cases() {
+        let cases = (0..32).map(|i| invalid_case(&format!("a::{i}"))).collect();
+        let mut options = runner_options();
+        options.events_jsonl = Some("events.jsonl".into());
+        let mut active = std::collections::BTreeSet::new();
+        let mut finishes = 0;
+        super::run_test_cases(cases, "accepted-starts", &options, None, |event| {
+            match event {
+                super::TestRunEvent::Started(id, ..) => assert!(active.insert(id)),
+                super::TestRunEvent::Finished(id, _) => {
+                    assert!(active.remove(&id));
+                    finishes += 1;
+                }
+            }
+            true
+        }).unwrap();
+        assert_eq!(finishes, 32);
+        assert!(active.is_empty());
     }
 
     #[test]
