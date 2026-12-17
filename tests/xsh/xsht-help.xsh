@@ -23,10 +23,10 @@ test xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer { |ctx
   assert short.stdout.split(footer).len() == 2
   assert short.stdout.ends_with(footer)
   for command in ["help", "check", "fmt", "lint", "ast", "highlight", "desugar", "grammar", "profile", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
-    assert "{command} — " in short.stdout, "missing {command}"
+    assert f"{command} — " in short.stdout, f"missing {command}"
     for flag in ["-h", "--help"] {
       let output = capture_help(tool, root, [command, flag])?
-      assert output.status.exited_with(0), "{command} {flag}: {output.stderr}"
+      assert output.status.exited_with(0), f"{command} {flag}: {output.stderr}"
       assert output.stderr.is_empty()
       assert "xsht --help" in output.stdout
     }
