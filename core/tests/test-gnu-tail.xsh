@@ -44,6 +44,10 @@ test test_gnu_tail_F_vs_missing_log { |ctx|
     uu.mkdir(s, "missing")
     uu.write(s, "missing/file", "x\n")
     seen(s, "err", "has appeared")
+    seen(s, "out", "x\n")
+    uu.append(s, "missing/file", "continued\n")
+    seen(s, "out", "x\ncontinued\n")
+    assert uu.read(s, "out")? == b"x\ncontinued\n"
   }
 }
 # origin: gnu tail/F-vs-rename.log
