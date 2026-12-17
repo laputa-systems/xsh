@@ -25,8 +25,8 @@ export error ImageError = InvalidIdentity(detail: Str) | Unavailable(raw_status:
 ## A container the gate started could not be shown to be gone.
 export error ContainerError = InvalidIdentity(detail: Str) | Survived(id: Str) | Unverified(id: Str, detail: Str)
 
-## The mounted outputs still held a file the host user does not own after a repair.
-export error OwnershipError = Unrepaired(file: Str, command: Str)
+## Mounted-output ownership could not be verified after a repair.
+export error OwnershipError = Unrepaired(file: Str, command: Str) | VerificationFailed(status: Int)
 
 proc host_link_tools(ctx: context.Context) [env, fs, error] -> Result[HostLinkTools?, Error] {
   return null when ctx.host_os != .Linux or ctx.host_arch != .X86_64
@@ -522,6 +522,8 @@ export proc repair_mounted_outputs(ctx: context.Context, after_cancellation = fa
   let stray = run.capture --text find @outputs ! -uid $uid -print -quit
   let first = stray.stdout.trim()
   return Err(OwnershipError.Unrepaired(file: first, command: f"chown -R {uid}:{gid} {outputs.join(" ")}")) when first != ""
+  let status = stray.status.shell_code()?
+  return Err(OwnershipError.VerificationFailed(status: status)) when status != 0
   if after_cancellation {
     stages.ensure_dir(fp"{ctx.root}/.work/tmp")
     marker.write("repaired")
