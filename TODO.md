@@ -92,15 +92,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-346 · P2 · Investigate a live descendant after run.capture cancellation on the pinned usr runtime
-
-- **Area:** Runtime · process capture and cancellation
-- **Where:** run.capture cancellation; Stuff #317 Cloud preflight probe using usr XSH release 5cafd2c0ba162a51e526c248c71a4af969303784
-- **Problem:** On controlled Linux x86-64 with the usr-pinned 5cafd2c0 executable (SHA-256 5ba7b2e8a5eadfd5e9da28a4b0c489ac2c4b418a2cbc2f091147c6751d33547a), SIGINT during a live run.capture returned status 3 without stdout; the immediate Git child exited while its sleep grandchild remained running and was manually terminated. In a separate SIGTERM probe the runtime returned 3 without stdout and the observed grandchild was an orphaned zombie. This is distinct from XSH-254's post-main cleanup and XSH-339's process-group test race. Whether master ede6cf82acd9550975dd2c7d0a25fb984504d3da has the defect is unproven; no master product was run.
-- **Recommendation:** Reproduce using a locally owned inert process tree and an actual pinned runtime. Add a bounded regression for SIGINT and SIGTERM requiring nonzero failure without complete success output and termination or reaping of the descendants. Diagnose the observed cleanup before changing runtime behavior; qualify the current master product separately.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-362 · P2 · A forged image can make the driver's operand decode exponential before verification refuses it
 
 - **Area:** Runtime, IR verifier
