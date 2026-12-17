@@ -2405,7 +2405,7 @@ proc cargo_evidence_directory(ctx: context.Context, create = false) [fs, error] 
     let scratch = fs.tempdir_in(marker.parent())?
     let directory = scratch.host_path()?
     let pending = fp"{directory}/owner"
-    pending.write(hash.sha256(bytes.from_text(directory.display())).hex())
+    pending.write(hash.sha256(directory.bytes()).hex())
     match pending.rename(to: marker, overwrite: false) {
       Ok(_) => {}
       Err(cause) => { return Err(cause) when (cause.errno ?? 0) != 17 }
