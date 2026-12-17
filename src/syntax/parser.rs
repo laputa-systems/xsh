@@ -99,6 +99,7 @@ pub struct Parser<'a> {
     /// inside an expression, whose bracket-counting lookaheads need every
     /// `[` closed by `]`.
     declared_type: bool,
+    list_preparation_checkpoint: Option<fn()>,
 }
 
 /// The second character of a `>>` or `>=` that closed type arguments.
@@ -242,6 +243,7 @@ impl<'a> Parser<'a> {
             diagnostics: Vec::new(),
             split_type_close: None,
             declared_type: false,
+            list_preparation_checkpoint: None,
         }
     }
 
@@ -272,6 +274,7 @@ impl<'a> Parser<'a> {
     ) -> ArenaParseFragment {
         arena.nesting = crate::syntax::arena::NestingMeter::default();
         let cst = LazyCst::new(self.source_id, self.source, self.token_table.clone());
+        self.list_preparation_checkpoint = Some(crate::runtime::process::preparation_checkpoint);
         let start = arena.root_statement_count();
         self.skip_separators();
         while !self.at(TokenKindMatch::Eof) {
@@ -1370,6 +1373,38 @@ mod tests {
     use crate::syntax::arena::{
         ArenaCommand, ArenaCommandArgKind, ArenaRunTailOperand, ArenaStmtKind,
     };
+
+    #[test]
+    fn preparation_list_parsing_checks_between_elements() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for (length, expected) in [(3, 0), (513, 2)] {
+            for malformed in [false, true] {
+                let items = vec!["1"; length].join(", ");
+                let end = if malformed { ", )]" } else { "]" };
+                let source = format!("let values = [{items}{end}\n");
+                let source_id = SourceId::new(0);
+                let symbols = crate::symbol::SymbolOwner::new();
+                let output = symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(source_id, &source, symbols);
+                    parser.list_preparation_checkpoint = Some(checkpoint);
+                    parser.parse_arena_only()
+                });
+
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), expected);
+                assert_eq!(output.diagnostics.is_empty(), !malformed, "{:?}", output.diagnostics);
+                if !malformed {
+                    assert_eq!(output.arena.statement_ids().count(), 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn supplied_token_table_does_not_replace_source_doc_comments() {
