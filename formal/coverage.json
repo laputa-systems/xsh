@@ -18069,7 +18069,7 @@
       "proof_sources": [
         {
           "path": "dev/verify/aeneas/check.sh",
-          "sha256": "23b5526f864d452670ddfabaff567e3e68cbbd45648e0bb90b9b5b6ad6cff697"
+          "sha256": "d943b31f39c67820a2f1d06ee3316e1fc12db17d9f7a4299c056c7efb9e88697"
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
@@ -18126,6 +18126,10 @@
         {
           "path": "dev/verify/aeneas/mutate.xsh",
           "sha256": "f0c85d941a115ba9b486d065d4a2caafdc4b13fb66223c9a46678086b3adf69a"
+        },
+        {
+          "path": "dev/verify/aeneas/pinned-revision.xsh",
+          "sha256": "6a0a333ee5d33e1d531b69e67e5934208307d034816c4ec568d0e8079fc2ba66"
         },
         {
           "path": "dev/verify/aeneas/slice/Cargo.lock",
@@ -18216,7 +18220,7 @@
           "command": [
             "dev/verify/aeneas/check.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, and network access for the Mathlib cache and the pinned Lake packages"
+          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
         },
         {
           "command": [
@@ -18317,7 +18321,7 @@
       "proof_sources": [
         {
           "path": "dev/verify/aeneas/check.sh",
-          "sha256": "23b5526f864d452670ddfabaff567e3e68cbbd45648e0bb90b9b5b6ad6cff697"
+          "sha256": "d943b31f39c67820a2f1d06ee3316e1fc12db17d9f7a4299c056c7efb9e88697"
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
@@ -18374,6 +18378,10 @@
         {
           "path": "dev/verify/aeneas/mutate.xsh",
           "sha256": "f0c85d941a115ba9b486d065d4a2caafdc4b13fb66223c9a46678086b3adf69a"
+        },
+        {
+          "path": "dev/verify/aeneas/pinned-revision.xsh",
+          "sha256": "6a0a333ee5d33e1d531b69e67e5934208307d034816c4ec568d0e8079fc2ba66"
         },
         {
           "path": "dev/verify/aeneas/slice/Cargo.lock",
@@ -18466,7 +18474,7 @@
           "command": [
             "dev/verify/aeneas/check.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, and network access for the Mathlib cache and the pinned Lake packages"
+          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
         },
         {
           "command": [
