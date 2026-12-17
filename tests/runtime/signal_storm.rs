@@ -864,6 +864,50 @@ fn signal_storm_handled_signal_leaves_cleanup_and_hook_waits_running() {
     }
 }
 
+#[cfg(target_os = "linux")]
+const POLL_IN_CLEANUP: &str = r#"
+    tempdir root {
+      let fifo = fp"{root}/poll"
+      fs.mkfifo(fifo, mode: 384)
+      let reader = unix.open_fd(fifo, nonblock: true)?
+      defer unix.close_fd(reader)
+      let writer = unix.open_fd(fifo, write: true, nonblock: true)?
+      defer unix.close_fd(writer)
+      let started = time.monotonic()?
+      assert unix.poll_fds([{fd: reader, events: ["readable"]}], 60ms)? == []
+      assert time.monotonic()? - started >= 60000000
+      print "poll completed"
+    }
+"#;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn signal_storm_poll_fds_completes_during_protected_cleanup() {
+    let cases: [(&str, i32, &[&str]); 2] = [
+        (WAITS_AFTER_THE_OUTCOME, 0, &["signaled", "after"]),
+        (WAITS_IN_CANCELLATION_CLEANUP, 3, &["outer-err", "after"]),
+    ];
+    for (offset, signal) in ["INT", "TERM"].into_iter().enumerate() {
+        for (index, (script, status, markers)) in cases.into_iter().enumerate() {
+            let plan = Plan {
+                seed: 9_000_300 + 10 * offset as u64 + index as u64,
+                scenario: Scenario::PipelineStatus,
+                first: None,
+                second: None,
+                close_stdout_after: None,
+            };
+            let body = script.replace("WAITS", POLL_IN_CLEANUP)
+                .replace("SIGNAL", signal)
+                .replace("[fs, process, time, error]", "[fs, process, time, net, error]");
+            let outcome = execute(&plan, &body);
+            let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(plan.seed)));
+            assert_eq!(outcome.exit.code(), Some(status), "{signal}: {outcome:?}");
+            assert_eq!(outcome.markers, markers, "{signal}: {outcome:?}");
+            assert_eq!(outcome.stdout, b"poll completed\n", "{signal}: {outcome:?}");
+        }
+    }
+}
+
 const HOOK_ENDING_AFTER_THE_OUTCOME: &str = r#"let dir = Path(args[0])
 on SIGNAL [fs, process, error] {
   mark(dir, "hook")?
@@ -903,6 +947,9 @@ fn signal_storm_hook_ending_with_a_nonzero_status_fails_a_decided_success() {
             assert_eq!(outcome.exit.code(), Some(status), "{signal} hook {name}: {outcome:?}");
             assert_eq!(outcome.markers, markers, "{signal} hook {name}");
             assert_eq!(outcome.stdout, b"body\n", "{signal} hook {name}");
+            let diagnostic = format!("signal {signal} hook ended cleanup with status 5");
+            let observed = outcome.stderr.lines().filter(|line| *line == diagnostic).count();
+            assert_eq!(observed, usize::from(name == "exit 5"), "{outcome:?}");
         }
     }
 }

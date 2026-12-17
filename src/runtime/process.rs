@@ -1847,7 +1847,7 @@ fn run_capture_stdio(
     let deadline = invocation.timeout.map(|timeout| Instant::now() + timeout);
     let mut captured_stdout = Vec::new();
     let mut captured_stderr = Vec::new();
-    let mut cancellation = None;
+    let mut cancellation: Option<Cancellation> = None;
     let mut capture_limit_hit = false;
     let mut buf = [0u8; 8192];
 
@@ -1876,7 +1876,12 @@ fn run_capture_stdio(
             );
         }
 
-        if let Some(status) = child.try_wait().map_err(map_wait_error)? {
+        // Keep the group leader unreaped until cancellation has escalated.
+        // Otherwise a leader that exits on the first signal can leave a
+        // descendant alive, and its group ID is no longer safe to signal.
+        if (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed))
+            && let Some(status) = child.try_wait().map_err(map_wait_error)?
+        {
             if !capture_limit_hit {
                 if let Some(stdout_fd) = stdout_fd {
                     drain_capture_fd(
@@ -1944,6 +1949,7 @@ fn run_capture_stdio(
         ));
     }
     if let Some(cancellation) = cancellation {
+        policy.process_group_finished(group);
         return Err(cancellation.error(Some(status)));
     }
     policy.process_group_finished(group);

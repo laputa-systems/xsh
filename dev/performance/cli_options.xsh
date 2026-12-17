@@ -1,17 +1,18 @@
-##! Parses a command line the way Python's `argparse` read the performance
-##! harnesses' options, so a port keeps its usage errors.
-##!
-##! A harness lists its long options as `Option` records and calls `parse`. The
-##! parser accepts `--name value`, `--name=value` and an unambiguous prefix of a
-##! name, takes a value that does not look like an option (a negative number
-##! does not), keeps every occurrence of an option, and reports problems in
-##! `argparse`'s order: an invalid value or a missing value as the word is read,
-##! then the required options that are absent, then the words it did not
-##! recognize. The caller prints its own usage text before the message.
+##! The performance harnesses and corpus tools share one argument reader.
+##! The adapters supply the grammar of the original tool and retain its own
+##! usage text and exit conventions. See `read` for error precedence.
 
-## How an option takes values: `Single` once (a later occurrence wins),
-## `Repeated` as often as it is given, `Switch` without a value.
-export enum Kind { Single, Repeated, Switch }
+## The historical command-line contracts. Harnesses accept abbreviations;
+## the span tools also preflight ambiguous names before processing help and
+## fold `--` into adjacent operands. Witness tools require exact names.
+export enum Grammar { Harness, Spans, Witness }
+
+## Values per occurrence. Single and Fixed keep the last occurrence;
+## Repeated collects all occurrences; Switch takes no value.
+export enum Kind { Single, Repeated, Switch, Fixed(Int) }
+
+## Successful parse, before adapting it to a caller's result type.
+export type Parsed = {operands: List[Str], values: Map[List[Str]], flags: List[Str]}
 
 ## One long option. `choices`, when not empty, limits its values; `integer`
 ## requires a decimal integer; `required` makes its absence an error.
@@ -58,6 +59,34 @@ export pure integer_value(text: Str) -> Int? {
   }
 }
 
+## Python's `repr` of a string, for ASCII text: single quotes unless the text
+## holds a single quote and no double quote, with the usual escapes.
+export pure repr(text: Str) -> Str {
+  let quote = if "'" in text and "\"" not in text { "\"" } else { "'" }
+  var escaped = ""
+  for character in text {
+    if character == "\\" {
+      escaped += "\\\\"
+    } else if character == quote {
+      escaped += "\\" + quote
+    } else if character == "\n" {
+      escaped += "\\n"
+    } else if character == "\r" {
+      escaped += "\\r"
+    } else if character == "\t" {
+      escaped += "\\t"
+    } else if character < " " or character == "\u{7f}" {
+      let code = bytes.from_text(character).byte_at(0) ?? 0
+      let digits = "0123456789abcdef"
+      escaped += "\\x" + digits[code / 16..code / 16 + 1] + digits[code % 16..code % 16 + 1]
+    } else {
+      escaped += character
+    }
+  }
+
+  quote + escaped + quote
+}
+
 # Python's `repr` of text that holds no quote or escape.
 pure quoted(text: Str) -> Str {
   "'" + text + "'"
@@ -76,105 +105,161 @@ pure negative_number(word: Str) -> Bool {
     .is_empty()
 }
 
-# Whether `word` can be an option's value: it does not start with a minus sign,
-# or it is `-`, a number or a word with a space in it.
-pure value_like(word: Str) -> Bool {
-  ! word.starts_with("-") or word == "-" or negative_number(word) or " " in word
-}
+enum Word { Operand, Unknown, End, Help, Named(Option), Ambiguous(Str) }
 
-# The option that `word` names, exactly or by an unambiguous prefix, or null.
-pure option_named(options: List[Option], word: Str) -> Result[Option?, Error] {
+pure classify(options: List[Option], grammar: Grammar, word: Str) -> Word {
+  return Operand unless word.starts_with("-") and word != "-"
+  return End when word == "--"
   let name = word.split("=")[0]
-  guard name.starts_with("--") else { return Ok(null) }
+  if grammar == .Witness {
+    return Operand when word.parse_int() is Ok(_)
+    return Help when name in ["--help", "-h"]
+  } else if grammar == .Harness {
+    return Help when word == "-h" or (name.starts_with("--h") and "--help".starts_with(name))
+  } else if word.starts_with("-h") {
+    # A short cluster such as -hx runs help first, but -h=x refuses x.
+    return Help unless name == "-h" and "=" in word
+    return Named(switch("--help"))
+  }
+
   for option in options {
-    return Ok(option) when option.name == name
+    if option.name == name {
+      return Unknown when grammar == .Witness and option.kind == .Switch and "=" in word
+      return Named(option)
+    }
   }
-
-  let matches = [option for option in options if option.name.starts_with(name)]
-  return Ok(null) when matches.is_empty()
-  guard matches.len() == 1 else {
-    return Err(
-      Refusal.Invalid(f"ambiguous option: {name} could match {[option.name for option in matches].join(", ")}"),
-    )
+  return Unknown when grammar == .Witness
+  if name.starts_with("--") {
+    let matches = [option for option in options if option.name.starts_with(name)]
+    if matches.len() > 1 {
+      let shown = if grammar == .Spans { word } else { name }
+      let names = [option.name for option in matches].join(", ")
+      return Ambiguous(f"ambiguous option: {shown} could match {names}")
+    }
+    return Named(matches[0]) when matches.len() == 1
   }
-
-  Ok(matches[0])
+  if negative_number(word) or " " in word { Operand } else { Unknown }
 }
 
 # Refuses a value that the option does not accept.
-pure checked(option: Option, value: Str) -> Result[Unit, Error] {
-  if option.integer and integer_value(value) == null {
-    return Err(Refusal.Invalid(f"argument {option.name}: invalid int value: {quoted(value)}"))
+pure checked(option: Option, value: Str, grammar: Grammar) -> Result[Unit, Error] {
+  if option.integer {
+    let invalid = if grammar == .Spans { value.trim().parse_int() is Err(_) } else { integer_value(value) == null }
+    if invalid {
+      let shown = if grammar == .Spans { repr(value) } else { quoted(value) }
+      return Err(Refusal.Invalid(f"argument {option.name}: invalid int value: {shown}"))
+    }
   }
-
   if ! option.choices.is_empty() and value not in option.choices {
     let listed = [quoted(candidate) for candidate in option.choices].join(", ")
     return Err(Refusal.Invalid(f"argument {option.name}: invalid choice: {quoted(value)} (choose from {listed})"))
   }
 }
 
-## Reads `argv`. The result holds every given value of each option present,
-## in order; a `Switch` holds `["true"]`. `-h` and `--help` (or a prefix of it)
-## fail with `Help` when reached; any other problem fails with `Invalid`.
-## Words that follow `--` are unrecognized.
-export pure parse(options: List[Option], argv: List[Str]) -> Result[Map[List[Str]], Error] {
+## Scan argv once for option boundaries, then consume each occurrence. An
+## invalid value wins over missing requirements, which win over extras.
+## Required operand and option names are kept in diagnostic order.
+export pure read(
+  options: List[Option], argv: List[Str], grammar: Grammar,
+  required: List[Str], optional: List[Str], required_options: List[Str],
+) -> Result[Parsed, Error] {
+  let names = if grammar == .Spans { [switch("--help"), @options] } else { options }
+  var literal = false
+  let kinds: List[Word] = collect {
+    for word in argv {
+      let kind = if literal { Operand } else { classify(names, grammar, word) }
+      if let Ambiguous(message) = kind {
+        return Err(Refusal.Invalid(message)) when grammar == .Spans
+      }
+      literal = true when kind is End
+      yield kind
+    }
+  }
   var values: Map[List[Str]] = {}
-  var extra = []
+  var flags = []
+  var operands = []
+  var extras = []
+  let limit = required.len() + optional.len()
+  var after_operand = false
   var index = 0
   while index < argv.len() {
     let word = argv[index]
+    let kind = kinds[index]
     index += 1
-    if word == "-h" or (word.starts_with("--h") and "--help".starts_with(word.split("=")[0])) {
-      return Err(Refusal.Help("help"))
-    }
-
-    if word == "--" {
-      extra += argv[index - 1..]
-      break
-    }
-
-    let named = option_named(options, word)?
-    guard let option = named else {
-      extra += [word]
-      continue
-    }
-
-    if option.kind == .Switch {
-      if let at = word.find("=") {
-        return Err(
-          Refusal.Invalid(f"argument {option.name}: ignored explicit argument {quoted(word.byte_slice(at + 1))}"),
-        )
+    let adjacent = after_operand
+    after_operand = false
+    match kind {
+      End => {
+        let filling = operands.len() < limit and index < argv.len()
+        if grammar == .Harness or (grammar == .Spans and !adjacent and !filling) {
+          extras += [word]
+        }
       }
-
-      values[option.name] = ["true"]
-      continue
+      Help => return Err(Refusal.Help("help"))
+      Ambiguous(message) => return Err(Refusal.Invalid(message))
+      Unknown => extras += [word]
+      Operand => {
+        if grammar == .Witness or operands.len() < limit {
+          operands += [word]
+          after_operand = true
+        } else {
+          extras += [word]
+        }
+      }
+      Named(option) => {
+        let name = option.name
+        let inline = if let at = word.find("=") { [word.byte_slice(at + 1)] } else { [] }
+        if name == "--help" {
+          guard inline.is_empty() else {
+            return Err(Refusal.Invalid(f"argument -h/--help: ignored explicit argument {repr(inline[0])}"))
+          }
+          return Err(Refusal.Help("help"))
+        }
+        if option.kind == .Switch {
+          guard inline.is_empty() else {
+            return Err(Refusal.Invalid(f"argument {name}: ignored explicit argument {quoted(inline[0])}"))
+          }
+          flags += [name]
+          continue
+        }
+        let arity = if let Fixed(count) = option.kind { count } else { 1 }
+        var given = inline
+        while given.len() < arity and index < argv.len() and kinds[index] is Operand {
+          given += [argv[index]]
+          index += 1
+        }
+        if given.len() != arity {
+          let count = if arity == 1 { "one argument" } else { f"{arity} arguments" }
+          return Err(Refusal.Invalid(f"argument {name}: expected {count}"))
+        }
+        for value in given {
+          checked(option, value, grammar)
+        }
+        values[name] = if option.kind == .Repeated { (values.get(name) ?? []) + given } else { given }
+      }
     }
-
-    var value = null
-    if let at = word.find("=") {
-      value = word.byte_slice(at + 1)
-    } else if index < argv.len() and value_like(argv[index]) {
-      value = argv[index]
-      index += 1
-    }
-
-    guard let given = value else {
-      return Err(Refusal.Invalid(f"argument {option.name}: expected one argument"))
-    }
-
-    checked(option, given)
-    values[option.name] = if option.kind == .Repeated { [@values.get(option.name) ?? [], given] } else { [given] }
   }
-
-  let missing = [option.name for option in options if option.required and option.name not in values]
-  if ! missing.is_empty() {
+  var missing = required[operands.len()..]
+  missing += [name for name in required_options if name not in values and name not in flags]
+  if !missing.is_empty() {
     return Err(Refusal.Invalid(f"the following arguments are required: {missing.join(", ")}"))
   }
-
-  if ! extra.is_empty() {
-    return Err(Refusal.Invalid(f"unrecognized arguments: {extra.join(" ")}"))
+  # Witness diagnostics put excess operands before unknown options.
+  extras = operands[limit..] + extras when operands.len() > limit
+  if !extras.is_empty() {
+    return Err(Refusal.Invalid(f"unrecognized arguments: {extras.join(" ")}"))
   }
+  Ok(Parsed(operands:, values:, flags:))
+}
 
+## Read a harness command line. Switches appear as ["true"] in the value map.
+export pure parse(options: List[Option], argv: List[Str]) -> Result[Map[List[Str]], Error] {
+  let required = [option.name for option in options if option.required]
+  let parsed = read(options, argv, .Harness, [], [], required)?
+  var values = parsed.values
+  for flag in parsed.flags {
+    values[flag] = ["true"]
+  }
   Ok(values)
 }
 

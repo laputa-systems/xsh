@@ -2070,6 +2070,7 @@
         "FsIsDir",
         "FsIsFile",
         "FsIsSymlink",
+        "FsPathKind",
         "FsTempSibling",
         "FsSymlinkAt",
         "FsCloseRootIfOpen",
@@ -2475,7 +2476,8 @@
         "TextRepeat",
         "TextTrimEnd",
         "ShlexSplit",
-        "FsWatch"
+        "FsWatch",
+        "PathResolveLenient"
       ]
     },
     "types.callable_contract": {

@@ -578,6 +578,22 @@ test test_bytes_stdin_redirection_is_exact_and_explicit {
   assert (run.text cat < bytes.from_text(text))? == text
 }
 
+test test_capture_pumps_large_binary_stdin_while_draining_stdout {
+  let payload = bytes.concat([b"\0\xff", bytes.zero(2999997)?, b"\n"])
+  let echoed = run.capture --bytes --timeout=30s cat < $payload
+  assert echoed.status.ok
+  assert echoed.stderr.is_empty()
+  assert echoed.stdout == payload
+}
+
+test test_capture_bytes_stdin_preserves_stderr_and_nonzero_status {
+  let payload = b"a\0\xff"
+  let result = run.capture --bytes --timeout=10s sh -c "printf note >&2; cat; exit 7" < $payload
+  assert result.status.exited_with(7)
+  assert result.stderr == b"note"
+  assert result.stdout == payload
+}
+
 test test_bytes_stdin_rejects_invalid_targets_and_sources { |ctx|
   for source in [
     """run cat > b"output"

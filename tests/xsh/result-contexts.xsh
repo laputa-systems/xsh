@@ -193,3 +193,68 @@ print "done"
   )?
   assert output.stdout == "captured\nsuffix\ndone\n", output.stdout
 }
+
+# Xsh.Proofs.Core.ResultControl.raised_defer_preserves_primary_failure:
+# the question-mark failure ends the cleanup body, not the pending cleanup.
+test test_failed_question_in_defer_preserves_primary_error { |ctx|
+  let before = r"""
+pure refused() -> Result[Int] {
+  assert false, "cleanup payload"
+  Ok(0)
+}
+let captured: Result[Unit] = try {
+  errdefer { print "errdefer" }
+  defer {
+    print "entered"
+    let value = refused()?
+    print "unreachable"
+    let _ = value
+  }
+"""
+  let after = r"""
+}
+match captured {
+  Err(AssertionError.Failed {message}) => print $message
+  else => assert false
+}
+"""
+  let success = test.expect(ctx, before + "\nassert true\n" + after, status: 0)?
+  assert success.stdout == "entered\nerrdefer\nassertion failed: false: cleanup payload\n"
+  assert success.stderr == ""
+
+  let failure = test.expect(ctx, before + "\nassert false, \"body payload\"\n" + after, status: 0)?
+  assert failure.stdout == "entered\nerrdefer\nassertion failed: false: body payload\n"
+  assert "cleanup error [AssertionError.Failed]" in failure.stderr, failure.stderr
+  assert "cleanup payload" in failure.stderr, failure.stderr
+}
+
+# Xsh.Proofs.Core.ResultControl.fallback_handler_return_unwinds:
+# handler-local cleanup runs before the enclosing function returns.
+test test_fallback_handler_return_unwinds_both_scopes { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""
+pure refused() -> Result[Int] {
+  assert false, "original"
+  Ok(0)
+}
+proc choose(input: Result[Int]) [io, error] -> Result[Int] {
+  defer { print "proc defer" }
+  let selected = input ?? {|problem|
+    defer { print "handler defer" }
+    assert "original" in problem.message
+    print "handler"
+    return 9
+  }
+  print "suffix"
+  Ok(selected + 1)
+}
+assert choose(refused()) == Ok(9)
+print "between"
+assert choose(Ok(6)) == Ok(7)
+""",
+    status: 0,
+  )?
+  assert output.stdout == "handler\nhandler defer\nproc defer\nbetween\nsuffix\nproc defer\n", output.stdout
+  assert output.stderr == ""
+}

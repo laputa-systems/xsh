@@ -37,9 +37,31 @@ proc wait_for(target: Path, needle: Str, timeout_ms: Int) [fs, time, error] {
   Err(error.failure(f"timed out waiting for {needle} in {target}"))
 }
 
-proc snapshot(target: Path) [fs, process, net, error] {
-  let dump = linux.network_dump()?
+proc write_snapshot(target: Path, dump: LinuxNetworkDump) {
   target.write(json.encode({state: dump.state, links: [{name: link.name, ifindex: link.ifindex, flags: link.flags} for link in dump.links], addresses: [{ifindex: item.ifindex, address: item.local ?? item.address ?? "", prefix: item.prefix_length, label: item.label} for item in dump.addresses if item.family == "inet"], routes: [{destination: route.destination, prefix: route.destination_prefix_length, gateway: route.gateway, ifindex: route.output_ifindex, table: route.table, tos: route.tos, priority: route.priority, protocol: route.protocol, scope: route.scope} for route in dump.routes if route.family == "inet"]})?)
+}
+proc snapshot(target: Path) [fs, process, net, error] {
+  write_snapshot(target, linux.network_dump()?)
+}
+
+proc snapshot_bound(target: Path, address: Str, gateway: Str, timeout_ms: Int) [fs, process, net, time, error] {
+  var waited = 0
+  while waited < timeout_ms {
+    let dump = linux.network_dump()?
+    for link in dump.links {
+      if link.name == world.CLIENT_INTERFACE {
+        let has_address = ! [item for item in dump.addresses if item.family == "inet" and item.ifindex == link.ifindex and (item.local ?? item.address ?? "") == address].is_empty()
+        let has_route = ! [route for route in dump.routes if route.family == "inet" and route.output_ifindex == link.ifindex and route.gateway == gateway].is_empty()
+        if has_address and has_route {
+          write_snapshot(target, dump)
+          return
+        }
+      }
+    }
+    time.sleep(50ms)
+    waited += 50
+  }
+  Err(error.failure(f"timed out waiting for {address} and route via {gateway} on {world.CLIENT_INTERFACE}"))
 }
 
 type Sample = {ticks: Int, rss_kb: Int, voluntary_switches: Int, involuntary_switches: Int, fds: Int, threads: Int}
@@ -249,6 +271,7 @@ proc perform(setup: world.World, step: types.Step, jobs: Jobs) [fs, io, process,
     }
     "abort" => process.kill(process.current_pid()?, "KILL")
     "snapshot" => snapshot(fp"{dir}/{step.name ?? "snapshot"}.json")
+    "snapshot_bound" => snapshot_bound(fp"{dir}/{step.name ?? "snapshot"}.json", required(step.file, "address", step.do)?, required(step.text, "gateway", step.do)?, step.ms ?? 30000)
     else => return Err(error.failure(f"unknown step {step.do}"))
   }
   Ok(table)
