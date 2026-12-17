@@ -523,7 +523,7 @@ export proc repair_mounted_outputs(ctx: context.Context, after_cancellation = fa
   let first = stray.stdout.trim()
   return Err(OwnershipError.Unrepaired(file: first, command: f"chown -R {uid}:{gid} {outputs.join(" ")}")) when first != ""
   let status = stray.status.shell_code()?
-  return Err(OwnershipError.VerificationFailed(status: status)) when status != 0
+  return Err(OwnershipError.VerificationFailed(status:)) when status != 0
   if after_cancellation {
     stages.ensure_dir(fp"{ctx.root}/.work/tmp")
     marker.write("repaired")
