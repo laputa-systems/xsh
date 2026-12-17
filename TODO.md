@@ -987,15 +987,6 @@ proc main() {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-369 · P4 · Three xshi parity scenarios fail on a busy host with an inherited signal mask
-
-- **Area:** Tests, xshi
-- **Where:** a_stopped_pipeline_continued_from_outside_waits_for_fg, fg_reports_a_stopped_pipeline_killed_from_outside, external_commands_restore_terminal_signals_in_every_context in crates/xshi/tests/parity/
-- **Problem:** On this host (load 40, tests started from an agent shell) the first two time out waiting for 'stopped:' and the third sees SigIgn 0000000000000000 where the golden holds 0000000200000000; one passed on rerun. Not caused by XSH-351 and not in the container gate failures.
-- **Recommendation:** Make the SigIgn scenario independent of the ignore mask it inherits from its parent, and give the stopped-pipeline scenarios a deadline that holds under load.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-371 · P4 · A list built by `map` at a module contract type is refused as `expected List[Module], found List[Module]`
 
 - **Area:** Sema, modules
