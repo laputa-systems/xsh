@@ -1,0 +1,60 @@
+name: Preparation receipts scratch proof
+
+on:
+  push:
+    branches: [dot/proof-379-preparation-receipts]
+
+permissions: {}
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Exact preparation receipts test
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - id: forge
+        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: aarch64-unknown-linux-musl
+
+      - name: Pull pinned Linux test image
+        run: |
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/arm64 "$image"
+
+      - name: Allow unprivileged user namespaces
+        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+
+      - name: Give the test user the checkout
+        run: |
+          mkdir -p .work/tmp
+          sudo chown -R 1000:1000 .
+
+      - name: Ensure Linux tests pass
+        env:
+          XSH_CI_TEST_PART: native
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
+
