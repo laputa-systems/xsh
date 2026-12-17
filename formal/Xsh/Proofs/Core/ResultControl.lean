@@ -183,6 +183,21 @@ theorem raised_defer_preserves_primary_failure (machine : Machine world) (fuel :
   constructor <;>
     simp [runDeferred, always, frameOf, raised, cleanupFailed]
 
+/-- A named fallback handler runs its own scope cleanup before forwarding
+    a return. It does not turn the returned value into a fallback operand. -/
+theorem fallback_handler_return_unwinds (machine : Machine world) (fuel : Nat)
+    (start next bound inner : Frame world) (operand : Expr) (problem result : Datum)
+    (name : RawName) (body : List Statement)
+    (evaluated : runValue machine (fuel + 1) start operand = .value (.err problem) next)
+    (captureBound : bindCaptures machine { next.enter with item := next.item } [(name, problem)] =
+      .normal bound)
+    (tail : runValueTail machine fuel bound body = .exec (.returned result inner)) :
+    runValue machine (fuel + 2) start
+      (.binary .resultFallback operand (.handlerBlock (some name) body)) =
+        .exec (leaveBlock machine fuel next (.returned result inner)) := by
+  rw [fallback_handler_error machine (fuel + 1) start next operand problem (some name) body evaluated]
+  simp [handlerScope, captureBound, Exec.thenValued, tail, settle]
+
 end CheckedCore
 
 end Xsh.Proofs.Core.ResultControl
