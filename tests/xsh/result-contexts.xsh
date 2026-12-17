@@ -258,3 +258,54 @@ assert choose(Ok(6)) == Ok(7)
   assert output.stdout == "handler\nhandler defer\nproc defer\nbetween\nsuffix\nproc defer\n", output.stdout
   assert output.stderr == ""
 }
+
+test test_inferred_stream_failure_respects_the_actual_result_error { |ctx|
+  let prelude = r"""error Narrow = Late
+error OtherInput = Unreadable
+proc other_failure() -> Result[Unit, OtherInput] {
+  Err(OtherInput.Unreadable("original input failure"))
+}
+proc narrow_failure() -> Result[Unit, Narrow] {
+  Err(Narrow.Late("accepted narrow failure"))
+}
+stream bad_input() [error] -> Stream[Int] {
+  yield 1
+  other_failure()?
+}
+stream narrow_input() [error] -> Stream[Int] {
+  yield 1
+  narrow_failure()?
+}
+stream steady_input() -> Stream[Int] { yield 1 }
+proc count_head(source) -> Result[Int, Narrow] { Ok(source |> count()) }
+proc count_zip(source) -> Result[Int, Narrow] { Ok([1] |> zip(source) |> count()) }
+proc count_broad(source) -> Result[Int] { Ok(source |> count()) }
+proc count_nested(source) -> Result[Result[Int, Narrow]] { Ok(count_head(source)) }
+"""
+  for body in [
+    "let result = count_head(bad_input())\n",
+    "let result = count_zip(bad_input())\n",
+    "let wrapped: Result[Stream[Int]] = Ok(bad_input())\nlet result = count_head(wrapped)\n",
+  ] {
+    let output = test.expect(ctx, prelude + body + r"""
+match result {
+  Ok(count) => print $count
+  Err(Narrow.Late) => print "wrong error family"
+}
+""", status: 3, stderr: ["original input failure"])?
+    assert output.stdout == ""
+    assert "match did not match any arm" not in output.stderr, output.stderr
+  }
+
+  let accepted = test.expect(ctx, prelude + r"""
+let wrapped: Result[List[Int]] = Ok([1, 2])
+assert count_head(wrapped)? == 2
+assert count_zip(wrapped)? == 1
+assert count_head(steady_input())? == 1
+assert count_head(narrow_input()) is Err(Narrow.Late)
+assert count_broad(bad_input()) is Err(OtherInput.Unreadable)
+assert count_nested(narrow_input()) is Ok(Err(Narrow.Late))
+print "accepted"
+""", status: 0, stdout: ["accepted\n"])?
+  assert accepted.stderr == "", accepted.stderr
+}

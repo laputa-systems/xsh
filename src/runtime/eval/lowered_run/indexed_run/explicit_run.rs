@@ -12820,6 +12820,32 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let returns_result = returns_bound_result || header.as_ref().is_some_and(|header|
             matches!(header.return_kind, LoweredReturnKind::Result(_) | LoweredReturnKind::QuantifiedResult));
+        let captures_error = if returns_result && let Some(error) = self.pending_error.as_ref() {
+            if error.enclosing_result && error.abort.is_none() && error.propagated {
+                // A pull may not have had a concrete source type at check time.
+                // Keep an incompatible failure on the unwind path instead of
+                // returning an Err outside the instantiated Result contract.
+                let owner = active.function_view(active.call_span)?;
+                let returned = active.execution.program().invocation_return_type(owner.index(), &active.applications)
+                    .map_err(|error| indexed_error(error, active.call_span))?;
+                match returned.unvalidated() {
+                    crate::sema::types::Type::Result(_, expected) => {
+                        if matches!(expected.as_ref(), crate::sema::types::Type::Error | crate::sema::types::Type::Any) {
+                            true
+                        } else if let Ok(LoweredValue::ResultErr(payload)) = capture_checked_error(error.clone()) {
+                            crate::runtime::eval::value_matches_static_type(crate::runtime::eval::ValueView::Runtime(&payload), expected)
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            } else {
+                error.enclosing_result || returns_bound_result && error.abort.is_none() && error.propagated
+            }
+        } else {
+            false
+        };
         let mut call = self.calls.pop().expect("active indexed frame");
         let is_function = matches!(call.owner, FrameOwner::Function(..));
         if let Some(header) = header {
@@ -12843,7 +12869,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 cleanup_contexts,
             );
         }
-        let failure_frames = (returns_result
+        let failure_frames = (captures_error
             && self.pending_error.as_ref().is_some_and(|error| error.enclosing_result))
         .then(|| self.evaluator.call_stack.clone());
         if let FrameOwner::Function(function, kind) = call.owner {
@@ -12866,9 +12892,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
         }
-        if returns_result
-            && let Some(error) = self.pending_error.take_if(|error| error.enclosing_result || returns_bound_result && error.abort.is_none() && error.propagated)
-        {
+        if captures_error && let Some(error) = self.pending_error.take() {
             let span = error.span.unwrap_or(call.call_span);
             let value = capture_checked_error(error)?;
             if let (Some(frames), LoweredValue::ResultErr(failure)) = (failure_frames, &value) {
