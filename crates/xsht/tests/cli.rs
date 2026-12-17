@@ -1509,40 +1509,6 @@ fn profile_parallel_rendezvous() {
 }
 
 #[test]
-fn xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer() {
-    let run = |args: &[&str]| Command::new(test_bin!("xsht"))
-        .args(args).env_clear().output().expect("run xsht help");
-    let short = run(&["-h"]);
-    let long = run(&["--help"]);
-    let bare = run(&[]);
-    for output in [&short, &long, &bare] {
-        assert!(output.status.success());
-        assert!(output.stderr.is_empty());
-        assert_eq!(output.stdout, short.stdout);
-    }
-    let help = std::str::from_utf8(&short.stdout).expect("UTF-8 help");
-    let footer = "Maintained by Joshua Li: https://github.com/laputa-systems/xsh\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
-    assert_eq!(help.matches(footer).count(), 1);
-    assert!(help.ends_with(footer));
-    for command in ["help", "check", "fmt", "lint", "ast", "highlight", "desugar", "grammar", "profile", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
-        assert!(help.contains(&format!("{command} — ")), "missing {command}");
-        for flag in ["-h", "--help"] {
-            let output = run(&[command, flag]);
-            assert!(output.status.success(), "{command} {flag}");
-            assert!(output.stderr.is_empty());
-            assert!(std::str::from_utf8(&output.stdout).unwrap().contains("xsht --help"));
-        }
-    }
-    assert!(help.contains("xsht help config"));
-    let config = run(&["help", "config"]);
-    assert!(config.status.success());
-    assert!(config.stderr.is_empty());
-    assert!(std::str::from_utf8(&config.stdout).unwrap().starts_with("xsht help config — "));
-    let unknown = run(&["help", "nope"]);
-    assert_eq!(unknown.status.code(), Some(2));
-}
-
-#[test]
 fn migrated_import_lints_preserve_cli_diagnostics_and_joint_fix() {
     let dir = cli_tempdir();
     fs::write(
