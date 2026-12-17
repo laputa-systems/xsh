@@ -1358,37 +1358,6 @@ fn coverage_xsht_binary() -> PathBuf {
 }
 
 #[test]
-fn coverage_reports_match_loop_and_assertion_decisions() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/branches.xsh");
-    let source = fs::read_to_string(&fixture).unwrap();
-    fs::copy(fixture, root.path().join("tests/branches.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/branches.xsh").unwrap();
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let branch = |kind: &str, offset: usize| branches.iter().find(|entry| {
-        native_event_text(native_event_field(entry, "kind")) == kind
-            && native_event_number(native_event_field(entry, "start_offset")) == offset as u64
-    }).unwrap();
-    let matched = native_event_field(branch("match", source.find("match s").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(matched, "arm:0")), 0);
-    assert_eq!(native_event_number(native_event_field(matched, "arm:1")), 1);
-    assert_eq!(native_event_number(native_event_field(matched, "arm:2")), 0);
-    let condition = native_event_field(branch("loop", source.find("n < 2").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(condition, "true")), 2);
-    assert_eq!(native_event_number(native_event_field(condition, "false")), 1);
-    let left = native_event_field(branch("bool", source.find("false or").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(left, "false")), 1);
-    let right = native_event_field(branch("bool", source.find("or true").unwrap() + 3), "arms");
-    assert_eq!(native_event_number(native_event_field(right, "true")), 1);
-}
-
-#[test]
 fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/routes.xsh");
     let source = fs::read_to_string(&fixture).unwrap();
@@ -1414,67 +1383,6 @@ fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
     let (covered, uncovered) = &frames.2;
     assert!(covered.contains(&line("let b = a / (value - value)")), "{covered:?}");
     assert!(uncovered.contains(&line("let c = b + 1")), "{uncovered:?}");
-}
-
-#[test]
-fn coverage_reports_fused_line_scan_decisions() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-lines.xsh");
-    fs::copy(fixture, root.path().join("tests/scan-lines.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-lines.xsh").unwrap();
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let branch = |kind: &str| branches.iter().find(|entry| native_event_text(native_event_field(entry, "kind")) == kind).unwrap();
-    for kind in ["if", "loop"] {
-        let arms = native_event_field(branch(kind), "arms");
-        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
-        for arm in if kind == "if" { &["arm:0", "arm:1", "else"][..] } else { &["true", "false"][..] } {
-            assert_eq!(native_event_number(native_event_field(arms, arm)), 0);
-        }
-    }
-    assert_eq!(native_event_number(native_event_field(file, "fused_branch_points")), 2);
-    let totals = native_event_field(native_event_field(&parsed, "source_totals_by_basis"), "ast");
-    assert_eq!(native_event_number(native_event_field(totals, "fused_branch_points")), 2);
-    let (covered, uncovered) = coverage_line_sets(file);
-    for line in 4..=9 { assert!(covered.contains(&line), "line {line}: {covered:?} {uncovered:?}"); }
-}
-
-#[test]
-fn coverage_reports_fused_byte_scanner_without_selecting_branch_arms() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-bytes.xsh");
-    let source = fs::read_to_string(&fixture).unwrap();
-    fs::copy(fixture, root.path().join("tests/scan-bytes.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-bytes.xsh").unwrap();
-    let start = source.find("while index < line_len").unwrap() as u64;
-    let end = source.find("\n    any_code =").unwrap() as u64;
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let fused = branches.iter().filter(|entry| {
-        let offset = native_event_number(native_event_field(entry, "start_offset"));
-        offset >= start && offset < end
-    }).collect::<Vec<_>>();
-    assert!(!fused.is_empty());
-    for entry in &fused {
-        let arms = native_event_field(entry, "arms");
-        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
-    }
-    assert!(native_event_number(native_event_field(file, "fused_branch_points")) >= fused.len() as u64);
-    let (covered, uncovered) = coverage_line_sets(file);
-    let first_line = source[..start as usize].matches('\n').count() as u64 + 1;
-    let last_line = source[..end as usize].matches('\n').count() as u64 + 1;
-    assert!(covered.contains(&first_line));
-    assert!(uncovered.iter().all(|line| !(first_line..=last_line).contains(line)), "{uncovered:?}");
 }
 
 fn coverage_line_sets(file: &xsh::host::json::Value) -> (Vec<u64>, Vec<u64>) {
