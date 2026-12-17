@@ -1026,6 +1026,8 @@ pub struct ProcessInvocation {
     pub redirections: Vec<ProcessRedirection>,
     pub timeout: Option<Duration>,
     pub cpu_max: Option<i64>,
+    /// Optional creation mask installed only in the new child.
+    pub child_umask: Option<u16>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
     pub namespaces: Option<crate::runtime::namespace::NamespaceEntry>,
@@ -4280,12 +4282,21 @@ fn change_process_signal_action(
     Ok(())
 }
 
-fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Command {
+fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Result<Command, RunError> {
     let mut command = Command::new(executable);
     command
         .arg0(OsStr::from_bytes(&invocation.argv0))
         .args(invocation.argv.iter().map(|arg| OsStr::from_bytes(arg)));
-    command
+    if let Some(mask) = invocation.child_umask {
+        #[cfg(target_os = "linux")]
+        command.child_umask(mask);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = mask;
+            return Err(RunError::new("spawn", "child umask requires Linux"));
+        }
+    }
+    Ok(command)
 }
 
 fn command_with_stdio(
@@ -4297,7 +4308,7 @@ fn command_with_stdio(
     group: ProcessGroupConfig,
     inherited: u8,
 ) -> Result<Command, RunError> {
-    let mut command = invocation_command(invocation, executable);
+    let mut command = invocation_command(invocation, executable)?;
     command
         .current_dir(&invocation.cwd)
         .stdin(stdin)
@@ -4326,7 +4337,7 @@ fn command_with_managed_stdio(
     executable: PathBuf,
     options: SpawnManagedOptions,
 ) -> Result<Command, RunError> {
-    let mut command = invocation_command(invocation, executable);
+    let mut command = invocation_command(invocation, executable)?;
     command
         .current_dir(&invocation.cwd)
         .stdin(managed_stdio(options.stdin))
@@ -5019,6 +5030,7 @@ mod tests {
             redirections: Vec::new(),
             timeout: None,
             cpu_max: None,
+            child_umask: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -5437,6 +5449,7 @@ mod tests {
             }],
             timeout: None,
             cpu_max: None,
+            child_umask: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -5508,6 +5521,7 @@ mod tests {
                 redirections,
                 timeout: None,
                 cpu_max: None,
+                child_umask: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -5545,6 +5559,7 @@ mod tests {
             redirections: Vec::new(),
             timeout: None,
             cpu_max: None,
+            child_umask: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
