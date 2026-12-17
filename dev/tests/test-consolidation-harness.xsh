@@ -407,12 +407,30 @@ assert ! harness.equivalent(row, b"ready\n")?
 """, status: 0, args: [room.work, room.capture], env: {XSH_MODULE_PATH: fp"{repository(ctx)?}/dev"})?
 }
 
-test test_resource_fields_are_null_without_the_time_wrapper { |ctx|
+test test_resource_fields_are_null_for_unmeasured_runs { |ctx|
   let room = arena(ctx, "resources")?
   let row = launch(room, "echo ready")?
   assert row["cpu_ns"] == null
+  assert row["status_max_rss_bytes"] == null
   assert row["max_rss_bytes"] == null
   assert row["resource_scope"] == null
+}
+
+test test_child_cpu_excludes_sleep_and_keeps_waited_usage { |ctx|
+  let room = arena(ctx, "child-cpu")?
+  let script = fp"{room.work}/busy.xsh"
+  script.write("let deadline = time.monotonic()? + 200 * 1000 * 1000\nvar i = 0\nwhile time.monotonic()? < deadline { i += 1 }\nassert i > 0\n")
+  let idle = harness.invoke(
+    ["/bin/sh", "-c", "sleep 0.2"], room.work, room.capture, {}, 10 * SECOND, measured: true,
+  )?
+  let busy = harness.invoke(
+    [ctx.xsh_bin.display(), script.display()], room.work, room.capture, {}, 10 * SECOND, measured: true,
+  )?
+  assert idle["status"] == 0 and busy["status"] == 0
+  assert idle["wall_ns"].require(Int)? >= 150 * 1000 * 1000
+  assert busy["cpu_ns"].require(Int)? >= idle["cpu_ns"].require(Int)? + 20 * 1000 * 1000
+  assert busy["status_max_rss_bytes"].require(Int)? > 0
+  assert busy["max_rss_bytes"] == null and busy["resource_scope"] == null
 }
 
 test test_consolidation_exec_replaces_image_environment_and_process { |ctx|

@@ -655,10 +655,18 @@ export pure looks_like_provider(text: Str) -> Bool {
 ## model.ask_with_backoff: a pilot call that backs off when the provider is interrupted. Three interruptions that do not read
 ## as a provider outage end the call with the last reply.
 export proc ask_pilot_with_backoff(pi: Path, prompt: Str, workdir: Path, events: Path, shared: Backoff) [fs, io, process, time, error] -> Result[Piloted, Error] {
+  pilot_waiting(pi, prompt, workdir, events, shared, wait_turn)
+}
+
+## A pilot's wait between calls. Scheduling and enforcing the budget stay in interrupted.
+export type Wait = proc(shared: Backoff) [fs, time, error] -> Result[Unit, Error]
+
+## Run the pilot loop with the given wait, keeping the real backoff ledger and interruption history.
+export proc pilot_waiting(pi: Path, prompt: Str, workdir: Path, events: Path, shared: Backoff, wait_for_turn: Wait) [fs, io, process, time, error] -> Result[Piloted, Error] {
   var interruptions: List[Interruption] = []
   var unexplained = 0
   while true {
-    wait_turn(shared)
+    wait_for_turn(shared)
     let reply = ask_pilot(pi, prompt, workdir, events)?
     if !reply.provider_interruption {
       succeeded(shared)

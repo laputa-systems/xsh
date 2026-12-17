@@ -63,3 +63,39 @@ recursive_proc_result	-	descend({spare: false, outer: {spare: 6, payload: 11}}, 
 proc descend(row, count) { if count == 0 { let {outer: {payload, ..}, ..} = row; return payload }; descend(row, count - 1) }
 let observed = descend({spare: false, outer: {spare: 6, payload: 11}}, 3)
 assert observed == Ok(11)
+
+mutual_distinct_base	-	left({outer: {first: 7, second: 8}}, 0)	Int
+pure left(row, count) { if count == 0 { let {outer: {first, ..}, ..} = row; first } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {second, ..}, ..} = row; second } else { left(row, count - 1) } }
+let observed = left({outer: {first: 7, second: 8}}, 0)
+assert observed == 7
+
+mutual_distinct_peer	-	left({outer: {first: 7, second: 8}}, 1)	Int
+pure left(row, count) { if count == 0 { let {outer: {first, ..}, ..} = row; first } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {second, ..}, ..} = row; second } else { left(row, count - 1) } }
+let observed = left({outer: {first: 7, second: 8}}, 1)
+assert observed == 8
+
+mutual_distinct_str	-	left({outer: {first: "left", second: "right"}}, 3)	Str
+pure left(row, count) { if count == 0 { let {outer: {first, ..}, ..} = row; first } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {second, ..}, ..} = row; second } else { left(row, count - 1) } }
+let observed = left({outer: {first: "left", second: "right"}}, 3)
+assert observed == "right"
+
+mutual_distinct_absent_left	check.type-mismatch	-	-
+pure left(row, count) { if count == 0 { let {outer: {first, ..}, ..} = row; first } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {second, ..}, ..} = row; second } else { left(row, count - 1) } }
+let observed = left({outer: {second: 8}}, 0)
+let _ = observed
+
+mutual_distinct_absent_right	check.type-mismatch	-	-
+pure left(row, count) { if count == 0 { let {outer: {first, ..}, ..} = row; first } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {second, ..}, ..} = row; second } else { left(row, count - 1) } }
+let observed = left({outer: {first: 7}}, 0)
+let _ = observed
+
+mutual_distinct_conflicting_types	check.type-mismatch	-	-
+pure left(row, count) { if count == 0 { let {outer: {first, ..}, ..} = row; first } else { right(row, count - 1) } }
+pure right(row, count) { if count == 0 { let {outer: {second, ..}, ..} = row; second } else { left(row, count - 1) } }
+let observed = left({outer: {first: 7, second: "right"}}, 0)
+let _ = observed
