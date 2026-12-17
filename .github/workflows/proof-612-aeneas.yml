@@ -1,0 +1,43 @@
+name: Scoped pinned Aeneas replay #612
+on:
+  push:
+    branches: [dot/proof-612-aeneas-fresh]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact proof inputs and run unmodified harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = b32fcad3124dc9cb631a06df16f5af5c1c54d44d
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:dev/tests/test-aeneas-pin.xsh)" = 41df026e8d76396340f9f3b52a508e21acd2022d
+          test "$(git rev-parse HEAD:dev/verify/aeneas/check.sh)" = 317ebaf86613fb345a905c7b1387bb525788a801
+          test "$(git rev-parse HEAD:dev/verify/aeneas/pinned-revision.xsh)" = d2ecce6882d2b8a03dceba52f8389c3aab7b75bc
+          git rev-parse HEAD HEAD^{tree}
+          sha256sum dev/tests/test-aeneas-pin.xsh dev/verify/aeneas/check.sh dev/verify/aeneas/pinned-revision.xsh dev/verify/aeneas/lean/lake-manifest.json
+          df -h .
+          test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 10485760
+          prefix="$RUNNER_TEMP/proof612"
+          mkdir -p "$prefix"
+          lean_asset=lean-4.35.0-linux
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.35.0/$lean_asset.tar.zst" -o "$prefix/lean.tar.zst"
+          printf '%s  %s\n' 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d "$prefix/lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf "$prefix/lean.tar.zst" -C "$prefix"
+          rm "$prefix/lean.tar.zst"
+          xsh_release=release-f3cfaf1dc028b49a8061d4e41be3094db8c38eb9
+          curl -fsSL --retry 3 "https://github.com/laputa-systems/xsh/releases/download/$xsh_release/xsh-$xsh_release-x86_64-linux-musl" -o "$prefix/xsh"
+          printf '%s  %s\n' 3618dde64a8f6e2ccb9a504eef97820af000cb2839d6774a37b7dbcef5e46c19 "$prefix/xsh" | sha256sum -c -
+          chmod +x "$prefix/xsh"
+          export PATH="$prefix/$lean_asset/bin:$PATH" XSH="$prefix/xsh"
+          lean --version
+          bash dev/verify/aeneas/check.sh
+          echo "AENEAS_PINNED_REPLAY_PASSED"
