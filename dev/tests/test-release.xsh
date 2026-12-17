@@ -112,6 +112,29 @@ test test_archives_need_a_release_tag_and_every_product { |ctx|
   assert ! fp"{dist}/SHA256SUMS".exists()?
 }
 
+test test_a_target_subset_validates_and_archives_only_those_targets { |ctx|
+  let dist = test.temp_dir(ctx, name: "release-subset")?
+  let linux = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
+  for triple in linux {
+    let suffix = targets.release_suffix(triple)?
+    for product in targets.products {
+      let artifact = fp"{dist}/{product}-{tag}-{suffix}"
+      artifact.write(f"{product}-{suffix}", mode: 0o755)
+      fp"{artifact}.sha256".write(release.checksum_line(artifact)?)
+    }
+  }
+
+  release.package_archives(dist, tag, linux)
+  let sums = fp"{dist}/SHA256SUMS".read_text()?
+  assert [line.split("  ")[1] for line in sums.lines()] == [f"xsh-{tag}-{triple}.tar.xz" for triple in linux]
+  assert ! fp"{dist}/xsh-{tag}-aarch64-apple-darwin.tar.xz".exists()?
+
+  match release.package_archives(dist, tag) {
+    Ok(_) => test.fail("the full archive set was built without Darwin products")
+    Err(_) => {}
+  }
+}
+
 test test_linux_runner_relaxes_apparmor_only_when_the_kernel_has_it { |ctx|
   for present in [false, true] {
     let root = test.temp_dir(ctx, name: f"linux-runner-{present}")?
