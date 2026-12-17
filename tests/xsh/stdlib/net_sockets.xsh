@@ -114,7 +114,7 @@ test test_tcp_listener_serves_a_network_job {
 }
 
 
-test test_http_fixture_reads_fragmented_head_and_preserves_body {
+test test_http_fixture_reads_fragmented_head_at_exact_limit {
   let pair = loopback_pair()?
   let start = b"POST /echo HTTP/1.1\r\nX-Fill: "
   let first = bytes.concat([start, b"x".repeat(4094 - start.len())?, b"\r\n"])
@@ -127,7 +127,20 @@ test test_http_fixture_reads_fragmented_head_and_preserves_body {
   # The terminator cannot fit into one recv, and the cap includes it exactly.
   let head = http_fixture.read_head(pair.server, limit: complete.len())?
   assert head.bytes == complete
-  assert bytes.concat([head.buffered_body, recv_to_end(pair.server)?]) == body
+  assert head.buffered_body.is_empty()
+  assert recv_to_end(pair.server)? == body
+}
+
+test test_http_fixture_preserves_nonempty_body_readahead {
+  let header = b"POST /echo HTTP/1.1\r\nContent-Length: 8\r\n\r\n"
+  let body = b"\x00\xff\r\n\r\nhi"
+  let buffer = bytes.concat([header, body])
+  if let request = http_fixture.split_head(buffer, header.len() - 4) {
+    assert request.bytes == header
+    assert request.buffered_body == body
+  } else {
+    test.fail("HTTP fixture missed a complete request head")
+  }
 }
 
 test test_http_fixture_rejects_head_above_the_limit {
