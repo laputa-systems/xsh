@@ -892,7 +892,9 @@ fn copy_file_unnamed(
     }
     #[cfg(target_os = "linux")]
     if destination_kind.is_fifo() && options.reflink != Policy::Always {
-        restore_blocking(&output).map_err(host)?;
+        rfs::fcntl_getfl(&output)
+            .and_then(|flags| rfs::fcntl_setfl(&output, flags | rfs::OFlags::NONBLOCK))
+            .map_err(|error| host(error.into()))?;
     }
     let mut attempts = CopyAttemptErrors::default();
     let new_destination = !existed;
@@ -905,9 +907,16 @@ fn copy_file_unnamed(
         // errno rather than a generic refusal chosen here.
         clone_always(&input, &output, &dest, false, len, span)
     } else {
-        copy_special_destination(&input, &output)
-            .map(|bytes| (METHOD_USER, bytes, 0))
-            .map_err(host)
+        copy_special_destination(&input, &output, |output, bytes| {
+            #[cfg(target_os = "linux")]
+            if destination_kind.is_fifo() {
+                return write_copy_fifo(output, bytes, canceled);
+            }
+            let mut output = output;
+            output.write_all(bytes)
+        })
+        .map(|bytes| (METHOD_USER, bytes, 0))
+        .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)).with_span(span))
     };
     if outcome.is_err() && !existed {
         let _ = std::fs::remove_file(&dest);
@@ -1343,10 +1352,54 @@ fn punch_hole(file: &File, start: u64, length: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+// The opened Linux FIFO stays nonblocking after its reader has connected:
+// an idle connected reader can otherwise trap the copy in write(2).
+#[cfg(target_os = "linux")]
+fn write_copy_fifo(
+    mut output: &File,
+    mut bytes: &[u8],
+    canceled: &mut dyn FnMut() -> Option<i32>,
+) -> std::io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut wake = None;
+    while !bytes.is_empty() {
+        stop_if_canceled(canceled)?;
+        match output.write(bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if wake.is_none() {
+                    wake = Some(crate::runtime::process::signal_wake_reader()?);
+                }
+                let mut descriptors = [
+                    PollFd::new(output, PollFlags::OUT),
+                    PollFd::new(wake.as_ref().expect("wake reader initialized"), PollFlags::IN),
+                ];
+                match poll(&mut descriptors, None) {
+                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                if !descriptors[1].revents().is_empty() {
+                    crate::runtime::process::drain_signal_wake();
+                }
+                // A peer hangup is surfaced by the next write as the usual
+                // pipe error, not treated as successful writable progress.
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Devices and FIFOs receive every byte, including source holes and zero
 /// blocks: seeking would lose data or fail, and truncation could damage the
 /// destination's identity. Sparse policies therefore never claim holes here.
-fn copy_special_destination(mut input: &File, mut output: &File) -> std::io::Result<u64> {
+fn copy_special_destination(
+    mut input: &File,
+    output: &File,
+    mut write: impl FnMut(&File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
     let mut buffer = vec![0; 1 << 16];
     let mut copied = 0u64;
     loop {
@@ -1357,7 +1410,7 @@ fn copy_special_destination(mut input: &File, mut output: &File) -> std::io::Res
         if read == 0 {
             return Ok(copied);
         }
-        output.write_all(&buffer[..read])?;
+        write(output, &buffer[..read])?;
         copied = copied.checked_add(read as u64).ok_or_else(|| {
             std::io::Error::other("copied byte count exceeds the host file size limit")
         })?;

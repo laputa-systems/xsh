@@ -1266,3 +1266,80 @@ test test_copy_file_empty_fifo_peer_is_eof { |ctx|
   }
   assert dest.read_text()? == ""
 }
+
+test test_copy_file_cancels_a_full_connected_fifo { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO queue capacity")
+  }
+  let probe = try run.text perl -e "print 1"
+  if probe is Err(_) {
+    test.skip("requires perl for the FIFO readiness fixture")
+  }
+  for signal in ["continue", "TERM", "INT"] {
+    let root = test.temp_dir(ctx, name: f"fs-copy-full-fifo-{signal}")?
+    let fifo = fp"{root}/pipe"
+    let regular = fp"{root}/regular"
+    let full = fp"{root}/full"
+    let drain = fp"{root}/drain"
+    let out = fp"{root}/stdout"
+    let err = fp"{root}/stderr"
+    fs.mkfifo(fifo, 0o600)
+    let fixture = fp"{root}/reader.pl"
+    fixture.write("use strict;\nuse warnings;\nuse Fcntl qw(O_RDONLY O_NONBLOCK);\nopen(my $source, '>', $ARGV[0]) or die $!;\nprint {$source} 'x' x (8 * 1024 * 1024) or die $!;\nclose($source) or die $!;\nsysopen(my $pipe, $ARGV[1], O_RDONLY | O_NONBLOCK) or die $!;\n# Linux F_GETPIPE_SZ and FIONREAD. Read no bytes from the pipe.\nmy $capacity = fcntl($pipe, 1032, 0) or die $!;\nfor (1..500) {\n    my $queued = pack('i', 0);\n    ioctl($pipe, 0x541b, $queued) or die $!;\n    if (unpack('i', $queued) == $capacity) {\n        open(my $ready, '>', $ARGV[2]) or die $!;\n        close($ready) or die $!;\n        for (1..1000) {\n            if (-e $ARGV[3]) {\n                fcntl($pipe, 4, 0) or die $!; # F_SETFL; clear O_NONBLOCK.\n                my $total = 0;\n                while (1) {\n                    my $n = read($pipe, my $chunk, 65536);\n                    defined($n) or die $!;\n                    last if !$n;\n                    $chunk eq ('x' x $n) or die \"corrupt FIFO bytes\";\n                    $total += $n;\n                }\n                $total == 8 * 1024 * 1024 or die \"incorrect byte count: $total\";\n                exit 0;\n            }\n            select(undef, undef, undef, 0.01);\n        }\n        die \"never cleared FIFO backpressure\";\n    }\n    select(undef, undef, undef, 0.01);\n}\ndie \"FIFO never filled\\n\";\n")
+    let reader = spawn run perl $fixture $regular $fifo $full $drain ?
+    defer { reader.cancel(signal: "KILL", kill_after: 0ms) }
+    let started = time.now()
+    # The regular file exists before the helper finishes writing it; wait for
+    # the full source length before allowing the copier to open it.
+    while ! regular.exists() or fs.stat(regular)?.size != 8388608 {
+      if time.now() - started > 5000 {
+        test.fail("FIFO fixture did not write the source file")
+      }
+      time.sleep(10ms)
+    }
+    let script = fp"{root}/copy.xsh"
+    script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\")?\nprint \"completed\"\n")
+    let copier = spawn process.command_argv(
+      ctx.xsh_bin, [ctx.xsh_bin, script, regular, fifo], root, {}, b"", out, err,
+    )?
+    defer {
+      if let Ok(_) = process.kill(copier.pid, signal: "0") {
+        copier.cancel(signal: "KILL", kill_after: 0ms)
+      }
+    }
+    let launched = time.now()
+    while ! full.exists() {
+      if time.now() - launched > 5000 {
+        test.fail(f"FIFO never filled: {err.read_text()?}")
+      }
+      time.sleep(10ms)
+    }
+    if signal == "continue" {
+      drain.write("drain")
+      let copied = process.wait_timeout([copier], 3s)?
+      if let child = copied {
+        assert child.status.shell_code()? == 0, err.read_text()?
+      } else {
+        test.fail("copy did not resume after the reader drained the full FIFO")
+      }
+      let checked = process.wait_timeout([reader], 3s)?
+      if let child = checked {
+        assert child.status.shell_code()? == 0
+      } else {
+        test.fail("FIFO reader did not finish checking the output")
+      }
+      assert out.read_text()? == "completed\n"
+      continue
+    }
+    process.kill(copier.pid, signal:)
+    let finished = process.wait_timeout([copier], 2s)?
+    if let child = finished {
+      assert child.status.shell_code()? == 3, f"{signal}: {err.read_text()?}"
+    } else {
+      test.fail(f"{signal} did not interrupt the connected FIFO write")
+    }
+    assert out.read_text()? == ""
+    assert fs.stat(fifo)?.kind == "fifo"
+    assert fs.stat(regular)?.size == 8388608
+  }
+}
