@@ -1376,14 +1376,14 @@ mod inferred_sort_key_tests {
 
     #[test]
     fn sort_accepts_unknown_only_after_a_noncompleting_map_block() {
-        let positive = "pure sort_materializes() -> Int { let ignored = [1] |> map { |item| return item } |> sort |> take(0) }\npure typed_sort(items: List[Int]) -> List[Int] { items |> sort }\n";
+        let positive = "pure sort_materializes() -> Int { let ignored = [1] |> map { |item| return item } |> sort |> take(0) }\npure typed_sort(items: List[Int]) -> List[Int] { items |> sort }\npure float_sort() -> List[Float] { [1] |> map { |item| 1.5 } |> sort }\n";
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), positive);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena(&parsed.arena, positive);
         assert!(!checked.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error), "{:?}", checked.diagnostics);
 
         for source in [
-            "pure unsupported() { [1] |> map { |item| 1.5 } |> sort }\n",
+            "pure unsupported() { [1] |> map { |item| 1s } |> sort }\n",
             "pure unresolved() { [] |> sort }\n",
             "pure empty_source() -> Int { let ignored = [] |> map { |item| return 1 } |> sort |> take(0); 0 }\n",
             "pure maybe_source(items: List[Int]) -> Int { let ignored = items |> map { |item| return 1 } |> sort |> take(0); 0 }\n",
@@ -1484,7 +1484,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
     #[test]
     fn deferred_sort_key_domains_reject_unsupported_and_dynamic_siblings() {
         for (key_type, key_value, expected) in [
-            ("Float", "1.5", DiagnosticCode::CheckStreamSort),
+            ("Duration", "1s", DiagnosticCode::CheckStreamSort),
             ("List[Str]", "[\"a\"]", DiagnosticCode::CheckStreamSort),
             ("Str?", "null", DiagnosticCode::CheckStreamSort),
             ("Any", "key", DiagnosticCode::CheckDynamicBoundary),
@@ -1502,7 +1502,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
 
     #[test]
     fn generic_sort_keys_preserve_independent_supported_domains() {
-        let source = "pure ordered(item) { [item] |> sort-by . }\nlet numbers = ordered(7)\nlet words = ordered(\"kept\")\nlet flags = ordered(true)\nlet paths = ordered(p\"kept\")\nlet records = ordered({name: \"kept\", nested: {flag: true}})\n";
+        let source = "pure ordered(item) { [item] |> sort-by . }\nlet numbers = ordered(7)\nlet fractions = ordered(1.5)\nlet words = ordered(\"kept\")\nlet flags = ordered(true)\nlet paths = ordered(p\"kept\")\nlet records = ordered({name: \"kept\", nested: {flag: true}})\n";
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena(&parsed.arena, source);
@@ -1512,7 +1512,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
     #[test]
     fn generic_key_predicates_reject_distinct_invalid_domains_and_row_tails() {
         for (body, rejected) in [
-            ("[value] |> sort", "Float"),
+            ("[value] |> sort", "Duration"),
             ("[value] |> sort", "UInt"),
             ("[value] |> sort", "Bytes"),
             ("[value] |> sort", "List[Int]"),
@@ -1521,6 +1521,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
             ("[value] |> sort", "Action"),
             ("[value] |> sort", "FsLock"),
             ("[value] |> count { |item| item }", "Path"),
+            ("[value] |> count { |item| item }", "Float"),
             ("[value] |> count { |item| item }", "RecordKey"),
             ("[value] |> count { |item| item }", "Any"),
             ("[value] |> count { |item| item }", "Action"),
@@ -1543,7 +1544,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
 
     #[test]
     fn generic_key_domain_intersections_preserve_all_caller_requirements() {
-        for (value_type, valid) in [("Int", true), ("Str", true), ("Bool", true), ("UInt", false), ("Path", false), ("RecordKey", false)] {
+        for (value_type, valid) in [("Int", true), ("Str", true), ("Bool", true), ("UInt", false), ("Float", false), ("Path", false), ("RecordKey", false)] {
             let source = format!("type RecordKey = {{name: Str}}\npure both(value) {{ let counts = [value] |> count {{ |item| item }}; let ordered = [value] |> sort; {{counts, ordered}} }}\npure observed(value: {value_type}) {{ both(value) }}\n");
             let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
             assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
