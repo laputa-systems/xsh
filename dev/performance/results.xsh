@@ -844,18 +844,12 @@ export pure py_loads(text: Str, unique: Bool) -> Result[Any, Error] {
   Ok(scanned.value)
 }
 
-# Whether a JSON text may hold a number with a fraction or an exponent
-# outside its strings.
-pure may_hold_float(text: Str) -> Bool {
-  return false unless rx"(?:^|[:,\[])[ \t\n\r]*-?[0-9]+[.eE]".matches(text)
-  rx"[0-9][.eE]".matches(rx"\x22(?:[^\x22\\\n]|\\.)*\x22".replace(text, with: "\"\""))
-}
-
-## `text` decoded as `py_loads` decodes it. Text that `json.decode` accepts
-## and that holds no fraction or exponent takes the native decoder.
-export pure decode_json(text: Str, unique: Bool, floats = true) -> Result[Any, Error] {
+## Decode accepted JSON with the native codec, which preserves integer and
+## floating-point tokens. On refusal, use Python-compatible values and
+## diagnostics, including the caller's duplicate-key policy.
+export pure decode_json(text: Str, unique: Bool) -> Result[Any, Error] {
   if let Ok(value) = json.decode(text) {
-    return Ok(value) unless floats and may_hold_float(text)
+    return Ok(value)
   }
 
   py_loads(text, unique)
@@ -868,10 +862,9 @@ export pure decode_json(text: Str, unique: Bool, floats = true) -> Result[Any, E
 ## and a malformed line is `malformed event stream: ...`.
 export pure records(text: Str) -> Result[List[Map[Any]], Error] {
   ensure(text != "" and text.ends_with("\n"), "truncated or empty event stream")
-  let floats = may_hold_float(text)
   let values: List[Any] = collect {
     for line in py_splitlines(text) {
-      match decode_json(line, true, floats:) {
+      match decode_json(line, true) {
         Ok(value) => yield value
         Err(ResultError.Json {message}) => return Err(ResultError.Invalid(f"malformed event stream: {message}"))
         Err(failure) => return Err(failure)
@@ -1500,7 +1493,7 @@ export proc cargo_diagnostics(file: Path) [fs, process, net, error] -> Result[St
     continue unless line.starts_with(b"{")
     continue when (line.byte_at(1) ?? 1) == 0
     guard let text = line.utf8() else { continue }
-    guard let value = decode_json(text, false, floats: false) else { continue }
+    guard let value = decode_json(text, false) else { continue }
     guard let record = object_of(value) else { continue }
     continue unless str_of(field(record, "reason")) == "compiler-message"
     let message = object_of(field(record, "message"))
