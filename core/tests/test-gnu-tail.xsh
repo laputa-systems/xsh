@@ -93,10 +93,12 @@ test test_gnu_tail_assert_log { |ctx|
     uu.touch(s, "foo")
     let child = following(s, fast(["--follow=name", "a", "foo"], mode))?
     defer stop(child)
+    # Wait for both initial opens before the first write can trigger removal.
+    seen(s, "out", "==> foo <==")
     uu.write(s, "a", "x\n")
     seen(s, "out", "x\n")
     uu.remove(s, "foo")
-    seen(s, "err", "No such file")
+    seen(s, "err", "has become inaccessible: No such file")
     uu.write(s, "foo", "ok ok ok\n")
     seen(s, "out", "ok ok ok\n")
   }
@@ -175,14 +177,17 @@ test test_gnu_tail_inotify_hash_abuse_log { |ctx|
 test test_gnu_tail_inotify_hash_abuse2_log { |ctx|
   for mode in modes() {
     let s = uu.scene(ctx)?
-    uu.touch(s, "f")
+    uu.write(s, "f", "ready\n")
     let child = following(s, fast(["-F", "f"], mode))?
     defer stop(child)
+    seen(s, "out", "ready\n")
     for _ in range(200) {
       live(child)
       uu.touch(s, "g")
       uu.at(s, "g").rename(to: uu.at(s, "f"), overwrite: true)
     }
+    uu.append(s, "f", "after rename churn\n")
+    seen(s, "out", "after rename churn\n")
     live(child)
   }
 }

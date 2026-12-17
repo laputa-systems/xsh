@@ -146,15 +146,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-430 · P2 · A descriptor dup in a proc with an unannotated parameter fails to load
-
-- **Area:** Runtime, lowering
-- **Where:** compact indexed build of process words (`err[compact.indexed-build]`)
-- **Problem:** `proc f(value) { run sh -c "echo hi" >&2; value }` fails to load with `err[compact.indexed-build]: … process word disagrees with its physical conversion role`. Any fd dup (`>&2`, `<&0`) fails the same way, in `run`, `run.text` and `run.status`. Annotating the parameter avoids it. Found on master and on `fix/run-timeout-redirect` (2026-12-13) by a soundness review.
-- **Recommendation:** Find where the inferred-parameter specialization assigns the conversion role of a dup redirect word, make it agree with the role the checked form assigns, and add a native test for each process form with `>&2` and `<&0` in a proc with an unannotated parameter.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
 
 - **Area:** Tooling, test runner
@@ -416,12 +407,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-354 · P3 · fs.copy_file blocks in open() on a FIFO with no peer
+### XSH-354 · P3 · Verify that non-Linux FIFO copies can cancel before the first peer opens
 
 - **Area:** fs, signals
-- **Where:** src/modules/fs/prims.rs copy_file_unnamed (source open without O_NONBLOCK; destination FIFO open)
-- **Problem:** Copying from a FIFO that no writer has opened (or to a FIFO no reader has opened) blocks in open(2) before the cancelable read loop starts, so INT/TERM are recorded but the copy never ends (review program f1.xsh: `fs.copy_file(p"/tmp/nowriter", p"/tmp/out1", reflink: "never")?` with nowriter a fresh FIFO).
-- **Recommendation:** Open FIFOs with O_NONBLOCK, then wait for a peer with poll on the descriptor and the signal wake pipe under the evaluator's wait gate, then clear O_NONBLOCK; apply the same to a FIFO destination.
+- **Where:** `src/modules/fs/prims.rs`, `copy_file_unnamed`, before transfer on non-Linux hosts.
+- **Problem:** [#583](https://github.com/laputa-systems/xsh/pull/583) made Linux wait for the first FIFO peer without blocking signal cancellation. The source-built Linux test covers INT and TERM while either the writer or the reader is absent. The non-Linux open path is unchanged; the first-peer stall has not been reproduced or ruled out there.
+- **Recommendation:** Reproduce on a supported non-Linux host with no source writer and no destination reader. Verify INT and TERM terminate the copy without replacing the destination; if necessary, make the first-peer wait interruptible while preserving empty-stream and ordinary transfer behavior. A write that blocks after a reader has already connected is outside this ticket.
 - **Fix with:** XSH-252
 - **Effort:** S
 
@@ -621,12 +612,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-469 · P3 · json.decode rejects big integers and keeps duplicate-key checks private, so Python JSON ports still need their own decoder
+### XSH-469 · P3 · Keep Python JSON fallback only where native decoding differs
 
 - **Area:** stdlib · json codec
-- **Where:** stdlib json.decode; dev/performance/results.xsh `decode_json`
-- **Problem:** `json.decode("[1.0, 1.5, 1e2]")?` now keeps `1.0` and `1e2` as Float (`3779e190f`, PR #264; native test `5b98b6680`), so that half is fixed. Integers beyond the i64 range still fail instead of decoding (`src/modules/codec.rs`), and the dev/performance ports also need Python's repeated-object-key detection, so `results.decode_json` keeps a private decoder that `check.xsh`, `workloads.xsh` and `inference_measurement.xsh` call.
-- **Recommendation:** Decide how the codec reports a big integer beyond i64 (a bounded big-integer error, or decode as Float) and whether repeated-key detection belongs in it or stays in the private decoder; then delete `decode_json` where the native codec suffices. Acceptance: a native test pins the big-integer behavior and any remaining private decoder use is documented.
+- **Where:** `json.decode`; `dev/performance/results.xsh` (`decode_json`, `py_loads`)
+- **Problem:** Native decoding already rejects duplicate object keys, preserves decimal/exponent values as Float, and returns `CodecError.Overflow` outside signed i64. Native tests pin these boundaries. The performance decoder already uses the native codec on its compatible fast path. Its Python-compatible fallback still handles differences in accepted inputs (including repeated keys when permitted), number representations, and error text and positions.
+- **Recommendation:** Compare each remaining performance-reader call site against the native contract. Remove fallback use where selected inputs and diagnostics are equivalent; document and retain Python behavior where a byte/status compatibility contract still requires it. Do not expand native numeric or duplicate-key behavior implicitly.
 - **Fix with:** architect
 - **Effort:** M
 
@@ -729,15 +720,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** delete
 - **Effort:** S
 
-### XSH-325 · P4 · The prepared-cache oracle does not compare a contract's symbol owner
-
-- **Area:** Prepared cache
-- **Where:** `impl PartialEq for CheckedCallableContract` in `src/sema/check/callable_contract.rs`; the oracle comparison in `src/runtime/eval/lowered_run.rs`
-- **Problem:** `XSH_PREPARED_CACHE_ORACLE=1` compares a derived contract with the checker's through `PartialEq`, which leaves out `symbol_owner`. A derived contract takes it from the source's owner, so a difference would only change how names are spelled when a contract is rendered, and the oracle would not see it. No difference was found (review of lane 87's delta, 2026-12-06).
-- **Recommendation:** Compare `symbol_owner` in the oracle (not in `PartialEq`, whose other users may rely on it), or render both contracts and compare the text.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-329 · P4 · A main program image's schema content identities are checked only against the same image, not against source
 
 - **Area:** Prepared cache, IR verifier
@@ -817,15 +799,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** XSH-237 gave net.request, net.request_many and net.start truncate_body, as the owner ruled for the request calls. net.download still fails an over-limit body as net-body-limit and keeps neither status nor headers, and net.upload fails the same way though it returns no body. The download response has no body field to hold a cut body and no truncated field.
 - **Recommendation:** Decide whether net.download should write the first max_body_bytes to the destination and report truncated: true (a partial file under an atomic rename needs a ruling), and whether net.upload needs it at all; add the field to those responses only with the option.
 - **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
-### XSH-356 · P4 · A canceled preparation writes no prepared-cache receipt
-
-- **Area:** prepared cache, signals
-- **Where:** src/runtime/process.rs end_canceled_preparation (std::process::exit(3)); src/runner.rs receipt::write_if_requested
-- **Problem:** When INT or TERM ends preparation, the process exits from the checkpoint and the receipt a caller requested is never written, so tooling that reads receipts sees no record of the run.
-- **Recommendation:** Write the receipt (lookup outcome, store not attempted, canceled) before exiting, or unwind to the runner with a canceled attempt instead of exiting from the checkpoint.
-- **Fix with:** XSH-320
 - **Effort:** S
 
 ### XSH-358 · P4 · Reading stdin in cleanup aborts once any signal was handled
@@ -1033,12 +1006,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-474 · P4 · dev/performance keeps two Python oracles by design: core_reference.py and oracle_mutants/service_oracle.py
+### XSH-474 · P4 · dev/performance retains Python only as an independent core benchmark comparator
 
 - **Area:** dev tooling · performance harnesses
-- **Where:** dev/performance/core_reference.py, dev/performance/oracle_mutants/service_oracle.py
-- **Problem:** The port of dev/performance to XSH leaves two Python files on purpose. `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against, so Python is the subject of the measurement. `oracle_mutants/service_oracle.py` is a verbatim excerpt of Laputa's Python service oracle (`bench/scenario.py`) that `matrix.xsh` compares byte for byte with its source and that the native matrix test mutates; its format is Python. Neither is glue called from XSH logic: `core_bench.xsh` also runs `python3 -I` once for the comparator's version string.
-- **Recommendation:** Keep both. Revisit when Laputa's service oracle moves to XSH (the excerpt then follows it) and when the comparator set no longer includes Python.
+- **Where:** `dev/performance/core_reference.py` and `dev/performance/core_bench.xsh`
+- **Problem:** `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against. Python is the subject of the measurement, not glue; the harness also uses `python3 -I` to record the interpreter version. The other Python file was a byte-checked excerpt of Laputa's former `bench/scenario.py` used by the matrix mutant tests. XSH PR #589 ported that fixture to `oracle_mutants/service_oracle.xsh`; `matrix.xsh` now checks it against Laputa's native `bench/scenario_lib.xsh`.
+- **Recommendation:** Keep the independent Python reference workload and version probe for as long as the comparator set includes Python. Revisit both together if that comparator is retired.
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 

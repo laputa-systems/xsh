@@ -207,7 +207,7 @@ struct PreparationRun {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl PreparationRun {
-    fn blocked_on_module(name: &str, entry: &str, modules: &[(String, String)]) -> Self {
+    fn blocked_on_module(name: &str, entry: &str, modules: &[(String, String)], receipt: bool) -> Self {
         use std::os::unix::process::CommandExt;
 
         let root = temp_path(name);
@@ -227,6 +227,10 @@ impl PreparationRun {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        command.env_remove("XSH_PREPARED_CACHE_RECEIPT");
+        if receipt {
+            command.env("XSH_PREPARED_CACHE_RECEIPT", root.join("receipt.jsonl"));
+        }
         // A shell starts background jobs with SIGINT ignored, and xsh keeps an
         // inherited ignored disposition, so the test sets both explicitly.
         unsafe {
@@ -302,7 +306,7 @@ impl PreparationRun {
         assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, signal) }, 0);
     }
 
-    fn finish(mut self, bound: Duration) -> (std::process::ExitStatus, Duration, String, String) {
+    fn finish(mut self, bound: Duration) -> (std::process::ExitStatus, Duration, String, String, Option<String>) {
         let started = Instant::now();
         let status = wait_child_status(&mut self.child, bound);
         let elapsed = started.elapsed();
@@ -310,8 +314,13 @@ impl PreparationRun {
         self.child.stdout.take().expect("stdout").read_to_string(&mut stdout).expect("read stdout");
         let mut stderr = String::new();
         self.child.stderr.take().expect("stderr").read_to_string(&mut stderr).expect("read stderr");
+        let receipt = match std::fs::read_to_string(self.root.join("receipt.jsonl")) {
+            Ok(receipt) => Some(receipt),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("read receipt: {error}"),
+        };
         let _ = std::fs::remove_dir_all(&self.root);
-        (status, elapsed, stdout, stderr)
+        (status, elapsed, stdout, stderr, receipt)
     }
 }
 
@@ -322,12 +331,21 @@ fn signal_recorded_before_the_first_statement_cancels_the_run() {
         for hook in [false, true] {
             let hook_source = if hook { format!("on {name} [] {{\n  print \"hook\"\n}}\n") } else { String::new() };
             let entry = format!("{hook_source}use shared\nprint \"ran\"\n");
-            let mut run = PreparationRun::blocked_on_module(&format!("pending-{name}-{hook}"), &entry, &[]);
+            let mut run = PreparationRun::blocked_on_module(&format!("pending-{name}-{hook}"), &entry, &[], true);
+            let pid = run.child.id();
             run.signal_then_send_module(signal);
-            let (status, _, stdout, stderr) = run.finish(Duration::from_secs(20));
+            let (status, _, stdout, stderr, receipt) = run.finish(Duration::from_secs(20));
             assert_eq!(status.code(), Some(3), "{name} hook={hook}: {stderr}");
             assert_eq!(stdout, "", "{name} hook={hook}: a statement ran");
             assert_eq!(stderr, "", "{name} hook={hook}");
+            let receipt = receipt.expect("canceled preparation wrote its requested receipt");
+            let line = receipt.strip_suffix('\n').expect("receipt ends with a newline");
+            assert!(!line.contains('\n'), "{name} hook={hook}: duplicate receipt: {receipt}");
+            xsh::host::json::parse(line).expect("valid JSON receipt");
+            let expected = format!(
+                r#"{{"receipt":"xsh-prepared-cache","version":1,"pid":{pid},"policy":"off","entry":{{"lookup":"disabled","store":"none","proof":"none"}},"canceled":true,"#
+            );
+            assert!(line.starts_with(&expected), "{name} hook={hook}: {line}");
         }
     }
 }
@@ -361,13 +379,14 @@ fn signal_during_a_slow_preparation_ends_it_with_or_without_a_hook() {
         for hook in [false, true] {
             let hook_source = if hook { format!("on {name} [] {{\n  print \"hook\"\n}}\n") } else { String::new() };
             let entry = format!("{hook_source}use shared\n{uses}print f\"{{gen0.step0([1], 0)}}\"\n");
-            let mut run = PreparationRun::blocked_on_module(&format!("slow-preparation-{name}-{hook}"), &entry, &modules);
+            let mut run = PreparationRun::blocked_on_module(&format!("slow-preparation-{name}-{hook}"), &entry, &modules, false);
             let mut writer = run.module_writer();
             writer.write_all(SHARED_MODULE).expect("write module");
             drop(writer);
             std::thread::sleep(Duration::from_millis(200));
             run.signal(signal);
-            let (status, elapsed, stdout, stderr) = run.finish(Duration::from_secs(120));
+            let (status, elapsed, stdout, stderr, receipt) = run.finish(Duration::from_secs(120));
+            assert!(receipt.is_none(), "an unrequested receipt was written");
             assert_eq!(status.code(), Some(3), "{name} hook={hook}: {stderr}");
             assert_eq!(stdout, "", "{name} hook={hook}");
             assert_eq!(stderr, "", "{name} hook={hook}");

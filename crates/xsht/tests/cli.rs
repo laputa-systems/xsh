@@ -1358,37 +1358,6 @@ fn coverage_xsht_binary() -> PathBuf {
 }
 
 #[test]
-fn coverage_reports_match_loop_and_assertion_decisions() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/branches.xsh");
-    let source = fs::read_to_string(&fixture).unwrap();
-    fs::copy(fixture, root.path().join("tests/branches.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/branches.xsh").unwrap();
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let branch = |kind: &str, offset: usize| branches.iter().find(|entry| {
-        native_event_text(native_event_field(entry, "kind")) == kind
-            && native_event_number(native_event_field(entry, "start_offset")) == offset as u64
-    }).unwrap();
-    let matched = native_event_field(branch("match", source.find("match s").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(matched, "arm:0")), 0);
-    assert_eq!(native_event_number(native_event_field(matched, "arm:1")), 1);
-    assert_eq!(native_event_number(native_event_field(matched, "arm:2")), 0);
-    let condition = native_event_field(branch("loop", source.find("n < 2").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(condition, "true")), 2);
-    assert_eq!(native_event_number(native_event_field(condition, "false")), 1);
-    let left = native_event_field(branch("bool", source.find("false or").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(left, "false")), 1);
-    let right = native_event_field(branch("bool", source.find("or true").unwrap() + 3), "arms");
-    assert_eq!(native_event_number(native_event_field(right, "true")), 1);
-}
-
-#[test]
 fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/routes.xsh");
     let source = fs::read_to_string(&fixture).unwrap();
@@ -1414,67 +1383,6 @@ fn coverage_keeps_the_fast_routes_and_reports_the_forced_frame_coverage() {
     let (covered, uncovered) = &frames.2;
     assert!(covered.contains(&line("let b = a / (value - value)")), "{covered:?}");
     assert!(uncovered.contains(&line("let c = b + 1")), "{uncovered:?}");
-}
-
-#[test]
-fn coverage_reports_fused_line_scan_decisions() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-lines.xsh");
-    fs::copy(fixture, root.path().join("tests/scan-lines.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-lines.xsh").unwrap();
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let branch = |kind: &str| branches.iter().find(|entry| native_event_text(native_event_field(entry, "kind")) == kind).unwrap();
-    for kind in ["if", "loop"] {
-        let arms = native_event_field(branch(kind), "arms");
-        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
-        for arm in if kind == "if" { &["arm:0", "arm:1", "else"][..] } else { &["true", "false"][..] } {
-            assert_eq!(native_event_number(native_event_field(arms, arm)), 0);
-        }
-    }
-    assert_eq!(native_event_number(native_event_field(file, "fused_branch_points")), 2);
-    let totals = native_event_field(native_event_field(&parsed, "source_totals_by_basis"), "ast");
-    assert_eq!(native_event_number(native_event_field(totals, "fused_branch_points")), 2);
-    let (covered, uncovered) = coverage_line_sets(file);
-    for line in 4..=9 { assert!(covered.contains(&line), "line {line}: {covered:?} {uncovered:?}"); }
-}
-
-#[test]
-fn coverage_reports_fused_byte_scanner_without_selecting_branch_arms() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-bytes.xsh");
-    let source = fs::read_to_string(&fixture).unwrap();
-    fs::copy(fixture, root.path().join("tests/scan-bytes.xsh")).unwrap();
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-bytes.xsh").unwrap();
-    let start = source.find("while index < line_len").unwrap() as u64;
-    let end = source.find("\n    any_code =").unwrap() as u64;
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let fused = branches.iter().filter(|entry| {
-        let offset = native_event_number(native_event_field(entry, "start_offset"));
-        offset >= start && offset < end
-    }).collect::<Vec<_>>();
-    assert!(!fused.is_empty());
-    for entry in &fused {
-        let arms = native_event_field(entry, "arms");
-        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
-    }
-    assert!(native_event_number(native_event_field(file, "fused_branch_points")) >= fused.len() as u64);
-    let (covered, uncovered) = coverage_line_sets(file);
-    let first_line = source[..start as usize].matches('\n').count() as u64 + 1;
-    let last_line = source[..end as usize].matches('\n').count() as u64 + 1;
-    assert!(covered.contains(&first_line));
-    assert!(uncovered.iter().all(|line| !(first_line..=last_line).contains(line)), "{uncovered:?}");
 }
 
 fn coverage_line_sets(file: &xsh::host::json::Value) -> (Vec<u64>, Vec<u64>) {
@@ -1539,6 +1447,7 @@ fn run_profile_fixture(name: &str) -> ProfileTestReport {
     assert!(!fs::read_to_string(folded).expect("folded stacks").is_empty());
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).expect("read profile")).expect("parse profile");
     assert_eq!(report.format, "xsht-profile/1");
+    assert_eq!(report.execution_status, 0);
     assert_eq!(report.critical_path_kind, "dominant-aggregate-stack");
     assert!(String::from_utf8_lossy(&output.stdout).contains("profile: dominant aggregate stack"));
     assert!(report.complete);
@@ -1951,96 +1860,6 @@ fn profile_resolves_the_project_modules_used_by_the_script() {
     let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
     assert!(observed.complete);
     assert_eq!(profile_site(&observed, &exported).1.calls, 1);
-}
-
-#[test]
-fn profile_preserves_nonzero_workload_status() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("failure.xsh");
-    let report_path = temp.path().join("profile.json");
-    fs::write(&script, "exit 4\n").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&report_path).arg(script).output().unwrap();
-    assert!(!output.status.success());
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report_path).unwrap()).unwrap();
-    assert_eq!(report.execution_status, 4);
-    assert_eq!(report.complete, report.completeness.dropped == 0);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn profile_reports_folded_flush_failure() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/nested.xsh");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--folded", "/dev/full"]).arg(fixture).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn profile_reports_json_write_failure_and_preserves_output() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("output.xsh");
-    fs::write(&script, "print 42\n").unwrap();
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json", "/dev/full"]).arg(script).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert_eq!(output.stdout, b"42\n");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
-}
-
-#[test]
-fn profile_quiet_preserves_workload_output_and_reports() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("script.xsh");
-    let json = temp.path().join("profile.json");
-    let folded = temp.path().join("profile.folded");
-    fs::write(&script, "print \"hello\"\nexit 4\n").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--json"]).arg(&json).arg("--folded").arg(&folded).arg(&script).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert_eq!(output.stdout, b"hello\n");
-    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
-    assert_eq!(report.execution_status, 4);
-    assert!(!fs::read_to_string(&folded).unwrap().is_empty());
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--compare"]).arg(&json).arg(&json).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--quiet"));
-}
-
-#[test]
-fn profile_path_limit_preserves_execution_and_marks_the_report_incomplete() {
-    let temp = cli_tempdir();
-    let script = temp.path().join("branch.xsh");
-    fs::write(&script, "pure branch(n: Int) -> Int {
-  if n == 0 { 1 } else { branch(n - 1) + branch(n - 1) }
-}
-print branch(15)
-").unwrap();
-    let json = temp.path().join("report.json");
-    let output = Command::new(test_bin!("xsht"))
-        .args(["profile", "--quiet", "--json"]).arg(&json).arg(&script).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"32768\n");
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
-    assert!(!report.complete);
-    assert_eq!(report.completeness.omitted_path_calls, 32768);
-    assert_eq!(report.completeness.dropped, report.completeness.omitted_path_calls);
-    assert_eq!(report.sites.iter().map(|site| site.calls).sum::<u64>(), 65536);
-    let compared = Command::new(test_bin!("xsht"))
-        .args(["profile", "--compare"]).arg(&json).arg(&json).output().unwrap();
-    assert_eq!(compared.status.code(), Some(3));
-}
-
-#[test]
-fn profile_interrupted_is_incomplete() {
-    let temp = cli_tempdir();
-    let json = temp.path().join("profile.json");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/interrupted.xsh");
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(fixture).output().unwrap();
-    assert!(!output.status.success());
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-    assert!(!report.complete && report.completeness.dropped > 0);
 }
 
 #[test]

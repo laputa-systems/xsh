@@ -531,6 +531,7 @@ pub(crate) fn preparation_checkpoint() {
 #[inline(never)]
 fn end_canceled_preparation() {
     if PREPARING.load(Ordering::SeqCst) {
+        crate::prepared_cache::receipt::write_canceled();
         std::process::exit(3);
     }
 }

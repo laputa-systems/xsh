@@ -679,6 +679,7 @@ fn prepare_entry_source(
     };
     let operand = &operand;
     let mut prepare = |requested| {
+        receipt::begin_entry(receipt_preparation_kind(requested));
         let locator = cache.as_ref().and_then(|cache| {
             cache.manifest(operand, &module_roots, requested, &entry_source.sources)
         });
@@ -697,20 +698,21 @@ fn prepare_entry_source(
             let entry = locator.closure_entry(&sources, manifest);
             match prepared_from_cache(options, &Arc::new(sources), &entry, &module_roots, source_id, cache) {
                 Ok((prepared, proof)) => {
-                    receipt::entry(receipt_preparation_kind(scope), Lookup::Hit, Store::Unattempted, proof);
+                    receipt::entry_lookup(Lookup::Hit);
+                    receipt::entry_loaded(receipt_preparation_kind(scope), proof, false);
                     return (scope, true, Ok(prepared));
                 }
                 Err(missed) => lookup = missed,
             }
         }
+        receipt::entry_lookup(lookup);
         let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
         let (sources, parsed, scope) = observe_phase_time(
             phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
             || load_entry_for_run(operand, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
         );
-        receipt::entry(receipt_preparation_kind(scope), lookup,
-            if cache.is_some() { Store::Declined } else { Store::Unattempted }, Proof::Absent);
         if !parsed.diagnostics.is_empty() {
+            receipt::entry_loaded(receipt_preparation_kind(scope), Proof::Absent, cache.is_some());
             return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
         }
         let store = locator.zip(probes).and_then(|(locator, probes)| {
@@ -718,6 +720,7 @@ fn prepare_entry_source(
         });
         let result = prepare_parsed_entry(options, sources, source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(),
             cli_lowering, cache.clone(), coverage_trace_dir.clone(), store);
+        receipt::entry_loaded(receipt_preparation_kind(scope), Proof::Absent, cache.is_some());
         (scope, true, result)
     };
     let (scope, mut parsed, mut result) = prepare(requested);
