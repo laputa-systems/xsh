@@ -4,6 +4,14 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
+The shell-to-XSH track starts here: port XSH's own development, release and
+qualification tooling first, then Stuff, Buildlib and usr, while the fleet's
+remaining shell is inventoried in parallel. Fix the bootstrap boundary before
+mass conversion. XSH's exact-green, Linux-first release model is the template for
+[continuous foundational delivery](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-continuous-foundational-delivery-approved-2026-12-17); keep its release latency low and
+report regressions in it as defects.
+
 **Owner direction, 2026-12-17: stabilization above features.** XSH is the
 center of the fleet's [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
 and takes its largest share of engineering. A temporary feature freeze holds.
