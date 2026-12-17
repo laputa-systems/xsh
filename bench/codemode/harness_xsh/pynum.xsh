@@ -51,6 +51,11 @@ export pure ratio(numerator: Int, denominator: Int) -> Result[Float, Error] {
   guard numerator >= 0 and denominator > 0 else {
     fail f"ratio needs a non-negative numerator and a positive denominator, got {numerator}/{denominator}"
   }
+  # Both integers are exactly representable in binary64. One hardware division then rounds the
+  # exact ratio once, just like the longer path below. A wider operand could double-round.
+  if numerator <= SIGNIFICAND_LIMIT and denominator <= SIGNIFICAND_LIMIT {
+    return Ok(numerator.float() / denominator.float())
+  }
   var quotient = numerator / denominator
   var remainder = numerator % denominator
   if quotient >= SIGNIFICAND_LIMIT {

@@ -9,20 +9,6 @@
 ## The independent codec programs.
 export type Oracles = {gzip: Path, ruzstd: Path}
 
-const HEX_DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-
-# `data` as lowercase hex.
-pure hex(data: Bytes) -> Str {
-  let digits = collect {
-    for index in range(data.len()) {
-      let value = data.byte_at(index) ?? 0
-      yield HEX_DIGITS[value / 16]
-      yield HEX_DIGITS[value % 16]
-    }
-  }
-  digits.join("")
-}
-
 # The little-endian integer of `width` bytes at `offset`.
 pure little(data: Bytes, offset: Int, width: Int) -> Result[Int, Error] {
   bytes.unpack_le(data.slice(offset, width), width)
@@ -40,7 +26,7 @@ export pure headers(algorithm: Str, data: Bytes) -> Result[Map[Any], Error] {
       mtime: little(data, 4, 4)?,
       os: data.byte_at(9) ?? 0,
       has_filename: first % 16 >= 8,
-      crc32: hex(data.slice(data.len() - 8, 4)),
+      crc32: data.slice(data.len() - 8, 4).hex(),
       size_mod_2_32: little(data, data.len() - 4, 4)?,
     })
   }

@@ -7221,6 +7221,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .iter()
             .filter_map(|(_, expression)| self.bodies.expr_types.get(expression))
             .find(|ty| matches!(ty, Type::Module(_)))
+            .or_else(|| self.bodies.module_tail_types.get(binding))
             .cloned()
     }
 

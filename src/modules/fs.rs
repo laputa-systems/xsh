@@ -1842,6 +1842,40 @@ pub(crate) fn resolve_path(path: PathBuf, span: Span) -> Result<PathValue, Runti
     PathValue::new(path_bytes(&resolved)).map_err(|error| error.with_span(span))
 }
 
+// This is a convenience for a path planned for later creation, not an
+// atomic filesystem or containment check. Do not infer missing from failures
+// other than NotFound, or guess what an existing dangling symlink meant.
+pub(crate) fn resolve_path_lenient(path: PathBuf, span: Span) -> Result<PathValue, RuntimeError> {
+    let host_error = |error| RuntimeError::host("path-resolve", &error).with_span(span);
+    let mut head = path.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        match std::fs::canonicalize(head) {
+            Ok(mut base) => {
+                for name in suffix.into_iter().rev() {
+                    base.push(name);
+                }
+                return PathValue::new(path_bytes(&base)).map_err(|error| error.with_span(span));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(head) {
+                    Ok(_) => return Err(host_error(error)),
+                    Err(metadata) if metadata.kind() != ErrorKind::NotFound => {
+                        return Err(host_error(metadata));
+                    }
+                    Err(_) => {}
+                }
+                let (Some(name), Some(parent)) = (head.file_name(), head.parent()) else {
+                    return Err(host_error(error));
+                };
+                suffix.push(name);
+                head = parent;
+            }
+            Err(error) => return Err(host_error(error)),
+        }
+    }
+}
+
 pub(crate) fn filesystem_stats(path: &Path, span: Span) -> Result<FilesystemStats, RuntimeError> {
     let stats = statvfs(path, "fs-statvfs", span)?;
     let block_size = if stats.f_frsize == 0 {
