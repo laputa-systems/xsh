@@ -1,3 +1,26 @@
+const INFERRED_STREAM_ERRORS = r"""error Narrow = Late
+error OtherInput = Unreadable
+proc other_failure() -> Result[Unit, OtherInput] {
+  Err(OtherInput.Unreadable("original input failure"))
+}
+proc narrow_failure() -> Result[Unit, Narrow] {
+  Err(Narrow.Late("accepted narrow failure"))
+}
+stream bad_input() [error] -> Stream[Int] {
+  yield 1
+  other_failure()?
+}
+stream narrow_input() [error] -> Stream[Int] {
+  yield 1
+  narrow_failure()?
+}
+stream steady_input() -> Stream[Int] { yield 1 }
+proc count_head(source) -> Result[Int, Narrow] { Ok(source |> count()) }
+proc count_zip(source) -> Result[Int, Narrow] { Ok([1] |> zip(source) |> count()) }
+proc count_broad(source) -> Result[Int] { Ok(source |> count()) }
+proc count_nested(source) -> Result[Result[Int, Narrow]] { Ok(count_head(source)) }
+"""
+
 test test_result_return_match_preserves_constructor_context { |ctx|
   let output = test.run_script(
     ctx,
@@ -260,28 +283,7 @@ assert choose(Ok(6)) == Ok(7)
 }
 
 test test_inferred_stream_failure_respects_the_actual_result_error { |ctx|
-  let prelude = r"""error Narrow = Late
-error OtherInput = Unreadable
-proc other_failure() -> Result[Unit, OtherInput] {
-  Err(OtherInput.Unreadable("original input failure"))
-}
-proc narrow_failure() -> Result[Unit, Narrow] {
-  Err(Narrow.Late("accepted narrow failure"))
-}
-stream bad_input() [error] -> Stream[Int] {
-  yield 1
-  other_failure()?
-}
-stream narrow_input() [error] -> Stream[Int] {
-  yield 1
-  narrow_failure()?
-}
-stream steady_input() -> Stream[Int] { yield 1 }
-proc count_head(source) -> Result[Int, Narrow] { Ok(source |> count()) }
-proc count_zip(source) -> Result[Int, Narrow] { Ok([1] |> zip(source) |> count()) }
-proc count_broad(source) -> Result[Int] { Ok(source |> count()) }
-proc count_nested(source) -> Result[Result[Int, Narrow]] { Ok(count_head(source)) }
-"""
+  let prelude = INFERRED_STREAM_ERRORS
   for body in [
     "let result = count_head(bad_input())\n",
     "let result = count_zip(bad_input())\n",
@@ -305,6 +307,40 @@ assert count_head(steady_input())? == 1
 assert count_head(narrow_input()) is Err(Narrow.Late)
 assert count_broad(bad_input()) is Err(OtherInput.Unreadable)
 assert count_nested(narrow_input()) is Ok(Err(Narrow.Late))
+print "accepted"
+""", status: 0, stdout: ["accepted\n"])?
+  assert accepted.stderr == "", accepted.stderr
+}
+
+test test_generic_callback_relay_keeps_the_declared_error_domain { |ctx|
+  let prelude = INFERRED_STREAM_ERRORS + r"""
+proc plain_bad() [error] -> Int { bad_input() |> count() }
+proc plain_narrow() [error] -> Int { narrow_input() |> count() }
+proc report_bad() -> Result[Int, Narrow] { Ok(plain_bad()) }
+proc report_pipeline() -> Result[Int, Narrow] { count_head(bad_input()) }
+proc report_narrow() -> Result[Int, Narrow] { Ok(plain_narrow()) }
+proc report_broad() -> Result[Int] { Ok(plain_bad()) }
+proc report_success() -> Result[Int, Narrow] { Ok(11) }
+proc relay(callback) { callback() }
+"""
+  let direct = test.expect(ctx, prelude + "let result = report_bad()\n", status: 3, stderr: ["original input failure"])?
+  assert direct.stdout == ""
+  for callback in ["report_bad", "report_pipeline"] {
+    let output = test.expect(ctx, prelude + r"""
+let result = relay(CALLBACK)
+match result {
+  Ok(count) => print $count
+  Err(Narrow.Late) => print "wrong error family"
+}
+""".replace("CALLBACK", with: callback), status: 3, stderr: ["original input failure"])?
+    assert output.stdout == ""
+    assert "match did not match any arm" not in output.stderr, output.stderr
+  }
+
+  let accepted = test.expect(ctx, prelude + r"""
+assert relay(report_narrow) is Err(Narrow.Late)
+assert relay(report_broad) is Err(OtherInput.Unreadable)
+assert relay(report_success)? == 11
 print "accepted"
 """, status: 0, stdout: ["accepted\n"])?
   assert accepted.stderr == "", accepted.stderr

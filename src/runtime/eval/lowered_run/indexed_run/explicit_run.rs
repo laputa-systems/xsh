@@ -12820,11 +12820,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let returns_result = returns_bound_result || header.as_ref().is_some_and(|header|
             matches!(header.return_kind, LoweredReturnKind::Result(_) | LoweredReturnKind::QuantifiedResult));
-        let captures_error = if returns_result && let Some(error) = self.pending_error.as_ref() {
-            if error.enclosing_result && error.abort.is_none() && error.propagated {
-                // A pull may not have had a concrete source type at check time.
-                // Keep an incompatible failure on the unwind path instead of
-                // returning an Err outside the instantiated Result contract.
+        let captures_error = if returns_result
+            && let Some(error) = self.pending_error.as_ref()
+            && (error.enclosing_result || returns_bound_result && error.abort.is_none() && error.propagated)
+        {
+            if error.abort.is_none() && error.propagated {
+                // Keep an incompatible failure on the unwind path. This also
+                // applies to generic callback frames that acquire a Result
+                // return contract only after instantiation.
                 let owner = active.function_view(active.call_span)?;
                 let returned = active.execution.program().invocation_return_type(owner.index(), &active.applications)
                     .map_err(|error| indexed_error(error, active.call_span))?;
@@ -12841,7 +12844,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     _ => false,
                 }
             } else {
-                error.enclosing_result || returns_bound_result && error.abort.is_none() && error.propagated
+                true
             }
         } else {
             false
