@@ -386,6 +386,18 @@ impl Command {
         self
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn child_umask(&mut self, mask: u16) {
+        let mode = rustix::fs::Mode::from_raw_mode(mask.into());
+        // SAFETY: umask is async-signal-safe and changes only this child.
+        unsafe {
+            self.pre_exec(move || {
+                rustix::process::umask(mode);
+                Ok(())
+            });
+        }
+    }
+
     pub(crate) fn spawns_directly(&self) -> bool {
         if !direct::SUPPORTED
             || !self.hooks.is_empty()
