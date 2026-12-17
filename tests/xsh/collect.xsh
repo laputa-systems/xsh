@@ -479,14 +479,19 @@ assert (unique_names([])?).is_empty()
   )?
 }
 
-test test_set_from_a_bound_collect_list_remains_supported { |ctx|
+test test_set_from_a_typed_collect_list_remains_supported { |ctx|
   test.expect(
     ctx,
-    """let listed = collect {
-  yield 7
-  yield 7
+    """let names = ["amy", "bea", "amy"]
+let listed: List[Str] = collect {
+  for name in names {
+    yield name
+  }
 }
-assert set.from(listed).len() == 1
+let unique = set.from(listed)
+assert unique.len() == 2
+assert "amy" in unique
+assert "bea" in unique
 """,
     status: 0,
   )?
