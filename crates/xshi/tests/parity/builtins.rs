@@ -450,6 +450,10 @@ fn stopped_pipeline_fixture(second: &str) -> Fixture {
     Fixture::new()
         .file("go", "while [ ! -f stage-ready ]; do sleep 0.02; done\nkill -STOP $$\n")
         .executable("bin/nil", &format!("#!/bin/sh\n: > stage-ready\nexec {second}\n"))
+        .executable(
+            "bin/kill-owned-group",
+            "#!/bin/sh\ncase \"$1\" in CONT|KILL) ;; *) exit 2 ;; esac\ncase \"$2\" in -*) pgid=${2#-} ;; *) exit 2 ;; esac\ncase \"$pgid\" in ''|*[!0-9]*) exit 2 ;; esac\n[ \"$pgid\" -gt 1 ] || exit 2\nkill -s \"$1\" -- \"-$pgid\"\n",
+        )
 }
 
 fn stop_two_stage_pipeline(sh: &mut Live) {
@@ -465,7 +469,7 @@ parity!(
     |sh: &mut Live| {
         stop_two_stage_pipeline(sh);
         sh.frame("stopped");
-        sh.line("kill -KILL -$(cat pgid)");
+        sh.line("./bin/kill-owned-group KILL -$(cat pgid)");
         sh.line("echo still-$?");
         sh.frame("after_kill");
         sh.line("fg");
@@ -482,7 +486,7 @@ parity!(
     |sh: &mut Live| {
         stop_two_stage_pipeline(sh);
         sh.frame("stopped");
-        sh.line("kill -CONT -$(cat pgid)");
+        sh.line("./bin/kill-owned-group CONT -$(cat pgid)");
         sh.line("echo continued-$?");
         sh.frame("continued");
         sh.line_until("fg", "resuming:");
