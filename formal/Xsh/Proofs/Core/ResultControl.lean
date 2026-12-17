@@ -165,6 +165,24 @@ theorem question_result_function_error (machine : Machine world) (fuel : Nat)
     Value.eraseNominal, returnTo, Xsh.Results.Propagation.resolveQuestionError,
     Xsh.Results.Propagation.resolveQuestionError.scan]
 
+/-- Once a normal `defer` body has raised (for example from a failed
+    question-mark binding), replay uses its resulting store. That error is
+    primary after normal completion, but is a report when the body had
+    already failed. In both cases the remaining actions see an error exit. -/
+theorem raised_defer_preserves_primary_failure (machine : Machine world) (fuel : Nat)
+    (scope after : Frame world) (entry : Deferred Declaration Identity Source)
+    (rest : List (Deferred Declaration Identity Source)) (primary problem : Datum)
+    (always : entry.kind = .exit)
+    (raised : runBlock machine fuel (entry.frame scope) entry.body =
+      .failed (.raised problem) after) :
+    runDeferred machine (fuel + 1) (.normal scope) (entry :: rest) =
+      runDeferred machine fuel (.failed (.raised problem) { scope with store := after.store }) rest ∧
+    runDeferred machine (fuel + 1) (.failed (.raised primary) scope) (entry :: rest) =
+      runDeferred machine fuel (.failed (.raised primary)
+        { scope with store := after.store, reported := scope.reported ++ [.raised problem] }) rest := by
+  constructor <;>
+    simp [runDeferred, always, frameOf, raised, cleanupFailed]
+
 end CheckedCore
 
 end Xsh.Proofs.Core.ResultControl

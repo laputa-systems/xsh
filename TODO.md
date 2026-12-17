@@ -532,15 +532,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-366 · P3 · Escalation's status 3, and a hook's nonzero exit after the outcome, come with no message
-
-- **Area:** signals, diagnostics
-- **Where:** src/runtime/eval.rs service_pending_signal escalation branch; run-end status selection
-- **Problem:** A run that escalates (second signal) exits 3 with nothing on stderr, and a hook that runs `exit N` after the outcome was decided makes the run fail with status N (errdefer actions run) without saying a signal hook ended it. Pre-existing for escalation.
-- **Recommendation:** Print one line naming the signal and that cleanup was escalated or ended by a hook, as cancellation does.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-372 · P3 · A static module contract refuses an unannotated record-literal export holding a function that `.require` accepts
 
 - **Area:** Sema, modules
@@ -949,15 +940,6 @@ proc main() {
 - **Problem:** Only the no-argument call lowers to the checked PathExists row; exists(follow_symlinks: false) takes the generic host-method route. Unmeasured, and a rare spelling.
 - **Recommendation:** Measure; if it matters, carry follow_symlinks in the row.
 - **Fix with:** make-it-fast
-- **Effort:** S
-
-### XSH-350 · P4 · xshi -V is verified only by compiling, not by running
-
-- **Area:** CLI, interactive shell
-- **Where:** crates/xshi/src/app.rs Command::Version
-- **Problem:** Without the laputa-asterinas feature xshi is a stub that prints 'disabled' and cannot print the version line, because xsh::version::version_line lives in the optional xsh dependency; the -V line is run only by crates/xshi/tests/cli.rs under the feature (version_and_help_need_no_terminal), which asserts the plain package version. Left open: letting the stub print it would make xshi depend on xsh without the feature, a product change.
-- **Recommendation:** Run xshi -V in the Asterinas guest proof, or let the stub print the version line too.
-- **Fix with:** none
 - **Effort:** S
 
 ### XSH-353 · P4 · net.download and net.upload cannot truncate an oversize body
