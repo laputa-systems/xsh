@@ -161,6 +161,7 @@ enum CodecFieldKey<'a> {
 }
 
 enum CodecFields<'a> {
+    Ordered(std::vec::IntoIter<(CodecFieldKey<'a>, CodecInput<'a>)>),
     Empty,
     RuntimeMap(std::collections::btree_map::Iter<'a, MapKey, Value>),
     LoweredMap(std::collections::btree_map::Iter<'a, MapKey, LoweredValue>),
@@ -174,6 +175,7 @@ impl<'a> Iterator for CodecFields<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
+            Self::Ordered(fields) => fields.next(),
             Self::Empty => None,
             Self::RuntimeMap(fields) => fields.next().map(|(key, value)| (CodecFieldKey::Map(key.as_ref()), CodecInput::Runtime(value))),
             Self::LoweredMap(fields) => fields.next().map(|(key, value)| (CodecFieldKey::Map(key.as_ref()), CodecInput::Lowered(value))),
@@ -247,50 +249,100 @@ fn project<'a>(value: CodecInput<'a>) -> CodecNode<'a> {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Encoding {
+    pub(super) pretty: bool,
+    pub(super) spaced: bool,
+    pub(super) ensure_ascii: bool,
+    pub(super) field_order: BTreeMap<String, usize>,
+}
+
+impl Encoding {
+    // JSON syntax is ASCII. All other scalars in valid output are string data,
+    // including in object keys; existing backslash escapes are already correct.
+    fn finish(&self, text: String, span: Span) -> Result<String, RuntimeError> {
+        use std::fmt::Write;
+        if !self.ensure_ascii || text.bytes().all(|byte| byte < 0x7f) { return Ok(text); }
+        let mut ascii = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch < '\u{7f}' {
+                ascii.push(ch);
+            } else {
+                for unit in ch.encode_utf16(&mut [0; 2]) {
+                    write!(ascii, "\\u{unit:04x}").expect("writing to a String");
+                }
+            }
+            if ascii.len() > crate::modules::codec::OUTPUT_LIMIT {
+                return Err(crate::modules::codec::failure("Limit", "json", "codec output exceeds 128 MiB", span));
+            }
+        }
+        Ok(ascii)
+    }
+}
+
+impl<'a> CodecFields<'a> {
+    fn ordered(self, order: Option<&BTreeMap<String, usize>>) -> Self {
+        let Some(order) = order.filter(|order| !order.is_empty()) else { return self; };
+        // Records do not always retain source order. Rank explicitly named
+        // outer fields and keep the existing canonical order for equal ranks.
+        let mut fields: Vec<_> = self.collect();
+        fields.sort_by_cached_key(|(key, _)| {
+            let rank = match key {
+                CodecFieldKey::Str(key) | CodecFieldKey::Map(MapKeyRef::Str(key)) => order.get(*key),
+                CodecFieldKey::Name(name) => order.get(name.as_str().as_str()),
+                CodecFieldKey::Map(_) => None,
+            };
+            rank.copied().unwrap_or(usize::MAX)
+        });
+        Self::Ordered(fields.into_iter())
+    }
+}
+
 pub(super) fn encode_runtime(value: &Value, pretty: bool, span: Span) -> Result<String, RuntimeError> {
     if pretty {
-        encode_tree(CodecInput::Runtime(value), true, span)
+        encode_tree(CodecInput::Runtime(value), &Encoding { pretty, ..Encoding::default() }, span)
     } else {
         crate::modules::codec::encode_text(Format::Json, &super::borrowed_codec_value(Format::Json, value), span)
     }
 }
 
-pub(super) fn encode_lowered(value: &LoweredValue, pretty: bool, span: Span) -> Result<String, RuntimeError> {
-    encode_tree(CodecInput::Lowered(value), pretty, span)
+pub(super) fn encode_lowered(value: &LoweredValue, options: &Encoding, span: Span) -> Result<String, RuntimeError> {
+    encode_tree(CodecInput::Lowered(value), options, span)
 }
 
-pub(super) fn encode_lowered_for_write(value: &LoweredValue, pretty: bool, span: Span) -> Result<String, RuntimeError> {
-    encode_lowered(value, pretty, span)
-}
-
-pub(super) fn encode_lowered_lines_for_write(values: &LoweredValue, span: Span) -> Result<String, RuntimeError> {
+pub(super) fn encode_lowered_lines_for_write(values: &LoweredValue, options: &Encoding, span: Span) -> Result<String, RuntimeError> {
     let items = match values {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
         other => return Err(RuntimeError::new("type-error", format!("expected List, found {}", ValueView::Lowered(other).type_name())).with_span(span)),
     };
     let output = crate::modules::codec::sequence::encode_all(
-        Format::Json, items.iter().map(|value| borrowed_lowered(Format::Json, value)), span,
+        Format::Json, items.iter().map(|value| BorrowedValue {
+            value: CodecInput::Lowered(value), pretty: false, format: Format::Json, order: Some(&options.field_order),
+        }), span,
     )?;
-    Ok(String::from_utf8(output).expect("JSON sequence serializer UTF-8"))
+    options.finish(String::from_utf8(output).expect("JSON sequence serializer UTF-8"), span)
 }
 
-fn encode_tree(value: CodecInput<'_>, pretty: bool, span: Span) -> Result<String, RuntimeError> {
+fn encode_tree(value: CodecInput<'_>, options: &Encoding, span: Span) -> Result<String, RuntimeError> {
     let mut config = deser_json::SerializerConfig::new();
-    if pretty { config.set_pretty(deser_json::Indent::Spaces(2)); }
+    if options.pretty { config.set_pretty(deser_json::Indent::Spaces(2)); }
+    else if options.spaced { config.set_compact(false); }
     let mut output = crate::modules::codec::Output::new();
-    let result = config.writer(&mut output).write_with(&BorrowedValue { value, pretty, format: Format::Json }, |driver| {
+    let root = BorrowedValue { value, pretty: options.pretty, format: Format::Json, order: Some(&options.field_order) };
+    let result = config.writer(&mut output).write_with(&root, |driver| {
         driver.push_guard(crate::modules::codec::EncodeLimits::default());
     });
     let output = output.finish(result)
         .map_err(|error| crate::modules::codec::runtime_error(error, "json", span))?;
-    Ok(output)
+    options.finish(output, span)
 }
 
 struct BorrowedValue<'a> {
     value: CodecInput<'a>,
     format: Format,
     pretty: bool,
+    order: Option<&'a BTreeMap<String, usize>>,
 }
 
 fn rejected(message: impl Into<Cow<'static, str>>) -> Error {
@@ -316,9 +368,9 @@ impl Serialize for BorrowedValue<'_> {
             CodecNode::Sequence(items) => Emit::seq(Items { items, current: None, pretty: value.pretty, format: value.format }, state),
             CodecNode::Map(fields) => {
                 if !value.pretty && !fields.all_string_keys() { return Err(rejected(NON_STRING_KEY_MESSAGE)); }
-                Emit::structure(Fields { fields: fields.fields(), current: None, key: None, pretty: value.pretty, format: value.format }, state)
+                Emit::structure(Fields { fields: fields.fields().ordered(value.order), current: None, key: None, pretty: value.pretty, format: value.format }, state)
             }
-            CodecNode::Object(fields) => Emit::structure(Fields { fields, current: None, key: None, pretty: value.pretty, format: value.format }, state),
+            CodecNode::Object(fields) => Emit::structure(Fields { fields: fields.ordered(value.order), current: None, key: None, pretty: value.pretty, format: value.format }, state),
             CodecNode::Stats(stats) => Emit::structure(StatsFields { stats, current: None, index: 0, pretty: value.pretty, format: value.format }, state),
             CodecNode::Key(MapKeyRef::Str(v)) => Emit::Atom(Atom::Str(v.into())),
             CodecNode::Key(MapKeyRef::Int(v)) => Emit::Atom(Atom::I64(v)),
@@ -339,7 +391,7 @@ impl SeqEmitter for Items<'_> {
             CodecSequence::Lowered(items) => items.next().map(CodecInput::Lowered),
             CodecSequence::Set(items) => items.next().map(|v| CodecInput::Key(v.as_ref())),
         };
-        self.current = value.map(|value| BorrowedValue { value, pretty: self.pretty, format: self.format });
+        self.current = value.map(|value| BorrowedValue { value, order: None, pretty: self.pretty, format: self.format });
         Ok(self.current.as_ref().map(SerializeHandle::to))
     }
 }
@@ -355,7 +407,7 @@ impl StructEmitter for Fields<'_> {
             }
             CodecFieldKey::Map(_) => return Err(rejected(NON_STRING_KEY_MESSAGE)),
         };
-        let current = self.current.insert(BorrowedValue { value, pretty: self.pretty, format: self.format });
+        let current = self.current.insert(BorrowedValue { value, order: None, pretty: self.pretty, format: self.format });
         Ok(Some((key, SerializeHandle::to(current))))
     }
 }
@@ -371,7 +423,7 @@ impl StructEmitter for StatsFields<'_> {
             _ => return Ok(None),
         };
         self.index += 1;
-        let current = self.current.insert(BorrowedValue { value, pretty: self.pretty, format: self.format });
+        let current = self.current.insert(BorrowedValue { value, order: None, pretty: self.pretty, format: self.format });
         Ok(Some((Cow::Borrowed(key), SerializeHandle::to(current))))
     }
 }
@@ -394,11 +446,11 @@ fn incompatible(value: CodecInput<'_>, format: Format) -> String {
 }
 
 pub(super) fn borrowed_runtime<'a>(format: Format, value: &'a Value) -> impl Serialize + 'a {
-    BorrowedValue { value: CodecInput::Runtime(value), format, pretty: false }
+    BorrowedValue { value: CodecInput::Runtime(value), format, pretty: false, order: None }
 }
 
 pub(super) fn borrowed_lowered<'a>(format: Format, value: &'a LoweredValue) -> impl Serialize + 'a {
-    BorrowedValue { value: CodecInput::Lowered(value), format, pretty: false }
+    BorrowedValue { value: CodecInput::Lowered(value), format, pretty: false, order: None }
 }
 
 #[cfg(test)]
@@ -436,7 +488,7 @@ mod tests {
                 let runtime = crate::modules::codec::decode_text_into::<Value>(format, text, span()).unwrap();
                 let direct = crate::modules::codec::decode_text_into::<LoweredValue>(format, text, span()).unwrap();
                 let expected = encode_runtime(&runtime, false, span()).unwrap();
-                assert_eq!(encode_lowered(&direct, false, span()).unwrap(), expected, "{format:?}");
+                assert_eq!(encode_lowered(&direct, &Encoding::default(), span()).unwrap(), expected, "{format:?}");
                 assert_eq!(program.dynamic_stats(), before, "{format:?}");
                 values.push((direct, expected));
             }
@@ -444,7 +496,7 @@ mod tests {
         });
         drop(program);
         for (value, expected) in values {
-            assert_eq!(encode_lowered(&value, false, span()).unwrap(), expected);
+            assert_eq!(encode_lowered(&value, &Encoding::default(), span()).unwrap(), expected);
         }
     }
 
@@ -532,7 +584,7 @@ mod tests {
             let encoded = super::super::Evaluator::probe_embedded_pure_call("json", "encode_lines", std::slice::from_ref(&values)).unwrap();
             assert_eq!(encoded, Value::ok(Value::Str(expected.into())));
             let lowered = super::super::lowered_ops::lowered_value_from_runtime_any(&values).unwrap();
-            assert_eq!(encode_lowered_lines_for_write(&lowered, span()).unwrap(), expected);
+            assert_eq!(encode_lowered_lines_for_write(&lowered, &Encoding::default(), span()).unwrap(), expected);
         }
         let path = Value::Path(PathValue::from_text("src").unwrap());
         for items in [vec![path.clone(), Value::Int(1)], vec![Value::Int(1), path]] {
@@ -542,7 +594,7 @@ mod tests {
             let Value::Error(error) = *error else { panic!("JSON Lines codec error") };
             assert_eq!(error.variant, "UnsupportedValue");
             let lowered = super::super::lowered_ops::lowered_value_from_runtime_any(&values).unwrap();
-            assert_eq!(encode_lowered_lines_for_write(&lowered, span()).unwrap_err().variant, "UnsupportedValue");
+            assert_eq!(encode_lowered_lines_for_write(&lowered, &Encoding::default(), span()).unwrap_err().variant, "UnsupportedValue");
         }
         let result = super::super::Evaluator::probe_embedded_pure_call("json", "encode_lines", &[Value::Int(1)]).unwrap();
         let Value::Result(ResultValue::Err(error)) = result else { panic!("JSON Lines list type error") };
@@ -550,14 +602,14 @@ mod tests {
         assert_eq!(error.family, "JsonError");
         assert_eq!(error.variant, "Lines");
         assert_eq!(error.payload.get("message"), Some(&Value::Str("expected List, found Int".into())));
-        assert_eq!(encode_lowered_lines_for_write(&LoweredValue::Int(1), span()).unwrap_err().kind, "type-error");
+        assert_eq!(encode_lowered_lines_for_write(&LoweredValue::Int(1), &Encoding::default(), span()).unwrap_err().kind, "type-error");
     }
 
     #[test]
     fn json_lines_write_encoding_enforces_the_whole_output_limit() {
         let item = LoweredValue::Str("x".repeat(crate::modules::codec::OUTPUT_LIMIT / 8 - 3).into());
         let values = LoweredValue::List(vec![item; 9]);
-        let result = encode_lowered_lines_for_write(&values, span());
+        let result = encode_lowered_lines_for_write(&values, &Encoding::default(), span());
         assert!(matches!(result, Err(error) if error.family == "CodecError" && error.variant == "Limit"));
     }
 
@@ -570,7 +622,7 @@ mod tests {
         let lowered = super::super::lowered_ops::lowered_value_from_runtime_any(&runtime).unwrap();
         for pretty in [false, true] {
             let encoded = encode_runtime(&runtime, pretty, span()).unwrap();
-            assert_eq!(encoded, encode_lowered(&lowered, pretty, span()).unwrap());
+            assert_eq!(encoded, encode_lowered(&lowered, &Encoding { pretty, ..Encoding::default() }, span()).unwrap());
             assert_eq!(crate::modules::codec::decode_json_into::<Value>(&encoded, span()).unwrap(), runtime);
         }
         assert_eq!(encode_runtime(&runtime, false, span()).unwrap(), r#"{"a":{"empty":[]},"z":[null,true,-9223372036854775808,0.125,"\u0000"]}"#);
@@ -584,7 +636,7 @@ mod tests {
         for pretty in [false, true] {
             for error in [
                 encode_runtime(&runtime, pretty, call_site).unwrap_err(),
-                encode_lowered(&lowered, pretty, call_site).unwrap_err(),
+                encode_lowered(&lowered, &Encoding { pretty, ..Encoding::default() }, call_site).unwrap_err(),
             ] {
                 assert_eq!(error.span, Some(call_site));
                 assert_eq!(error.variant, "UnsupportedValue");
@@ -724,7 +776,7 @@ mod tests {
                         );
                         ready.wait();
                         for _ in 0..ENCODE_ITERATIONS {
-                            assert_eq!(encode_lowered(&value, false, span()).expect("encode record"), expected);
+                            assert_eq!(encode_lowered(&value, &Encoding::default(), span()).expect("encode record"), expected);
                         }
                     })
                 })
@@ -786,11 +838,11 @@ mod tests {
             (key, match value { Value::Unit => LoweredValue::Unit, _ => LoweredValue::Null })
         }).collect()));
 
-        for result in [encode_runtime(&runtime, false, span()), encode_lowered(&lowered, false, span())] {
+        for result in [encode_runtime(&runtime, false, span()), encode_lowered(&lowered, &Encoding::default(), span())] {
             let error = result.expect_err("compact maps check every key before any value");
             assert_eq!(error.message, NON_STRING_KEY_MESSAGE);
         }
-        for result in [encode_runtime(&runtime, true, span()), encode_lowered(&lowered, true, span())] {
+        for result in [encode_runtime(&runtime, true, span()), encode_lowered(&lowered, &Encoding { pretty: true, ..Encoding::default() }, span())] {
             let error = result.expect_err("pretty maps visit keys and values in order");
             assert!(error.message.starts_with("Unit is not JSON-compatible"), "{}", error.message);
         }
@@ -810,8 +862,8 @@ mod tests {
         for result in [
             encode_runtime(&runtime, false, span()),
             encode_runtime(&runtime, true, span()),
-            encode_lowered(&lowered, false, span()),
-            encode_lowered(&lowered, true, span()),
+            encode_lowered(&lowered, &Encoding::default(), span()),
+            encode_lowered(&lowered, &Encoding { pretty: true, ..Encoding::default() }, span()),
         ] {
             assert_eq!(result.expect_err("filesystem entries are not JSON-compatible").message, expected);
         }
@@ -837,7 +889,7 @@ mod tests {
                 fields: Vec::new(),
                 wire: Some(mapping),
             }));
-            for result in [encode_runtime(&runtime, false, span()), encode_lowered(&lowered, false, span())] {
+            for result in [encode_runtime(&runtime, false, span()), encode_lowered(&lowered, &Encoding::default(), span())] {
                 let error = result.expect_err("missing wire mapping entry");
                 assert_eq!(error.message, "wire enum variant is absent from its declared mapping");
             }
@@ -858,7 +910,7 @@ mod tests {
             }));
             for result in [
                 encode_runtime(&malformed_runtime, false, span()),
-                encode_lowered(&malformed_lowered, false, span()),
+                encode_lowered(&malformed_lowered, &Encoding::default(), span()),
             ] {
                 let error = result.expect_err("malformed tags use the generic compatibility diagnostic");
                 assert!(error.message.starts_with("Tag is not JSON-compatible"), "{}", error.message);
