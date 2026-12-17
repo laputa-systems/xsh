@@ -96,8 +96,10 @@ mod deadline_tests {
         evaluator.close_within_deadline(deadline.unwrap());
 
         repeated.clear();
-        indexed_repeat_items(&items, 1, &mut repeated, || evaluator.check_within_deadline(span))
-            .unwrap();
+        indexed_repeat_items(&items, 1, &mut repeated, || {
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap();
         assert!(repeated.iter().zip(&items).all(|(actual, expected)| {
             matches!((actual, expected), (LoweredValue::Int(a), LoweredValue::Int(b)) if a == b)
         }));
@@ -105,12 +107,15 @@ mod deadline_tests {
 
         repeated.clear();
         indexed_repeat_items(&items[..2], 2, &mut repeated, || Ok(())).unwrap();
-        assert!(matches!(repeated.as_slice(), [
-            LoweredValue::Int(0),
-            LoweredValue::Int(1),
-            LoweredValue::Int(0),
-            LoweredValue::Int(1),
-        ]));
+        assert!(matches!(
+            repeated.as_slice(),
+            [
+                LoweredValue::Int(0),
+                LoweredValue::Int(1),
+                LoweredValue::Int(0),
+                LoweredValue::Int(1),
+            ]
+        ));
     }
 
     #[test]
