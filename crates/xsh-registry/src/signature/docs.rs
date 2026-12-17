@@ -364,12 +364,12 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "write") => Some((
             "Writes one JSON-compatible value to a path.",
-            "Serialization is explicit at the persistence boundary; unsupported values return an error.",
+            "Uses json.encode formatting (pretty, ensure_ascii, spaced and field_order). Unsupported values fail before writing.",
             &["json", "file"],
         )),
         ("json", "write_lines") => Some((
             "Writes one JSON document per output line.",
-            "Each value must be JSON-compatible. At most 1,000,000 items and 128 MiB of total output are accepted; encoding completes before the destination is overwritten.",
+            "Each compact row accepts the ensure_ascii and field_order options of json.encode. At most 1,000,000 items and 128 MiB of total output are accepted; encoding completes before the destination is overwritten.",
             &["json", "lines"],
         )),
         ("archive", "list") => Some((
@@ -1208,7 +1208,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("json", "encode") => Some((
             "Serializes one JSON-compatible value to text.",
-            "Unsupported dynamic values return an error instead of being stringified implicitly.",
+            "Keys sort by default. field_order names leading keys of the outer record or Str-keyed map; the first occurrence wins, unknown names are ignored and remaining keys stay sorted. Nested keys stay sorted. ensure_ascii escapes non-ASCII scalars and DEL with lowercase UTF-16 escapes. spaced adds one space after commas and colons on one line; pretty takes precedence. Unsupported dynamic values return an error instead of being stringified implicitly.",
             &["json", "encoding", "dynamic"],
         )),
         ("json", "encode_lines") => Some((
@@ -2243,6 +2243,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         ("Path", "resolve") => Some((
             "Resolves a path through the filesystem.",
             "Use resolve only when symlink-aware canonical host resolution is required; it may fail for missing paths.",
+            &["path", "filesystem", "resolution"],
+        )),
+        ("Path", "resolve_lenient") => Some((
+            "Resolves an existing prefix before appending missing path components.",
+            "Use for a path planned for later creation. Existing prefixes are resolved like resolve. A dangling symlink, non-directory, loop, permission error, or parent component in the missing suffix is an error. The result is not proof of containment or authorization.",
             &["path", "filesystem", "resolution"],
         )),
         ("Path", "read_text") => Some((

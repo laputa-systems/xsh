@@ -144,18 +144,6 @@ export pure ensure(condition: Bool, message: Str) -> Result[Unit, Error] {
 
 # Python-compatible text.
 
-# The Unicode scalar value of one character.
-pure code_point(character: Str) -> Int {
-  let data = bytes.from_text(character)
-  let first = data.byte_at(0) ?? 0
-  return first when first < 128
-  let second = (data.byte_at(1) ?? 128) - 128
-  return (first - 192) * 64 + second when first < 224
-  let third = (data.byte_at(2) ?? 128) - 128
-  return (first - 224) * 4096 + second * 64 + third when first < 240
-  (first - 240) * 262144 + second * 4096 + third * 64 + (data.byte_at(3) ?? 128) - 128
-}
-
 # The character with Unicode scalar value `value`.
 pure character_of(value: Int) -> Result[Str, Error] {
   let units = if value < 128 {
@@ -201,7 +189,7 @@ pure json_escape(character: Str) -> Str {
     "\u{8}" => "\\b"
     "\u{c}" => "\\f"
     else => {
-      let value = code_point(character)
+      let value = character.ord() ?? 0
       if value >= 65536 {
         let offset = value - 65536
         f"\\u{hex(55296 + offset / 1024, 4)}\\u{hex(56320 + offset % 1024, 4)}"
@@ -352,7 +340,7 @@ export pure py_repr(text: Str) -> Str {
   let quote = if "'" in text and "\"" not in text { "\"" } else { "'" }
   var result = quote
   for character in text {
-    let value = code_point(character)
+    let value = character.ord() ?? 0
     result += if character == "\\" {
       "\\\\"
     } else if character == quote {
