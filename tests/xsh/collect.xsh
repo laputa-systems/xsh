@@ -439,3 +439,48 @@ test test_prefer_collect_uses_project_width_for_replacement_layout { |ctx|
   assert report.status.exited_with(1), report.stderr
   assert "yield combine(\n" in report.stderr, report.stderr
 }
+
+test test_set_from_accepts_a_collect_expression { |ctx|
+  let output = test.expect(
+    ctx,
+    """let names = ["amy", "bea", "amy"]
+let immediate = set.from(collect {
+  for name in names {
+    yield name
+  }
+})
+assert immediate.len() == 2
+assert "amy" in immediate
+assert "bea" in immediate
+assert "absent" not in immediate
+
+proc unique_names(values: List[Str]) -> Result[Set[Str], Error] {
+  let unique = set.from(collect {
+    for name in values {
+      yield name
+    }
+  })
+  Ok(unique)
+}
+let unique = unique_names(names)?
+assert unique == immediate
+assert (unique_names([])?).is_empty()
+
+let listed = collect {
+  yield 7
+  yield 7
+}
+assert set.from(listed).len() == 1
+print "collect-to-set ok"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "collect-to-set ok\n"
+
+  test.expect(
+    ctx,
+    "let bad: Set[Str] = set.from(collect { yield 7 })\n",
+    status: 2,
+    stderr: ["expected Str, found Int"],
+  )?
+}
