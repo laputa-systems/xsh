@@ -1,3 +1,7 @@
 const out = p"build/output"
-let kind = if out.is_dir() { "directory" } else if out.is_file() { "file" } else { "other" }
+let kind = out.kind()? ?? "missing"
 print $kind
+
+# On a known entry the strict predicates ask about the entry itself.
+let here = p"."
+print (here.is_dir()?) (here.is_file()?) (here.is_symlink()?)

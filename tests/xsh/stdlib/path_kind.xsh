@@ -109,3 +109,46 @@ print (classify(p"ROOT/absent")?)
   assert repeated.status.exited_with(0)
   assert "lint.prefer-path-kind" not in repeated.stderr
 }
+
+test test_path_kind_distinguishes_an_absent_entry_from_a_dangling_link { |ctx|
+  let root = test.temp_dir(ctx, name: "path-kind-lookup")?
+  let file = fp"{root}/file"
+  let missing = fp"{root}/missing"
+  let link = fp"{root}/link"
+  let dangling = fp"{root}/dangling"
+  file.write("text")
+  link.symlink(to: file)
+  dangling.symlink(to: missing)
+
+  assert root.kind()? == "dir"
+  assert file.kind()? == "file"
+  assert p"/dev/null".kind()? == "char"
+  assert link.kind()? == "symlink"
+  assert link.kind(follow_symlinks: true)? == "file"
+  assert dangling.kind()? == "symlink"
+  assert dangling.kind(follow_symlinks: true)? == null
+  for absent in [missing, fp"{file}/child"] {
+    assert absent.kind(follow_symlinks: false)? == null
+    assert absent.kind(follow_symlinks: true)? == null
+  }
+}
+
+test test_path_kind_keeps_lookup_failures_as_errors { |ctx|
+  let root = test.temp_dir(ctx, name: "path-kind-error")?
+  let cycle = fp"{root}/cycle"
+  cycle.symlink(to: cycle)
+  assert cycle.kind()? == "symlink"
+  test.error_kind(cycle.kind(follow_symlinks: true), "fs-stat")
+  test.error_kind(fp"{cycle}/child".kind(), "fs-stat")
+
+  let outer = fp"{root}/outer"
+  let inner = fp"{outer}/inner"
+  outer.mkdir()
+  inner.write("x")
+  outer.chmod(0o000)
+  let lookup = inner.kind()
+  outer.chmod(0o755)
+  if fs.stat(root)?.uid != 0 {
+    test.error_kind(lookup, "fs-stat")
+  }
+}
