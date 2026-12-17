@@ -802,7 +802,16 @@ where F: FnMut(TestRunEvent) -> bool {
     let run_id = Arc::new(run_id.to_owned());
     let mut workers = Vec::new();
     let mut failure = None;
+    // With an event file, a queued start isn't enough: an abort in the
+    // evaluator could kill the writer before it names the running test.
+    // Reuse one reply channel per worker, only when recording events.
+    let mut admissions = Vec::new();
     for worker in 0..jobs {
+        let admitted = options.events_jsonl.as_ref().map(|_| {
+            let (reply, admitted) = mpsc::sync_channel(1);
+            admissions.push(reply);
+            admitted
+        });
         let queue = Arc::clone(&queue);
         let tx = tx.clone();
         let options = Arc::clone(&options);
@@ -825,6 +834,7 @@ where F: FnMut(TestRunEvent) -> bool {
                 let _lease = ActiveTestLease { queue: &queue, file_index };
                 let id = case.id().to_owned();
                 if tx.send(TestRunEvent::Started(id.clone(), worker, Instant::now())).is_err() { break; }
+                if let Some(reply) = &admitted && reply.recv() != Ok(true) { break; }
                 let outcome = run_test_case(case, index, &run_id, &options, route_witness.as_ref().as_ref(), &worker_stopped);
                 if tx.send(TestRunEvent::Finished(id, outcome)).is_err() { break; }
             }
@@ -837,7 +847,13 @@ where F: FnMut(TestRunEvent) -> bool {
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(event) => {
-                if !on_event(event) && !stopped.swap(true, Ordering::AcqRel) {
+                let reply = match &event {
+                    TestRunEvent::Started(_, worker, _) => admissions.get(*worker),
+                    TestRunEvent::Finished(..) => None,
+                };
+                let accepted = on_event(event);
+                if let Some(reply) = reply { let _ = reply.send(accepted); }
+                if !accepted && !stopped.swap(true, Ordering::AcqRel) {
                     queue.1.notify_all();
                     terminate_child_groups();
                 }
@@ -2732,6 +2748,45 @@ mod tests {
         assert!(matches!(ledger.output, super::EventOutput::Failed(_)));
         assert!(ledger.settle("event output failed").is_err());
         assert!(ledger.final_summary(super::RunCompletion::Success, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn parallel_runner_never_runs_a_case_whose_start_could_not_be_recorded() {
+        let cases = ["a::one", "b::two"].map(invalid_case).into_iter().collect();
+        let mut options = runner_options();
+        options.events_jsonl = Some("events.jsonl".into());
+        let mut starts = 0;
+        let mut finishes = 0;
+        super::run_test_cases(cases, "rejected-start", &options, None, |event| {
+            match event {
+                super::TestRunEvent::Started(..) => starts += 1,
+                super::TestRunEvent::Finished(..) => finishes += 1,
+            }
+            false
+        }).unwrap();
+        assert!(starts > 0);
+        assert_eq!(finishes, 0);
+    }
+
+    #[test]
+    fn parallel_runner_reuses_admission_replies_for_later_cases() {
+        let cases = (0..32).map(|i| invalid_case(&format!("a::{i}"))).collect();
+        let mut options = runner_options();
+        options.events_jsonl = Some("events.jsonl".into());
+        let mut active = std::collections::BTreeSet::new();
+        let mut finishes = 0;
+        super::run_test_cases(cases, "accepted-starts", &options, None, |event| {
+            match event {
+                super::TestRunEvent::Started(id, ..) => assert!(active.insert(id)),
+                super::TestRunEvent::Finished(id, _) => {
+                    assert!(active.remove(&id));
+                    finishes += 1;
+                }
+            }
+            true
+        }).unwrap();
+        assert_eq!(finishes, 32);
+        assert!(active.is_empty());
     }
 
     #[test]
