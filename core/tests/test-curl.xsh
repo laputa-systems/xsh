@@ -1,8 +1,8 @@
 use core.lib.http_transfer
+use core.tests.support.http_loopback
 use core.tests.support.http_tls
 
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
-type Server = {base: Str, handle: ProcessHandle}
 
 # The progress meter's second-to-last and last lines are timing dependent, so
 # compare them by shape.
@@ -134,27 +134,6 @@ sub handle {
 
 # Starts the fixture and waits for its port; null means this host cannot run
 # it (no perl), which the caller reports as a skip.
-proc start_server(ctx: TestContext) [fs, process, time, error] -> Result[Server?] {
-  let probe = try run.text perl -e "print 1"
-  guard probe is Ok(_) else { return Ok(null) }
-
-  let root = test.temp_dir(ctx, name: "curl-server")?
-  let script = fp"{root}/server.pl"
-  let port_file = fp"{root}/port"
-  script.write(SERVER)
-  let handle = spawn run perl $script $port_file ?
-  let started = time.now()
-  while !port_file.exists() {
-    if time.now() - started > 30000 {
-      handle.cancel(signal: "KILL", kill_after: 0ms)
-      return Err(error.failure("the HTTP fixture did not start"))
-    }
-    time.sleep(20ms)
-  }
-  let port = port_file.read_text()?.trim()
-  Ok({base: f"http://127.0.0.1:{port}", handle: handle})
-}
-
 # Runs core/curl.xsh by its real path in a fresh working directory, feeding
 # `input` on stdin and capturing both streams.
 proc curl(ctx: TestContext, args: List[Str], input = b"", dir: Path? = null, timeout = 20s) [fs, process, error] -> Result[Ran] {
@@ -252,7 +231,7 @@ test test_curl_url_helpers {
 }
 
 test test_curl_get_writes_the_body_to_stdout { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -263,7 +242,7 @@ test test_curl_get_writes_the_body_to_stdout { |ctx|
 }
 
 test test_curl_progress_meter_for_a_file_download { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -280,7 +259,7 @@ test test_curl_progress_meter_for_a_file_download { |ctx|
 }
 
 test test_curl_silent_hides_meter_and_show_error_restores_errors { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -300,7 +279,7 @@ test test_curl_silent_hides_meter_and_show_error_restores_errors { |ctx|
 }
 
 test test_curl_http_errors_are_data_without_fail { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -315,7 +294,7 @@ test test_curl_http_errors_are_data_without_fail { |ctx|
 }
 
 test test_curl_fail_writes_no_output_file { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -329,7 +308,7 @@ test test_curl_fail_writes_no_output_file { |ctx|
 }
 
 test test_curl_include_and_head_show_the_response_head { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -351,7 +330,7 @@ test test_curl_include_and_head_show_the_response_head { |ctx|
 }
 
 test test_curl_dump_header_writes_the_head_to_a_file { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -365,7 +344,7 @@ test test_curl_dump_header_writes_the_head_to_a_file { |ctx|
 }
 
 test test_curl_request_options_reach_the_server { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -380,7 +359,7 @@ test test_curl_request_options_reach_the_server { |ctx|
 }
 
 test test_curl_default_headers_and_removal { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -394,7 +373,7 @@ test test_curl_default_headers_and_removal { |ctx|
 }
 
 test test_curl_data_options_build_the_body { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -426,7 +405,7 @@ test test_curl_data_options_build_the_body { |ctx|
 }
 
 test test_curl_upload_file_uses_put { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -439,7 +418,7 @@ test test_curl_upload_file_uses_put { |ctx|
 }
 
 test test_curl_basic_credentials_prompt_for_a_missing_password { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -449,7 +428,7 @@ test test_curl_basic_credentials_prompt_for_a_missing_password { |ctx|
 }
 
 test test_curl_redirects_are_followed_only_with_location { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -469,7 +448,7 @@ test test_curl_redirects_are_followed_only_with_location { |ctx|
 }
 
 test test_curl_write_out_reports_the_redirect_chain { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
   let format = "%{http_code} %{num_redirects} %{url_effective} [%{redirect_url}]"
@@ -482,7 +461,7 @@ test test_curl_write_out_reports_the_redirect_chain { |ctx|
 }
 
 test test_curl_redirect_rewrites_post_like_curl { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -500,7 +479,7 @@ test test_curl_redirect_rewrites_post_like_curl { |ctx|
 }
 
 test test_curl_output_names { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -530,7 +509,7 @@ test test_curl_output_names { |ctx|
 }
 
 test test_curl_several_urls_pair_with_outputs_and_exit_with_the_last { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -545,7 +524,7 @@ test test_curl_several_urls_pair_with_outputs_and_exit_with_the_last { |ctx|
 }
 
 test test_curl_write_out_variables { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -566,7 +545,7 @@ test test_curl_write_out_variables { |ctx|
 }
 
 test test_curl_connection_failures_have_curl_exit_codes { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -640,7 +619,7 @@ test test_curl_version_and_help { |ctx|
 }
 
 test test_curl_write_failure_exits_23 { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -660,7 +639,7 @@ test test_curl_write_failure_exits_23 { |ctx|
 }
 
 test test_curl_retry_repeats_transient_failures { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -683,7 +662,7 @@ test test_curl_retry_repeats_transient_failures { |ctx|
 }
 
 test test_curl_cookie_jar_round_trips { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -703,7 +682,7 @@ test test_curl_cookie_jar_round_trips { |ctx|
 }
 
 test test_curl_compressed_requests_and_decodes_gzip { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -716,7 +695,7 @@ test test_curl_compressed_requests_and_decodes_gzip { |ctx|
 }
 
 test test_curl_ranges_and_resume { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -736,7 +715,7 @@ test test_curl_ranges_and_resume { |ctx|
 }
 
 test test_curl_max_filesize { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -747,7 +726,7 @@ test test_curl_max_filesize { |ctx|
 }
 
 test test_curl_verbose_describes_the_exchange { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -761,7 +740,7 @@ test test_curl_verbose_describes_the_exchange { |ctx|
 }
 
 test test_curl_progress_bar_and_stderr_redirection { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
@@ -804,7 +783,7 @@ test test_curl_tls_verification { |ctx|
 }
 
 test test_curl_plain_http_needs_no_trust_store { |ctx|
-  let server = start_server(ctx)?
+  let server = http_loopback.start(ctx, SERVER)?
   guard let fixture = server else { test.skip(SKIP); return }
   defer fixture.handle.cancel(kill_after: 100ms)
 
