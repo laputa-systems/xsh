@@ -142,18 +142,19 @@ print "unreachable"
 }
 
 test test_top_level_list_append_that_escapes_a_context_scope_keeps_the_list { |ctx|
-  for append in ["items = items.push(live)", "items = items + [live]", "items += [live]"] {
+  for append in ["items = items.push(live)", "items = items.extend([live])", "items = items + [live]", "items += [live]"] {
     let output = test.expect(
       ctx,
       r"""stream rows() [] -> Stream[Int] { yield 1 }
 var items: List[Any] = []
 defer { print f"defer {items.len()}" }
 var index = 0
-while index < 40 {
+while index < 80 {
   items = items.push(index)
   index += 1
 }
 let ignored = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
+  items = items.push(index)
   let live: Any = rows()
   """ + append + r"""
   7
@@ -162,7 +163,7 @@ let ignored = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
       status: 3,
       stderr: ["context-scope-escape"],
     )?
-    assert output.stdout == "defer 40\n", f"{append}: {output.stdout}"
+    assert output.stdout == "defer 81\n", f"{append}: {output.stdout}"
   }
 }
 
@@ -194,4 +195,42 @@ print f"end {evens.len()} {count()} {evens[evens.len() - 1]} {snapshot.len()}"
     status: 0,
   )?
   assert output.stdout == "mid 21 21 30\nend 29 29 28 0\n", output.stdout
+}
+
+test test_scope_root_list_updates_keep_snapshot_and_restore_environment { |ctx|
+  let output = test.expect(ctx, r"""
+type Row = {id: Int, label: Str, value: Int}
+pure twice(n: Int) -> Int { n * 2 }
+let original = env.get_or("XSH_COLLECTION_CONTROL", "absent")?
+var rows: List[Row] = []
+var snapshot: List[Row] = []
+var i = 0
+env ({XSH_COLLECTION_CONTROL: "scope"}) {
+  while i < 144 {
+    let label = f"  row {i}  ".trim()
+    let row = {id: i, label: label, value: twice(i) + i % 2}
+    match i % 4 {
+      0 => { rows = rows.push(row) }
+      1 => { rows = rows.extend([row]) }
+      2 => { rows = rows + [row] }
+      else => { rows += [row] }
+    }
+    i += 1
+    if i == 72 { snapshot = rows }
+  }
+  assert env.get_or("XSH_COLLECTION_CONTROL", "absent")? == "scope"
+}
+assert env.get_or("XSH_COLLECTION_CONTROL", "absent")? == original
+assert rows.len() == 144
+assert snapshot.len() == 72
+for j in range(144) {
+  let row = rows[j]
+  assert row.id == j
+  assert row.label == f"row {j}"
+  assert row.value == j * 2 + j % 2
+  if j < 72 { assert snapshot[j] == row }
+}
+print f"{rows.len()} {snapshot.len()}"
+""", status: 0)?
+  assert output.stdout == "144 72\n"
 }
