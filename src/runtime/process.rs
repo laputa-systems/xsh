@@ -5626,6 +5626,59 @@ mod tests {
         std::fs::remove_file(output_path).expect("remove output");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fifo_output_redirection_keeps_append_and_clears_nonblocking() {
+        let root = tempfile::tempdir().unwrap();
+        let fifo = root.path().join("output");
+        rfs::mknodat(rfs::CWD, &fifo, rfs::FileType::Fifo, rfs::Mode::from_raw_mode(0o600), 0)
+            .unwrap();
+        let _reader = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)
+            .open(&fifo).unwrap();
+        let output = open_output_redirection_waiting_for_reader(
+            &fifo, FileRedirectionMode::Append, &mut || None,
+        ).unwrap();
+        let flags = rfs::fcntl_getfl(&output).unwrap();
+        assert!(flags.contains(rfs::OFlags::APPEND));
+        assert!(!flags.contains(rfs::OFlags::NONBLOCK));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fifo_output_redirection_does_not_create_or_truncate_after_rename() {
+        use std::os::unix::fs::FileTypeExt;
+
+        for replace in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let fifo = root.path().join("output");
+            let moved = root.path().join("moved-output");
+            rfs::mknodat(rfs::CWD, &fifo, rfs::FileType::Fifo, rfs::Mode::from_raw_mode(0o600), 0)
+                .unwrap();
+            let mut checks = 0;
+            let error = open_output_redirection_waiting_for_reader(
+                &fifo, FileRedirectionMode::Write, &mut || {
+                    checks += 1;
+                    if checks == 2 {
+                        std::fs::rename(&fifo, &moved).unwrap();
+                        if replace {
+                            std::fs::write(&fifo, b"keep this").unwrap();
+                        }
+                    }
+                    None
+                },
+            ).unwrap_err();
+            assert_eq!(checks, 2, "the first open must wait for a reader");
+            assert_eq!(error.kind, "redirection");
+            assert!(std::fs::metadata(&moved).unwrap().file_type().is_fifo());
+            if replace {
+                assert!(error.message.contains("output FIFO changed"));
+                assert_eq!(std::fs::read(&fifo).unwrap(), b"keep this");
+            } else {
+                assert!(!fifo.exists());
+            }
+        }
+    }
+
     #[test]
     fn managed_cancel_reaps_process_group_child() {
         let env = std::env::vars_os()
