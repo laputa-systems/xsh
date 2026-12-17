@@ -628,6 +628,7 @@ proc campaign(options: Options, here: Path) {
     "shootout.xsh",
   ]
   var digests = {script: hash.sha256(fp"{here}/{script}")?.hex() for script in scripts}
+  let host = system.uname()?
   measure.write_json(
     fp"{options.out}/identity.json",
     {
@@ -636,9 +637,9 @@ proc campaign(options: Options, here: Path) {
       xsh_product_revision: product_revision,
       xsh_product_revision_marker: if product_revision == null { null } else { f"{marker}" },
       core_git_tree: core_tree,
-      system: text_of(["uname", "-s"])?,
-      kernel: text_of(["uname", "-r"])?,
-      machine: text_of(["uname", "-m"])?,
+      system: host.sysname.trim(),
+      kernel: host.release.trim(),
+      machine: host.machine.trim(),
       lscpu: cpu_data + "\n",
       os_release: p"/etc/os-release".read_text()?,
       host_libc: (bytes.concat([libc.stdout, libc.stderr]).utf8() ?? "").trim(),
