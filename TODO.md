@@ -110,15 +110,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** single-source-of-truth
 - **Effort:** M
 
-### XSH-380 · P2 · Stream.collect() on an inferred parameter panics: verified registered method has executable pure receiver domain
-
-- **Area:** Runtime evaluation
-- **Where:** src/runtime/eval/lowered_ops.rs:1693 (`unreachable!` for a registered method's receiver domain); reached from an unannotated parameter bound to a fallible stream
-- **Problem:** With `stream numbers() [error] -> Stream[Int] { yield "x".parse_int()? }`, `proc g(xs) -> Result[Int, Narrow] { Ok(xs.collect().len()) }` and `proc total() -> Result[Int, Narrow] { g(numbers()) }`, running `match total() { ... }` panics (exit 101) with `internal error: entered unreachable code: verified registered method has executable pure receiver domain`, on master 52da94d90 with XSH_PREPARED_CACHE=off. The checker accepts the program; the verifier admits a registered pure method call whose receiver, inferred from the call site, is a stream.
-- **Recommendation:** Reduce the reproduction to its smallest form, add it as a native regression test, and make either the checker or the verifier refuse the call (or lower it to the stream method) so the run never reaches the unreachable arm. Check whether XSH-381 (inferred pipeline inputs are not held to the pull rule) shares the cause.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-381 · P2 · Hold inferred pipeline inputs and inferred .collect() receivers to the stream pull rule
 
 - **Area:** sema
