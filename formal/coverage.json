@@ -2477,7 +2477,8 @@
         "TextRepeat",
         "TextTrimEnd",
         "ShlexSplit",
-        "FsWatch"
+        "FsWatch",
+        "PathResolveLenient"
       ]
     },
     "types.callable_contract": {

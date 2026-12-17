@@ -2250,6 +2250,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Use resolve only when symlink-aware canonical host resolution is required; it may fail for missing paths.",
             &["path", "filesystem", "resolution"],
         )),
+        ("Path", "resolve_lenient") => Some((
+            "Resolves an existing prefix before appending missing path components.",
+            "Use for a path planned for later creation. Existing prefixes are resolved like resolve. A dangling symlink, non-directory, loop, permission error, or parent component in the missing suffix is an error. The result is not proof of containment or authorization.",
+            &["path", "filesystem", "resolution"],
+        )),
         ("Path", "read_text") => Some((
             "Reads a UTF-8 file into Str.",
             "Use read_bytes when invalid or opaque byte content is valid input.",

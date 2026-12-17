@@ -18,16 +18,6 @@ proc adapter() -> Result[Str, Error] {
   Ok(f"{fs.cwd()?}/dev/performance/compression/bun/adapter.mjs")
 }
 
-# `text` repeated `count` times, as bytes.
-pure repeated(text: Str, count: Int) -> Bytes {
-  let parts = collect {
-    for _ in range(count) {
-      yield text
-    }
-  }
-  bytes.from_text(parts.join(""))
-}
-
 # The names in `directory`, sorted.
 proc names(directory: Path) -> Result[List[Str], Error] {
   Ok(fs.children(directory)? |> map .name |> sort)
@@ -37,7 +27,7 @@ test test_failed_decode_preserves_destination_and_removes_temporary_file { |ctx|
   let bun = bun_binary()?
   let script = adapter()?
   let plain = fp"{ctx.temp_root}/plain"
-  plain.write(repeated("data", 100))
+  plain.write(b"data".repeat(100)?)
   for algorithm in ["gzip", "zstd"] {
     let encoded = run.capture --bytes --timeout=20s $bun $script stream compress $algorithm default - - < $plain
     assert encoded.status.shell_code()? == 0
@@ -131,7 +121,7 @@ test test_interrupt_while_streaming_stdin_preserves_signal_death { |ctx|
   let bun = bun_binary()?
   let script = adapter()?
   let data = fp"{ctx.temp_root}/data"
-  data.write(repeated("a", 262144))
+  data.write(b"a".repeat(262144)?)
   for name in SIGNALS.keys() {
     for algorithm in ["gzip", "zstd"] {
       tempdir root at fp"{ctx.temp_root}/case" {

@@ -90,11 +90,13 @@ test test_workflow_files_are_required { |ctx|
   assert workflows.problems(root)? == [".github/workflows: no workflow file"]
 }
 
-test test_shell_words_follow_posix_quoting {
-  assert workflows.shell_words("a 'b c' \"d \\\"e\\\"\" f\\ g") == ["a", "b c", "d \"e\"", "f g"]
-  assert workflows.shell_words("a && b; c") == ["a", "&&", "b;", "c"]
-  assert workflows.shell_words("''") == [""]
-  assert workflows.shell_words("a 'open") == null
+test test_workflow_words_preserve_quoted_paths_and_skip_unfinished_lines { |ctx|
+  let script = "sh 'tools/two words.sh'\nsh tools/escaped\\ space.sh\nsh 'unclosed\nmake all"
+  let workflow = WORKFLOW.replace("make all", with: script.replace("\n", with: "\n          "))
+  let root = tree(ctx, "workflows-quoted", workflow)?
+  fp"{root}/tools/two words.sh".write("")
+  fp"{root}/tools/escaped space.sh".write("")
+  assert workflows.problems(root)? == []
 }
 
 test test_dev_help_lines_must_name_commands {

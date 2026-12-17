@@ -439,3 +439,69 @@ test test_prefer_collect_uses_project_width_for_replacement_layout { |ctx|
   assert report.status.exited_with(1), report.stderr
   assert "yield combine(\n" in report.stderr, report.stderr
 }
+
+test test_set_from_collect_at_script_scope { |ctx|
+  test.expect(
+    ctx,
+    """let names = ["amy", "bea", "amy"]
+let immediate = set.from(collect {
+  for name in names {
+    yield name
+  }
+})
+assert immediate.len() == 2
+assert "amy" in immediate
+assert "bea" in immediate
+assert "absent" not in immediate
+""",
+    status: 0,
+  )?
+}
+
+test test_set_from_collect_in_a_typed_proc { |ctx|
+  test.expect(
+    ctx,
+    """proc unique_names(values: List[Str]) -> Result[Set[Str], Error] {
+  let unique = set.from(collect {
+    for name in values {
+      yield name
+    }
+  })
+  Ok(unique)
+}
+let unique = unique_names(["amy", "bea", "amy"])?
+assert unique.len() == 2
+assert "amy" in unique
+assert "bea" in unique
+assert (unique_names([])?).is_empty()
+""",
+    status: 0,
+  )?
+}
+
+test test_set_from_a_typed_collect_list_remains_supported { |ctx|
+  test.expect(
+    ctx,
+    """let names = ["amy", "bea", "amy"]
+let listed: List[Str] = collect {
+  for name in names {
+    yield name
+  }
+}
+let unique = set.from(listed)
+assert unique.len() == 2
+assert "amy" in unique
+assert "bea" in unique
+""",
+    status: 0,
+  )?
+}
+
+test test_set_from_collect_rejects_an_incompatible_yield { |ctx|
+  test.expect(
+    ctx,
+    "let bad: Set[Str] = set.from(collect { yield 7 })\n",
+    status: 2,
+    stderr: ["expected Str, found Int"],
+  )?
+}
