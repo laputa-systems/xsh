@@ -747,15 +747,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** S
 
-### XSH-345 · P4 · The par-map early-exit test fails under heavy host load
-
-- **Area:** Tests, concurrency
-- **Where:** `test_leaving_a_work_list_early_stops_the_items_still_running` in `tests/xsh/par-map-work-list.xsh`
-- **Problem:** In lane 90's coverage parity sweep at `a8af81e72` this was the only difference (516 the same, 1 DIFF), with the host under full native sweep load. Reruns gave 0 of 16 failures on master and 0 of 16 on the candidate, so it depends on load, not on the route. The failure output was not kept.
-- **Recommendation:** Reproduce under load (run the file in a loop beside a full native sweep) and capture the failure; replace any timing assumption in the test with an explicit handshake.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-349 · P4 · Path.exists with an argument misses the PathExists row
 
 - **Area:** Evaluator, performance
@@ -843,15 +834,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `Units::calls` and `Units::linked` in `src/runtime/eval/lowered_run/units.rs`
 - **Problem:** The calls an importer makes into an import are taken from all of the importer's checked calls, including calls in functions its reachable code never reaches, so a unit is built (and stored) for an import whose only calls are unreachable, although the importer's program then contains no call that uses it (lane 89 review, round four).
 - **Recommendation:** Offer an import only when a call into it lies in a function the importer's reachability pass keeps; the pass that decides linking already computes the unreachable functions.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-389 · P4 · list-argument-growth.xsh fails its wall-clock linearity check under host load
-
-- **Area:** Tests
-- **Where:** `tests/xsh/list-argument-growth.xsh::test_appending_to_a_record_list_binding_is_linear`
-- **Problem:** The test asserts that 4x the iterations take less than 8x the time. In lane 89's warm sweep at load average about 35 it failed once (101 ms against a 57 ms bound); rerun five times on the same warm cache it passed every time.
-- **Recommendation:** Compare a counted quantity (allocations, instructions or operations) instead of wall time, or take the minimum of several timed runs per size.
 - **Fix with:** none
 - **Effort:** S
 
