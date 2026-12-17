@@ -159,7 +159,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
         "module.net.upload",
         &["`User-Agent: xsh/<version>`", "redirect_limit and fail_status behave as for net.request"],
     ),
-    ("module.net.download", &["NAME.tmp.PID.COUNT"]),
+    ("module.net.download", &[".NAME.RANDOM.tmp", "created exclusively", "fs.temp_sibling"]),
     ("module.net.pool", &["idle_timeout must be positive"]),
     (
         "module.net.validate_root_bundle",
@@ -344,7 +344,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "fs.root_install_file and its _sha256 form",
             "linux.depmod",
             "a name that exists is drawn again",
-            "net.download is the exception",
+            "atomic net.download",
         ],
     ),
     (

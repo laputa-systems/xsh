@@ -221,9 +221,11 @@ print f"{m.pick(r)} {m.f(r)}"
 match raw.require(Dynamic) { Ok(_) => print "dynamic accepted"; Err(error) => print f"dynamic {error.message}" }
 let tunes = raw.require(Tunes)?
 print f"{tunes.tune(value_pick.Settings(name: "a")).level} {tunes.tuned(value_pick.Settings(name: "b")).level}"
+print (raw.require(Tunes)?.tune(value_pick.Settings(name: "c")).level)
+print (raw.require(Tunes)?.tuned(value_pick.Settings(name: "d")).level)
 match raw.require(WrongValue) { Ok(_) => print "value accepted"; Err(error) => assert error is MismatchedExport }
 """, status: 0, args: [f"{root}/value_pick.xsh"], env: {XSH_MODULE_PATH: root})?
-  assert output.stdout == "1 1\ndynamic accepted\n1 1\n", output.stdout
+  assert output.stdout == "1 1\ndynamic accepted\n1 1\n1\n1\n", output.stdout
 }
 
 # A statically imported module meets a contract entry that holds a callable

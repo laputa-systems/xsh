@@ -1,7 +1,8 @@
 use rustix::fs::{FileType, Mode, OFlags};
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub(crate) const PREPARED_CACHE_RECEIPT_ENV: &str = "XSH_PREPARED_CACHE_RECEIPT";
 
@@ -64,11 +65,42 @@ const PROOFS: [(Proof, &str); 5] = [
 ];
 const PHASES: [(ImagePhase, &str); 4] =
     [(ImagePhase::Decode, "decode"), (ImagePhase::Structure, "structure"), (ImagePhase::Proof, "proof"), (ImagePhase::Full, "full")];
-const UNREACHED: u8 = u8::MAX;
+#[derive(Clone, Copy)]
+pub(crate) enum PreparationKind {
+    Interface,
+    Command,
+    Whole,
+}
 
-static ENTRY_LOOKUP: AtomicU8 = AtomicU8::new(UNREACHED);
-static ENTRY_STORE: AtomicU8 = AtomicU8::new(UNREACHED);
-static ENTRY_PROOF: AtomicU8 = AtomicU8::new(Proof::Absent as u8);
+impl PreparationKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Interface => "interface",
+            Self::Command => "command",
+            Self::Whole => "whole",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EntryReceipt {
+    kind: PreparationKind,
+    lookup: Lookup,
+    store: Store,
+    proof: Proof,
+}
+
+thread_local! {
+    // One entry script is prepared and reported on the calling thread.
+    // Keep profiling, embedded checks and unrequested receipts allocation-free.
+    static ENTRIES: RefCell<Option<Vec<EntryReceipt>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn begin_entry_recording() {
+    let requested = std::env::var_os(PREPARED_CACHE_RECEIPT_ENV).is_some();
+    ENTRIES.with(|entries| *entries.borrow_mut() = requested.then(Vec::new));
+}
+
 static PHASE_COUNTS: [AtomicU32; PHASES.len()] = [const { AtomicU32::new(0) }; PHASES.len()];
 static PHASE_NANOS: [AtomicU64; PHASES.len()] = [const { AtomicU64::new(0) }; PHASES.len()];
 static MODULE_LOOKUPS: [AtomicU32; LOOKUPS.len()] = [const { AtomicU32::new(0) }; LOOKUPS.len()];
@@ -105,18 +137,20 @@ pub(crate) fn units(lookups: impl IntoIterator<Item = UnitLookup>) {
     }
 }
 
-pub(crate) fn entry(lookup: Lookup, store: Store) {
-    ENTRY_LOOKUP.store(lookup as u8, Ordering::Relaxed);
-    ENTRY_STORE.store(store as u8, Ordering::Relaxed);
-    ENTRY_PROOF.store(Proof::Absent as u8, Ordering::Relaxed);
+pub(crate) fn entry(kind: PreparationKind, lookup: Lookup, store: Store, proof: Proof) {
+    ENTRIES.with(|entries| {
+        if let Some(entries) = entries.borrow_mut().as_mut() {
+            entries.push(EntryReceipt { kind, lookup, store, proof });
+        }
+    });
 }
 
 pub(crate) fn entry_store(store: Store) {
-    ENTRY_STORE.store(store as u8, Ordering::Relaxed);
-}
-
-pub(crate) fn entry_proof(proof: Proof) {
-    ENTRY_PROOF.store(proof as u8, Ordering::Relaxed);
+    ENTRIES.with(|entries| {
+        if let Some(entry) = entries.borrow_mut().as_mut().and_then(|entries| entries.last_mut()) {
+            entry.store = store;
+        }
+    });
 }
 
 /// Runs one phase of loading a stored image, counting it and its monotonic
@@ -136,8 +170,9 @@ pub(crate) fn module(lookup: Lookup, store: Store) {
 }
 
 pub(crate) fn write_if_requested() {
+    let entries = ENTRIES.with(|entries| entries.borrow_mut().take());
     let Some(path) = std::env::var_os(PREPARED_CACHE_RECEIPT_ENV) else { return };
-    let line = take_line(std::env::var_os(super::PREPARED_CACHE_ENV).as_deref());
+    let line = take_line(std::env::var_os(super::PREPARED_CACHE_ENV).as_deref(), entries.as_deref().unwrap_or_default());
     let path = Path::new(&path);
     if !path.is_absolute() || inside_cache_directory(path) {
         return;
@@ -171,19 +206,31 @@ fn inside_cache_directory(path: &Path) -> bool {
     matches!((canonical_parent, canonical_directory), (Some(parent), Some(directory)) if parent.starts_with(&directory))
 }
 
-fn take_line(setting: Option<&std::ffi::OsStr>) -> String {
+fn take_line(setting: Option<&std::ffi::OsStr>, entries: &[EntryReceipt]) -> String {
     let policy = match setting {
         None => "default",
         Some(value) if Path::new(value).is_absolute() => "directory",
         Some(_) => "off",
     };
-    let lookup = LOOKUPS.get(usize::from(ENTRY_LOOKUP.swap(UNREACHED, Ordering::Relaxed))).map_or("unreached", |(_, name)| *name);
-    let store = STORES.get(usize::from(ENTRY_STORE.swap(UNREACHED, Ordering::Relaxed))).map_or("unreached", |(_, name)| *name);
-    let proof = PROOFS[usize::from(ENTRY_PROOF.swap(Proof::Absent as u8, Ordering::Relaxed))].1;
+    let (lookup, store, proof) = entries.last().map_or(("unreached", "unreached", "none"), |entry|
+        (LOOKUPS[entry.lookup as usize].1, STORES[entry.store as usize].1, PROOFS[entry.proof as usize].1));
     let mut line = format!(
-        "{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"pid\":{},\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\",\"proof\":\"{proof}\"}},\"modules\":{{",
+        "{{\"receipt\":\"xsh-prepared-cache\",\"version\":1,\"pid\":{},\"policy\":\"{policy}\",\"entry\":{{\"lookup\":\"{lookup}\",\"store\":\"{store}\",\"proof\":\"{proof}\"}}",
         std::process::id(),
     );
+    if entries.len() > 1 {
+        line.push_str(",\"preparations\":[");
+        for (index, entry) in entries.iter().enumerate() {
+            if index != 0 { line.push(','); }
+            let kind = entry.kind.name();
+            let lookup = LOOKUPS[entry.lookup as usize].1;
+            let store = STORES[entry.store as usize].1;
+            let proof = PROOFS[entry.proof as usize].1;
+            line.push_str(&format!("{{\"kind\":\"{kind}\",\"lookup\":\"{lookup}\",\"store\":\"{store}\",\"proof\":\"{proof}\"}}"));
+        }
+        line.push(']');
+    }
+    line.push_str(",\"modules\":{");
     let counts = LOOKUPS.iter().map(|(_, name)| name).zip(&MODULE_LOOKUPS)
         .chain(STORES.iter().map(|(_, name)| name).zip(&MODULE_STORES))
         .map(|(name, count)| format!("\"{name}\":{}", count.swap(0, Ordering::Relaxed)))

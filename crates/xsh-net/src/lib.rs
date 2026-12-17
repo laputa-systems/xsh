@@ -33,7 +33,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1745,14 +1745,9 @@ fn prepare_download_destination(download: &NetDownload) -> NetResult<Arc<Downloa
         fs::create_dir_all(parent).map_err(|error| NetError::from_io("net-dest", error))?;
     }
     let (path, file) = if download.atomic {
-        loop {
-            let path = temp_download_path(&download.dest);
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => break (path, Some(file)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(NetError::from_io("net-write", error)),
-            }
-        }
+        let (path, file) = create_download_staging(&download.dest)
+            .map_err(|error| NetError::from_io("net-write", error))?;
+        (path, Some(file))
     } else {
         (download.dest.clone(), None)
     };
@@ -1855,14 +1850,18 @@ fn validate_headers(headers: &[NetHeader]) -> NetResult<()> {
     Ok(())
 }
 
-fn temp_download_path(dest: &Path) -> PathBuf {
-    let mut name = dest
-        .file_name()
-        .map(|name| name.to_os_string())
-        .unwrap_or_else(|| "download".into());
-    static NEXT_DOWNLOAD: AtomicU64 = AtomicU64::new(0);
-    name.push(format!(".tmp.{}.{}", std::process::id(), NEXT_DOWNLOAD.fetch_add(1, Ordering::Relaxed)));
-    dest.with_file_name(name)
+fn create_download_staging(dest: &Path) -> io::Result<(PathBuf, File)> {
+    let leaf = dest.file_name().unwrap_or_else(|| std::ffi::OsStr::new("download"));
+    let parent = dest.parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let prefix = xsh_root::staging::atomic_temp_prefix(leaf);
+    let staged = xsh_root::staging::atomic_temp_builder(&prefix)
+        // DownloadOutput retains ownership of cancellation and publication.
+        .disable_cleanup(true)
+        .make_in(parent, |candidate| OpenOptions::new().write(true).create_new(true).open(candidate))?;
+    let path = staged.path().to_path_buf();
+    Ok((path, staged.into_parts().0))
 }
 
 /// Classifies an I/O failure while establishing a connection. Anything that is
@@ -2487,8 +2486,9 @@ mod download_publication_tests {
     fn destination_created_during_transfer_is_preserved() {
         let dir = directory("no-replace");
         let dest = dir.join("output");
-        let staging = temp_download_path(&dest);
-        fs::write(&staging, b"download").unwrap();
+        let (staging, mut file) = create_download_staging(&dest).unwrap();
+        file.write_all(b"download").unwrap();
+        drop(file);
         fs::write(&dest, b"sentinel").unwrap();
         assert!(finalize_atomic_download(&staging, &dest, false).is_err());
         assert_eq!(fs::read(&dest).unwrap(), b"sentinel");
@@ -2499,14 +2499,41 @@ mod download_publication_tests {
     fn same_process_downloads_own_distinct_staging_files() {
         let dir = directory("distinct");
         let dest = dir.join("output");
-        let first = temp_download_path(&dest);
-        let second = temp_download_path(&dest);
+        let (first, mut first_file) = create_download_staging(&dest).unwrap();
+        let (second, mut second_file) = create_download_staging(&dest).unwrap();
         assert_ne!(first, second);
-        fs::write(&first, b"first").unwrap();
-        fs::write(&second, b"second").unwrap();
+        for path in [&first, &second] {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(".output.") && name.ends_with(".tmp"), "{name}");
+            assert_eq!(name.len(), ".output.XXXXXX.tmp".len());
+        }
+        first_file.write_all(b"first").unwrap();
+        second_file.write_all(b"second").unwrap();
+        drop((first_file, second_file));
         finalize_atomic_download(&first, &dest, true).unwrap();
         finalize_atomic_download(&second, &dest, true).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"second");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn download_staging_truncates_long_names_by_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let dir = directory("long-staging");
+        let leaf = [vec![b'x'; 242], vec![0xff; 13]].concat();
+        let dest = dir.join(std::ffi::OsString::from_vec(leaf.clone()));
+        let (path, file) = create_download_staging(&dest).unwrap();
+        let name = path.file_name().unwrap().as_bytes();
+        assert_eq!(name.len(), 255);
+        assert_eq!(&name[..1], b".");
+        assert_eq!(&name[1..244], &leaf[..243]);
+        assert_eq!(&name[244..245], b".");
+        assert!(name[245..251].iter().all(u8::is_ascii_alphanumeric));
+        assert_eq!(&name[251..], b".tmp");
+        drop(file);
+        finalize_atomic_download(&path, &dest, false).unwrap();
+        assert!(dest.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -6,8 +6,7 @@
 ##! output is decoded independently outside the timed interval. A measured run
 ##! times fresh-process pairs on one CPU, selects one explicit level per codec
 ##! and product from the tuning files, and then measures the held-out files.
-##! A stream case writes its input through a FIFO, so each product reads a
-##! pipe and writes a pipe as it did under the Python driver.
+##! Stream cases redirect Bytes directly into the product's stdin pipe.
 
 use performance.compression.corpus
 use performance.compression.reference
@@ -299,29 +298,21 @@ proc names(directory: Path) -> Result[List[Str], Error] {
   Ok(fs.children(directory)? |> map .name |> sort)
 }
 
-# Runs `program` with `arguments` and stdin from `stdin` within three minutes
-# and returns its status, output and wall time. When `feed` is given, `dd`
-# copies it into the FIFO `stdin` while the program runs; the clock starts
-# after the feeder is started.
-proc launch(program: Str, arguments: List[Str], stdin: Path, feed: Path?) -> Result[Launched, Error] {
-  guard feed != null else {
-    let start = time.monotonic()?
-    let result = run.capture --bytes --timeout=180s $program @arguments < $stdin
-    let elapsed = time.monotonic()? - start
-    return Ok(Launched(code: result.status.shell_code()?, stdout: result.stdout, stderr: result.stderr, elapsed:))
-  }
-  let source = feed ?? stdin
-  let feeder = spawn run dd if=$source of=$stdin bs=65536 status=none ?
+# Feed stream cases through a pipe. File cases retain /dev/null, not an
+# empty pipe. The clock covers launch through output drain and process exit.
+proc launch(program: Str, arguments: List[Str], feed: Bytes?) -> Result[Launched, Error] {
   let start = time.monotonic()?
-  let result = run.capture --bytes --timeout=180s $program @arguments < $stdin
+  let result = if let data = feed {
+    run.capture --bytes --timeout=180s $program @arguments < $data
+  } else {
+    run.capture --bytes --timeout=180s $program @arguments < p"/dev/null"
+  }
   let elapsed = time.monotonic()? - start
-  let _ = wait feeder
   Ok(Launched(code: result.status.shell_code()?, stdout: result.stdout, stderr: result.stderr, elapsed:))
 }
 
 # Runs one product on one case in a fresh working directory, checks its
-# output, and returns the output and its ledger row. A stream case reads its
-# input through a FIFO that `dd` fills; the clock spans the product only.
+# output, and returns the output and its ledger row.
 proc observe(
   trial: Run,
   validated: Map[Map[Any]],
@@ -341,13 +332,8 @@ proc observe(
     let input = fp"{work}/input"
     let output = fp"{work}/output"
     var operands = []
-    var stdin = p"/dev/null"
-    let feed = fp"{scratch}/stdin-data"
     if streaming {
       operands = ["-", "-"]
-      feed.write(data)
-      stdin = fp"{scratch}/stdin"
-      fs.mkfifo(stdin, 0o600)
     } else {
       timestamp_file(input, data)
       output.write(b"old destination\n")
@@ -371,7 +357,7 @@ proc observe(
     env (fresh_source.ENVIRONMENT) {
       env ({LC_ALL: "C", XSH_MODULE_PATH: module_path}) {
         cd (work) {
-          launched = launch(program, arguments, stdin, if streaming { feed } else { null })?
+          launched = launch(program, arguments, if streaming { data } else { null })?
         }
       }
     }

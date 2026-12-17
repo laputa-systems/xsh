@@ -429,6 +429,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Effectful,
                     RuntimeOp::FsIsSymlink,
                 ),
+                method(
+                    "kind",
+                    vec![default_param("follow_symlinks", Type::Bool)],
+                    result(Type::Optional(Box::new(Type::Str))),
+                    Effectful,
+                    RuntimeOp::FsPathKind,
+                ),
             ]),
         },
         MethodReceiverSig {

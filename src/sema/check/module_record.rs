@@ -1281,7 +1281,7 @@ mod tests {
     }
 
     const GENERIC_MODULE: &str = "##! Generic helpers.\n\n## Returns its argument.\nexport pure same(value) { value }\n\n## Keeps each value.\nexport pure each(values: List[Int]) -> List[Int] {\n  collect {\n    for value in values {\n      yield same(value)\n    }\n  }\n}\n";
-    const INT_MODULE: &str = "##! Integer users.\nuse generic\n\n## An integer.\nexport pure int_value() -> Int { generic.same(1) }\n\n## Each integer.\nexport pure ints(values: List[Int]) -> List[Int] { generic.each(values) }\n";
+    const INT_MODULE: &str = "##! Integer users.\nuse generic\n\n## An integer.\nexport pure int_value() -> Int { generic.same(1) }\n\n## Each integer.\nexport pure ints(values: List[Int]) -> List[Int] {\n  collect {\n    for value in generic.each(values) {\n      yield value\n    }\n  }\n}\n";
     const STR_MODULE: &str = "##! String users.\nuse generic\n\n## A string.\nexport pure str_value() -> Str { generic.same(\"s\") }\n\n## Each string.\nexport pure strs() -> List[Int] { generic.each([1]) }\n";
     const INT_ENTRY: &str = "use generic\nuse int\nuse str\nprint f\"{int.int_value()}{str.str_value()}{int.ints([1]).len()}\"\n";
     const STR_ENTRY: &str = "use str\nuse int\nuse generic\nprint f\"{str.str_value()}{int.int_value()}{str.strs().len()}\"\n";
@@ -1376,6 +1376,16 @@ mod tests {
                     .collect::<std::collections::BTreeSet<_>>();
                 assert_eq!(named, std::collections::BTreeSet::from([record.key.source_id]), "round {round}: {} names rows outside its own source", record.key.module_key);
             }
+            let mut collect_sources = std::collections::BTreeSet::new();
+            for record in &users {
+                let output = &record.checked.get().expect("every imported module is checked").output;
+                for (statement, collect) in &output.collect_yields {
+                    assert_eq!(statement.source_id, record.key.source_id, "yield belongs to its checked module");
+                    assert_eq!(collect.source_id, record.key.source_id, "collect belongs to its checked module");
+                    collect_sources.insert(record.key.source_id);
+                }
+            }
+            assert_eq!(collect_sources.len(), 2, "the two imported collects both contribute facts");
             let now = users.iter().map(|record| {
                 (record.key.module_key.clone(), std::ptr::from_ref(record.checked.get().unwrap().body_fact_rows.get().expect("matched on first load")))
             }).collect::<std::collections::BTreeMap<_, _>>();

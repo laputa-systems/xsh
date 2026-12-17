@@ -86,7 +86,7 @@ pub(crate) use xattr::{xattr_get, xattr_list, xattr_remove, xattr_set};
 pub(crate) use prims::chmod as chmod_path;
 pub(crate) use prims::{
     CopyFile, Policy, SetTimes, TimeRequest, copy_file as copy_file_with, data_ranges, dev_major, dev_minor,
-    fd_stat, file_kind, link, makedev, mknod, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat, stat_root_entry,
+    fd_stat, file_kind, link, makedev, mknod, path_kind, rename_noreplace, set_owner, set_times, stat, stat_root as rooted_stat, stat_root_entry,
     statvfs_record, umask,
 };
 
@@ -991,7 +991,7 @@ pub(crate) fn rooted_exists(
     span: Span,
 ) -> Result<bool, RuntimeError> {
     let looked_up = if follow_symlinks {
-        root.open_file(path).map(drop)
+        root.open_stat_target(path).map(drop)
     } else {
         stat_root_entry(root, path, false).map(drop)
     };

@@ -6,7 +6,7 @@ use crate::loader::{
     EntryOperand, EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::prepared_cache::receipt::{self, Lookup, Proof, Store};
+use crate::prepared_cache::receipt::{self, Lookup, PreparationKind, Proof, Store};
 use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, StoredImage, Unread, replay_manifest};
 use crate::runtime::eval::{CliLowering, Evaluator, ImageProof, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
@@ -208,6 +208,7 @@ pub fn run_script_with_profile(options: RunOptions) -> (ScriptOutput, Option<Scr
 /// the process's stdout and stderr before any child that shares them runs, so
 /// script output and child output keep their order.
 pub fn run_script_with_shared_stdio(options: RunOptions) -> ScriptOutput {
+    receipt::begin_entry_recording();
     let prepared = {
         let _preparing = crate::runtime::process::Preparation::begin();
         try_prepare_program(&options)
@@ -619,6 +620,14 @@ fn diagnostic_attempt(
     }
 }
 
+fn receipt_preparation_kind(scope: EntryScope) -> PreparationKind {
+    match scope {
+        EntryScope::Complete => PreparationKind::Whole,
+        EntryScope::Cli(CliEntryProjection::Interface | CliEntryProjection::DeclaredHelp) => PreparationKind::Interface,
+        EntryScope::Cli(CliEntryProjection::Command(_)) => PreparationKind::Command,
+    }
+}
+
 fn prepare_entry_source(
     options: &RunOptions,
     file: &fs::File,
@@ -688,19 +697,19 @@ fn prepare_entry_source(
             let entry = locator.closure_entry(&sources, manifest);
             match prepared_from_cache(options, &Arc::new(sources), &entry, &module_roots, source_id, cache) {
                 Ok((prepared, proof)) => {
-                    receipt::entry(Lookup::Hit, Store::Unattempted);
-                    receipt::entry_proof(proof);
+                    receipt::entry(receipt_preparation_kind(scope), Lookup::Hit, Store::Unattempted, proof);
                     return (scope, true, Ok(prepared));
                 }
                 Err(missed) => lookup = missed,
             }
         }
-        receipt::entry(lookup, if cache.is_some() { Store::Declined } else { Store::Unattempted });
         let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
         let (sources, parsed, scope) = observe_phase_time(
             phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
             || load_entry_for_run(operand, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
         );
+        receipt::entry(receipt_preparation_kind(scope), lookup,
+            if cache.is_some() { Store::Declined } else { Store::Unattempted }, Proof::Absent);
         if !parsed.diagnostics.is_empty() {
             return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
         }

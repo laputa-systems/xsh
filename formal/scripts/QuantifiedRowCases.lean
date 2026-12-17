@@ -104,6 +104,48 @@ private def samples : List Sample :=
     ⟨"mutual_absent_nested_field", .mutual, .absentPayload, 2, none, false⟩,
     ⟨"recursive_proc_result", .procSelf, .nested (.int 11) true, 3, none, false⟩ ]
 
+private def firstField : NameId := ⟨⟨4, by decide⟩⟩
+private def secondField : NameId := ⟨⟨5, by decide⟩⟩
+
+private structure PeerSample where
+  name : String
+  first : Option Scalar
+  second : Option Scalar
+  count : Nat
+
+private def peerSamples : List PeerSample :=
+  [ ⟨"mutual_distinct_base", some (.int 7), some (.int 8), 0⟩,
+    ⟨"mutual_distinct_peer", some (.int 7), some (.int 8), 1⟩,
+    ⟨"mutual_distinct_str", some (.str "left"), some (.str "right"), 3⟩,
+    ⟨"mutual_distinct_absent_left", none, some (.int 8), 0⟩,
+    ⟨"mutual_distinct_absent_right", some (.int 7), none, 0⟩,
+    ⟨"mutual_distinct_conflicting_types", some (.int 7), some (.str "right"), 0⟩ ]
+
+private def renderPeerSample (sample : PeerSample) : IO Unit := do
+  let fields := [(firstField, "first", sample.first), (secondField, "second", sample.second)]
+  let inner := fields.foldr (fun (name, _, value) rest =>
+    match value with
+    | some value => .rowField name value.type rest
+    | none => rest) MonoType.rowEmpty
+  let row := MonoType.rowField outer (.record inner) .rowEmpty
+  let fieldsSource := fields.filterMap fun (_, label, value) =>
+    value.map fun n => s!"{label}: {n.source}"
+  let rowSource := "{outer: {" ++ String.intercalate ", " fieldsSource ++ "}}"
+  let invocation := s!"left({rowSource}, {sample.count})"
+  let left := "pure left(row, count) { if count == 0 { let {outer: {first, ..}, ..} = row; first } else { right(row, count - 1) } }"
+  let right := "pure right(row, count) { if count == 0 { let {outer: {second, ..}, ..} = row; second } else { left(row, count - 1) } }"
+  let program := s!"{left}\n{right}\nlet observed = {invocation}"
+  match inferPeerPayload outer firstField secondField row with
+  | .error reason =>
+    IO.println s!"\n{sample.name}\t{verdict reason}\t-\t-\n{program}\nlet _ = observed"
+  | .ok ty =>
+    let some rendered := typeText ty | throw (IO.userError s!"{sample.name}: unrendered type")
+    let value := runFixed .mutual
+      (fun peer => match peer with | .first => sample.first | .second => sample.second)
+      .first sample.count
+    let some observed := value | throw (IO.userError s!"{sample.name}: missing selected field")
+    IO.println s!"\n{sample.name}\t-\t{invocation}\t{rendered}\n{program}\nassert observed == {observed.source}"
+
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, observed type"
   for sample in samples do
@@ -122,3 +164,5 @@ def main : IO Unit := do
       let observed := runFixed sample.kind (fun _ => value) sample.entry.2 sample.steps
       let expected := if sample.kind == .procSelf then s!"Ok({observed.source})" else observed.source
       IO.println s!"\n{sample.name}\t-\t{sample.invocation}\t{rendered}\n{program}\nassert observed == {expected}"
+  for sample in peerSamples do
+    renderPeerSample sample

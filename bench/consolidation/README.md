@@ -95,8 +95,11 @@ The runner's monotonic clock measures process creation through stdout and stderr
 Fixture preparation and report writes are outside the interval. Reports retain
 raw samples and tool, script, helper, image, fixture, and source identities.
 Summaries report pooled medians, median absolute deviation, and round medians.
-Three separate fresh-process runs per tool and workload record peak RSS. The
-The image’s `/usr/bin/time` runs each workload as a child and reports its peak.
+Timed rows also record `cpu_ns` (child user plus system CPU, including waited
+descendants) and `status_max_rss_bytes` (raw wait peak that can include the
+Linux runner's high-water mark). Do not rank tools by the latter. Three
+separate fresh-process runs per tool and workload record comparable peak
+RSS. The image’s `/usr/bin/time` runs each workload as a child and reports its peak.
 The reported peak is not aggregate process-tree RSS.
 Keep complete reports with final measurements.
 
