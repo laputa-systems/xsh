@@ -1,5 +1,9 @@
 const PLAIN = b"hello hello hello compression sniff\n"
 
+# Node zlib.deflateSync and deflateRawSync of Buffer.from("hello"), default level.
+const ZLIB_HELLO = b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x15"
+const RAW_HELLO = b"\xcb\x48\xcd\xc9\xc9\x07\0"
+
 # A child script that decodes standard input to standard output with the
 # format named by its first argument, passing unrecognized input through when
 # a second argument is present.
@@ -109,10 +113,6 @@ test test_compression_detection_contract_errors { |ctx|
   test.error_kind(compression.transform(lzip, null, "auto", decode: true), "compression-transform")
 }
 
-# Node zlib.deflateSync and deflateRawSync of Buffer.from("hello"), default level.
-const ZLIB_HELLO = b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x15"
-const RAW_HELLO = b"\xcb\x48\xcd\xc9\xc9\x07\0"
-
 test test_compression_deflate_node_vectors_in_both_directions { |ctx|
   let root = test.temp_dir(ctx, name: "deflate-vectors")?
   let source = fp"{root}/plain"
@@ -141,7 +141,7 @@ test test_compression_deflate_binary_and_empty_streams { |ctx|
     source.write(data)
     for format in ["zlib", "deflate-raw"] {
       for level in [0, 9] {
-        compression.transform(source, packed, format, level: level, overwrite: true)
+        compression.transform(source, packed, format, level:, overwrite: true)
         compression.transform(packed, decoded, format, decode: true, overwrite: true)
         assert decoded.read_bytes()? == data, format
       }
@@ -157,7 +157,7 @@ test test_compression_deflate_rejects_wrong_framing_truncation_and_trailing_data
   for format in ["zlib", "deflate-raw"] {
     let vector = if format == "zlib" { ZLIB_HELLO } else { RAW_HELLO }
     let other = if format == "zlib" { RAW_HELLO } else { ZLIB_HELLO }
-    for bad in [b"", other, vector[0..(vector.len() - 1)], bytes.concat([vector, b"junk"])] {
+    for bad in [b"", other, vector[0..vector.len() - 1], bytes.concat([vector, b"junk"])] {
       packed.write(bad)
       test.error_kind(compression.transform(packed, destination, format, decode: true, overwrite: true), "compression-transform")
       assert destination.read_bytes()? == b"keep", format
