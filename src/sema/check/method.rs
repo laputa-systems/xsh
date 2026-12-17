@@ -888,10 +888,19 @@ impl Checker {
         sig: &ModuleFnSig,
         api: &str,
     ) {
-        if checked_argument.is_some() {
+        let params = crate::sema::builtin_templates::callable_parameters(sig);
+        if let Some(argument) = checked_argument {
+            if let Some(parameter) = params.first()
+                && let Some((name, quantifiers, rendered)) = self.uninstantiated_generic_callable_type(argument.ty)
+            {
+                let message = format!(
+                    "`{api}` takes `{}` as {}, which gives no instance for type parameter {} of generic `{name}` ({rendered}); pass a function with concrete parameter types",
+                    parameter.name, parameter.ty, quantifiers.join(", "),
+                );
+                self.error(argument.span, &message, DiagnosticCode::CheckCallableMismatch);
+            }
             return;
         }
-        let params = crate::sema::builtin_templates::callable_parameters(sig);
         let Ok(expanded) = crate::sema::arguments::expand_named_arguments(arena, args, |_| None) else {
             return;
         };
@@ -919,7 +928,13 @@ impl Checker {
             return Some((name.to_string(), quantifiers, rendered));
         }
         let checked = self.expr_types.get(&arena.arena.expr_span(expression))?;
+        drop(callables);
+        self.uninstantiated_generic_callable_type(checked)
+    }
+
+    fn uninstantiated_generic_callable_type(&self, checked: &Type) -> Option<(String, Vec<String>, String)> {
         let Type::SchemeCallable(id) = self.type_constraints.resolve(checked).ok()?.into_unvalidated() else { return None };
+        let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
         let relationship = callables.relationship(id).ok()?;
         let (quantifiers, rendered) = super::callable_contract::generic_scheme_parameters(relationship.canonical().scheme(), &callables)?;
         let names = relationship.targets().iter().map(|target| target.target().name.to_string()).collect::<Vec<_>>();
