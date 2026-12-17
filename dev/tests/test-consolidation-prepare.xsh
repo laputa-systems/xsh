@@ -192,3 +192,30 @@ test test_the_command_line_refusals_are_the_argparse_ones { |_|
   assert usage_of(["a", "--nope"])? == f"{usage}consolidation-prepare.xsh: error: unrecognized arguments: --nope\n"
   assert usage_of(["-h"])? == f"help {prepare.HELP}"
 }
+
+test test_prepare_resolves_an_existing_link_before_creating_its_missing_destination { |ctx|
+  let found = stage(ctx, "prepare-link", DIGEST_A, DIGEST_A, DIGEST_C, "FROM scratch\n")?
+  let real = fp"{found.base}/real"
+  real.mkdir()
+  let alias = fp"{found.base}/alias"
+  alias.symlink(to: p"real")
+  let destination = fp"{alias}/context"
+  let request = prepare.Request(destination:, arch: "amd64", base_image: null, tag: "t", build: false)
+  let _ = prepared_request(found, request)?
+  assert fp"{real}/context/preparation.json".exists()?
+  assert found.fetch_log.read_text()?.trim().ends_with(f" {real}/context amd64")
+}
+
+test test_prepare_refuses_unresolvable_destination_prefixes_without_writing { |ctx|
+  let found = stage(ctx, "prepare-unresolvable", DIGEST_A, DIGEST_A, DIGEST_C, "FROM scratch\n")?
+  let dangling = fp"{found.base}/dangling"
+  dangling.symlink(to: p"missing")
+  fp"{found.base}/file".write("unchanged")
+  for prefix in [dangling, fp"{found.base}/file"] {
+    let request = prepare.Request(destination: fp"{prefix}/context", arch: "amd64", base_image: null, tag: "t", build: false)
+    let _ = refusal(found, request)?
+  }
+  assert ! fp"{found.base}/missing".exists()?
+  assert fp"{found.base}/file".read_text()? == "unchanged"
+  assert ! found.fetch_log.exists()?
+}

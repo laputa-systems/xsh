@@ -126,22 +126,6 @@ export pure parse_request(argv: List[Str]) -> Result[Request, Error] {
   )
 }
 
-# The path made absolute against the working directory with its existing
-# prefix resolved: Python's `Path.resolve()`, which accepts a path that does not
-# exist yet.
-proc resolved(path: Path) [fs, error] -> Result[Path, Error] {
-  let absolute = if path.starts_with(p"/") { path } else { fp"{fs.cwd()?}/{path}" }
-  var tail = []
-  var head = options.normalized(f"{absolute}")
-  while ! head.exists() and head != p"/" {
-    tail = [head.name(), @tail]
-    head = head.parent()
-  }
-
-  let base = head.resolve()?
-  if tail.is_empty() { Ok(base) } else { Ok(fp"{base}/{tail.join("/")}") }
-}
-
 # Whether `path` is /tmp or below it.
 pure in_tmp(path: Path) -> Bool {
   path == p"/tmp" or path.starts_with(p"/tmp/")
@@ -197,7 +181,7 @@ export proc prepare(request: Request, suite: Path, xsh: Path) [fs, net, process,
     fail "base image identity or architecture differs from the requested target"
   }
 
-  let context = resolved(request.destination)?
+  let context = request.destination.resolve_lenient()?
   fail "preparation artifacts must live on disk outside /tmp" when in_tmp(context) or in_tmp(
     options.normalized(f"{request.destination}"),
   )
