@@ -2263,6 +2263,10 @@ proc prepared_harness(spec: contract.CommandSpec, output: Path, target_dir: Path
   let executable_path = fp"{executable}".resolve()?
   let owned = target_dir.resolve()?.display() + "/"
   return Err(PlanError.Invalid(detail: "Cargo test executable escapes owned products")) when ! executable_path.display().starts_with(owned)
+  let evidence = owned + ".gate-evidence"
+  if executable_path.display() == evidence or executable_path.display().starts_with(evidence + "/") {
+    return Err(PlanError.Invalid(detail: "Cargo test executable uses reserved gate evidence directory"))
+  }
   {...spec, executable: executable_path.display(), argv: [executable_path.display(), @harness_arguments(spec.argv)]}
 }
 
@@ -2382,9 +2386,62 @@ export pure reduced_verdict(outside: Int) -> Str {
 ## What the recorded evidence for a case says about the current source and products.
 export enum EvidenceState { Current(Int), Reduced(Int), Stale(Str), NotRun }
 
+pure case_evidence_name(id: Str) -> Str {
+  id.replace("%", with: "%25").replace("/", with: "%2F")
+}
+
 ## The record a case writes when it passes.
 export pure case_evidence_path(ctx: context.Context, id: Str) -> Path {
-  fp"{ctx.root}/.work/gate/cases/{id.replace("%", with: "%25").replace("/", with: "%2F")}.json"
+  fp"{ctx.root}/.work/gate/cases/{case_evidence_name(id)}.json"
+}
+
+# The local marker follows the checkout into a container even when every
+# checkout is mounted at /work. Creation never replaces another run's marker.
+proc cargo_evidence_directory(ctx: context.Context, create = false) [fs, error] -> Result[Path?, Error] {
+  let marker = fp"{ctx.root}/.work/gate/cargo-owner"
+  if ! marker.exists(follow_symlinks: false) {
+    return null unless create
+    stages.ensure_dir(marker.parent())
+    let scratch = fs.tempdir_in(marker.parent())?
+    let directory = scratch.host_path()?
+    let pending = fp"{directory}/owner"
+    pending.write(hash.sha256(directory.bytes()).hex())
+    match pending.rename(to: marker, overwrite: false) {
+      Ok(_) => {}
+      Err(cause) => { return Err(cause) when (cause.errno ?? 0) != 17 }
+    }
+  }
+  guard fs.stat(marker, follow_symlinks: false)?.kind == "file" else { fail "invalid Cargo evidence owner file" }
+  let owner = marker.read_text()?
+  guard owner.byte_len() == 64 and owner.delete("0123456789abcdef") == "" else {
+    fail "invalid Cargo evidence owner ID"
+  }
+  # Same filesystem as Cargo's artifacts, outside the collected profiles.
+  let base = fp"{ctx.target_dir}/.gate-evidence"
+  let directory = fp"{base}/{owner}"
+  for folder in [base, directory] {
+    if folder.exists(follow_symlinks: false) {
+      guard fs.stat(folder, follow_symlinks: false)?.kind == "dir" else { fail f"invalid Cargo evidence directory: {folder}" }
+    } else if create {
+      stages.ensure_dir(folder)
+    }
+  }
+  directory
+}
+
+proc unlink_cargo_evidence(file: Path) [fs, error] {
+  if file.exists(follow_symlinks: false) { file.unlink() }
+}
+
+proc prune_cargo_evidence(ctx: context.Context, profile: tests.TestProfile, directory: Path, plan: CatalogPlan) [fs, error] {
+  let known = catalogue(ctx, profile, Selection(areas: all_areas(), native_files: []), [])?
+  let names = [case_evidence_name(entry.id) for entry in known + plan.cases]
+  for held in directory.glob("*")? {
+    # No recursive deletes, symlink traversal, or lookups outside this owner.
+    if held.name() not in names and fs.stat(held, follow_symlinks: false)?.kind == "file" {
+      held.unlink()
+    }
+  }
 }
 
 pure full_evidence_path(ctx: context.Context) -> Path {
@@ -2406,18 +2463,27 @@ pure evidence_product_path(ctx: context.Context, product: EvidenceProduct) -> St
 }
 
 ## Writes the record for a case that passed.
-export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane = 0, laputa: LaputaBinding? = null) [fs, time, error] -> Result[Unit, Error] {
+export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane = 0, laputa: LaputaBinding? = null, cargo_original: EvidenceProduct? = null) [fs, time, error] -> Result[Unit, Error] {
   let directory = record_path.parent()
   if ! directory.exists() { directory.mkdir() }
   let record: EvidenceRecord = EvidenceRecord(case: id, source:, target:, profile:, products:, recorded_ms: time.now(), outside_lane:, laputa:)
-  record_path.write_atomic(json.encode(record)?)
+  let encoded = if let original = cargo_original {
+    json.encode({...record, cargo_original: original})?
+  } else {
+    json.encode(record)?
+  }
+  record_path.write_atomic(encoded)
 }
 
 ## Compares a stored record with the current source and products.
 export proc evidence_state(ctx: context.Context, record_path: Path, id: Str, current_source: Result[Str, Error], profile: Str, laputa: LaputaBinding? = null) [fs, process, env, time, error, io] -> Result[EvidenceState, Error] {
   return NotRun when ! record_path.exists()
-  let loaded = try { json.decode(record_path.read_text()?)?.require(EvidenceRecord)? }
-  let record = loaded ?? { |cause| return Stale(f"unreadable record: {cause.message}") }
+  let loaded = try { json.decode(record_path.read_text()?)? }
+  let data = loaded ?? { |cause| return Stale(f"unreadable record: {cause.message}") }
+  let record = data.require(EvidenceRecord) ?? { |cause| return Stale(f"unreadable record: {cause.message}") }
+  let cargo_original = (data.require(Record)?.get("cargo_original") ?? null).require(EvidenceProduct?) ?? {
+    |cause| return Stale(f"unreadable Cargo product: {cause.message}")
+  }
   return Stale("record belongs to another case") when record.case != id
   return Stale(f"target changed: {record.target} to {ctx.target.triple}") when record.target != ctx.target.triple
   return Stale(f"profile changed: {record.profile} to {profile}") when record.profile != profile
@@ -2430,7 +2496,23 @@ export proc evidence_state(ctx: context.Context, record_path: Path, id: Str, cur
     return Stale("Laputa root changed") when seen.root != ran.root
     return Stale("Laputa source changed") when seen.source != ran.source
   }
-  for product in record.products {
+  var required = record.products
+  if let original = cargo_original {
+    let owner = cargo_evidence_directory(ctx) ?? { |cause| return Stale(f"Cargo evidence unavailable: {cause.message}") }
+    guard let directory = owner else { return Stale("missing Cargo evidence owner") }
+    let retained = evidence_product(ctx, fp"{directory}/{case_evidence_name(id)}".display(), original.digest, original.mode)
+    return Stale("missing retained Cargo harness binding") when retained not in record.products
+    let location = evidence_product_path(ctx, original)
+    # Only an absent transient artifact is allowed; a replacement at the
+    # original path must still match what actually executed.
+    let available = try { fp"{location}".exists(follow_symlinks: false)? }
+    match available {
+      Ok(true) => { required = [original, @required] }
+      Ok(false) => {}
+      Err(cause) => { return Stale(f"product unavailable: {location}: {cause.message}") }
+    }
+  }
+  for product in required {
     let location = evidence_product_path(ctx, product)
     let observed = try { bind_product(ctx, location, location, id, 30000000000)? }
     match observed {
@@ -2582,6 +2664,9 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
     }
   }
   tests.run_commands(focused_product_builds(ctx, profile, plan.products, planned_commands)?)
+  let prepare_cargo = ![spec for spec in planned_commands if spec.executable == "cargo" and spec.argv[1] == "test"].is_empty()
+  let cargo_evidence = if prepare_cargo { cargo_evidence_directory(ctx, create: true)? } else { null }
+  if let owner = cargo_evidence { prune_cargo_evidence(ctx, profile, owner, plan) }
   var native: NativeUser? = null
   var native_prepared = false
   let binding_started = time.monotonic()?
@@ -2592,6 +2677,14 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
   var harness_bindings: Map[ProductObservation] = {}
   for entry in plan.cases {
     case_evidence_path(ctx, entry.id).remove()
+    let retained_path = if let owner = cargo_evidence { fp"{owner}/{case_evidence_name(entry.id)}" } else { null }
+    if let retained = retained_path { unlink_cargo_evidence(retained) }
+    var recorded = false
+    defer {
+      if ! recorded {
+        if let retained = retained_path { unlink_cargo_evidence(retained) }
+      }
+    }
     var commands: List[contract.CommandSpec] = []
     var outside_lane = 0
     var compiled = false
@@ -2600,7 +2693,17 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
       RunCommand(spec) => {
         if spec.executable == "cargo" and spec.argv[1] == "test" {
           let key = harness_build_argv(spec.argv).join("\0")
+          var reusable = null
           if let Ok(executable) = harnesses.get(key) {
+            if fp"{executable}".exists(follow_symlinks: false) {
+              reusable = executable
+            } else {
+              # Pruned artifacts must be prepared by Cargo again. Never run
+              # the evidence link or treat a present changed binary as a hit.
+              harness_bindings = {cached_path: value for {key: cached_path, value} in harness_bindings if cached_path != executable}
+            }
+          }
+          if let executable = reusable {
             commands = [{...spec, executable: executable, argv: [executable, @harness_arguments(spec.argv)]}]
             harness = executable
           } else {
@@ -2853,7 +2956,17 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
           return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2 and command.executable == xsht and command.argv[1] == "test"
           return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
           if let executable = harness {
-            let current = bind_product(ctx, executable, executable, entry.id, available_ns - (time.monotonic()? - case_started))?
+            guard let retained = retained_path else {
+              return Err(ExecutionError.ProductUnavailable(product: executable, detail: "missing Cargo evidence directory"))
+            }
+            match fp"{executable}".hardlink(at: retained) {
+              Ok(_) => {}
+              Err(cause) => {
+                return Err(ExecutionError.ProductUnavailable(product: executable,
+                  detail: f"Cargo evidence requires hard links in the target filesystem: {cause.message}"))
+              }
+            }
+            let current = bind_product(ctx, retained.display(), executable, entry.id, available_ns - (time.monotonic()? - case_started))?
             return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_bindings.get(executable)?
           }
           require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
@@ -2870,11 +2983,17 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
       RunCommand(_) | DocumentationCheck => {
         print reduced_verdict(outside_lane) when outside_lane > 0
         var bound = [evidence_product(ctx, tests.product_path(ctx, profile, binding.product).display(), binding.digest, binding.mode) for binding in products]
+        var cargo_original: EvidenceProduct? = null
         if let executable = harness {
           let observed = harness_bindings.get(executable)?
-          bound += [evidence_product(ctx, executable, observed.digest, observed.mode)]
+          guard let retained = retained_path else {
+            return Err(ExecutionError.ProductUnavailable(product: executable, detail: "missing Cargo evidence path"))
+          }
+          bound += [evidence_product(ctx, retained.display(), observed.digest, observed.mode)]
+          cargo_original = evidence_product(ctx, executable, observed.digest, observed.mode)
         }
-        store_evidence(case_evidence_path(ctx, entry.id), entry.id, source, bound, ctx.target.triple, tests.profile_name(profile), outside_lane:)
+        store_evidence(case_evidence_path(ctx, entry.id), entry.id, source, bound, ctx.target.triple, tests.profile_name(profile), outside_lane:, cargo_original:)
+        recorded = true
       }
       Alias | ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {}
     }

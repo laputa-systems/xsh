@@ -2380,9 +2380,14 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "True for a regular file with any execute bit set. It follows symbolic links, as test -x does, so a link answers for what it names; a dangling link and a link loop are false. Unlike test -x it reads the mode bits and does not ask whether this process may execute the file. The result describes the host at lookup time; permission and other lookup failures remain errors. A missing path fails with kind fs-executable. is_dir, is_file, is_symlink and metadata do not follow a link in the last component.",
             &["path", "filesystem", "metadata"],
         )),
+        ("Path", "kind") => Some((
+            "Returns the entry kind or null for a missing path.",
+            "One lookup returns the kind from fs.stat: file, dir, symlink, fifo, socket, block, char or other. By default it inspects the final link itself, even if dangling. With follow_symlinks: true it inspects the target. A missing component (ENOENT) or a non-directory prefix (ENOTDIR) gives null. Other failures, including permission errors and link loops during lookup, remain fs-stat errors.",
+            &["path", "filesystem", "metadata", "kind"],
+        )),
         ("Path", "is_dir" | "is_file" | "is_symlink") => Some((
             "Tests what kind of filesystem entry a path is.",
-            "The answer is the kind metadata reports for the path itself: a symbolic link in the last component is not followed, so only is_symlink is true for a link. A path that does not exist is an error, as it is for metadata. p.is_dir() is exactly p.metadata()?.kind == \"dir\", and likewise for \"file\" and \"symlink\", without building the entry. A missing path fails with kind fs-metadata, not false; ask exists() first where absence is expected. Every other kind of entry, such as a socket or a device, is false for all three. lint.prefer-path-kind rewrites a kind comparison to the call, and != to the negated call.",
+            "The answer is the kind metadata reports for the path itself: a symbolic link in the last component is not followed, so only is_symlink is true for a link. A path that does not exist is an error, as it is for metadata. p.is_dir() is exactly p.metadata()?.kind == \"dir\", and likewise for \"file\" and \"symlink\", without building the entry. A missing path fails with kind fs-metadata, not false; ask kind() when absence is expected. Every other kind of entry, such as a socket or a device, is false for all three. lint.prefer-path-kind rewrites a kind comparison to the call, and != to the negated call.",
             &["path", "filesystem", "metadata", "kind"],
         )),
         ("Path", "du") => Some((
