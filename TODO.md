@@ -612,15 +612,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-469 · P3 · Keep Python JSON fallback only where native decoding differs
-
-- **Area:** stdlib · json codec
-- **Where:** `json.decode`; `dev/performance/results.xsh` (`decode_json`, `py_loads`)
-- **Problem:** Native decoding already rejects duplicate object keys, preserves decimal/exponent values as Float, and returns `CodecError.Overflow` outside signed i64. Native tests pin these boundaries. The performance decoder already uses the native codec on its compatible fast path. Its Python-compatible fallback still handles differences in accepted inputs (including repeated keys when permitted), number representations, and error text and positions.
-- **Recommendation:** Compare each remaining performance-reader call site against the native contract. Remove fallback use where selected inputs and diagnostics are equivalent; document and retain Python behavior where a byte/status compatibility contract still requires it. Do not expand native numeric or duplicate-key behavior implicitly.
-- **Fix with:** architect
-- **Effort:** M
-
 ### XSH-480 · P3 · The code mode report takes minutes in the debug build because the bootstrap runs in the interpreter
 
 - **Area:** Bench codemode, performance
