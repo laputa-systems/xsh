@@ -464,7 +464,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "spawn") => Some((
             "Starts a typed command in the background and returns its pid record.",
-            "The command's stdin, stdout, and stderr redirections apply; a stream it does not redirect is connected to /dev/null. A redirection that cannot be opened is an error and the command does not start. The record's command is the target and its argv is the vector the child received, argv[0] first. The returned pid record does not carry lexical ownership. The child is released to the background reaper; use the spawn language form when a scope must own a ProcessHandle.",
+            "The command's stdin, stdout, and stderr redirections apply; a stream it does not redirect is connected to /dev/null. A redirection that cannot be opened is an error and the command does not start. The record's command is the target and its argv is the vector the child received, argv[0] first. The returned pid record does not carry lexical ownership. The child is released to the background reaper; use the spawn language form when a scope must own a ProcessHandle. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
             &["process", "ownership", "handle"],
         )),
         ("process", "wait") => Some((
@@ -1520,7 +1520,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("process", "run") => Some((
             "Runs a typed command and returns its process status.",
-            "A nonzero child status is status data unless the plan has an explicit accept policy; policy rejection returns ProcessError.UnexpectedExit with the actual status. Setup and execution failures remain errors.",
+            "A nonzero child status is status data unless the plan has an explicit accept policy; policy rejection returns ProcessError.UnexpectedExit with the actual status. Setup and execution failures remain errors. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
             &["process", "status-data", "execution"],
         )),
         ("process", "wait_any") => Some((
@@ -2259,6 +2259,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Reads a UTF-8 file into Str.",
             "Use read_bytes when invalid or opaque byte content is valid input.",
             &["path", "filesystem", "utf8"],
+        )),
+        ("Path", "write_new") => Some((
+            "Creates a new file and writes text or bytes without replacing an entry.",
+            "Fails with EEXIST for any existing final entry, including a dangling symlink. Exclusive creation is atomic, but the file is visible while data is written. This does not synchronize data or the parent directory.",
+            &["path", "filesystem", "exclusive"],
         )),
         ("Path", "write_atomic") => Some((
             "Atomically replaces a path with text or bytes.",

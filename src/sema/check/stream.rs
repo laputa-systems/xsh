@@ -1383,7 +1383,7 @@ mod inferred_sort_key_tests {
         assert!(!checked.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error), "{:?}", checked.diagnostics);
 
         for source in [
-            "pure unsupported() { [1] |> map { |item| 1.5 } |> sort }\n",
+            "pure unsupported() { [1] |> map { |item| 1ms } |> sort }\n",
             "pure unresolved() { [] |> sort }\n",
             "pure empty_source() -> Int { let ignored = [] |> map { |item| return 1 } |> sort |> take(0); 0 }\n",
             "pure maybe_source(items: List[Int]) -> Int { let ignored = items |> map { |item| return 1 } |> sort |> take(0); 0 }\n",
@@ -1484,7 +1484,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
     #[test]
     fn deferred_sort_key_domains_reject_unsupported_and_dynamic_siblings() {
         for (key_type, key_value, expected) in [
-            ("Float", "1.5", DiagnosticCode::CheckStreamSort),
+            ("Duration", "1ms", DiagnosticCode::CheckStreamSort),
             ("List[Str]", "[\"a\"]", DiagnosticCode::CheckStreamSort),
             ("Str?", "null", DiagnosticCode::CheckStreamSort),
             ("Any", "key", DiagnosticCode::CheckDynamicBoundary),
@@ -1512,7 +1512,7 @@ test noncompleting_map_sort_preserves_pipeline_demand {
     #[test]
     fn generic_key_predicates_reject_distinct_invalid_domains_and_row_tails() {
         for (body, rejected) in [
-            ("[value] |> sort", "Float"),
+            ("[value] |> sort", "Duration"),
             ("[value] |> sort", "UInt"),
             ("[value] |> sort", "Bytes"),
             ("[value] |> sort", "List[Int]"),

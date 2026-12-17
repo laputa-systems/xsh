@@ -2,12 +2,24 @@ use super::{
     Evaluator, Arc, BTreeMap, CancellationPolicy, ChildWaitOutcome, ControlFlow, Duration, Instant,
     LoweredValue, NativeArgumentValues, ProcessInvocation, RunError, RuntimeError, RuntimeOp, Span,
     SpawnOptions, display_spawn_argv, lowered_command_arg, lowered_duration_arg,
-    lowered_process_handle_list_arg, lowered_process_run_error, lowered_process_wait_any_record,
+    lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
+    lowered_process_wait_any_record,
     lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
     path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command,
 };
 use crate::runtime::process::{WAIT_POLL, await_child_exit, open_child_exit_fd};
 use std::os::fd::OwnedFd;
+
+pub(super) fn parse_child_umask(mask: Option<i64>) -> Result<Option<u16>, RunError> {
+    let Some(mask) = mask else { return Ok(None) };
+    let mask = u16::try_from(mask).ok().filter(|mask| *mask <= 0o777).ok_or_else(|| {
+        RunError::new("spawn", "umask must be in 0..=0o777")
+    })?;
+    if !cfg!(target_os = "linux") {
+        return Err(RunError::new("spawn", "child umask requires Linux"));
+    }
+    Ok(Some(mask))
+}
 
 impl Evaluator {
     pub(super) fn eval_lowered_process_which_values(
@@ -39,6 +51,7 @@ impl Evaluator {
                     redirections: Vec::new(),
                     timeout: None,
                     cpu_max: None,
+                    child_umask: None,
                     accepted_exit_codes: None,
                     namespaces: None,
                     confinement: None,
@@ -61,12 +74,14 @@ impl Evaluator {
         &mut self, mut values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let value = {
-            let plan = lowered_command_arg(
-                values.pop().expect("checked value length"),
-                "process.spawn",
-                span,
-            )?;
-            let invocation = self.invocation_from_command_plan(&plan, span)?;
+            let mask = lowered_optional_int_arg(values.get(1), "process.spawn", span)?;
+            let mask = match parse_child_umask(mask) {
+                Ok(mask) => mask,
+                Err(error) => return Ok(ControlFlow::Continue(lowered_result_err_value(run_error_to_runtime(error, span)))),
+            };
+            let plan = lowered_command_arg(values.remove(0), "process.spawn", span)?;
+            let mut invocation = self.invocation_from_command_plan(&plan, span)?;
+            invocation.child_umask = mask;
             let options = SpawnOptions {
                 detach: plan.detach,
                 new_session: plan.new_session,
