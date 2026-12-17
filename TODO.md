@@ -254,15 +254,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-525 · P2 · A guarded field read given a generic callable reaches an internal storage-contract error
-
-- **Area:** Frontend, guarded generic inference
-- **Where:** `crates/xsh-fuzz/tests/soundness.rs` (`mutants_get_ordinary_diagnostics`); guarded call requirements at the source checker to indexed IR boundary
-- **Problem:** ARM Rust CI for [PR #546](https://github.com/laputa-systems/xsh/pull/546) rejects one ordinary invalid source with an internal diagnostic instead of a source error. Seed 923 picks `tests/fixtures/runtime/guarded-requirements-local-reads.xsh` and replaces the null argument to a guarded field reader with the generic `guarded_parent` callable. In its original local-binding context, the checker passes that call to lowering, which reports `compact.indexed-build`: “generic checked value is not a complete storage contract.” The complete input is in [that job log](https://github.com/laputa-systems/xsh/actions/runs/49945840837/job/153945215832); source SHA-256 is `4faae394b39a44f995e7279c47b0714f116ac6ba633ac34b2a9b519f51455063`. The identical input reproduces on pre-PR releases `a9b1734` and `087ac355`. The base CI passed because the sorted corpus had one fewer file, so seed 923 selected `core/rmmod.xsh` instead; this was not a passing run of the same input.
-- **Recommendation:** Pin a source-level regression for the callable argument in its failing context. Report an ordinary source diagnostic explaining the invalid field access or unresolved callable contract, while preserving null and valid record cases, including the original fixture. Keep the verifier, the input corpus and all gates unchanged. Run the pinned case and complete ARM Rust soundness gate on the fix; then requalify #546 with its existing native tests.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -747,15 +738,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** S
 
-### XSH-345 · P4 · The par-map early-exit test fails under heavy host load
-
-- **Area:** Tests, concurrency
-- **Where:** `test_leaving_a_work_list_early_stops_the_items_still_running` in `tests/xsh/par-map-work-list.xsh`
-- **Problem:** In lane 90's coverage parity sweep at `a8af81e72` this was the only difference (516 the same, 1 DIFF), with the host under full native sweep load. Reruns gave 0 of 16 failures on master and 0 of 16 on the candidate, so it depends on load, not on the route. The failure output was not kept.
-- **Recommendation:** Reproduce under load (run the file in a loop beside a full native sweep) and capture the failure; replace any timing assumption in the test with an explicit handshake.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-349 · P4 · Path.exists with an argument misses the PathExists row
 
 - **Area:** Evaluator, performance
@@ -843,15 +825,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `Units::calls` and `Units::linked` in `src/runtime/eval/lowered_run/units.rs`
 - **Problem:** The calls an importer makes into an import are taken from all of the importer's checked calls, including calls in functions its reachable code never reaches, so a unit is built (and stored) for an import whose only calls are unreachable, although the importer's program then contains no call that uses it (lane 89 review, round four).
 - **Recommendation:** Offer an import only when a call into it lies in a function the importer's reachability pass keeps; the pass that decides linking already computes the unreachable functions.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-389 · P4 · list-argument-growth.xsh fails its wall-clock linearity check under host load
-
-- **Area:** Tests
-- **Where:** `tests/xsh/list-argument-growth.xsh::test_appending_to_a_record_list_binding_is_linear`
-- **Problem:** The test asserts that 4x the iterations take less than 8x the time. In lane 89's warm sweep at load average about 35 it failed once (101 ms against a 57 ms bound); rerun five times on the same warm cache it passed every time.
-- **Recommendation:** Compare a counted quantity (allocations, instructions or operations) instead of wall time, or take the minimum of several timed runs per size.
 - **Fix with:** none
 - **Effort:** S
 
@@ -960,15 +933,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Keep the independent Python reference workload and version probe for as long as the comparator set includes Python. Revisit both together if that comparator is retired.
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
-
-### XSH-475 · P4 · A module with `Any == false` on an optional Map value fails `check` with compact.indexed-build
-
-- **Area:** compiler · indexed IR
-- **Where:** `let verdict: Any = record.get("passed") ?? null` followed by `if verdict == false {...} else if verdict == null {...}`
-- **Problem:** `xsht check` and `xsh` reject a program that is valid by the language: `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: scalar condition source is not truth-convertible`. Minimal repro: `let record: Map[Any] = {passed: false, other: 1}`, `var failed: List[Str] = []`, `let verdict: Any = record.get("passed") ?? null`, `if verdict == false { failed += ["a"] } else if verdict == null { failed += ["b"] }`. Found while porting bench/stdlib-port/run.py (dev/performance/stdlib_run.xsh), which computes a typed `Bool?` instead.
-- **Recommendation:** Encode a comparison of an `Any` with a Bool literal as a Bool condition, or reject it with a located check error. Add the repro to the compiler tests.
-- **Fix with:** root-cause
-- **Effort:** M
 
 ### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
 

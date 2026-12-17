@@ -26,6 +26,9 @@ and add any reusable lessons from your port.
 - Run Linux verification with `cargo dev test linux` through `Dockerfile.test`; see [Testing](docs/TESTING.md) for manual commands and profiles.
 - Native XSH tests own language behavior; Rust tests cover host boundaries the native harness cannot express.
 - Process tests use verification or release binaries; reserve release for final and performance checks.
+- Bug fixes and features merge on green Test and Lint. Do not hold them for performance gates or benchmarks; measure only when the change's purpose is performance, and file a suspected regression in TODO.md.
+- Publish a release from a green commit without waiting for hosted runners when they are busy: [Publish a release](docs/RELENG.md#publish-a-release).
+- Keep master green. A PR whose own tests fail stays out of a batch and gets a comment naming the failure; it does not hold the other PRs. A test that fails intermittently on master gets a TODO.md entry with its failure and an owner the same day, rather than blocking merges.
 - Run one full native suite at a time; bound ad-hoc probes and clean up owned processes.
 - Linux verification uses the pinned container and target flags.
 - Edit generated-doc sources before `make docs`.
@@ -44,7 +47,7 @@ and add any reusable lessons from your port.
 | architecture, invariants, contribution and content tiers | [Architecture](docs/ARCHITECTURE.md) |
 | design principles and syntax rationale | [Design](docs/DESIGN.md) |
 | builds, test gates, profiles, platforms, generated docs | [Testing](docs/TESTING.md) |
-| optimization levels, shipped product configuration, product sizes | [Release engineering](docs/RELENG.md) |
+| optimization levels, shipped product configuration, product sizes, publishing a release | [Release engineering](docs/RELENG.md) |
 | tooling and configuration | `xsht help COMMAND`, `xsht help config` |
 | formatter policy | [XSHT-FMT](docs/XSHT-FMT.md) |
 | core commands and system reporting | each applet's `--help`, its `##!` header in `core/` and its tests in `core/tests/`; `xsh core/system-report.xsh -- --help`, `xsh core/btop.xsh -- --help` |

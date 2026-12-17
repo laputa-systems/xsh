@@ -271,6 +271,74 @@ The existing 5% size gate compares like profiles and targets. The last `dist`
 rows above remain its `dist` reference until a current `dist` build is measured.
 [Testing](TESTING.md#performance-baseline) records the CPU measurements.
 
+
+## Publish a release
+
+A release is the prerelease `release-<sha>`: per-product binaries and
+`.tar.xz` archives for `x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-musl` and `aarch64-apple-darwin`, plus the core archive
+and `SHA256SUMS`. Release only a commit on master, or one that master will
+contain, whose Test and Lint runs passed.
+
+### With the workflow
+
+Dispatch `.github/workflows/release.yml` on the commit. Use it when hosted
+runners are free.
+
+### Without the workflow
+
+XSH is the fleet's integration point, so a release should not wait on a busy
+queue. When the workflow cannot start or finish promptly, any maintainer may
+build and publish the same release from their own hosts. Run the workflow's
+steps for each target, with the workflow's environment: `XSH_CODEGEN=llvm`,
+`CARGO_INCREMENTAL=0`, `XSH_SOURCE_REVISION=<sha>`, and
+`RELEASE_TAG=release-<sha>` for packaging.
+
+```sh
+cargo dev dist --target TRIPLE --docker always --ci    # Darwin: --docker never
+cargo dev release test-runner linux --target TRIPLE    # Darwin: test-runner darwin
+cargo dev release smoke --target TRIPLE
+RELEASE_TAG=release-<sha> cargo dev release package --target TRIPLE
+```
+
+Darwin also sets `CFLAGS_aarch64_apple_darwin=-mcpu=apple-m1` and
+`CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS='-C target-cpu=apple-m1'`. Gather
+every target's `dist/` into one checkout of the commit, then run:
+
+```sh
+cargo dev release validate
+cargo dev release core
+cargo dev release archive
+(cd dist && sha256sum -c SHA256SUMS)
+gh api repos/laputa-systems/xsh/git/refs -f ref=refs/tags/release-<sha> -f sha=<sha>
+gh release create release-<sha> dist/* --prerelease --verify-tag --title release-<sha> --notes '<provenance>'
+```
+
+Write in the notes where each target was built and tested, and name any test
+that failed on a host for a host reason. Compare each uploaded asset's size and
+`sha256` digest with the local file.
+
+Build each target on a host of its architecture. Only macOS hosts may run arm64
+emulation; Linux hosts never register binfmt or qemu. On an x86-64 Linux host,
+leave the outer target `RUSTFLAGS` unset; the Docker dist sets its own. Hosts that differ from the hosted runners produce known
+failures:
+
+- **arm64 Linux built under Docker Desktop on macOS.** Running the Linux
+  binaries on the macOS host can't work, so run `smoke` and `package` inside
+  the pinned test image: `target/aarch64-unknown-linux-musl/debug/xsh
+  dev/main.xsh -- release smoke|package ...`. The bind mount rejects raw byte
+  file names, sparse holes and supplementary groups, so six `fs_transfer`
+  tests fail there. The arm64 Linux CI job on the same commit stands in for
+  them.
+- **macOS.** The host needs a `readelf` on PATH; rustup's `llvm-tools`
+  `llvm-readobj`, linked as `readelf`, works. Raise the open-file limit with
+  `ulimit -n 10240` in a POSIX shell, because `fcntl(F_DUPFD, 300)` fails at
+  the default 256. Endpoint scanners can change atime, which fails the `cp`,
+  `install` and `stat` timestamp tests.
+- **Shared build caches.** A rustc wrapper such as kache can stall when its
+  daemon is overloaded. Set `CARGO_BUILD_RUSTC_WRAPPER=` for release builds
+  on such hosts.
+
 ## Linux test image lock
 
 `dev/images.lock` contains the published image reference and the SHA-256 of

@@ -81,6 +81,24 @@ test test_head_counts_accept_gnu_suffixes_and_reject_others { |ctx|
   assert lines.stderr == "head: invalid number of lines: '00x'\n", lines.stderr
 }
 
+test test_head_rejects_an_explicit_empty_count { |ctx|
+  let root = test.temp_dir(ctx, name: "head")?
+  let input = b"one\ntwo\n"
+
+  for args in [["-n", ""], ["--lines="], ["-c2", "--lines="]] {
+    let result = head_run(ctx, root, args, input)?
+    assert result.status == 1
+    assert result.stdout == b""
+    assert result.stderr == "head: invalid number of lines: ''\n", result.stderr
+  }
+  for args in [["-c", ""], ["--bytes="], ["-n1", "--bytes="]] {
+    let result = head_run(ctx, root, args, input)?
+    assert result.status == 1
+    assert result.stdout == b""
+    assert result.stderr == "head: invalid number of bytes: ''\n", result.stderr
+  }
+}
+
 test test_head_zero_terminated_lines { |ctx|
   let root = test.temp_dir(ctx, name: "head")?
 
