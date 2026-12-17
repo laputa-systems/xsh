@@ -1,9 +1,12 @@
 # Runs in Dockerfile.test so only child process time enters each sample.
-# Output is tab-separated: workload, phase, sample index, side, wall nanoseconds.
+# Output is tab-separated: workload, phase, sample index, side, wall ns,
+# waited child CPU ns (user + system), raw wait peak RSS bytes.
 proc measure(binary: Str, script: Str, name: Str, phase: Str, index: Int, side: Str, expected: Int) [process, time, io, error] {
   let measured = time.measure(process.command_argv(binary, [binary, script]), quiet: true)?
-  if ! measured.status.exited_with(expected) { abort(1) }
-  print f"{name}\t{phase}\t{index}\t{side}\t{measured.wall_ns}"
+  if ! measured.status.exited_with(expected) { exit 1 }
+  let usage = measured.status.usage()?
+  let cpu = usage.user_ns + usage.system_ns
+  print f"{name}\t{phase}\t{index}\t{side}\t{measured.wall_ns}\t{cpu}\t{usage.max_rss_bytes}"
 }
 
 proc main(...argv: List[Str]) [process, time, io, error] {
