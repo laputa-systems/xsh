@@ -2475,7 +2475,8 @@
         "TextRepeat",
         "TextTrimEnd",
         "ShlexSplit",
-        "FsWatch"
+        "FsWatch",
+        "FsWriteNew"
       ]
     },
     "types.callable_contract": {
