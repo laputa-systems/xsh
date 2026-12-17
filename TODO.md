@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 527
+Next: 528
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -123,9 +123,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Tooling, test runner
 - **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
-- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts.
-- **Done:** #577 flushes `case_started` before admission with `--events-jsonl`. Unfinished starts name the possibly active tests after an abort; this does not isolate them or complete the run.
-- **Evidence:** On pinned Linux x86-64 musl XSHT `702157aa`, 16 real tests in 11 files had identical successful ID ledgers in seven warm alternating pairs. Re-executing the existing CLI once per file raised serial median wall/child CPU from 118/118 to 213/181 ms; at four slots, from 67/139 to 80/206 ms. This is a small cloud sample, not full-suite qualification.
+- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts. Progress: #577 flushes `case_started` before admission with `--events-jsonl`. Unfinished starts name the possibly active tests after an abort; this does not isolate them or complete the run. Evidence: On pinned Linux x86-64 musl XSHT `702157aa`, 16 real tests in 11 files had identical successful ID ledgers in seven warm alternating pairs. Re-executing the existing CLI once per file raised serial median wall/child CPU from 118/118 to 213/181 ms; at four slots, from 67/139 to 80/206 ms. This is a small cloud sample, not full-suite qualification.
 - **Recommendation:** Keep shared preparation as the default. First qualify opt-in file isolation using the existing selector and lifecycle records: deliberately stop one owned worker after its flushed start, prove unrelated files still finish, retain the failed or incomplete result, and bound cleanup of any processes the worker started. Preserve exact selection, skip status and coverage semantics before extending it beyond that bounded mode.
 - **Fix with:** none
 - **Effort:** L
@@ -228,15 +226,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Define a capacity and backpressure policy that preserves outstanding wait ownership, and retire completed worker state without waiting for another handoff.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### XSH-526 · P3 · Move lookup-fallback lint behavior tests into native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** `crates/xsht/tests/lint.rs` (four `absence_lookup_*fallback*` tests); native XSHT lint fixtures
-- **Problem:** The Rust tests verify observable CLI detection, rewrites, and safety exclusions for this complete rule family through internal harness calls.
-- **Recommendation:** Add native XSHT cases for Map and Str literal fallbacks, Path literals, immutable typed aliases, and all five no-fix cases. Check exact edits, standalone typechecking, formatting convergence and the second lint pass. Keep Rust originals until all four old and new cases pass on the same additive revision.
-- **Fix with:** test-audit
-- **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -561,6 +550,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -577,7 +567,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Profile `bootstrap` with `xsht` timing on the 32-cell run, then batch the resampling (index lists built once per round, the mean over a slice) or move the loop to a pure helper the runtime optimizes. Keep the byte-identical goldens as the check.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
 ### XSH-486 · P3 · Move native XSHT selection policy behind the existing typed plan
 
 - **Area:** Agent-first XSHT
@@ -613,6 +602,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Give the relevant host boundaries structured error kinds or errno values and branch on those, keeping exact-text assertions only where the text is the tested CLI contract. Add a fixture that changes the wrapper wording and pin both stock-musl and Crabc-provider agreement for these skip outcomes.
 - **Fix with:** typed-values
 - **Effort:** M
+
+### XSH-526 · P3 · Move lookup-fallback lint behavior tests into native XSH
+
+- **Area:** Agent-first XSHT
+- **Where:** `crates/xsht/tests/lint.rs` (four `absence_lookup_*fallback*` tests); native XSHT lint fixtures
+- **Problem:** The Rust tests verify observable CLI detection, rewrites, and safety exclusions for this complete rule family through internal harness calls.
+- **Recommendation:** Add native XSHT cases for Map and Str literal fallbacks, Path literals, immutable typed aliases, and all five no-fix cases. Check exact edits, standalone typechecking, formatting convergence and the second lint pass. Keep Rust originals until all four old and new cases pass on the same additive revision.
+- **Fix with:** test-audit
+- **Effort:** S
+
+### XSH-527 · P3 · A warm program hit reopens and rereads each imported source once per import edge
+
+- **Area:** Modules, performance
+- **Where:** `replay_sources` in `src/prepared_cache.rs` (the `b'a'` alias rows)
+- **Problem:** On a warm hit, each manifest alias row (one per import edge) canonicalizes its path spelling, reopens the file, checks its identity and rereads its content to compare with the source already read through the `b'f'` row. iac's `validate` (40 sources, 573 KB) at iac `56b09b4` on release `a82cf23f` makes 177 opens of 39 `.xsh` sources and 370 `readlink` calls; `lib/inventory.xsh` is opened 26 times, `lib/check.xsh` 21. Release `a9b1734f` made 179 opens and 1,630 `readlink` calls. Measured with `strace -f -e trace=open,openat,readlink,readlinkat ... xsh bin/iac.xsh -- validate` after a warm-up run. Found by iac's fewer-and-faster baseline (iac `docs/roadmap.md`, FF-0); its direct `validate` wall is 60 to 80 ms.
+- **Recommendation:** Check each distinct spelling once per replay: memoize the canonical path and the identity already verified for a canonical file, and compare an alias row against the module's stored `(dev, ino)` and content without reopening it when the spelling maps to an already-verified canonical path. Keep the refusals for a changed file, a different identity and a spelling that now resolves elsewhere (XSH-307). Acceptance: one open and one read per distinct source on a warm iac `validate`, the same refusals in the prepared-cache tests, and opens and `readlink` counts recorded before and after.
+- **Fix with:** make-it-fast
+- **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
@@ -794,6 +801,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
 
 - **Area:** Modules, prepared cache
@@ -802,13 +816,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Offer an import only when a call into it lies in a function the importer's reachability pass keeps; the pass that decides linking already computes the unreachable functions.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-401 · P4 · Building a one-byte Bytes value costs 6 to 14 µs
 
@@ -913,8 +920,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Area:** stdlib · process
 - **Where:** `dev/performance/consolidation_harness.xsh` (`max_rss_bytes`, `resource_scope`); `Status.usage()`; `bench/consolidation/README.md`
-- **Done:** #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
-- **Remaining:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified.
+- **Problem:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified. Progress: #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
 - **Recommendation:** Demonstrate an equivalent child peak using a high-RSS launcher, a small child, and a child that touches a large allocation. Compare against the existing dedicated Linux samples before removing the wrapper. Keep the original CPU and output/effect checks; neither raw wait RSS nor aggregate tree memory is a substitute.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
@@ -954,3 +960,4 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Decide whether command-word and path lexing should keep these components as path text or require quoting. If accepted, update the lexer, grammar, and conformance tests and add a regression; if quoting is required, state it in the syntax rule and give a diagnostic that points to quoting the path.
 - **Fix with:** architect
 - **Effort:** S
+
