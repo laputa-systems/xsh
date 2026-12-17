@@ -216,6 +216,46 @@ fn reconciled_native_events(path: &Path, status: u64) -> (std::collections::BTre
 }
 
 #[test]
+fn test_discovery_progress_is_opt_in_and_separate_from_list_json() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    fs::write(root.path().join("tests/progress.xsh"), "test pass { |_| }\n").unwrap();
+    let quiet = Command::new(test_bin!("xsht"))
+        .args(["test", "--list-json"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let shown = Command::new(test_bin!("xsht"))
+        .args(["test", "--list-json", "--progress"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+
+    assert!(quiet.status.success(), "{quiet:?}");
+    assert!(shown.status.success(), "{shown:?}");
+    assert_eq!(quiet.stdout, b"[\"tests/progress.xsh::pass\"]\n");
+    assert_eq!(shown.stdout, quiet.stdout);
+    assert!(quiet.stderr.is_empty());
+    assert_eq!(
+        shown.stderr,
+        b"xsht: finding native test files\nxsht: native test files to load: 1\nxsht: native test files to check: 1\nxsht: checked 1/1 native test files\n",
+    );
+
+    let events = root.path().join("run.jsonl");
+    let run = Command::new(test_bin!("xsht"))
+        .args(["test", "--progress", "--events-jsonl"])
+        .arg(&events)
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert!(run.stdout.starts_with(b"running 1 tests\n"));
+    assert_eq!(run.stderr, shown.stderr);
+    let (outcomes, _) = reconciled_native_events(&events, 0);
+    assert_eq!(outcomes["tests/progress.xsh::pass"], "passed");
+}
+
+#[test]
 fn test_exact_set_events_reconcile_pass_skip_failure_timeout_and_unstarted_cases() {
     let root = cli_tempdir();
     fs::create_dir(root.path().join("tests")).unwrap();
