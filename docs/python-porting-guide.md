@@ -136,6 +136,10 @@ print (output.trim())
   Compare scalar `.text` before type conversion. The one-based `.line` and
   `.column` already include the adjustment from Python's zero-based
   `start_mark`. A block script starts at its `|` or `>` indicator.
+  For an edit that must distinguish `*build` from its definition, use
+  `yaml.source(text)?`. Slice the alias at its own coordinates and follow
+  `.target` to inspect the anchored node. A flow collection span includes
+  its anchor and tag. A scalar span starts at its content or indicator.
 - **Check for a codec before porting a parser.** `dev/check_workflows.py`
   carried its own parser for a YAML subset; the XSH port calls `yaml.decode`
   and narrows the result. YAML 1.2 resolution keeps a key such as `on` a

@@ -4975,6 +4975,11 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
             "The path and link_name hold the raw archive bytes; the path is an archive-relative member name, not an unrestricted host path. A field the format does not store is null, never zero: size, mode, modified (seconds since the epoch), uid, gid and the device numbers. kind is an archive.EntryKind; Other marks an entry this build cannot classify.",
             &["archive", "path", "record"],
         ),
+        "YamlSourceNode" => (
+            "Describes one YAML source occurrence using YamlNode coordinates and child indexes.",
+            "Definitions carry an optional anchor name and expanded tag. An alias has kind alias, its name in text, empty style and its definition index in target. Other targets are null.",
+            &["yaml", "text", "record"],
+        ),
         "YamlNode" => (
             "Describes a scalar, sequence or mapping in a composed YAML document.",
             "line and column are one-based character coordinates. end_line and end_column are exclusive. Scalars have decoded text and plain, single, double, literal or folded style. Collections have block or flow style and empty text. Sequence items and mapping entries (key and value) index the document. Unused lists are empty.",
@@ -5487,8 +5492,10 @@ fn codec_option(name: &'static str) -> super::ParamSig {
 
 fn yaml_module() -> ModuleSig {
     let mut entries = text_codec_entries([RuntimeOp::YamlDecode, RuntimeOp::YamlEncode, RuntimeOp::YamlRead, RuntimeOp::YamlWrite]);
-    let document = Type::List(Box::new(crate::records::yaml_node_type()));
-    entries.push(("compose", sig(vec![param("text", Type::Str)], codec_result(Type::List(Box::new(document))), true, RuntimeOp::YamlCompose)));
+    for (name, op) in [("compose", RuntimeOp::YamlCompose), ("source", RuntimeOp::YamlSource)] {
+        let document = Type::List(Box::new(crate::records::yaml_node_type(op == RuntimeOp::YamlSource)));
+        entries.push((name, sig(vec![param("text", Type::Str)], codec_result(Type::List(Box::new(document))), true, op)));
+    }
     module_sig(entries)
 }
 

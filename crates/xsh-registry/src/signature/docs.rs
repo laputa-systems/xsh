@@ -302,6 +302,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Untyped INI fields remain strings. TOML dates, times and date-times decode to normalized strings.",
             &["codec", "text", "dynamic"],
         )),
+        ("yaml", "source") => Some((
+            "Read a YAML stream as one list of positioned YamlSourceNode records per document.",
+            "Like yaml.compose with distinct nodes for alias occurrences. Follow target to the definition or edit the occurrence at its own span. The same syntax and alias replay limits apply.",
+            &["yaml", "text", "order"],
+        )),
         ("yaml", "compose") => Some((
             "Compose a YAML 1.2 stream into one list of positioned YamlNode records per document.",
             "Index zero is the root. Aliases reuse the original index and span. Mapping entries retain order, duplicate and complex keys and merge keys. Scalar text precedes type resolution. Block scalar spans start at the indicator. CodecError carries the problem message, line and column.",

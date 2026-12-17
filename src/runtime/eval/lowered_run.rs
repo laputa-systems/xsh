@@ -6868,9 +6868,9 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Path(path))
             }
             callable; RuntimeOp::EnvPathEntries if values.len() == 1 => return self.eval_lowered_env_path_entries_values(values, span),
-            callable; RuntimeOp::YamlCompose if values.len() == 1 => {
-                let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "yaml.compose expected Str").with_span(span))?;
-                lowered_runtime_result(crate::modules::codec::yaml_compose(text, span), span)?
+            callable; RuntimeOp::YamlCompose | RuntimeOp::YamlSource if values.len() == 1 => {
+                let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "YAML source expected Str").with_span(span))?;
+                lowered_runtime_result(crate::modules::codec::yaml_compose(text, op == RuntimeOp::YamlSource, span), span)?
             }
             callable; RuntimeOp::JsonDeclaredKeys | RuntimeOp::TomlDeclaredKeys if values.len() == 1 || values.len() == 2 => return self.eval_lowered_declared_keys_values(op, values, span),
             callable; RuntimeOp::CsvDecode | RuntimeOp::CsvEncode | RuntimeOp::CsvRead | RuntimeOp::CsvWrite => return self.eval_lowered_csv_values(op, values, span),
