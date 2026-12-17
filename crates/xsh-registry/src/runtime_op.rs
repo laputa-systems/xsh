@@ -784,4 +784,5 @@ pub enum RuntimeOp {
     TextTrimEnd,
     ShlexSplit,
     FsWatch,
+    PathResolveLenient,
 }

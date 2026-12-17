@@ -155,32 +155,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-442 · P2 · `xsht test` prints nothing while it discovers and checks the selected test files
-
-- **Area:** Tooling, test runner
-- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`, which runs before `running N tests` is written
-- **Problem:** A full `xsht test` writes no output until every test file and its module closure is parsed and checked. With a debug `xsht` on macOS arm64 (2026-12-13), `xsht test --list` over the configured roots (17,118 IDs) takes 48.7 s wall and 254 s CPU; with stdout redirected, agents saw an empty file for over 20 s and assumed the run was buffered. Once tests start, each result line is written and flushed as the test finishes (checked with stdout redirected to a file: the line count grew every second).
-- **Recommendation:** Either report discovery progress on stderr (files prepared out of the total), or start running a file's tests as soon as that file is checked and print the total at the end. Both change what consumers that parse the output or assert an empty stderr see (`crates/xsht/tests/cli.rs`, `dev/tests/test-util-linux-check.xsh`), so decide the output contract first.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-```xsh
-error Narrow = Bad
-
-stream numbers() [error] -> Stream[Int] {
-  yield "x".parse_int()?
-}
-
-proc total() -> Result[Int, Narrow] {
-  Ok(numbers() |> collect() |> len())
-}
-
-match total() {
-  Ok(n) => print f"ok {n}"
-  Err(Narrow.Bad) => print "narrow"
-}
-```
-
 ### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
 
 - **Area:** Tooling, test runner
@@ -315,15 +289,6 @@ match total() {
 - **Recommendation:** Decide between reusing threads across stages and making shared-state construction cheaper using the parent-side attribution. Preserve ordering, failure selection and cleanup.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
-
-### XSH-214 · P3 · Native Linux cargo dev dist passes raw --defsym to the clang link driver
-
-- **Area:** Build tooling
-- **Where:** `native_dist` in dev/dist.xsh; `distribution_rustflags` in dev/targets.xsh (static-musl `link-arg=--defsym=...`); `mold_driver_rustflags` in dev/targets.xsh, applied only by dev/cargo_steps.xsh and dev/docker.xsh
-- **Problem:** On this x86_64 Linux host (2026-12-04, master ac80e1354), `cargo dev dist` with the default auto Docker policy builds natively, links xshi through clang with `-B/usr/local/libexec/mold`, and fails with `clang: error: unknown argument: '--defsym=__isoc23_sscanf=sscanf'`. The native dist path adds the musl symbol aliases in linker form but never applies `mold_driver_rustflags`, which the other host-driver paths use. `cargo dev dist --docker always` avoids it.
-- **Recommendation:** Apply the same driver-form conversion in native_dist when the host link driver is clang/mold, and add a dist flag test beside the existing cargo_steps flag tests.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -595,15 +560,6 @@ match total() {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-395 · P3 · `set.from(collect { ... })` fails indexed IR lowering with no receiver contract for `to_set`
-
-- **Area:** Lowering, indexed IR
-- **Where:** indexed IR encoding of `set.from` when its argument is a `collect` block (`full_ir_verification`, method `to_set`)
-- **Problem:** `set.from(collect { for name in names { yield name } })` passes the checker's type rules but fails in `xsh` and in `xsht check` with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: ground method has no receiver contract ... method to_set`. It fails at top level and inside a `proc` that returns `Set[Str]`. The error points at line 1 of the file, not at the call. When the collected list is bound first (`let listed = collect { ... }` and then `set.from(listed)`), it works. Found while porting the gate source observer to XSH; `capture` in `dev/gate_source.xsh` uses the workaround.
-- **Recommendation:** Give the `to_set` receiver a contract when the receiver is the value of a `collect` block, or lower `collect` to a typed list before the call. Add a native test for `set.from(collect { ... })` at top level and in a `proc`, and point the diagnostic at the call when lowering fails.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
 
 - **Area:** checker
@@ -657,22 +613,6 @@ match total() {
 - **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
 - **Fix with:** root-cause
 - **Effort:** S
-### XSH-460 · P3 · `run.capture` cannot feed bytes to a child's stdin
-
-- **Area:** stdlib process
-- **Where:** `run.capture` (stdin only from a path redirect, `< $path`); `process.command_argv(..., stdin: Bytes)`, whose run needs a `Path` for stdout
-- **Problem:** A harness that pipes known bytes into a product and captures its stdout has no direct call. `dev/performance/compression/campaign.xsh` (`launch`) writes the input to a file, starts `dd` writing it into a FIFO and redirects the child's stdin from the FIFO, so the product still reads a pipe as it did under the Python driver. `<<<` is not a here-string, so there is no inline form either.
-- **Recommendation:** Accept `stdin: Bytes` (or a `<<< $bytes` redirect) in `run.capture`, keeping stdin a pipe; add a native test that pipes 3 MB in and captures it back with `cat`.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-```xsh
-proc main() {
-  let data = bytes.from_text("payload")
-  # wanted: let out = run.capture --bytes cat <<< $data
-  let out = run.capture --bytes cat < p"/dev/null"
-  print f"{out.stdout.len()} of {data.len()}"
-}
-```
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -688,15 +628,6 @@ proc main() {
 - **Problem:** `json.decode("[1.0, 1.5, 1e2]")?` now keeps `1.0` and `1e2` as Float (`3779e190f`, PR #264; native test `5b98b6680`), so that half is fixed. Integers beyond the i64 range still fail instead of decoding (`src/modules/codec.rs`), and the dev/performance ports also need Python's repeated-object-key detection, so `results.decode_json` keeps a private decoder that `check.xsh`, `workloads.xsh` and `inference_measurement.xsh` call.
 - **Recommendation:** Decide how the codec reports a big integer beyond i64 (a bounded big-integer error, or decode as Float) and whether repeated-key detection belongs in it or stays in the private decoder; then delete `decode_json` where the native codec suffices. Acceptance: a native test pins the big-integer behavior and any remaining private decoder use is documented.
 - **Fix with:** architect
-- **Effort:** M
-
-### XSH-479 · P3 · Code mode orchestration paths have no native test after the Python unittests retired
-
-- **Area:** Bench codemode, tests
-- **Where:** `bench/codemode/harness_xsh/{evaluate,codemode,smoke,model,luna,feedback_replay}.xsh`; the retired `harness/test_context.py` (git history before the port) held the tests
-- **Problem:** The Python unittests for `run_variant_once_more` (a boundary failure reruns a variant once and keeps its cause), `run_luna` (an unscored cell is rerun once, then excluded, resume skips it; three exclusions in a row stop the run), the smoke controls (hidden output, effects, three-program cap, provider drift, budget breach, missing output tokens) and the third unexplained interruption of `ask_pilot_with_backoff` have no XSH counterpart. The procs take no injected boundary, clock or delay, so a test would need real containers or a 60 s backoff. `luna.margin_reading` and `decision_rows` are private and covered only by `replay.xsh` on recorded runs, and `feedback_replay.xsh` needs a live provider. Impact: a regression in these paths shows only in a billable run or a replay that does not reach them.
-- **Recommendation:** Give the author call, the backoff delay and the variant runner injectable seams (a `Boundary` record of procs, or fake `docker` and `pi` first on PATH as the port's parity runs did), then port each Python test as an `xsht` test in `harness_xsh/tests/`. Export `margin_reading` and `decision_rows` with doc comments and test them on small inputs.
-- **Fix with:** test-audit
 - **Effort:** M
 
 ### XSH-480 · P3 · The code mode report takes minutes in the debug build because the bootstrap runs in the interpreter
@@ -1003,15 +934,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-398 · P4 · `shlex` renders shell words but cannot split them
-
-- **Area:** stdlib
-- **Where:** src/modules (shlex)
-- **Problem:** `shlex.join` and `shlex.quote` exist, but there is no `shlex.split`, and `process.argv_words` refuses shell operators and `$` (for example `a && b` or `echo "$X"`), so it cannot read a shell line that it does not run. `dev/check_workflows.xsh` keeps a local quote-aware splitter (`shell_words`) to read workflow `run:` lines, as Python's `shlex.split` did.
-- **Recommendation:** Add `shlex.split(text) -> Result[List[Str], Error]` with POSIX quoting, no expansion, and operators kept inside words unless spaces separate them; replace `shell_words` with it.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-400 · P4 · json.encode sorts record keys and has no option to keep field order or escape non-ASCII text
 
 - **Area:** stdlib, JSON
@@ -1066,30 +988,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-407 · P4 · The curl and wget TLS peer is still Python
-
-- **Area:** tests
-- **Where:** `core/tests/fixtures/http-tls/server.py`, started by `core/tests/support/http_tls.xsh`
-- **Problem:** The curl and wget TLS tests need a local HTTPS peer, and theirs is a Python server that needs a Python whose `ssl` is backed by Rustls. XSH can serve it: `TcpConnection.tls_accept` takes the server side of a handshake on a connection from `net.listen`.
-- **Recommendation:** Port `server.py` to XSH with `net.listen` and `tls_accept`, and drop the Rustls Python requirement that only this fixture needs.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-420 · P4 · Files have no exclusive create
 
 - **Area:** stdlib, filesystem
 - **Where:** `Path.write`, `fs` module (no `O_CREAT | O_EXCL` form); found in `write_marker` in `dev/leases.xsh`
 - **Problem:** A program cannot create a file only when no entry has its name. Python's `os.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)` did this in one call for the util-linux cleanup marker. The XSH port writes a sibling from `fs.temp_sibling`, syncs it, publishes it with `fs.rename_noreplace` and syncs the directory, which costs a second name and a rename and leaves a temporary file behind if the process dies between the write and the rename.
 - **Recommendation:** Add an exclusive mode to `Path.write` (for example `create: .New`) that fails with `EEXIST` when any entry, a dangling symlink included, has the name, and never follows a symlink. Test it against an existing file, a dangling symlink and a race between two writers; then use it in `write_marker`.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-421 · P4 · Path kind tests fail on a missing path
-
-- **Area:** stdlib, filesystem
-- **Where:** `Path.is_dir`, `Path.is_file`, `Path.is_symlink` (contract: "A path that does not exist is an error"); `entry_kind` in `dev/leases.xsh`
-- **Problem:** Python's `is_dir`, `is_file` and `is_symlink` answer `False` for a missing path, and ported code reads them that way. In XSH each one fails with `No such file or directory`, so a literal port such as `marker.exists()? or marker.is_symlink()?` fails on the common case where the marker is absent; the P5 port met this in its first differential run. `exists()` answers `false`, but it follows symlinks, so it cannot see a dangling one. Reproduction (XSH 0.0.1, `308d42e`): `p"/tmp/none".is_symlink()` returns `Err("/tmp/none: No such file or directory (os error 2)")`.
-- **Recommendation:** Add one query that reports absence as a value, for example `Path.kind(follow: Bool = false) -> Result[Str?, Error]` that returns null for `ENOENT` and `ENOTDIR`, and point the porting guide at it. Keep the existing predicates strict. Then replace `leases.entry_kind`.
 - **Fix with:** none
 - **Effort:** S
 

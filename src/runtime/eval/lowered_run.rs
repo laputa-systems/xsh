@@ -1724,9 +1724,15 @@ fn prepare_dynamic_module(
                     }
                     let (derived_contracts, checked_contracts) = (keyed(&derived.checked_contracts), keyed(&checked.checked_contracts));
                     let differing = derived_contracts.keys().chain(checked_contracts.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
-                        .filter(|key| derived_contracts.get(key) != checked_contracts.get(key))
-                        .map(|key| (key, derived_contracts.get(key), checked_contracts.get(key))).collect::<Vec<_>>();
-                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked): {differing:#?}");
+                        .filter(|key| match (derived_contracts.get(key), checked_contracts.get(key)) {
+                            (Some(derived), Some(checked)) => !derived.matches_prepared_cache_oracle(checked),
+                            _ => true,
+                        })
+                        .map(|key| {
+                            let (derived, checked) = (derived_contracts.get(key), checked_contracts.get(key));
+                            (key, derived, checked, derived.map(|contract| contract.to_string()), checked.map(|contract| contract.to_string()))
+                        }).collect::<Vec<_>>();
+                    assert!(differing.is_empty(), "module `{display_path}`: the derived contracts differ from the checked ones\n(key, derived, checked, derived spelling, checked spelling): {differing:#?}");
                     assert!(checked.qualified_schemes == derived.qualified_schemes,
                         "module `{display_path}`: the derived qualified schemes differ from the checked ones\nderived: {:#?}\nchecked: {:#?}", derived.qualified_schemes, checked.qualified_schemes);
                     assert!(checked.local_schemes.is_empty(), "module `{display_path}`: a bound module has local schemes: {:#?}", checked.local_schemes);
@@ -5525,7 +5531,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::FsReadlink
+            callable; RuntimeOp::FsDu | RuntimeOp::PathResolve | RuntimeOp::PathResolveLenient | RuntimeOp::FsReadlink
                 | RuntimeOp::FsReadLines | RuntimeOp::FsStreamLines | RuntimeOp::FsBytesLines
                 | RuntimeOp::FsRemoveDir | RuntimeOp::FsUnlink if values.len() == 1 =>
             {
@@ -8959,6 +8965,10 @@ impl Evaluator {
                 Err(error) => lowered_result_err_value(error),
             }),
             RuntimeOp::PathResolve => Ok(match fs_module::resolve_path(self.host_path(&path), span) {
+                Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
+                Err(error) => lowered_result_err_value(error),
+            }),
+            RuntimeOp::PathResolveLenient => Ok(match fs_module::resolve_path_lenient(self.host_path(&path), span) {
                 Ok(value) => lowered_result_ok(LoweredValue::Path(value)),
                 Err(error) => lowered_result_err_value(error),
             }),
