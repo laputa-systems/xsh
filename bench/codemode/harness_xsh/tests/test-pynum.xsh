@@ -33,3 +33,9 @@ test grouped_inserts_thousands_separators {
   assert pynum.grouped_int(999) == "999"
   assert pynum.grouped_int(1234) == "1,234"
 }
+
+test ratio_uses_one_rounding_even_when_an_operand_is_wider_than_binary64 {
+  assert pynum.ratio(9007199254740992, 3)? == 3002399751580330.5
+  assert pynum.ratio(9007199254740993, 3)? == 3002399751580331.0
+  assert pynum.ratio(9007199254740992, 9007199254740993)? == 0.9999999999999999
+}
