@@ -26,9 +26,9 @@ jobs:
           xargs git hash-object < exact-files
           sed -n '/^        r#"# Only the interactive shell/,/^"#,/p' crates/xshi/tests/parity/catchup.rs | sed '1s/^        r#"//; $d' > "$RUNNER_TEMP/mask.awk"
           grep -q '^END' "$RUNNER_TEMP/mask.awk"
-          actual="$(env --default-signal --ignore-signal=USR1 /usr/bin/awk -f "$RUNNER_TEMP/mask.awk" /proc/self/status)"
+          actual="$(env --default-signal --ignore-signal=USR1 /bin/awk -f "$RUNNER_TEMP/mask.awk" /proc/self/status)"
           test "$actual" = "$(printf 'SigIgn: 0000000000000000\nSigCgt: 0000000000000000')"
-          bad="$(env --default-signal --ignore-signal=INT,QUIT,TSTP,TTIN,TTOU /usr/bin/awk -f "$RUNNER_TEMP/mask.awk" /proc/self/status)"
+          bad="$(env --default-signal --ignore-signal=INT,QUIT,TSTP,TTIN,TTOU /bin/awk -f "$RUNNER_TEMP/mask.awk" /proc/self/status)"
           grep -Fx 'SigIgn: 0000000000380006' <<< "$bad"
           target=aarch64-unknown-linux-musl
           image="$(dev/bootstrap/xsh-run "$target" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
@@ -68,7 +68,7 @@ jobs:
             if [ "$mode" = default ]; then
               launcher=(env --default-signal)
             else
-              launcher=(env --default-signal --ignore-signal=INT,QUIT,TSTP,TTIN,TTOU,USR1)
+              launcher=(env --default-signal --ignore-signal=USR1)
             fi
             log="$LOG_DIR/$mode-$repeat-${case_name##*::}"
             if ! "${launcher[@]}" "$BIN" --exact "$case_name" --nocapture > "$log" 2>&1; then

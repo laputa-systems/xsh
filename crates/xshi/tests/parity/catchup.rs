@@ -258,7 +258,7 @@ parity!(
 parity!(
     external_commands_restore_terminal_signals_in_every_context,
     Fixture::new().file(
-        "terminal-mask.awk",
+        "m",
         r#"# Only the interactive shell's five job-control/terminal dispositions.
 # Ignore unrelated inherited bits and signal handlers installed by the probe.
 function terminal_mask(bits, tail, value, i, digit, result, place) {
@@ -286,7 +286,7 @@ END { if (seen != 2) exit 2 }
 "#,
     ),
     |sh: &mut Live| {
-        let status = "/usr/bin/awk -f terminal-mask.awk /proc/self/status";
+        let status = "/bin/awk -f m /proc/self/status";
         sh.line(status);
         sh.frame("direct");
         sh.line(&format!("{status} | /bin/cat"));
