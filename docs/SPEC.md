@@ -2098,9 +2098,9 @@ Two forms establish a concrete type:
   slots, and the result is published only if the whole value passes. Extra
   fields are kept. A `T?` field must still be present (it may be `null`).
   Defaults are never filled in, and Str-backed enum slots are converted from
-  their wire strings. A `Map[Str, V]` slot accepts a map or a record and
-  publishes a map of the record's fields, because JSON objects and TOML tables
-  decode to records; maps with other key types accept only maps.
+  their wire strings. String-keyed maps can become records. A `Map[Str, V]`
+  slot accepts records (including decoded JSON objects and TOML tables) as
+  well as maps; other key types accept only maps.
 - A type pattern `name is T` in a `match`, or a test `value is T`, checks the
   runtime value and narrows the binding (see 6.10).
 
