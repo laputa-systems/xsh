@@ -155,8 +155,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: rust, shard: 1/2, id: rust-1}
-          - {part: rust, shard: 2/2, id: rust-2}
+          - {part: rust, shard: 1/3, id: rust-1}
+          - {part: rust, shard: 2/3, id: rust-2}
+          - {part: rust, shard: 3/3, id: rust-3}
           - {part: native, shard: 1/3, id: native-1}
           - {part: native, shard: 2/3, id: native-2}
           - {part: native, shard: 3/3, id: native-3}
