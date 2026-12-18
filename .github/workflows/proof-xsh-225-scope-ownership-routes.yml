@@ -1,0 +1,144 @@
+name: Measure XSH list growth across scopes and ownership
+'on':
+  push:
+    branches: [dot/proof-xsh-225-scope-ownership-routes]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          lfs: true
+          persist-credentials: false
+      - name: Build exact Linux verification binaries and run route controls
+        shell: bash -euo pipefail {0}
+        run: |
+          source=28f7bd95e758877bf9f65a097e037f66157a028f
+          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git diff --name-only "$source" HEAD)" = .github/workflows/proof-xsh-225-scope-ownership-routes.yml
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          uname -srmo
+          triple=x86_64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$triple" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          printf 'Test image: %s\n' "$image"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          scratch=$(mktemp -d)
+          git worktree add --detach "$scratch/source" "$source"
+          test "$(git -C "$scratch/source" rev-parse HEAD)" = "$source"
+          docker run --rm --init --platform linux/amd64 \
+            -v "$scratch/source:/src" -v "$scratch:/bench" -w /src \
+            -e CARGO_TARGET_DIR=/bench/target -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=4 \
+            -e "XSH_SOURCE_REVISION=$source" \
+            -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+            --entrypoint /bin/sh "$image" -ec \
+            'rustc -vV; cargo build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht; cp /bench/target/x86_64-unknown-linux-musl/verification/xsh /bench/target/x86_64-unknown-linux-musl/verification/xsht /bench'
+          cd "$scratch"
+          test "$(./xsh --version)" = "xsh 0.0.1 ($source)"
+          ./xsh --version
+          file xsh xsht
+          sha256sum xsh xsht
+          mkdir tests
+          cp source/tests/xsh/list-append-top-level-aliasing.xsh tests/
+          XSH_PREPARED_CACHE=off ./xsht test list-append-top-level-aliasing
+          python3 - <<'PY'
+          import json, os, pathlib, random, resource, statistics, subprocess
+          here = pathlib.Path.cwd()
+          common = '''type Row = {id: Int, kind: Int, label: Str, value: Int}
+          pure twice(n: Int) -> Int { n * 2 }
+          let limit = env.int("XSH_COLLECTION_ROWS", 2000)?
+          let halfway = limit / 2
+          let outer_env = env.get_or("XSH_COLLECTION_SCOPE", "absent")?
+          let outer_cwd = fs.cwd()?
+          var rows: List[Row] = []
+          var snapshot: List[Row] = []
+          var i = 0
+          '''
+          body = '''while i < limit {
+            let kind = i % 2
+            let label = LABEL
+            let row = {id: i, kind: kind, label: label, value: twice(i) + kind}
+            match kind {
+              0 => { rows = rows.push(row) }
+              else => { rows += [row] }
+            }
+            i += 1
+            if i == halfway { snapshot = rows }
+          }
+          '''
+          end = '''assert env.get_or("XSH_COLLECTION_SCOPE", "absent")? == outer_env
+          assert fs.cwd()? == outer_cwd
+          assert rows.len() == limit
+          assert snapshot.len() == halfway
+          var digest = 0
+          for j in range(limit) {
+            let row = rows[j]
+            assert row.id == j
+            assert row.kind == j % 2
+            assert row.label == f"row {j}"
+            assert row.value == j * 2 + row.kind
+            if j < halfway { assert snapshot[j] == row }
+            digest += row.value + row.id + row.kind + row.label.byte_len()
+          }
+          print f"{rows.len()} {snapshot.len()} {digest}"
+          '''
+          scope = {
+              'plain': ('',''),
+              'cd': ('cd (p"tests") {\n  assert fs.cwd()? != outer_cwd\n','\n}\n'),
+              'within': ('within 1h {\n','\n}\n'),
+          }
+          prefix = common[:common.index('var rows:')]
+          locals_ = common[len(prefix):]
+          outtype = 'type Inventory = {rows: List[Row], snapshot: List[Row]}\n'
+          cases = {}
+          for label, expr in [('owned','f"row {i}"'),('view','f"  row {i}  ".trim()')]:
+              transformed = body.replace('LABEL',expr)
+              for name,(op,cl) in scope.items():
+                  cases[name,label] = common + op + transformed + cl + end
+              ordinary = locals_ + transformed + '{rows: rows, snapshot: snapshot}\n'
+              cases['procedure',label] = prefix + outtype + 'proc build(limit: Int) [] -> Inventory {\nlet halfway = limit / 2\n' + ordinary + '}\nlet result = build(limit)\nlet rows = result.rows\nlet snapshot = result.snapshot\n' + end
+              cases['callback',label] = prefix + 'let inventory = [limit] |> map { |count|\nlet limit = count\nlet halfway = limit / 2\n' + ordinary + '}\nlet rows = inventory[0].rows\nlet snapshot = inventory[0].snapshot\n' + end
+              cases['stream',label] = prefix + 'stream build(limit: Int) [] -> Stream[List[Row]] {\nlet halfway = limit / 2\n' + locals_ + transformed.replace('snapshot = rows','snapshot = rows; yield snapshot') + 'yield rows\n}\nlet inventory = build(limit).collect()?\nassert inventory.len() == 2\nlet snapshot = inventory[0]\nlet rows = inventory[1]\n' + end
+          paths = {}
+          for case, text in cases.items():
+              p = here / ('-'.join(case) + '.xsh')
+              p.write_text(text)
+              paths[case] = p
+          def cpu():
+              r = resource.getrusage(resource.RUSAGE_CHILDREN)
+              return r.ru_utime + r.ru_stime
+          def result(n):
+              digest = sum(i*3+2*(i%2)+len(f"row {i}") for i in range(n))
+              return f'{n} {n//2} {digest}\n'
+          def invoke(args,env,want,tag):
+              p = subprocess.run(args,capture_output=True,text=True,env=env,timeout=30)
+              assert (p.returncode,p.stdout,p.stderr)==(0,want,''),(tag,p)
+              return p.stdout.strip()
+          def env_for(n):
+              return dict(os.environ,XSH_COLLECTION_ROWS=str(n),XSH_PREPARED_CACHE='off')
+          for case,p in paths.items():
+              invoke([here/'xsh',p],env_for(128),result(128),case)
+          rng = random.Random(225)
+          for n in (2000,4000,8000):
+              env = env_for(n)
+              want = result(n)
+              times = {case:[] for case in paths}
+              order = list(paths)
+              for trial in range(5):
+                  rng.shuffle(order)
+                  for case in order:
+                      start = cpu()
+                      invoke([here/'xsh',paths[case]],env,want,case)
+                      times[case].append(round((cpu()-start)*1000,3))
+              for case,p in paths.items():
+                  stat_path = here / 'stats.json'
+                  stat_path.unlink(missing_ok=True)
+                  receipt = invoke([here/'xsht','runtime-stats','--json',stat_path,p],env,want,case)
+                  stats = json.loads(stat_path.read_text())['execution']
+                  assert type(stats['alloc_bytes']) is int and stats['alloc_bytes'] > 0,(case,stats)
+                  print('ROUTE_RESULT '+json.dumps(dict(route=case[0],label=case[1],rows=n,cpu_ms=times[case],median_cpu_ms=statistics.median(times[case]),allocation_bytes=stats['alloc_bytes'],receipt=receipt)),flush=True)
+          PY
