@@ -718,11 +718,12 @@ def grammarTokens (s : Source) (tokens : Array RawToken) : List Tok :=
     else tokens.size
   (grammarLoop operators s tokens length 0 false #[] (tokens.size + 1)).toList
 
-/-- The grammar's tokens for a source, or `none` when the lexer reports a
-diagnostic (`lex_grammar_tokens`). -/
+/-- The grammar's tokens for a source. An invalid octal spelling can still
+be read as a bare command word part, but not an integer
+(`lex_grammar_tokens`). -/
 def lexGrammarTokens (s : Source) : Option (List Tok) :=
   let lexed := lex s
-  if lexed.refused || !lexed.diagnostics.isEmpty then none
+  if lexed.refused || lexed.diagnostics.any (fun d => d.code != .invalidOctal) then none
   else some (grammarTokens operators s lexed.tokens)
 
 end Xsh.Syntax.Grammar

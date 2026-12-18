@@ -91,6 +91,8 @@ pub struct Parser<'a> {
     /// The lexer reads a continuation as whitespace wherever it is written;
     /// the ones left here when parsing ends were written outside a command.
     stray_line_continuations: Vec<u32>,
+    /// Invalid octal spellings read as literal text, not numeric expressions.
+    octal_word_parts: Vec<Span>,
     /// A `>>` or `>=` read as a misspelled `]`: the token's end offset,
     /// and what its second character stands for.
     split_type_close: Option<(usize, SplitTypeClose)>,
@@ -227,6 +229,7 @@ impl<'a> Parser<'a> {
             quoted: Vec::new(),
             token_ends: Vec::new(),
             stray_line_continuations,
+            octal_word_parts: Vec::new(),
             index: 0,
             comma_is_terminator: false,
             arm_body_start: None,
@@ -525,6 +528,15 @@ impl<'a> Parser<'a> {
             self.diagnostics
                 .retain(|diagnostic| diagnostic.code == Some(DiagnosticCode::ParseNestingDepth));
             self.diagnostics.truncate(1);
+        }
+        if !self.octal_word_parts.is_empty() {
+            self.octal_word_parts.sort_unstable();
+            self.diagnostics.retain(|diagnostic| {
+                diagnostic.code != Some(DiagnosticCode::LexInvalidOctal)
+                    || diagnostic.labels.first().is_none_or(|label| {
+                        self.octal_word_parts.binary_search(&label.span).is_err()
+                    })
+            });
         }
         without_repeated_literal_diagnostics(std::mem::take(&mut self.diagnostics))
     }
@@ -1402,6 +1414,30 @@ mod tests {
                 if !malformed {
                     assert_eq!(output.arena.statement_ids().count(), 1);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn command_path_octals_do_not_turn_into_expression_integers() {
+        use crate::syntax::grammar::{earley::Recognizer, grammar, lex_grammar_tokens};
+
+        let recognizer = Recognizer::new(grammar());
+        for (source, accepted) in [
+            ("run /tmp/0otmp/true\n", true),
+            ("run printf /tmp/0o/0o9 /tmp/0xtmp /tmp/0btmp\n", true),
+            ("let octal = 0o17\n", true),
+            ("let invalid = 1/0otmp\n", false),
+            ("run printf /tmp/0otmp (1/0o9)\n", false),
+        ] {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            let grammar_tokens = lex_grammar_tokens(source).expect("octal tokens");
+            assert_eq!(recognizer.recognize(&grammar_tokens).is_ok(), accepted, "{source}");
+            assert_eq!(parsed.diagnostics.is_empty(), accepted, "{source}: {:?}", parsed.diagnostics);
+            if !accepted {
+                assert_eq!(parsed.diagnostics.iter().filter(|diag| {
+                    diag.code == Some(DiagnosticCode::LexInvalidOctal)
+                }).count(), 1, "{source}: {:?}", parsed.diagnostics);
             }
         }
     }

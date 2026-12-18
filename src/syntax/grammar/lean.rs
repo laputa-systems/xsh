@@ -1308,7 +1308,7 @@ mod tests {
                 let _ = write!(line, "[\"{code}\",{},{}]", span.start, span.end);
             }
             line.push_str("],\"grammar\":");
-            if lexed.diagnostics.is_empty() {
+            if crate::syntax::grammar::grammar_lex_diagnostics_allow_parse(&lexed.diagnostics) {
                 line.push('[');
                 for (index, token) in grammar_tokens(source, table).iter().enumerate() {
                     if index > 0 {
