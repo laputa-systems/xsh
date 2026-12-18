@@ -25,10 +25,10 @@ jobs:
           chmod 0700 "$work/xsh"
           printf 'release=%s sha256=%s checkout=%s\n' "$rev" "$checksum" "$(git rev-parse HEAD)"
           cat > "$work/driver.xsh" <<'XSH'
-          type Known = module { export pure run() -> Int }
+          type Known = module { export pure value() -> Int }
           proc main(source: Path) [fs, error] {
             let tool = module.load(source)?.require(Known)?
-            print tool.run()
+            print tool.value()
           }
           XSH
           for case_name in plain record-annotated record-inferred wire-literal wire-const imported-family imported-facet; do
@@ -38,7 +38,7 @@ jobs:
             cat > "$plugin" <<'XSH'
           ##! Ordinary plugin fixture.
           ## Observable value for the host driver.
-          export pure run() -> Int { 7 }
+          export pure value() -> Int { 7 }
           XSH
             case "$case_name" in
               record-annotated|record-inferred|wire-literal|wire-const)
@@ -70,7 +70,7 @@ jobs:
           export error MyError = Broken | Late : Timeout
           XSH
                 tmp="$root/with-import.xsh"
-                printf '%s\n' '##! Ordinary plugin fixture.' 'use errhelper' '' '## Observable value for the host driver.' 'export pure run() -> Int { 7 }' > "$tmp"
+                printf '%s\n' '##! Ordinary plugin fixture.' 'use errhelper' '' '## Observable value for the host driver.' 'export pure value() -> Int { 7 }' > "$tmp"
                 case "$case_name" in
                   imported-family) printf '%s\n' '## Uses the imported family.' 'export pure produce(x: Int) -> Result[Int, errhelper.MyError] { Ok(x) }' >> "$tmp";;
                   imported-facet) printf '%s\n' '## Uses the imported facet.' 'export pure produce(x: Int) -> Result[Int, errhelper.Timeout] { Ok(x) }' >> "$tmp";;
