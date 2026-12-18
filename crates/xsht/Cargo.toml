@@ -9,7 +9,12 @@ autotests = false
 [features]
 default = ["allocator-bun", "native-tests"]
 allocator-bun = ["xsh/allocator-bun"]
-native-tests = ["xsh/native-tests", "xsh/ssh", "xsh-registry/native-tests"]
+# `xsh/default` is the feature set every other build of `xsh` in this workspace
+# selects (`-p xsh`, the CI test builds). Cargo hashes the exact feature list
+# into each build unit, so listing the same features without `default` made the
+# `xsh` library, and `xsht` above it, compile a second time. These features
+# already name everything `default` enables: the enabled code is unchanged.
+native-tests = ["xsh/default", "xsh/native-tests", "xsh/ssh", "xsh-registry/native-tests"]
 
 [dependencies]
 deser = { package = "laputa-deser", version = "=0.10.3", registry = "mycrates", features = ["derive"] }

@@ -57,10 +57,13 @@ jobs:
           --require 'Check the Rust lexer and grammar against the Lean definitions'
           >>"$GITHUB_OUTPUT"
 
-  # The builds run on separate machines, each from its own Forge store. The
-  # test jobs lay their targets over one another: a unit built by two of them
-  # is the same files in both, but Cargo rebuilds a unit whose dependency
-  # files are newer than its own, so the test jobs give every file one time.
+  # The two builds run on separate machines, each from its own Forge store: the
+  # `xsh` library's own tests (the longest compile) on one, and the products and
+  # every other test executable on the other, so the `xsh` library builds once
+  # for all of them. The test jobs lay their targets over one another: a unit
+  # built by both is the same files in both, but Cargo rebuilds a unit whose
+  # dependency files are newer than its own, so the test jobs give every file
+  # one time.
   build:
     needs: reuse
     if: ${{ !cancelled() && needs.reuse.outputs.run == '' && github.event.pull_request.draft != true }}
@@ -73,7 +76,6 @@ jobs:
         include:
           - {part: build-lib, id: lib}
           - {part: build-xsh, id: xsh}
-          - {part: build-packages, id: packages}
     permissions:
       contents: read
     steps:

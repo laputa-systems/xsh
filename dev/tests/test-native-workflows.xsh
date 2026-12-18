@@ -276,7 +276,7 @@ test test_ci_test_part_names_select_one_half_and_reject_unknown_names {
   assert test_workflows.test_part("all") == Ok(test_workflows.All)
   assert test_workflows.test_part("build-lib") == Ok(test_workflows.BuildLib)
   assert test_workflows.test_part("build-xsh") == Ok(test_workflows.BuildXsh)
-  assert test_workflows.test_part("build-packages") == Ok(test_workflows.BuildPackages)
+  assert test_workflows.test_part("build-packages") is Err(_)
   assert test_workflows.test_part("build") is Err(_)
   assert test_workflows.test_part("rust") == Ok(test_workflows.Rust)
   assert test_workflows.test_part("native") == Ok(test_workflows.Native)
@@ -290,11 +290,36 @@ test test_ci_build_parts_compile_each_test_build_once {
     let verification = test_workflows.Verification
     let parts = [
       @test_workflows.xsh_lib_prebuilds(ctx, verification)?,
-      @test_workflows.xsh_test_prebuilds(ctx, verification, privileged:)?,
-      @test_workflows.package_prebuilds(ctx, verification)?,
+      @test_workflows.test_executable_prebuilds(ctx, verification, privileged:)?,
     ]
-    assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-xsh", "test-build-packages", "test-build-ssh"]
+    assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-executables", "test-build-ssh"]
     assert parts == test_workflows.rust_prebuilds(ctx, verification, privileged:)?
+  }
+}
+
+# The values that follow each occurrence of a Cargo flag.
+pure flag_values(argv: List[Str], flag: Str) -> List[Str] {
+  var expects_value = false
+  collect {
+    for word in argv {
+      yield word when expects_value
+      expects_value = word == flag
+    }
+  }
+}
+
+# One Cargo command builds the `xsh` tests and the other packages' tests, so
+# `xsh` and `xsht` compile once for the products and every test executable.
+test test_ci_test_executables_build_in_one_cargo_command {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let builds = test_workflows.test_executable_prebuilds(ctx, test_workflows.Verification, privileged: true)?
+  let executables = builds[0].argv
+  assert executables[..3] == ["cargo", "test", "--no-run"]
+  assert flag_values(executables, "-p") == ["xsh", "xsh-allocator", "xsh-fuzz", "xsht"]
+  assert ! ("--lib" in executables)
+  let targets = flag_values(executables, "--test")
+  for target in ["integration", "linux_priv", "soundness", "allocator", "fork", "global"] {
+    assert target in targets, target
   }
 }
 
