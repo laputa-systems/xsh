@@ -178,9 +178,22 @@ test test_fd_stat_fails_with_ebadf_for_a_closed_descriptor { |ctx|
   let root = test.temp_dir(ctx, name: "fd-stat-closed")?
   let file = fp"{root}/data"
   file.write("x")
-  let fd = unix.open_fd(file, nonblock: false)?
-  unix.close_fd(fd)
-  assert errno_of(unix.fd_stat(fd)) == 9
+  # Parallel tests can reopen a just-closed descriptor number in this process.
+  let output = test.run_xsh(
+    ctx,
+    r"""
+let fd = unix.open_fd(Path(args[0]), nonblock: false)?
+let opened = unix.fd_stat(fd)?
+assert opened.kind == "file"
+assert opened.size == 1
+unix.close_fd(fd)?
+let closed = unix.fd_stat(fd)
+assert closed is Err(_)
+if let Err(failure) = closed { assert failure.errno == 9 }
+""",
+    script_args: [file.display()],
+  )?
+  assert output.success, output.stderr
 }
 
 test test_fadvise_reports_the_error_of_posix_fadvise { |ctx|
