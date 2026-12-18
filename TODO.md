@@ -407,15 +407,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-372 · P3 · A static module contract refuses an unannotated record-literal export holding a function that `.require` accepts
-
-- **Area:** Sema, modules
-- **Where:** the value-entry comparison in `module_export_mismatch` (`src/sema/types.rs`) against the inferred type of an unannotated record literal export
-- **Problem:** An unannotated export whose initializer is a binding of declared type is now compared at its checked type (round three, `value_export_contracts` takes the binding's checked schema), so `let h: hs.H = {f: keep}; export let ua = h` agrees with `.require` for honest `hs.H` and forged `hs.G`. What still differs: `q.xsh` = `use rows; use hs; pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }; export let plain = {f: keep}` with `hs.H = {f: pure(r: rows.Row[Int]) -> rows.Row[Int]}`. `type K = module { export let plain: hs.H }; need(q)` is refused statically (`mismatched export `plain`: the value type is Record, the contract declares Record`) while `module.load(Path("q.xsh"))?.require(K)` accepts. Same on base `505fa50b6`, so this is not a regression. The note also names neither the field nor the differing types.
-- **Recommendation:** Find why the inferred record type of the literal `{f: keep}` does not match `hs.H` at the type level (likely the field's inferred callable form), fix it, and name the first differing field in the note. Failing test first in `tests/xsh/module-generalized-exports.xsh` beside the `ua` cases, with honest `hs.H` and forged `hs.G`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-373 · P3 · A function returning a module contract from an `if` over a contract value and a static module fails to build
 
 - **Area:** Lowering, IR
