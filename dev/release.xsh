@@ -295,7 +295,7 @@ export proc validate_artifacts(
 
 ## Bundles the validated binaries of each of `triples` (by default every
 ## release target) into a deterministic platform archive and lists the
-## archives in `SHA256SUMS`, in `sha256sum -c` format.
+## archives in `SHA256SUMS` in lexical target order, in `sha256sum -c` format.
 ## Entries carry mode 0755 and zero owner and time; the per-product release
 ## assets are left unchanged.
 export proc package_archives(
@@ -311,7 +311,7 @@ export proc package_archives(
 
   let entries = [fp"{product}" for product in targets.products |> sort]
   var listing = ""
-  for triple in triples {
+  for triple in triples |> sort {
     let suffix = targets.release_suffix(triple)?
     let archive_path = fp"{artifact_dir}/xsh-{tag}-{triple}.tar.xz"
     let handle = fs.tempdir()?

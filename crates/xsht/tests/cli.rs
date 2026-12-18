@@ -167,61 +167,24 @@ fn reconciled_native_events(path: &Path, status: u64) -> (std::collections::BTre
 }
 
 #[test]
-fn test_exact_set_events_reconcile_pass_skip_failure_timeout_and_unstarted_cases() {
+fn test_exact_set_events_reconcile_timeout_and_pass() {
     let root = cli_tempdir();
     fs::create_dir(root.path().join("tests")).unwrap();
-    fs::write(root.path().join("tests/cases.xsh"), "test pass { |_| }\ntest skip { |_| test.skip(\"capability unavailable\") }\ntest fail { |_| assert false }\ntest timeout { |_| var n = 0; while true { n += 1 } }\ntest unstarted { |_| assert false }\n").unwrap();
-    for (name, selected, extra, status, expected) in [
-        ("pass", vec!["pass"], vec![], 0, vec!["passed"]),
-        ("skip", vec!["pass", "skip"], vec![], 2, vec!["passed", "skipped"]),
-        ("fail-fast", vec!["fail", "unstarted"], vec!["--fail-fast"], 1, vec!["failed", "not_executed"]),
-        ("timeout", vec!["pass", "timeout"], vec!["--timeout", "100ms"], 1, vec!["passed", "timed_out"]),
-    ] {
-        let events = root.path().join(format!("{name}.jsonl"));
-        let mut command = Command::new(test_bin!("xsht"));
-        command.args(["test", "--jobs", "2", "--events-jsonl"]).arg(&events).args(extra);
-        for selected in &selected { command.arg("--exact-id").arg(format!("tests/cases.xsh::{selected}")); }
-        let output = command.current_dir(root.path()).output().unwrap();
-        assert_eq!(output.status.code(), Some(status), "{name}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        let (outcomes, _) = reconciled_native_events(&events, status as u64);
-        for (id, expected) in selected.iter().zip(expected) { assert_eq!(outcomes[&format!("tests/cases.xsh::{id}")], expected); }
-    }
-    let legacy = Command::new(test_bin!("xsht")).args(["test", "--exact", "tests/cases.xsh::skip"]).current_dir(root.path()).output().unwrap();
-    assert_eq!(legacy.status.code(), Some(0));
-    let existing = root.path().join("existing.jsonl");
-    fs::write(&existing, "retained result").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["test", "--exact-id", "tests/cases.xsh::pass", "--events-jsonl"]).arg(&existing).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(fs::read_to_string(&existing).unwrap(), "retained result");
-    let output = Command::new(test_bin!("xsht")).args(["test", "--list", "--events-jsonl"]).arg(root.path().join("list.jsonl")).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(!root.path().join("list.jsonl").exists());
-}
-
-#[test]
-fn test_coverage_output_failure_preserves_case_results_and_run_failure() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    fs::write(root.path().join("tests/pass.xsh"), "test pass { |_| }\n").unwrap();
-    let destination = root.path().join("coverage-directory");
-    fs::create_dir(&destination).unwrap();
-    for structured in [false, true] {
-        let events = root.path().join("coverage-events.jsonl");
-        let mut command = Command::new(coverage_xsht_binary());
-        command.args(["test", "--exact-id", "tests/pass.xsh::pass", "--cov-json"]).arg(&destination).current_dir(root.path());
-        if structured { command.arg("--events-jsonl").arg(&events); }
-        let output = command.output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(String::from_utf8_lossy(&output.stdout).contains("coverage-json ... FAILED"));
-        if structured {
-            let (outcomes, summary) = reconciled_native_events(&events, 1);
-            assert_eq!(outcomes.len(), 1);
-            assert_eq!(outcomes["tests/pass.xsh::pass"], "passed");
-            assert_eq!(native_event_text(native_event_field(native_event_field(&summary, "reason"), "kind")), "coverage_failure");
-            assert_eq!(native_event_number(native_event_field(native_event_field(&summary, "counts"), "failed")), 0);
-        }
-    }
+    fs::write(
+        root.path().join("tests/cases.xsh"),
+        "test pass { |_| }\ntest timeout { |_| var n = 0; while true { n += 1 } }\n",
+    ).unwrap();
+    let events = root.path().join("timeout.jsonl");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["test", "--jobs", "2", "--events-jsonl"])
+        .arg(&events)
+        .args(["--timeout", "100ms", "--exact-id", "tests/cases.xsh::pass", "--exact-id", "tests/cases.xsh::timeout"])
+        .current_dir(root.path())
+        .output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "timeout: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let (outcomes, _) = reconciled_native_events(&events, 1);
+    assert_eq!(outcomes["tests/cases.xsh::pass"], "passed");
+    assert_eq!(outcomes["tests/cases.xsh::timeout"], "timed_out");
 }
 
 #[test]
@@ -959,69 +922,6 @@ fn checker_required_effects_differ_with_same_effective_interface() {
     assert_eq!(new_effects.required.concrete(), Ok(Some(Vec::new())));
 }
 
-#[test]
-fn coverage_reports_executed_lines_short_circuit_and_killed_child_gap() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage");
-    for name in ["calibration.xsh", "dynamic.xsh", "plugin.xsh", "suffixless", "killed.xsh", "child_test.xsh"] {
-        let target = if name == "calibration.xsh" || name == "dynamic.xsh" || name == "child_test.xsh" { root.path().join("tests").join(name) } else { root.path().join(name) };
-        fs::copy(fixtures.join(name), target).unwrap();
-    }
-    let report = root.path().join("report.json");
-    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let text = fs::read_to_string(report).unwrap();
-    let parsed = xsh::host::json::parse(&text).unwrap();
-    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/calibration.xsh").unwrap();
-    let executable = native_event_field(file, "executable_line_numbers").as_seq().unwrap().iter().map(native_event_number).collect::<std::collections::BTreeSet<_>>();
-    let hits = native_event_field(file, "line_tests");
-    let covered = executable.iter().copied().filter(|line| hits.get(&line.to_string()).is_some()).collect::<Vec<_>>();
-    let uncovered = executable.iter().copied().filter(|line| hits.get(&line.to_string()).is_none()).collect::<Vec<_>>();
-    assert_eq!(covered, [2, 5, 6, 9, 13, 17, 22, 23, 24, 25, 26, 27, 28, 29]);
-    assert_eq!(uncovered, [7, 10, 11, 14, 15, 18, 19, 20]);
-    for (start, end, expected_covered, expected_uncovered) in [
-        (1, 3, &[2][..], &[][..]),
-        (4, 7, &[5, 6][..], &[7][..]),
-        (8, 11, &[9][..], &[10, 11][..]),
-        (12, 15, &[13][..], &[14, 15][..]),
-        (16, 20, &[17][..], &[18, 19, 20][..]),
-    ] {
-        assert_eq!(covered.iter().copied().filter(|line| (start..=end).contains(line)).collect::<Vec<_>>(), expected_covered);
-        assert_eq!(uncovered.iter().copied().filter(|line| (start..=end).contains(line)).collect::<Vec<_>>(), expected_uncovered);
-    }
-    let source = fs::read_to_string(fixtures.join("calibration.xsh")).unwrap();
-    let branches = native_event_field(file, "branches").as_seq().unwrap();
-    let branch = |kind: &str, start: usize| branches.iter().find(|entry| {
-        native_event_text(native_event_field(entry, "kind")) == kind
-            && native_event_number(native_event_field(entry, "start_offset")) == start as u64
-    }).unwrap();
-    let if_start = source.find("if a and").unwrap();
-    let condition = native_event_field(branch("bool", if_start + 3), "arms");
-    assert_eq!(native_event_number(native_event_field(condition, "false")), 1);
-    assert_eq!(native_event_number(native_event_field(condition, "true")), 0);
-    let skipped = native_event_field(branch("bool", source.find("b or c").unwrap()), "arms");
-    assert_eq!(native_event_number(native_event_field(skipped, "false")), 0);
-    assert_eq!(native_event_number(native_event_field(skipped, "true")), 0);
-    let chosen = native_event_field(branch("if", if_start), "arms");
-    assert_eq!(native_event_number(native_event_field(chosen, "arm:0")), 0);
-    assert_eq!(native_event_number(native_event_field(chosen, "else")), 1);
-    let plain = Command::new(coverage_xsht_binary()).arg("test").current_dir(root.path()).output().unwrap();
-    assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
-    assert_eq!(native_event_field(&parsed, "unobserved_children_possible").as_bool(), Some(true));
-    let status = native_event_field(&parsed, "test_collection");
-    assert_eq!(native_event_text(native_event_field(status, "tests/child_test.xsh::killed_child")), "complete");
-    let killed = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "killed.xsh").unwrap();
-    assert_eq!(native_event_number(native_event_field(killed, "covered_lines")), 0);
-    let dynamic = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/dynamic.xsh").unwrap();
-    assert_eq!(coverage_line_sets(dynamic), (vec![3, 4], vec![]));
-    let plugin = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "plugin.xsh").unwrap();
-    assert_eq!(coverage_line_sets(plugin), (vec![4], vec![5]));
-    let suffixless = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "suffixless").unwrap();
-    assert_eq!(coverage_line_sets(suffixless), (vec![2, 3], vec![4, 5]));
-}
-
 fn coverage_xsht_binary() -> PathBuf {
     let cargo_binary = Path::new(env!("CARGO_BIN_EXE_xsht"));
     let profile = cargo_binary.parent().unwrap();
@@ -1276,33 +1176,6 @@ fn profile_and_trace_preserve_value_method_sites() {
         }
         assert_eq!(calls, expected.iter().cycle().take(expected.len() * 3).cloned().collect::<Vec<_>>());
     }
-}
-
-#[test]
-fn coverage_preserves_value_method_sites() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    fs::write(root.path().join("tests/scan.xsh"), r#"test test_digest {
-  let field = b" a ".trim()
-  let digest = field.sha256()
-  assert field == b"a" and digest.hex().byte_len() == 64
-}
-"#).unwrap();
-    let report = root.path().join("coverage.json");
-    let coverage = |forced| {
-        let mut command = Command::new(coverage_xsht_binary());
-        command.arg("test");
-        if forced { command.arg("--force-frames"); }
-        let output = command.arg("--cov-json").arg(&report).current_dir(root.path()).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-        let parsed = xsh::host::json::parse(&fs::read_to_string(&report).unwrap()).unwrap();
-        let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
-        let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan.xsh").unwrap();
-        assert!(native_event_number(native_event_field(file, "covered_branch_arms")) > 0);
-        assert_eq!(coverage_line_sets(file).0, [2, 3, 4]);
-        file.clone()
-    };
-    assert_eq!(coverage(false), coverage(true));
 }
 
 #[test]

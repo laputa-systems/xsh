@@ -43,6 +43,33 @@ fn is_module_path(program: &ArenaProgram, expression: ExprId) -> bool {
 }
 
 impl Checker {
+    /// Ground local pure declarations directly stored in an inferred record
+    /// export. Spreads and shorthand use their existing storage rules.
+    pub(super) fn inferred_export_record_callables(
+        &self, program: &ArenaProgram, expression: ExprId,
+    ) -> Vec<(Name, ExprId, CallableAlias)> {
+        use crate::syntax::arena::ArenaRecordFieldKind;
+        let ArenaExprKind::Record(range) = program.arena.expr_kind(expression) else {
+            return Vec::new();
+        };
+        let mut result = Vec::new();
+        for field in program.arena.record_fields(range) {
+            let ArenaRecordFieldKind::Named { name, value, .. } = &field.kind else {
+                return Vec::new();
+            };
+            if !matches!(program.arena.expr_kind(*value), ArenaExprKind::Ident(_)) { continue; }
+            if let Some(alias) = self.resolve_callable_alias_target(program, *value)
+                && alias.kind == crate::sema::types::CallableKind::Pure
+                && alias.signature.definition().is_some()
+                && alias.signature.scheme().explicit_return()
+                && !alias.signature.scheme().callable().is_quantified()
+            {
+                result.push((*name, *value, alias));
+            }
+        }
+        result
+    }
+
     pub(super) fn check_generic_module_alias_initializer(
         &mut self,
         program: &ArenaProgram,

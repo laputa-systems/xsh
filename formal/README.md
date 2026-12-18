@@ -2642,7 +2642,7 @@ cargo test --locked -p xsh --lib production_matches_lean_
 The `XSH_*_CASES` variables in the commands below point a test at another file,
 such as an altered control corpus, instead of the committed one. The lexer and
 grammar corpora hold every repository source and are too large to commit: CI's
-Rust job writes them and the `lean-corpora` job checks them (see
+build job writes them and the `lean-corpora` job checks them (see
 [Testing](../docs/TESTING.md), Grammar proofs).
 
 After building the model, generate the effect decision corpus from the

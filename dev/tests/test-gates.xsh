@@ -1,3 +1,4 @@
+use ci_shards
 use docker
 use fixtures
 use formal.scripts.inventory
@@ -1146,7 +1147,11 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       let stages = [spec.stage for spec in plan]
       assert "test-xsht" in stages
       assert "test-soundness" in stages
-      assert "test-linux-priv" in stages
+      assert "test-linux-priv-core_compat_extra" in stages
+      assert "test-linux-priv-linux_priv" in stages
+      for unit in ci_shards.lint_slice_units() {
+        assert unit in stages
+      }
       assert "test-lib" in stages
       let allocator = [spec for spec in plan |> where .stage.starts_with("test-allocator-")]
       assert [spec.argv[7..] for spec in allocator] == [
@@ -1155,7 +1160,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         ["-p", "xsh-allocator", "--test", "fork"],
         ["-p", "xsh-allocator", "--test", "global"],
       ]
-      let privileged = [spec for spec in plan |> where .stage == "test-linux-priv"]
+      let privileged = [spec for spec in plan |> where .stage.starts_with("test-linux-priv-")]
       assert [spec.argv[10] for spec in privileged] == ["core_compat_extra", "linux_priv"]
       for spec in privileged {
         assert spec.argv[9] == "--test"
@@ -1167,7 +1172,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         "--skip", "cp::privileged::test_cp_recursive_block_device_",
         "--skip", "cp::privileged::test_cp_reflink_always_override",
       ]
-      let ordinary = [spec for spec in plan |> where .stage == "test-rust"]
+      let ordinary = [spec for spec in plan |> where .stage.starts_with("test-rust-")]
       assert [spec.argv[10] for spec in ordinary] == [
         "integration", "ambient_fs_policy", "symbol_plateau", "core_compat_boundaries", "core_compat_extra", "fs_transfer",
       ]
@@ -1377,10 +1382,12 @@ p"{observed}".write(args.join("|"))?
   let rust_plan = tests.rust_plan(workflow_context, tests.Verification, privileged: true)?
   assert [spec.stage for spec in rust_plan] == [
     "test-products",
-    "test-rust", "test-rust", "test-rust", "test-rust", "test-rust", "test-rust",
-    "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global", "test-xsht",
-    "test-ssh-unit", @["test-ssh" for _ in tests.ssh_offline_harnesses],
-    "test-linux-priv", "test-linux-priv",
+    "test-rust-integration", "test-rust-ambient_fs_policy", "test-rust-symbol_plateau", "test-rust-core_compat_boundaries",
+    "test-rust-core_compat_extra", "test-rust-fs_transfer",
+    "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
+    @ci_shards.lint_slice_units(), "test-xsht",
+    "test-ssh-unit", @[f"test-ssh-{harness}" for harness in tests.ssh_offline_harnesses],
+    "test-linux-priv-core_compat_extra", "test-linux-priv-linux_priv",
   ]
 
   if unix.id()?.euid == 0 {

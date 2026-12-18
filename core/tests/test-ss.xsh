@@ -172,6 +172,7 @@ test test_ss_udp_unconnected_and_connected { |ctx|
 }
 
 test test_ss_unix_sockets_print_inodes_as_ports { |ctx|
+  requires.linux_kernel("Linux unix sockets and /proc are unavailable on this host")
   let c = linux.net_constants()
   let root = test.temp_dir(ctx, name: "ss-unix")?
   let directory = unix.open_fd(root, flags: ["directory"])?

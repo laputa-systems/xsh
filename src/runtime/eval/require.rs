@@ -365,6 +365,16 @@ impl PreparedSchema {
             }
             Self::Record(fields) => {
                 let value = match value {
+                    LoweredValue::Map(entries) => {
+                        let values = super::lower::take_shared(entries)
+                            .into_iter()
+                            .map(|(key, item)| match key {
+                                crate::map_key::MapKey::Str(name) => Ok((name, item)),
+                                _ => Err(failure("expected string keys for Record, found non-string map key".into())),
+                            })
+                            .collect::<Result<_, _>>()?;
+                        LoweredValue::Record(Arc::new(values))
+                    }
                     LoweredValue::FsEntry(entry) => {
                         for (field, _) in fields {
                             if let Some(Err(error)) = entry.field_value(&field.as_str()) {
@@ -412,6 +422,7 @@ impl PreparedSchema {
                     let field_path = SchemaPath::Field(path, *field);
                     let selected = super::lowered_run::lowered_record_field_value(&value, *field)
                         .ok_or_else(|| failure(format!("missing required field {field}")))?;
+                    let was_map = matches!(selected, LoweredValue::Map(_));
                     let storage = match &selected {
                         LoweredValue::Module(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_) => Some(selected.clone()),
                         _ => None,
@@ -425,7 +436,9 @@ impl PreparedSchema {
                     };
                     if policy == UnknownFields::Strip {
                         projected.push((*field, converted));
-                    } else if lexical || policy != UnknownFields::Preserve || schema.rebuilds_value() || changed_storage {
+                    } else if lexical || policy != UnknownFields::Preserve || schema.rebuilds_value() || changed_storage
+                        || was_map && matches!(converted, LoweredValue::Record(_))
+                    {
                         *super::lowered_ops::lowered_record_field_mut(&mut value, *field, span)? =
                             converted;
                     }

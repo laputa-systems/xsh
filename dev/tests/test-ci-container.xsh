@@ -11,6 +11,7 @@ pure inputs() -> ci.HostInputs {
     xsh: p"/runner/xsh-cache/digest",
     image: "pinned-image",
     test_part: "native",
+    test_shard: "2/3",
   }
 }
 
@@ -40,7 +41,7 @@ test test_the_host_mounts_the_store_the_tools_and_this_runtime {
   }
   assert [word for word in argv |> where "kache" in .].is_empty()
   assert "--privileged" in argv
-  for setting in ["HOST_UID=1000", "HOST_GID=1000", "XSH_CI_TEST_PART=native", "DIST_PROFILE=verification"] {
+  for setting in ["HOST_UID=1000", "HOST_GID=1000", "XSH_CI_TEST_PART=native", "XSH_CI_SHARD=2/3", "DIST_PROFILE=verification"] {
     assert has_pair(argv, "-e", setting), setting
   }
 
@@ -68,8 +69,7 @@ test test_each_suite_copies_forge_then_builds_with_it {
   ]
   assert ci.container_commands(ci.Test, ci.Arm64) == [
     copy,
-    [forge, "build", "--quiet", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh"],
-    ["target/aarch64-unknown-linux-musl/debug/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"],
+    ["/opt/xsh/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"],
   ]
 }
 
@@ -83,8 +83,8 @@ test test_native_runner_target_sets_platform_link_flags_and_binary_paths {
   assert [word for word in argv |> where "AARCH64" in .].is_empty()
 
   let commands = ci.container_commands(ci.Test, target)
-  assert commands[1][4] == "x86_64-unknown-linux-musl"
-  assert commands[2][0] == "target/x86_64-unknown-linux-musl/debug/xsh"
+  assert commands[1] == ["/opt/xsh/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"]
+  assert commands.len() == 2
 }
 
 test test_non_native_target_is_refused_before_tools_are_needed { |ctx|
@@ -165,7 +165,7 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
       ctx.xsh_bin,
       [ctx.xsh_bin, script, "--", "test"],
       cwd: root,
-      env: {PATH: f"{bin}:{python}/bin:/usr/bin:/bin", FORGE_STORE: f"{root}/store", XSH_CI_TEST_PART: "rust"},
+      env: {PATH: f"{bin}:{python}/bin:/usr/bin:/bin", FORGE_STORE: f"{root}/store", XSH_CI_TEST_PART: "rust", XSH_CI_SHARD: "3/4"},
       stdout: fp"{root}/out",
       stderr: fp"{root}/err",
     ),
@@ -178,6 +178,7 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
   assert has_pair(argv, "-v", f"{root}/store:/forge-store")
   assert has_pair(argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
   assert has_pair(argv, "-e", "XSH_CI_TEST_PART=rust")
+  assert has_pair(argv, "-e", "XSH_CI_SHARD=3/4")
   assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--test-container"]
   assert fp"{root}/store".is_dir()?
 

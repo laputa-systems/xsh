@@ -41,28 +41,25 @@ pub fn main() -> ExitCode {
     };
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
 
-    if args.first().and_then(|word| word.to_str()).is_some_and(|word| VERSION.names.contains(&word)) {
+    if let Some(option) = args.first().and_then(|word| word.to_str())
+        && (VERSION.names.contains(&option) || option == STARTUP.names[0])
+    {
         if let Err(message) = validate_text_arguments(&args) {
             eprintln!("xsh: {message}");
             return ExitCode::from(2);
         }
-        println!("{}", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION")));
-        return ExitCode::SUCCESS;
-    }
-
-    if args.first().and_then(|word| word.to_str()) == Some(STARTUP.names[0]) {
-        if let Err(message) = validate_text_arguments(&args) {
-            eprintln!("xsh: {message}");
+        if args.len() != 1 {
+            eprintln!("xsh: {option} does not take arguments");
             return ExitCode::from(2);
         }
-        return finish(run_startup());
+        if option == STARTUP.names[0] {
+            return finish(run_startup());
+        }
+        return write_launcher_stdout(&format!("{}\n", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION"))));
     }
 
     match parse_run(args) {
-        Ok(None) => {
-            print!("{}", help());
-            ExitCode::SUCCESS
-        }
+        Ok(None) => write_launcher_stdout(&help()),
         Ok(Some(options)) => {
             let output = on_preparation_stack(move || run_script_with_shared_stdio(options));
             finish(output)
@@ -152,6 +149,17 @@ fn validate_text_arguments(arguments: &[OsString]) -> Result<(), String> {
 
 fn trace_moved_message() -> String {
     "trace options moved to `xsht trace`; run `xsht trace SCRIPT [ARGS...]`".to_string()
+}
+
+fn write_launcher_stdout(text: &str) -> ExitCode {
+    use std::io::Write;
+
+    let mut stdout = std::io::stdout().lock();
+    if let Err(error) = stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
+        let _ = writeln!(std::io::stderr().lock(), "xsh: failed to write stdout: {error}");
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
 }
 
 fn finish(output: ScriptOutput) -> ExitCode {

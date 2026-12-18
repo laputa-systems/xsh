@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 528
+Next: 530
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-529 · P0 · Bring the Test workflow's bottleneck job to about 8 minutes at p90
+
+- **Area:** CI
+- **Where:** .github/workflows/ci.yml (test, formal, lean-corpora); dev/ci_container.xsh; laputa-systems/stuff STUF-225
+- **Problem:** Owner priority 2026-12-18: fast CI before everything else (fleet target about 8 minutes at p90 for the bottleneck job). On master run 50204271530 the critical path is about 24 minutes: Test (rust) 1,266 s and Test (native) 1,173 s, then lean-corpora (181 s) waits on the rust job for its corpora; formal takes 1,201 s, 942 s of it rebuilding every Lean module. Per-job setup before the container is about 60 s, but each test job then spends about 2 minutes starting the container and 2 to 5.5 minutes building before any test runs. Rust tests run about 12 minutes, 528 s of it one tests/integration.rs invocation of 132 tests; native runs 17,728 tests in about 14 minutes.
+- **Recommendation:** First cut per-shard serial setup to about 90 s warm: build once and hand the binaries to the test jobs, or keep the build cache warm enough that a shard's build is seconds. Then shard rust and native tests across jobs, balanced by recorded durations, with a proof that every test runs exactly once and any failure fails the job; split the 528 s integration group. Generate the lexer and grammar corpora without waiting for the whole rust test job. The Lean build cache is PR #744. Measure with usr ci-campaign before and after. Progress (PR #757, runs 50228680221 attempts 1 and 2): the test jobs build once (about 8 minutes, 3 sequential forge invocations; a restored Forge store does not shorten it because the first-party xsh crate compiles twice), then 2 rust and 3 native shards start in 5 s with 36 to 48 s of setup each and finish in 4 to 9 minutes; gates keep the two required names and prove every unit ran once; lean-corpora starts after the build (4 minutes). Trigger to last required test job fell from 25 minutes to 17 minutes. Progress (PR on ci/build-once, runs 50245433345 and 50249963489): the layout perturbation test runs as four corpus slices (XSH_LINT_SLICE, 144 to 159 s each, partition proven by ci_shards verify), the rust tests run on three shards (262 to 294 s of tests each), and the build is a matrix of three machines (build-lib, build-xsh, build-packages: 2m05s to 3m35s warm, 2m55s to 5m18s on a commit's first run) whose targets the test jobs unpack over one another with one file time. The xsh crate still compiles three times (feature sets differ between the bins and `-p xsht` tests, and the root build script keeps it out of the Forge store); merging them needs a Cargo manifest change and was not made. Longest job 6m17s warm (native 2/3); trigger to last required job 10m24s warm, 11m58s on a commit's first run. Progress (PR #783, runner minutes): a push to master whose tree a passing pull request run already tested reuses that run (`dev/ci_reuse.xsh`; Test 50.5 to 0.3 runner-minutes and Lint 4.3 to 0.2 on runs 50299818132 and 50299818210, attempt 1 against attempt 2), and the formal and lean-corpora Lean checks skip when the hash of everything they read already passed (the coverage inventory always runs).
+- **Fix with:** optimize-ci
+- **Effort:** L
 
 ### XSH-225 · P1 · Binding publication copies whole values, so top-level collection growth can be quadratic
 
@@ -380,15 +389,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** XSH-254
 - **Effort:** S
 
-### XSH-361 · P3 · Signal behavior untested: unix.poll_fds and network waits in cleanup, foreground job control, xshi
-
-- **Area:** signals, tests
-- **Where:** tests/runtime/signal_storm.rs; tests/xsh; xshi
-- **Problem:** The lane 93 tests cover process and pipeline waits, run.capture, run.text, byte pipelines, fs.copy_file and par-map in cleanup and hooks. unix.poll_fds and network job waits in cleanup were checked only by hand (poll_fds: runs on after the first signal, ends on escalation in 0.3 s); network waits were not exercised. Ctrl-C from a foreground terminal (the terminal's process group receives INT, children included) and xshi were not tested by the review or the lane.
-- **Recommendation:** Add storm cases for unix.poll_fds and a network job wait in cleanup after a handled signal and after the decided outcome; add a pty-driven test that sends Ctrl-C to a foreground xsh with a running child; add an xshi interrupt test.
-- **Fix with:** XSH-254
-- **Effort:** M
-
 ### XSH-365 · P3 · Lowering one large module is quadratic in its statement count
 
 - **Area:** lowering, performance
@@ -397,15 +397,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Keep the imported-module-owner memo for the whole pass (it depends on namespace and alias only); replace the per-function extract_if over the module-wide fact map with a per-function range.
 - **Fix with:** none
 - **Effort:** M
-
-### XSH-372 · P3 · A static module contract refuses an unannotated record-literal export holding a function that `.require` accepts
-
-- **Area:** Sema, modules
-- **Where:** the value-entry comparison in `module_export_mismatch` (`src/sema/types.rs`) against the inferred type of an unannotated record literal export
-- **Problem:** An unannotated export whose initializer is a binding of declared type is now compared at its checked type (round three, `value_export_contracts` takes the binding's checked schema), so `let h: hs.H = {f: keep}; export let ua = h` agrees with `.require` for honest `hs.H` and forged `hs.G`. What still differs: `q.xsh` = `use rows; use hs; pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }; export let plain = {f: keep}` with `hs.H = {f: pure(r: rows.Row[Int]) -> rows.Row[Int]}`. `type K = module { export let plain: hs.H }; need(q)` is refused statically (`mismatched export `plain`: the value type is Record, the contract declares Record`) while `module.load(Path("q.xsh"))?.require(K)` accepts. Same on base `505fa50b6`, so this is not a regression. The note also names neither the field nor the differing types.
-- **Recommendation:** Find why the inferred record type of the literal `{f: keep}` does not match `hs.H` at the type level (likely the field's inferred callable form), fix it, and name the first differing field in the note. Failing test first in `tests/xsh/module-generalized-exports.xsh` beside the `ua` cases, with honest `hs.H` and forged `hs.G`.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-373 · P3 · A function returning a module contract from an `if` over a contract value and a static module fails to build
 
@@ -542,15 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** test-audit
 - **Effort:** S
 
-### XSH-438 · P3 · `.require(T)` on a `Map[Any]` value checks, then fails at run time
-
-- **Area:** Stdlib, JSON, checker
-- **Where:** `.require(T)` on a value statically typed `Map[Any]`
-- **Problem:** `xsht check` accepts `.require(Row)` on a `Map[Any]`, but at run time the schema check fails with "schema check failed at $: expected Record, found Map" and exit 3. The same call on the decoded `Any` succeeds. Repro: `type Row = {id: Str}`; `let decoded = json.decode("{\"id\": \"a\"}")?`; `let fields: Map[Any] = decoded.require()?`; `print f"{decoded.require(Row)?.id}"` prints `a`; `print f"{fields.require(Row)?.id}"` fails the schema check with exit 3. The code mode port (`bench/codemode/harness_xsh/tasks.xsh`) calls `require` on the decoded value instead. Related: XSH-397.
-- **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -567,6 +549,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Profile `bootstrap` with `xsht` timing on the 32-cell run, then batch the resampling (index lists built once per round, the mean over a slice) or move the loop to a pure helper the runtime optimizes. Keep the byte-identical goldens as the check.
 - **Fix with:** make-it-fast
 - **Effort:** M
+
 ### XSH-486 · P3 · Move native XSHT selection policy behind the existing typed plan
 
 - **Area:** Agent-first XSHT
@@ -783,6 +766,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
 
 - **Area:** Modules, prepared cache
@@ -791,13 +781,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Either derive and compare in both policies (measure the cache-off cost; lane 89 measured about 4M instructions, 0.13%, on the Laputa catalog) or keep the checker's contract in both and prove derivation equals it where the store needs it; add a test that forces a difference.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
 
@@ -853,13 +836,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-420 · P4 · Files have no exclusive create
+### XSH-420 · P4 · Abrupt process death may leave a staged cleanup marker
 
 - **Area:** stdlib, filesystem
-- **Where:** `Path.write`, `fs` module (no `O_CREAT | O_EXCL` form); found in `write_marker` in `dev/leases.xsh`
-- **Problem:** A program cannot create a file only when no entry has its name. Python's `os.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)` did this in one call for the util-linux cleanup marker. The XSH port writes a sibling from `fs.temp_sibling`, syncs it, publishes it with `fs.rename_noreplace` and syncs the directory, which costs a second name and a rename and leaves a temporary file behind if the process dies between the write and the rename.
-- **Recommendation:** Add an exclusive mode to `Path.write` (for example `create: .New`) that fails with `EEXIST` when any entry, a dangling symlink included, has the name, and never follows a symlink. Test it against an existing file, a dangling symlink and a race between two writers; then use it in `write_marker`.
-- **Fix with:** none
+- **Where:** `write_marker` in `dev/leases.xsh`.
+- **Status:** `Path.write_new` is available for exclusive name creation and refuses an existing entry, including a dangling symlink. The lease marker deliberately stages and syncs its full contents before a no-replace rename, then syncs the directory. It removes the unpublished sibling on ordinary pre-publication errors when cleanup succeeds.
+- **Remaining:** Abrupt death before rename may leave a staged sibling. Verify whether these siblings need reclamation and, if so, test cleanup without deleting an active writer's stage or weakening atomic publication, no-clobber behavior, or durability. A direct `Path.write_new` would expose the name before its contents are complete and is not a substitute.
 - **Effort:** S
 
 ### XSH-422 · P4 · A held FsLock cannot read or write the file it locks
@@ -941,14 +923,5 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** The provider-facing skip reasons no longer embed temp paths, PIDs, or raw error text, but these remaining reasons still include host configuration, tool names, loopback addresses, or filesystem limits. They are stable across the two promotion providers on one host but can still differ across images, filesystems, or hardware even when the skip condition is the same kind of missing capability. They were left unchanged because the fixture brief targeted temp paths, PIDs, and provider-dependent error text.
 - **Recommendation:** Decide whether skip reasons must be canonical per condition; if so replace these interpolations with fixed reason text and keep host details in captured diagnostics, then verify the reasons remain equal across the providers and host fixtures.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-517 · P4 · Unquoted absolute path command words fail when a component starts with 0o, 0x or 0b
-
-- **Area:** Syntax, lexer, tests
-- **Where:** `lex_number` in `src/syntax/lexer.rs`; `formal/Xsh/Syntax/Grammar/Lexer.lean`; repro `run /tmp/0otmp/true` reports `lex.invalid-octal`
-- **Problem:** The matched promotion run's lifecycle fixtures failed because an interpolated temp path with a `0o` component was written unquoted into generated XSH. Quoting generated paths fixes the fixtures, but the language still rejects an unquoted absolute path command word whenever any path component starts with `0o`, `0x`, or `0b`; `xsht check` reports `lex.invalid-octal` for `run /tmp/0otmp/true`. This also affects user scripts and other generated command lines.
-- **Recommendation:** Decide whether command-word and path lexing should keep these components as path text or require quoting. If accepted, update the lexer, grammar, and conformance tests and add a regression; if quoting is required, state it in the syntax rule and give a diagnostic that points to quoting the path.
-- **Fix with:** architect
 - **Effort:** S
 

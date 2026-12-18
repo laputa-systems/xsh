@@ -119,6 +119,17 @@ test test_curl_get_writes_the_body_to_stdout { |ctx|
   assert result.stderr == ""
 }
 
+test test_curl_chunked_loopback_writes_only_decoded_body { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let result = curl(ctx, ["-s", f"{fixture.base}/chunked"])?
+  assert result.status == 0, result.stderr
+  assert result.stdout == "hello world"
+  assert result.stderr == ""
+}
+
 test test_curl_progress_meter_for_a_file_download { |ctx|
   let server = http_loopback.start(ctx)?
   guard let fixture = server else { test.skip(SKIP); return }

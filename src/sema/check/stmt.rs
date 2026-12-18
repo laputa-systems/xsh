@@ -5541,6 +5541,23 @@ impl Checker {
         } else {
             actual
         };
+        let actual = if self.current_exported && !mutable && ty.is_none()
+            && let ArenaExprOrRun::Expr(expression) = initializer
+            && let Type::Record(fields) = &actual
+        {
+            let mut materialized = fields.as_ref().clone();
+            let mut changed = false;
+            for (field, value, alias) in self.inferred_export_record_callables(arena, expression) {
+                if materialized.get(&field) != Some(&Type::Function(alias.kind)) { continue; }
+                materialized.insert(field, self.materialize_callable_value(arena, value, Type::Function(alias.kind)));
+                changed = true;
+            }
+            if changed {
+                let ty = Type::Record(Composite::new(materialized));
+                self.record_expr_type(arena.arena.expr_span(expression), ty.clone());
+                ty
+            } else { actual }
+        } else { actual };
         let callable_alias = if generic_module_alias.is_some() {
             generic_module_alias
         } else if !mutable && ty.is_none() {
