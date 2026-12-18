@@ -11,14 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           lfs: true
           persist-credentials: false
       - name: Build exact native merged source and replay matched labels
         shell: bash -euo pipefail {0}
         run: |
           source=c78a3140f6ec7bbdddc0af752f57352913203ca3
-          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git rev-parse HEAD~2)" = "$source"
           test "$(git diff --name-only "$source" HEAD)" = .github/workflows/proof-xsh-225-merged-env.yml
           test "$(uname -s):$(uname -m)" = Linux:x86_64
           triple=x86_64-unknown-linux-musl
@@ -38,7 +38,6 @@ jobs:
           cd "$scratch/measure"
           test "$(./xsh --version)" = "xsh 0.0.1 ($source)"
           ./xsh --version
-          ./xsht --version
           sha256sum xsh xsht
           python3 - <<'PY'
           import json, os, pathlib, resource, statistics, subprocess
