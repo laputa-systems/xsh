@@ -8650,7 +8650,10 @@ impl Evaluator {
             LoweredValue::List(values) => {
                 for value in values.iter().filter(|value| !value.is_inert_leaf()) { self.collect_lowered_resources(value, worklist); }
             }
-            LoweredValue::SharedList(values) if !shared_list_is_inert(values) => {
+            // String and byte views cannot contain resources even when binding
+            // publication still has to normalize their storage. This positive
+            // data-only fact is tied to the checked list identity.
+            LoweredValue::SharedList(values) if !shared_list_is_context_plain(values) => {
                 for value in values.iter().filter(|value| !value.is_inert_leaf()) { self.collect_lowered_resources(value, worklist); }
             }
             LoweredValue::Map(values) => {

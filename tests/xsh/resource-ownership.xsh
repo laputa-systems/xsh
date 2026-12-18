@@ -373,6 +373,53 @@ assert values == [true]
   assert marker.read_text()? == "root-alive"
 }
 
+test resource_yield_keeps_mixed_view_lists_and_prior_snapshots { |ctx|
+  test.expect(
+    ctx,
+    r"""
+stream inventories(slot: Int) [fs, error] -> Stream[List[Any]] {
+  var items: List[Any] = []
+  yield items
+  var index = 0
+  while index < 80 {
+    let label: Any = f"  row {index}  ".trim()
+    match index % 2 {
+      0 => { items = items.push(label) }
+      else => { items += [label] }
+    }
+    index += 1
+  }
+  yield items
+  let root = fs.tempdir()?
+  let closed = fs.tempdir()?
+  closed.close()
+  items[slot] = root
+  items[1] = closed
+  yield items
+}
+for slot in [0, 79] {
+  let lists = inventories(slot).collect()?
+  assert lists.len() == 3
+  assert lists[0].len() == 0
+  assert lists[1].len() == 80
+  assert lists[1][slot].require(Str)? == f"row {slot}"
+  assert lists[1][1].require(Str)? == "row 1"
+  assert lists[2].len() == 80
+  assert lists[2][2].require(Str)? == "row 2"
+  let held = lists[2][slot].require(FsRoot)?
+  let closed = lists[2][1].require(FsRoot)?
+  assert closed.exists(p".") is Err(_)
+  assert held.exists(p".")?
+  let path = held.host_path()?
+  held.close()
+  assert ! path.exists()
+}
+print ok
+""",
+    status: 0,
+  )?
+}
+
 test resource_outer_assignment_moves_root_out_of_nested_scope {
   var escaped = null
   {
