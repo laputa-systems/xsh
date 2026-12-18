@@ -39,6 +39,13 @@ jobs:
           lfs: true
           persist-credentials: false
 
+      # The pull overlaps the tool install and the Forge restore.
+      - name: Start pulling the pinned Linux test image
+        run: |
+          mkdir -p .work/ci .work/tmp
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
           tools: cpython forge
@@ -49,10 +56,11 @@ jobs:
         with:
           target: aarch64-unknown-linux-musl
 
-      - name: Pull pinned Linux test image
+      - name: Wait for the image pull
         run: |
-          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          docker pull --platform linux/arm64 "$image"
+          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
+          cat .work/ci/pull.log
+          test "$(cat .work/ci/pull.status)" = 0
 
       # Cargo compares source times with its build outputs. A fixed time older
       # than every output keeps the build fresh in the jobs that unpack it.
@@ -125,12 +133,7 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@v0.15.0
-        with:
-          tools: cpython forge
-          lock: .github/tools.lock.json
-
-      # The image pull overlaps the build download below.
+      # The image pull overlaps the downloads and the tool install.
       - name: Start pulling the pinned Linux test image
         run: |
           mkdir -p .work/ci .work/tmp
@@ -153,6 +156,11 @@ jobs:
           rm .work/ci/test-target.tar.zst
           git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
           echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
 
       - name: Wait for the image pull
         run: |
@@ -377,12 +385,7 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@v0.15.0
-        with:
-          tools: cpython forge
-          lock: .github/tools.lock.json
-
-      # The image pull overlaps the build download below.
+      # The image pull overlaps the downloads and the tool install.
       - name: Start pulling the pinned Linux test image
         run: |
           mkdir -p .work/ci .work/tmp
@@ -400,6 +403,11 @@ jobs:
           rm .work/ci/test-target.tar.zst
           git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
           echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
 
       - name: Wait for the image pull
         run: |

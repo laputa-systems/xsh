@@ -86,14 +86,17 @@ test test_a_new_unit_lands_in_exactly_one_shard {
   }
 }
 
+pure matched(ids: List[Str], filters: List[Str]) -> List[Str] {
+  [id for id in ids if ! [filter for filter in filters if filter in id].is_empty()]
+}
+
 test test_a_native_test_follows_its_file_and_new_tests_land_in_one_shard {
   let ids = ["a.xsh::one", "a.xsh::two", "b.xsh::one", "c.xsh::one", "c.xsh::two", "d.xsh::new"]
   let recorded: Map[Int] = {"a.xsh": 9000, "b.xsh": 1000, "c.xsh": 5000}
-  let first = shards.native_selection(ids, recorded, shards.Shard(index: 1, count: 2))
-  let second = shards.native_selection(ids, recorded, shards.Shard(index: 2, count: 2))
-  assert shards.check_once(shards.Native, ids, first + second) is Ok(_)
+  let first = matched(ids, shards.native_filters(ids, recorded, shards.Shard(index: 1, count: 2)))
+  let second = matched(ids, shards.native_filters(ids, recorded, shards.Shard(index: 2, count: 2)))
+  assert shards.check_once(shards.Native, ids, [@first, @second]) is Ok(_)
   assert "a.xsh::one" in first and "a.xsh::two" in first
-  assert [id for id in ids if id in first and id in second].is_empty()
   assert [id for id in second if shards.native_file(id) == "c.xsh"].len() in [0, 2]
 }
 
