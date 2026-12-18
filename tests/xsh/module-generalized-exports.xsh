@@ -543,6 +543,8 @@ pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }
 let h: hs.H = {f: keep}
 ## A holder.
 export let plain: hs.H = {f: keep}
+## A holder inferred from its callable field.
+export let inferred = {f: keep}
 ## A holder in a union.
 export let inu: Union[hs.H, Str] = h
 ## A holder without an annotation.
@@ -558,15 +560,24 @@ test test_static_module_holds_a_callable_inside_a_value_entry { |ctx|
   fp"{root}/hs.xsh".write(HOLDER_SHAPES)
   fp"{root}/holders.xsh".write(PLAIN_HOLDER_EXPORTS)
   let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
-  for entry in ["plain: hs.H", "inu: Union[hs.H, Str]", "ua: hs.H"] {
+  for entry in ["plain: hs.H", "inferred: hs.H", "inu: Union[hs.H, Str]", "ua: hs.H"] {
     let output = test.expect(ctx, f"use hs\nuse holders\ntype K = module {{ export let {entry} }}\npure need(m: K) -> Int {{ 1 }}\nprint need(holders)\n", status: 0, env: vars)?
     assert output.stdout == "1\n", f"{entry}: {output.stdout}"
   }
-  for entry in ["plain: hs.G", "inu: Union[hs.G, Str]", "ua: hs.G"] {
+  let loaded = test.expect(ctx, """use hs
+type K = module { export let inferred: hs.H }
+let m = module.load(Path(args[0]))?.require(K)?
+print "accepted"
+""", status: 0, args: [f"{root}/holders.xsh"], env: vars)?
+  assert loaded.stdout == "accepted\n", loaded.stdout
+  for entry in ["plain: hs.G", "inferred: hs.G", "inu: Union[hs.G, Str]", "ua: hs.G"] {
     let contract = f"use hs\ntype K = module {{ export let {entry} }}\n"
     let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(error) => assert error is MismatchedExport }\n", status: 0, args: [f"{root}/holders.xsh"], env: vars)?
     assert loaded.stdout == "", f"{entry}: {loaded.stdout}"
-    test.expect(ctx, f"use holders\n{contract}pure need(m: K) -> Int {{ 1 }}\nprint need(holders)\n", status: 2, stderr: ["check.type-mismatch", "found module `holders`"], env: vars)?
+    let mismatch = if entry == "inferred: hs.G" {
+      ["check.type-mismatch", "mismatched export `inferred.f`", "schema declarations"]
+    } else { ["check.type-mismatch", "found module `holders`"] }
+    test.expect(ctx, f"use holders\n{contract}pure need(m: K) -> Int {{ 1 }}\nprint need(holders)\n", status: 2, stderr: mismatch, env: vars)?
   }
 }
 
