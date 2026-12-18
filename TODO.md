@@ -613,15 +613,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-528 · P3 · Cover callable signature annotation lint behavior natively
-
-- **Area:** Agent-first XSHT
-- **Where:** `crates/xsht/tests/lint.rs` (export signature and default parameter annotation tests), `tests/xsh/lint2-annotations.xsh`
-- **Problem:** Native tests do not exercise the CLI cases for declaring an inferred export signature or refusing to remove an explicit default parameter type that matters.
-- **Recommendation:** Port all 16 source cases through the real lint command, preserving exact fixes, no-op cases and checker acceptance. Pair the Rust and native tests on the same revision before deleting redundant Rust behavior. Retain the internal zero-width fix-span invariant in Rust unless exposed independently.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -951,14 +942,5 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** The provider-facing skip reasons no longer embed temp paths, PIDs, or raw error text, but these remaining reasons still include host configuration, tool names, loopback addresses, or filesystem limits. They are stable across the two promotion providers on one host but can still differ across images, filesystems, or hardware even when the skip condition is the same kind of missing capability. They were left unchanged because the fixture brief targeted temp paths, PIDs, and provider-dependent error text.
 - **Recommendation:** Decide whether skip reasons must be canonical per condition; if so replace these interpolations with fixed reason text and keep host details in captured diagnostics, then verify the reasons remain equal across the providers and host fixtures.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-517 · P4 · Unquoted absolute path command words fail when a component starts with 0o, 0x or 0b
-
-- **Area:** Syntax, lexer, tests
-- **Where:** `lex_number` in `src/syntax/lexer.rs`; `formal/Xsh/Syntax/Grammar/Lexer.lean`; repro `run /tmp/0otmp/true` reports `lex.invalid-octal`
-- **Problem:** The matched promotion run's lifecycle fixtures failed because an interpolated temp path with a `0o` component was written unquoted into generated XSH. Quoting generated paths fixes the fixtures, but the language still rejects an unquoted absolute path command word whenever any path component starts with `0o`, `0x`, or `0b`; `xsht check` reports `lex.invalid-octal` for `run /tmp/0otmp/true`. This also affects user scripts and other generated command lines.
-- **Recommendation:** Decide whether command-word and path lexing should keep these components as path text or require quoting. If accepted, update the lexer, grammar, and conformance tests and add a regression; if quoting is required, state it in the syntax rule and give a diagnostic that points to quoting the path.
-- **Fix with:** architect
 - **Effort:** S
 
