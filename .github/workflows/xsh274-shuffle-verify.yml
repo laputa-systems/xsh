@@ -71,7 +71,7 @@ jobs:
             let mixed = data |> shuffle(seed)
             fingerprint += mixed[0] * 100 + mixed[1000000] * 10 + mixed[1999999]
           }
-          print fingerprint
+          print $fingerprint
           XSH
           cat > "$work/timeout.template.xsh" <<'XSH'
           let data = [1] |> repeat(2000000)
