@@ -189,16 +189,16 @@ test test_the_jobs_of_a_suite_pass_when_together_they_ran_the_plan_once [fs, err
 
 test test_native_receipts_must_match_the_weighted_shard_plan [fs, error] { |ctx|
   let plan = write_plan(ctx)?
-  let timings: Map[Int] = {"x.xsh": 1, "y.xsh": 50}
+  let weighted_timings: Map[Int] = {"x.xsh": 1, "y.xsh": 50}
   let x = [["x.xsh::one", "passed"], ["x.xsh::two", "skipped"]]
   let y = [["y.xsh::one", "passed"]]
   let one = write_native_job(ctx, "planned-1", 1, 2, y)?
   let two = write_native_job(ctx, "planned-2", 2, 2, x)?
-  assert shards.verify(shards.Native, plan, [two, one], native_timings: timings) is Ok(_)
+  assert shards.verify(shards.Native, plan, [two, one], native_timings: weighted_timings) is Ok(_)
 
   let swapped_one = write_native_job(ctx, "swapped-1", 1, 2, x)?
   let swapped_two = write_native_job(ctx, "swapped-2", 2, 2, y)?
-  if let Err(shards.ShardError.BadShape {detail}) = shards.verify(shards.Native, plan, [swapped_one, swapped_two], native_timings: timings) {
+  if let Err(shards.ShardError.BadShape {detail}) = shards.verify(shards.Native, plan, [swapped_one, swapped_two], native_timings: weighted_timings) {
     assert detail == "native shard 1 ran x.xsh::one, which belongs to shard 2"
   } else {
     test.fail("two complete, disjoint receipts passed in the wrong shards")

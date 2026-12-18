@@ -350,11 +350,10 @@ export proc verify(suite: Suite, plan: Path, records: List[Path], native_timings
       let planned: List[Str] = json.read(fp"{plan}/native-ids.json")?.require()?
       let files = [native_file(id) for id in planned] |> unique-by .
       let partitions = partition(files, native_timings, jobs[0].count)
-      var assigned: Map[Int] = {}
-      for index in range(partitions.len()) {
-        for file in partitions[index] {
-          assigned[file] = index + 1
-        }
+      let assigned: Map[Int] = {
+        file: index + 1
+        for index in range(partitions.len())
+        for file in partitions[index]
       }
       let ran: List[Str] = collect {
         for job in jobs {
