@@ -19,11 +19,11 @@ test fsum_compensates_like_cpython_sum {
 }
 
 test fixed_formats_round_exact_ties_to_even {
-  assert pynum.fixed(0.125, 2) == "0.12"
-  assert pynum.fixed(0.375, 2) == "0.38"
-  assert pynum.fixed(2.5, 0) == "2"
-  assert pynum.fixed(3.5, 0) == "4"
-  assert pynum.fixed(-0.04, 1) == "-0.0"
+  assert 0.125.format(precision: 2) == "0.12"
+  assert 0.375.format(precision: 2) == "0.38"
+  assert 2.5.format(precision: 0) == "2"
+  assert 3.5.format(precision: 0) == "4"
+  assert (-0.04).format(precision: 1) == "-0.0"
 }
 
 test grouped_inserts_thousands_separators {

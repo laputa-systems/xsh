@@ -10,7 +10,6 @@ use model
 use plan
 use prompts
 use pyjson
-use pynum
 use pytext
 use tasks
 use trial
@@ -686,7 +685,7 @@ proc run_cell(live: Live, ready: Map[trial.Ready], loaded: manifest.Manifest, ou
     live, ready.get(item.task)?, prompts.condition(item.condition), item.sample, out, if let found = pin { found.sha256 } else { null },
   )?
   let note = if ended.error == null { "" } else { f" ERROR {ended.error}" }
-  print f"{item.cell:<44} {f"{ended.state}":<11} {ended.verdict:<9} turns {ended.turns.len()} tools {tools_text(ended.tools)} {pynum.fixed(ended.elapsed_seconds, 0)}s stopped by {ended.stopped_by}{note}"
+  print f"{item.cell:<44} {f"{ended.state}":<11} {ended.verdict:<9} turns {ended.turns.len()} tools {tools_text(ended.tools)} {ended.elapsed_seconds.format(precision: 0)}s stopped by {ended.stopped_by}{note}"
   io.flush_stdout()
   Ok(if ended.state == .Interrupted { 3 } else { 0 })
 }

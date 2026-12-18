@@ -7,7 +7,6 @@ use luna
 use plan
 use prompts
 use pyjson
-use pynum
 use pytext
 use tasks
 
@@ -64,7 +63,7 @@ export proc references(paths: config.Paths, judge: evaluate.Judge, split: tasks.
       for arm in arms {
         let clock = time.monotonic()?
         let result = evaluate.evaluate(judge, f"{arm}", judged, tasks.reference(task, arm)?, fp"{out}/{task.id}/reference-{arm}")?
-        let rounded = pynum.fixed(seconds_since(clock)?, 1)
+        let rounded = seconds_since(clock)?.format(precision: 1)
         let ok = result.status == "correct"
         good = good and ok
         yield pyjson.object([

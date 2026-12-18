@@ -257,7 +257,7 @@ pure session_rows(records: List[Held]) -> Result[List[Str], Error] {
     rows += [
       f"| {record.cell} | {record.verdict} | {record.turns.len()} | {record.stopped_by} | {tools.api} | {tools.edit} "
         + f"| {tools.check} | {tools.run} | {pynum.grouped_int(record.doc_bytes)} | {pynum.grouped_int(record.usage.input)} "
-        + f"| {pynum.grouped_int(record.usage.output)} | {pynum.fixed(record.model_seconds, 0)} | {pynum.fixed(record.tool_seconds, 0)} "
+        + f"| {pynum.grouped_int(record.usage.output)} | {record.model_seconds.format(precision: 0)} | {record.tool_seconds.format(precision: 0)} "
         + f"| {changed} paths, {record.session_effects.service_calls} service calls |",
     ]
   }
@@ -276,15 +276,15 @@ pure session_rows(records: List[Held]) -> Result[List[Str], Error] {
     let executed = pynum.int_mean(mine |> map { |record| record.tools.run })?
     let tokens = pynum.int_mean(mine |> map { |record| record.usage.input + record.usage.output })?
     rows += [
-      f"| {name} | {mine.len()} | {correct} | {pynum.fixed(turns, 1)} | {pynum.fixed(api, 1)} | {pynum.fixed(check, 1)} "
-        + f"| {pynum.fixed(executed, 1)} | {pynum.grouped(tokens, 0)} |",
+      f"| {name} | {mine.len()} | {correct} | {turns.format(precision: 1)} | {api.format(precision: 1)} | {check.format(precision: 1)} "
+        + f"| {executed.format(precision: 1)} | {pynum.grouped(tokens, 0)} |",
     ]
   }
   Ok([@rows, ""])
 }
 
 pure signed(value: Float) -> Str {
-  let text = pynum.fixed(value, 1)
+  let text = value.format(precision: 1)
   if text.starts_with("-") { text } else { "+" + text }
 }
 
@@ -344,9 +344,9 @@ pure threshold_rows(cells: List[luna.Cell], thresholds: Thresholds) -> Result[Li
   Ok([
     "| Pre-registered test (thresholds.json) | Value, selected − current docs [95% CI] | Threshold | Met |",
     "|---|---|---|---|",
-    f"| First-attempt correct | {shown(first_value, first_ci)} points | ≥ +{pynum.fixed(100.0 * first_target, 0)} | {yes_no(first_ok)} |",
-    f"| Reduction in tokens per solved task | {shown(cut_value, cut_ci)} % | ≥ {pynum.fixed(100.0 * token_target, 0)}% | {yes_no(token_ok)} |",
-    f"| Correct within 3 programs (guard) | {shown(final_value, final_ci)} points | ≥ −{pynum.fixed(100.0 * guard_loss, 0)} | {yes_no(guard_ok)} |",
+    f"| First-attempt correct | {shown(first_value, first_ci)} points | ≥ +{(100.0 * first_target).format(precision: 0)} | {yes_no(first_ok)} |",
+    f"| Reduction in tokens per solved task | {shown(cut_value, cut_ci)} % | ≥ {(100.0 * token_target).format(precision: 0)}% | {yes_no(token_ok)} |",
+    f"| Correct within 3 programs (guard) | {shown(final_value, final_ci)} points | ≥ −{(100.0 * guard_loss).format(precision: 0)} | {yes_no(guard_ok)} |",
     "",
     f"Point estimates over {size} matched tasks: the selected guide {verdict} the pre-registered test. "
       + "An interval that spans the threshold makes the result a pilot indication, not a conclusion.",
