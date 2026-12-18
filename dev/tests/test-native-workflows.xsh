@@ -274,6 +274,7 @@ test test_gate_native_scratch_is_private_under_a_setgid_parent { |ctx|
 
 test test_ci_test_part_names_select_one_half_and_reject_unknown_names {
   assert test_workflows.test_part("all") == Ok(test_workflows.All)
+  assert test_workflows.test_part("build") == Ok(test_workflows.Build)
   assert test_workflows.test_part("rust") == Ok(test_workflows.Rust)
   assert test_workflows.test_part("native") == Ok(test_workflows.Native)
   assert test_workflows.test_part("Native") is Err(_)

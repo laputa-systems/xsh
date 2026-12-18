@@ -38,17 +38,19 @@ export enum TestProfile { Verification, Release }
 ## The executable products available to test plans.
 export enum Product { Xsh, Xsht, Xshi }
 
-## The share of the full contract one runner executes, so CI can run the Rust
-## and native halves on separate machines.
-export enum TestPart { All, Rust, Native }
+## The share of the full contract one runner executes: `Build` compiles every
+## product and test executable once, and `Rust` and `Native` run their tests
+## from that build on separate machines.
+export enum TestPart { All, Build, Rust, Native }
 
 ## An unknown `XSH_CI_TEST_PART` value.
 export error TestPartError = Unsupported(part: Str)
 
-## Parses a test part name: `all`, `rust` or `native`.
+## Parses a test part name: `all`, `build`, `rust` or `native`.
 export pure test_part(name: Str) -> Result[TestPart, Error] {
   match name {
     "all" => Ok(All)
+    "build" => Ok(Build)
     "rust" => Ok(Rust)
     "native" => Ok(Native)
     else => Err(TestPartError.Unsupported(part: name))
@@ -417,6 +419,10 @@ export proc full(
   fp"{records}/commit".write(commit.stdout)
   env ({XSH_CARGO_TIMINGS_DIR: cargo_records.display()}) {
     match part {
+      Build => {
+        run_commands(product_builds(ctx, profile, all_products())?)
+        run_commands(rust_prebuilds(ctx, profile, privileged)?)
+      }
       Native => run_commands(product_builds(ctx, profile, all_products())?)
       else => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
@@ -427,7 +433,7 @@ export proc full(
       }
     }
   }
-  return when part == Rust
+  return when part == Rust or part == Build
   native(ctx, profile, ["--events-jsonl", fp"{records}/native-events.jsonl".display()])
 }
 
