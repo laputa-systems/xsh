@@ -1048,3 +1048,46 @@ test test_check_compare_classifies_preserved_instance_body_generalization { |ctx
     assert "main.xsh::render: checked body contract mismatch [checked-body-drift]" in changed.stderr, changed.stderr
   }
 }
+
+test test_check_annotate_keeps_generic_locals_in_distinct_modules { |ctx|
+  let library = """##! Same local source offsets in distinct modules.
+## Keep a value through a generic local.
+export pure keep(input) {
+  let held = [input]
+  held[0]
+}
+## Read a concrete local.
+export pure increment(input: Int) -> Int {
+  let held = [input + 1]
+  held[0]
+}
+"""
+  let root = project(ctx, {
+    "left.xsh": library,
+    "right.xsh": library,
+    "main.xsh": r"""use left
+use right
+let values = left.keep([17])
+print ${values[0]}
+print (right.keep("separate"))
+print (left.increment(4))
+print (right.increment(8))
+""",
+  })?
+  cd (root) {
+    let annotated = run.capture --text "xsht" check --annotate=locals main.xsh
+    assert annotated.status.exited_with(0), annotated.stderr
+    assert annotated.stdout == ""
+    assert diagnostics(annotated.stderr) == "", annotated.stderr
+    let source = p"main.xsh".read_text()?
+    assert "let values: List[Int] = left.keep([17])" in source, source
+    let repeated = run.capture --text "xsht" check --annotate=locals main.xsh
+    assert repeated.status.exited_with(0), repeated.stderr
+    assert diagnostics(repeated.stderr) == "", repeated.stderr
+    assert p"main.xsh".read_text()? == source
+    let executed = run.capture --text "xsh" main.xsh
+    assert executed.status.exited_with(0), executed.stderr
+    assert executed.stdout == "17\nseparate\n5\n9\n"
+    assert executed.stderr == "", executed.stderr
+  }
+}

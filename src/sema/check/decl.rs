@@ -863,8 +863,13 @@ impl Checker {
                         && self.local_inference.checked_bindings.get(&program.arena.stmt_span(statement)).is_some_and(Type::contains_inference) => Some(program.arena.stmt_span(statement)),
                 _ => None,
             }).collect::<std::collections::BTreeSet<_>>();
-        self.local_inference.checked_bindings.retain(|span, _| !generalized_bindings.contains(span));
-        self.annotation_facts.retain(|fact| !matches!(fact.kind, super::AnnotationFactKind::Binding { span, .. } if generalized_bindings.contains(&span)));
+        // The current body already identified the exact binding keys to remove.
+        for span in &generalized_bindings {
+            self.local_inference.checked_bindings.remove(span);
+        }
+        if !generalized_bindings.is_empty() {
+            self.annotation_facts.retain(|fact| !matches!(fact.kind, super::AnnotationFactKind::Binding { span, .. } if generalized_bindings.contains(&span)));
+        }
         for &expression in registered_calls.keys() { self.api_calls.remove(&program.arena.expr_span(expression)); }
         for (&expression, &kind) in &constructor_producers {
             let span = program.arena.expr_span(expression);
