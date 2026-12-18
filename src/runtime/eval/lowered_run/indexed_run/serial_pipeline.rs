@@ -334,6 +334,35 @@ mod deadline_tests {
     }
 
     #[test]
+    fn materialized_batch_polls_before_first_item_and_between_batches() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for stop_at in [1, 2] {
+            let mut items = IndexedPipelineItems::Materialized(
+                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let mut polls = 0;
+            let mut deadline = None;
+            let mut poll = |evaluator: &mut Evaluator, span: Span| {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            };
+            let result = indexed_batch_items(&mut evaluator, &mut items, Some(7), None, None, span, Some(&mut poll));
+            let Err(error) = result else { panic!("batch completed after a deadline") };
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+            let remaining = if stop_at == 1 { 2049 } else { 1025 };
+            assert!(matches!(&items, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
+        }
+    }
+
+    #[test]
     fn materialized_sum_honors_the_enclosing_deadline_without_draining_input() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         let mut evaluator = Evaluator::new(Vec::new());
@@ -446,6 +475,61 @@ impl IndexedPipelineItems {
     }
 }
 
+fn indexed_batch_items(
+    evaluator: &mut Evaluator,
+    items: &mut IndexedPipelineItems,
+    count: Option<usize>,
+    max_bytes: Option<usize>,
+    max_argv: Option<usize>,
+    span: Span,
+    mut poll: Option<&mut dyn FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>>,
+) -> Result<Vec<LoweredValue>, RuntimeError> {
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut bytes = 0usize;
+    let mut argv_bytes = 0usize;
+    let mut completed = 0usize;
+    loop {
+        if completed & 1023 == 0 && let Some(poll) = poll.as_deref_mut() {
+            poll(evaluator, span)?;
+        }
+        let Some(item) = items.next(evaluator, span)? else { break };
+        let item_bytes = if max_bytes.is_some() || max_argv.is_some() {
+            lowered_value_argv_len(&item)
+        } else {
+            0
+        };
+        if max_bytes.is_some_and(|limit| item_bytes > limit) {
+            return Err(RuntimeError::new(
+                "argv-limit",
+                "batch item exceeds byte budget",
+            )
+            .with_span(span));
+        }
+        let argv_cost = item_bytes.saturating_add(usize::from(!batch.is_empty()));
+        let full = count.is_some_and(|limit| batch.len() >= limit)
+            || max_bytes.is_some_and(|limit| bytes.saturating_add(item_bytes) > limit)
+            || max_argv.is_some_and(|limit| {
+                argv_bytes.saturating_add(argv_cost) > limit
+            });
+        if !batch.is_empty() && full {
+            batches.push(LoweredValue::List(std::mem::take(&mut batch)));
+            bytes = 0;
+            argv_bytes = 0;
+        }
+        bytes = bytes.saturating_add(item_bytes);
+        argv_bytes = argv_bytes
+            .saturating_add(item_bytes)
+            .saturating_add(usize::from(!batch.is_empty()));
+        batch.push(item);
+        completed = completed.wrapping_add(1);
+    }
+    if !batch.is_empty() {
+        batches.push(LoweredValue::List(batch));
+    }
+    Ok(batches)
+}
+
 fn indexed_batch_rows(
     evaluator: &mut Evaluator,
     input: LoweredValue,
@@ -455,46 +539,13 @@ fn indexed_batch_rows(
     span: Span,
 ) -> Result<Vec<LoweredValue>, RuntimeError> {
     let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-    let driven = (|| -> Result<Vec<LoweredValue>, RuntimeError> {
-        let mut batches = Vec::new();
-        let mut batch = Vec::new();
-        let mut bytes = 0usize;
-        let mut argv_bytes = 0usize;
-        while let Some(item) = items.next(evaluator, span)? {
-            let item_bytes = if max_bytes.is_some() || max_argv.is_some() {
-                lowered_value_argv_len(&item)
-            } else {
-                0
-            };
-            if max_bytes.is_some_and(|limit| item_bytes > limit) {
-                return Err(RuntimeError::new(
-                    "argv-limit",
-                    "batch item exceeds byte budget",
-                )
-                .with_span(span));
-            }
-            let argv_cost = item_bytes.saturating_add(usize::from(!batch.is_empty()));
-            let full = count.is_some_and(|limit| batch.len() >= limit)
-                || max_bytes.is_some_and(|limit| bytes.saturating_add(item_bytes) > limit)
-                || max_argv.is_some_and(|limit| {
-                    argv_bytes.saturating_add(argv_cost) > limit
-                });
-            if !batch.is_empty() && full {
-                batches.push(LoweredValue::List(std::mem::take(&mut batch)));
-                bytes = 0;
-                argv_bytes = 0;
-            }
-            bytes = bytes.saturating_add(item_bytes);
-            argv_bytes = argv_bytes
-                .saturating_add(item_bytes)
-                .saturating_add(usize::from(!batch.is_empty()));
-            batch.push(item);
-        }
-        if !batch.is_empty() {
-            batches.push(LoweredValue::List(batch));
-        }
-        Ok(batches)
-    })();
+    let poll_materialized =
+        matches!(&items, IndexedPipelineItems::Materialized(_)) && !evaluator.within_deadlines.is_empty();
+    let mut poll = |evaluator: &mut Evaluator, span: Span| evaluator.check_within_deadline(span);
+    let driven = indexed_batch_items(
+        evaluator, &mut items, count, max_bytes, max_argv, span,
+        if poll_materialized { Some(&mut poll) } else { None },
+    );
     let close = items.cancel(evaluator, span);
     match driven {
         Ok(batches) => {
