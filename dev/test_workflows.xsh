@@ -43,19 +43,20 @@ export enum Product { Xsh, Xsht, Xshi }
 
 ## The share of the full contract one runner executes: `Build` compiles every
 ## product and test executable once, and `Rust` and `Native` run their tests
-## from that build on separate machines.
-export enum TestPart { All, Build, Rust, Native }
+## from that build on separate machines. `Corpora` writes the two Lean oracles.
+export enum TestPart { All, Build, Rust, Native, Corpora }
 
 ## An unknown `XSH_CI_TEST_PART` value.
 export error TestPartError = Unsupported(part: Str)
 
-## Parses a test part name: `all`, `build`, `rust` or `native`.
+## Parses a test part name: `all`, `build`, `rust`, `native` or `corpora`.
 export pure test_part(name: Str) -> Result[TestPart, Error] {
   match name {
     "all" => Ok(All)
     "build" => Ok(Build)
     "rust" => Ok(Rust)
     "native" => Ok(Native)
+    "corpora" => Ok(Corpora)
     else => Err(TestPartError.Unsupported(part: name))
   }
 }
@@ -310,8 +311,8 @@ export pure rust_plan(
 
 ## Writes `.work/lexer-corpus.jsonl` and `.work/grammar-corpus.jsonl`, which
 ## CI's Lean corpus job checks with `formal/scripts/LexerCorpus.lean` and
-## `GrammarCorpus.lean`. Only the Rust half of CI writes them: together they
-## hold hundreds of megabytes, so they are uploaded rather than committed.
+## `GrammarCorpus.lean`. They hold hundreds of megabytes, so CI uploads them
+## rather than committing them.
 export pure lean_corpus_writers(
   ctx: context.Context,
   profile: TestProfile,
@@ -508,18 +509,19 @@ export proc full(
       Rust => {
         json.write(fp"{records}/shard.json", {suite: "rust", index: shard.index, count: shard.count})
         run_rust_shard(ctx, profile, privileged, shard, records)
-        if shard.index == 1 {
+        if shard.count == 1 {
           run_commands(lean_corpus_writers(ctx, profile)?)
         }
       }
       Native => run_commands(product_builds(ctx, profile, all_products())?)
+      Corpora => run_commands(lean_corpus_writers(ctx, profile)?)
       All => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
         run_commands(rust_plan(ctx, profile, privileged)?)
       }
     }
   }
-  return when part == Rust or part == Build
+  return when part == Rust or part == Build or part == Corpora
   let selection = native_selection(ctx, profile, shard, records)?
   if part == Native {
     json.write(fp"{records}/shard.json", {suite: "native", index: shard.index, count: shard.count})
