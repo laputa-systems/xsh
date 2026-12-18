@@ -446,7 +446,7 @@ proc run_rust_shard(
   let times: List[ci_shards.UnitTime] = collect {
     for spec in units {
       continue unless spec.stage in chosen
-      let directory = fp"{records}/cargo/{spec.stage}"
+      let directory = fp"{records}/cargo/{ci_shards.rust_record_component(spec.stage)}"
       directory.mkdir()
       let started = time.monotonic()?
       env ({XSH_CARGO_TIMINGS_DIR: directory.display()}) {

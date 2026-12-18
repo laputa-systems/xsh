@@ -195,9 +195,15 @@ pure libtest_names(text: Str) -> List[Str] {
   [fields[1] for fields in rows if fields.len() > 2 and fields[2] == "..."]
 }
 
+## Encodes a Rust stage ID as a portable single artifact directory component.
+## Keep the original stage ID in plans, timing records, and diagnostics.
+export pure rust_record_component(unit: Str) -> Str {
+  f"unit-{bytes.from_text(unit).hex()}"
+}
+
 # The tests that one Rust unit ran, from the libtest outputs in its directory.
 proc unit_tests(records: Path, unit: Str) [fs, error] -> Result[List[Str], Error] {
-  let directory = fp"{records}/cargo/{unit}"
+  let directory = fp"{records}/cargo/{rust_record_component(unit)}"
   return [] unless directory.exists()
   collect {
     for entry in fs.children(directory)? {

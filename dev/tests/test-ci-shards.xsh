@@ -1,5 +1,18 @@
 use ci_shards as shards
 
+test test_rust_record_components_are_portable_and_injective {
+  assert shards.rust_record_component("test-linux-priv:core_compat_extra") ==
+    "unit-746573742d6c696e75782d707269763a636f72655f636f6d7061745f6578747261"
+  let inputs = ["", ".", "..", "../cargo", "a/b", "a:b", "a-b", "a_3ab", "a%3ab", "a\\b", "A", "a", "é", "é"]
+  let names = [shards.rust_record_component(unit) for unit in inputs]
+  assert names.to_set().len() == inputs.len()
+  assert names[0] == "unit-"
+  assert names[2] == "unit-2e2e"
+  assert names[3] == "unit-2e2e2f636172676f"
+  assert names[9] == "unit-615c62"
+  assert names[12] == "unit-c3a9"
+}
+
 pure units(count: Int) -> List[Str] {
   [f"unit-{index}" for index in range(count)]
 }
@@ -172,6 +185,20 @@ test test_recorded_times_sum_the_cases_of_each_native_file [fs, error] { |ctx|
   let times = shards.recorded_times([rust, native])?
   assert times.rust["a"] == 5 and times.rust["b"] == 5
   assert times.native["x.xsh"] == 5 and times.native["y.xsh"] == 3
+}
+
+test test_the_split_verifier_reads_the_encoded_artifact_directory [fs, error] { |ctx|
+  let plan = test.temp_dir(ctx, name: "encoded-plan")?
+  json.write(plan / "rust-units.json", [shards.SPLIT_FOCUSED])
+  let job = write_rust_job(ctx, "encoded-job", 1, 1, [shards.SPLIT_FOCUSED])?
+  let cargo = job / "cargo"
+  cargo.mkdir()
+  let report = cargo / shards.rust_record_component(shards.SPLIT_FOCUSED)
+  report.mkdir()
+  (report / "cargo-test").write_lines(["test lint_format_invariance::layout ... ok"])
+  assert shards.verify(shards.Rust, plan, [job]) is Ok(_)
+  (report / "cargo-test").write_lines(["test other::misrouted ... ok"])
+  assert shards.verify(shards.Rust, plan, [job]) is Err(_)
 }
 
 test test_the_split_binary_runs_each_test_in_exactly_one_half {
