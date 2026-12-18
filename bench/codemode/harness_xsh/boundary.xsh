@@ -63,7 +63,7 @@ export pure xsh_mounts(toolchain: Toolchain) -> List[Str] {
 
 ## boundary.clip: decode with replacement and cut at OUTPUT_LIMIT characters.
 export pure clip(data: Bytes) -> Result[Str, Error] {
-  let decoded = pytext.decode_replace(data)?
+  let decoded = data.decode_lossy()
   if decoded.count_chars() > OUTPUT_LIMIT {
     return Ok(decoded[..OUTPUT_LIMIT] + f"\n[output truncated at {OUTPUT_LIMIT} characters]\n")
   }
@@ -227,7 +227,7 @@ export proc start_service(name: Str, service: ServiceRun) [fs, process, time, er
     if record.exists() and "\"ready\":true" in record.read_text()? {
       ready = true
     } else if process.wait_timeout([handle], SERVICE_POLL)? != null {
-      let text = pytext.decode_replace(stderr.read_bytes()?)?
+      let text = stderr.read_bytes()?.decode_lossy()
       let tail = if text.count_chars() > 2000 { text[text.count_chars() - 2000..] } else { text }
       return Err(BoundaryError.ServiceDown(f"the fixture service exited early: {tail}"))
     }
