@@ -37,7 +37,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust lexer text that implements this module. -/
 def lexerRustDigest : String :=
-  "77657cc7c74d8afbffc8ca8cd25836c17273dec001935c810c01e96b488ac1b0"
+  "d9fe369ad3170a67c668570dbb536d48fd706a28446fac3ed17d28a76ee2ea9f"
 
 /-- How many interpolation scans may be open at once (`MAX_NESTING_DEPTH`). -/
 def maxNestingDepth : Nat := 128
@@ -718,11 +718,12 @@ def grammarTokens (s : Source) (tokens : Array RawToken) : List Tok :=
     else tokens.size
   (grammarLoop operators s tokens length 0 false #[] (tokens.size + 1)).toList
 
-/-- The grammar's tokens for a source, or `none` when the lexer reports a
-diagnostic (`lex_grammar_tokens`). -/
+/-- The grammar's tokens for a source. An invalid octal spelling can still
+be read as a bare command word part, but not an integer
+(`lex_grammar_tokens`). -/
 def lexGrammarTokens (s : Source) : Option (List Tok) :=
   let lexed := lex s
-  if lexed.refused || !lexed.diagnostics.isEmpty then none
+  if lexed.refused || lexed.diagnostics.any (fun d => d.code != .invalidOctal) then none
   else some (grammarTokens operators s lexed.tokens)
 
 end Xsh.Syntax.Grammar

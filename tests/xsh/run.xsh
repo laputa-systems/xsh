@@ -1515,6 +1515,24 @@ test test_filesystem_errors_name_their_paths { |ctx|
   }
 }
 
+test test_run_keeps_numeric_prefixes_in_bare_paths { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""let paths = run.text printf "%s\n" /tmp/0o/0otmp /tmp/0xtmp /tmp/0btmp ?
+print ${paths.trim()}
+print f"{run.text printf %s /tmp/0otmp ?}"
+let octal = 0o17
+print $octal
+""",
+    status: 0,
+  )?
+  assert output.stdout == "/tmp/0o/0otmp\n/tmp/0xtmp\n/tmp/0btmp\n/tmp/0otmp\n15\n"
+  for source in ["let quotient = 1/0otmp\n", "print f\"{1/0o9}\"\n"] {
+    let numeric = test.expect(ctx, source, status: 2, stderr: ["invalid octal integer literal"])?
+    assert numeric.stdout == ""
+  }
+}
+
 test test_run_accepts_relative_command_paths { |ctx|
   let tool = fp"{ctx.temp_root}/tool"
   tool.write("#!/bin/sh\necho ran\n", mode: 0o755)

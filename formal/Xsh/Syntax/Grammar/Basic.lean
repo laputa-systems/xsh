@@ -206,8 +206,15 @@ def quotedBody? (text : String) : Option (List Char) :=
       some ((chars.drop quote.length).take (chars.length - 2 * quote.length))
     else none
 
+/-- An invalid octal spelling can be word text, but cannot be an integer. -/
+private def invalidOctalSpelling (text : String) : Bool :=
+  match text.toList with
+  | '0' :: 'o' :: digits => digits.isEmpty || !(digits.all fun c => '0' ≤ c && c ≤ '7')
+  | _ => false
+
 def Class.matches : Class → Tok → Bool
-  | .tag expected, tok => tok.tag == expected
+  | .tag expected, tok => tok.tag == expected &&
+      (expected != .int || !invalidOctalSpelling tok.text)
   | .keyword expected, tok => tok.keyword == some expected
   | .word spelling, tok => [TokenTag.ident, .procIdent, .int].contains tok.tag && tok.text == spelling
   | .name, tok => [TokenTag.ident, .procIdent].contains tok.tag

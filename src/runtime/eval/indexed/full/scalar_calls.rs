@@ -29,6 +29,9 @@ pub(in crate::runtime::eval) const MAX_STEPS: usize = 31;
 const MAX_PARAMETERS: usize = 16;
 const MAX_LOCALS: usize = 32;
 const MAX_INLINE_DEPTH: usize = 4;
+// A scalar plan accounts for its own call, up to MAX_INLINE_DEPTH inlined
+// calls, and (for a forwarding plan) one call to a plain integer target.
+pub(in crate::runtime::eval) const MAX_SCALAR_LOGICAL_FRAMES: usize = MAX_INLINE_DEPTH + 2;
 const SMALL_LOCALS: usize = 8;
 const CALLER_EXPR_STEPS: usize = 16;
 const CALLER_EXPR_LOCALS: usize = CALLER_EXPR_STEPS.div_ceil(2);
