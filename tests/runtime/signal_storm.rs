@@ -910,6 +910,19 @@ fn signal_storm_poll_fds_completes_during_protected_cleanup() {
 
 
 #[cfg(target_os = "linux")]
+fn network_cleanup_capture_tail(path: &Path) -> std::io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+
+    const LIMIT: u64 = 4096;
+    let mut file = fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(LIMIT);
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.take(LIMIT).read_to_end(&mut tail)?;
+    Ok(String::from_utf8_lossy(&tail).into_owned())
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn signal_storm_network_job_continues_and_escalates_during_cleanup() {
     use std::net::TcpListener;
@@ -1034,7 +1047,14 @@ if args[2] == "handled" {
         let status = wait_child_status(&mut child.0, BOUND);
         drop(peer);
 
-        assert_eq!(status.code(), Some(expected_status), "{mode}, escalate={escalate}");
+        assert_eq!(
+            status.code(),
+            Some(expected_status),
+            "{mode}, escalate={escalate}; complete loopback request and first hook acknowledged; \
+             stdout tail (up to 4096 bytes): {:?}; stderr tail (up to 4096 bytes): {:?}",
+            network_cleanup_capture_tail(&output),
+            network_cleanup_capture_tail(&errors),
+        );
         assert_eq!(fs::read_to_string(&output).expect("read stdout"), expected_output);
         let stderr = fs::read_to_string(&errors).expect("read stderr");
         if escalate {
