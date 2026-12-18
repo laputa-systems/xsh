@@ -1124,7 +1124,7 @@ agree and differ, and exits 1 when any differs. Writing the corpus takes about
 2 minutes and checking it about 20 seconds for 12,692 sources, 124,490
 diagnostics and 1,157,964 labels; the file is about 225 MB.
 
-CI runs both checks on every change: the Rust half of the Linux test job writes
+CI runs both checks on every change: the Linux build job writes
 the two corpora, and the `lean-corpora` job builds the two checkers and runs
 them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
 tests are committed under `formal/corpora` and checked by the formal job (see
