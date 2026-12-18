@@ -1027,3 +1027,64 @@ test test_fmt_does_not_synthesize_a_type_for_a_defaulted_parameter { |ctx|
   assert "jobs = config.jobs + 1" in actual, actual
   assert "Unknown" not in actual, actual
 }
+
+test test_fmt_keeps_run_operands_in_source_order { |ctx|
+  let source = r"""pure accept() -> List[Int] { [0] }
+pure timeout() -> Duration { 1s }
+pure cpumax() -> Int { 80 }
+pure env_value() -> Str { "value" }
+pure target() -> Path { p"/bin/echo" }
+pure redirect() -> Path { p"out" }
+
+run --accept=accept() --timeout=timeout() --cpumax=cpumax() ENV=env_value() ${target()} first > ${redirect()} last
+"""
+  let actual = formatted(ctx, source)?
+  let command = actual.find("\nrun ")
+  assert command != null, actual
+  var start = command + 1
+  for operand in ["accept()", "timeout()", "cpumax()", "ENV=env_value()", "target()", "first", "redirect()", "last"] {
+    let offset = actual.find(operand, start)
+    assert offset != null, f"missing {operand} after {start}: {actual}"
+    start = offset + operand.byte_len()
+  }
+}
+
+test test_fmt_unwraps_command_calls_without_changing_propagation_syntax { |ctx|
+  let source = r"""pure basename_value(name: Str, suffix: Str) -> Str {
+  name + suffix
+}
+
+pure xsh_bin() -> Path {
+  Path("target/debug/xsh")
+}
+
+proc main(input: Path, candidate: Path, tarball: Path, name: Str, suffix: Str) {
+  let maybe_name: Result[Str] = Ok(name)
+  print (basename_value(name, suffix))
+  print (maybe_name?)
+  run.text (xsh_bin()) date.xsh -- (input.display()) ?
+  run.text (xsh_bin()) tar.xsh -- -cf (tarball.display()) -C (input.display()) . ?
+  let output = run.text (xsh_bin()) backup.xsh -- --dir (input.display()) --keep 2 --dry-run=false ?
+  let _ = run.capture --text "readelf" -d (candidate.display())?
+}
+"""
+  let expected = r"""pure basename_value(name: Str, suffix: Str) -> Str {
+  name + suffix
+}
+
+pure xsh_bin() -> Path {
+  Path("target/debug/xsh")
+}
+
+proc main(input: Path, candidate: Path, tarball: Path, name: Str, suffix: Str) {
+  let maybe_name: Result[Str] = Ok(name)
+  print basename_value(name, suffix)
+  print (maybe_name?)
+  run.text xsh_bin() date.xsh -- input.display() ?
+  run.text xsh_bin() tar.xsh -- -cf tarball.display() -C input.display() . ?
+  let output = run.text xsh_bin() backup.xsh -- --dir input.display() --keep 2 --dry-run=false ?
+  let _ = run.capture --text "readelf" -d candidate.display() ?
+}
+"""
+  assert formatted(ctx, source)? == expected
+}
