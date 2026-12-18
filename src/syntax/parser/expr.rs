@@ -2018,7 +2018,7 @@ impl<'a> Parser<'a> {
             }
             // Keep a single large list from delaying the preparation gate.
             if parsed.is_multiple_of(256)
-                && let Some(checkpoint) = self.literal_preparation_checkpoint
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
             {
                 checkpoint();
             }
@@ -2094,7 +2094,7 @@ impl<'a> Parser<'a> {
             // Check only between complete entries on the preparation path.
             if !entries.is_empty()
                 && entries.len().is_multiple_of(256)
-                && let Some(checkpoint) = self.literal_preparation_checkpoint
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
             {
                 checkpoint();
             }
@@ -2526,7 +2526,14 @@ impl<'a> Parser<'a> {
     ) -> crate::syntax::arena::ArenaRange {
         arena.begin_call_args();
         self.skip_call_argument_trivia();
+        let mut parsed = 0usize;
         while !self.at(TokenKindMatch::RParen) && !self.at(TokenKindMatch::Eof) {
+            if parsed != 0
+                && parsed.is_multiple_of(256)
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
+            {
+                checkpoint();
+            }
             if self.at(TokenKindMatch::Dot)
                 && self.peek_tag(1) == Some(TokenTag::Dot)
                 && self.peek_tag(2) == Some(TokenTag::Dot)
@@ -2588,6 +2595,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
+            parsed += 1;
             self.skip_call_argument_trivia();
             if self.consume(TokenKindMatch::Comma).is_none() {
                 break;
