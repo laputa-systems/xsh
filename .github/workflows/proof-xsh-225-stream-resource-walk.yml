@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           lfs: true
           persist-credentials: false
       - name: Prove matched stream list growth and retained resource ownership
@@ -19,7 +19,7 @@ jobs:
         run: |
           base=3cf157729b2bf341c1696aa0577c6883dc738921
           candidate=5e2467770484a307f7fb246e9d1a93694dfb75e6
-          test "$(git rev-parse HEAD^2)" = "$candidate"
+          test "$(git rev-parse HEAD^^2)" = "$candidate"
           test "$(git rev-parse "$candidate^^")" = "$base"
           test "$(git diff --name-only "$candidate" HEAD)" = .github/workflows/proof-xsh-225-stream-resource-walk.yml
           test "$(uname -s):$(uname -m)" = Linux:x86_64
@@ -59,7 +59,9 @@ jobs:
             (
               cd source
               for name in resource_yield_keeps_mixed_view_lists_and_prior_snapshots resource_yield_transfers_children_and_roots; do
-                XSH_PREPARED_CACHE=off "../$side/xsht" test --exact "$name" | tee "../$side-$name.txt"
+                id="tests/xsh/resource-ownership.xsh::$name"
+                XSH_PREPARED_CACHE=off "../$side/xsht" test --exact-id "$id" | tee "../$side-$name.txt"
+                grep -F -- "$id ... ok" "../$side-$name.txt"
                 grep -F '1 passed; 0 failed; 0 skipped' "../$side-$name.txt"
               done
             )
