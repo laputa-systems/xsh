@@ -148,14 +148,9 @@ export pure fsum(values: List[Float]) -> Float {
   if low != 0.0 { high + low } else { high }
 }
 
-## format(value, ".{digits}f").
-export pure fixed(value: Float, digits: Int) -> Str {
-  value.format(precision: digits)
-}
-
 ## format(value, ",.{digits}f").
 export pure grouped(value: Float, digits: Int) -> Str {
-  fixed(value, digits) |> group_digits(_)
+  value.format(precision: digits) |> group_digits(_)
 }
 
 ## format(value, ",").

@@ -1,5 +1,4 @@
 use bench.codemode.harness_xsh.luna
-use bench.codemode.harness_xsh.pynum
 use bench.codemode.harness_xsh.report
 
 const XSH_CODE = "run docker ps\nrun git status\n"
@@ -189,6 +188,6 @@ test percentile_ranks_preserve_the_sign_of_each_zero_tie {
   }
   let bounds = luna.bootstrap(2, stat, draws)?
   guard let found = bounds else { fail "missing percentile bounds" }
-  assert pynum.fixed(found.low, 2) == "-0.00"
-  assert pynum.fixed(found.high, 2) == "0.00"
+  assert found.low.format(precision: 2) == "-0.00"
+  assert found.high.format(precision: 2) == "0.00"
 }

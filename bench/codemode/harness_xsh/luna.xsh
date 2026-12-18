@@ -656,12 +656,12 @@ export pure token_table(cells: List[Cell], tasks: List[Str], strict: Bool) -> To
 
 ## report.pct.
 export pure pct(value: Float?) -> Str {
-  if value == null { "n/a" } else { pynum.fixed(100.0 * value, 1) + "%" }
+  if value == null { "n/a" } else { (100.0 * value).format(precision: 1) + "%" }
 }
 
 ## report.interval for a rate.
 export pure interval(bounds: Bounds?) -> Str {
-  if bounds == null { "n/a" } else { f"[{pynum.fixed(100.0 * bounds.low, 1)}, {pynum.fixed(100.0 * bounds.high, 1)}]" }
+  if bounds == null { "n/a" } else { f"[{(100.0 * bounds.low).format(precision: 1)}, {(100.0 * bounds.high).format(precision: 1)}]" }
 }
 
 pure token_interval(bounds: Bounds?) -> Str {
@@ -696,7 +696,7 @@ export pure condition_rows(cells: List[Cell], conditions: List[Str], track: Trac
     let tokens_ci = if strict and tokens == null { null } else { bootstrap(size, solves, draws)? }
     let solved = mine |> where .final |> count()
     let cost = pynum.fsum(mine |> map { |cell| cell.tokens.cost })
-    var cost_text = if solved > 0 { "$" + pynum.fixed(cost / solved.float(), 4) } else { "undefined (none solved)" }
+    var cost_text = if solved > 0 { "$" + (cost / solved.float()).format(precision: 4) } else { "undefined (none solved)" }
     let costless = mine |> any { |cell| cell.tokens.cost_unknown > 0 }
     if strict and costless {
       cost_text = "unknown"
@@ -712,9 +712,9 @@ export pure condition_rows(cells: List[Cell], conditions: List[Str], track: Trac
       f"| {condition} | {mine.len()} | {pct(evaluate(firsts, all_of(size))?)} {interval(bootstrap(size, firsts, draws)?)} "
         + f"| {pct(evaluate(finals, all_of(size))?)} {interval(bootstrap(size, finals, draws)?)} "
         + f"| {tokens_text} {token_interval(tokens_ci)} "
-        + f"| {cost_text} | {pynum.fixed(authoring, 0)} "
+        + f"| {cost_text} | {authoring.format(precision: 0)} "
         + f"| {rejected}/{programs} | {failed}/{programs} | {wrong}/{programs} "
-        + f"| {pynum.fixed(programs_per_trial, 2)} |",
+        + f"| {programs_per_trial.format(precision: 2)} |",
     ]
   }
   Ok(rows)
@@ -752,9 +752,9 @@ export pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track:
   } else {
     let bounds = bootstrap(size, ratio, draws)?
     if bounds == null {
-      pynum.fixed(r, 2)
+      r.format(precision: 2)
     } else {
-      f"{pynum.fixed(r, 2)} [{pynum.fixed(bounds.low, 2)}, {pynum.fixed(bounds.high, 2)}]"
+      f"{r.format(precision: 2)} [{bounds.low.format(precision: 2)}, {bounds.high.format(precision: 2)}]"
     }
   }
   rows += [
@@ -926,9 +926,9 @@ export pure decision_rows(
       let estimate = if value == null or bounds == null {
         "undefined"
       } else {
-        f"{pynum.fixed(value, 2)} [{pynum.fixed(bounds.low, 2)}, {pynum.fixed(bounds.high, 2)}]"
+        f"{value.format(precision: 2)} [{bounds.low.format(precision: 2)}, {bounds.high.format(precision: 2)}]"
       }
-      rows += [f"| {measure.measure} ({role}) | {estimate} | {pynum.fixed(measure.margin, 2)}x | {margin_reading(bounds, measure.margin, true)} |"]
+      rows += [f"| {measure.measure} ({role}) | {estimate} | {measure.margin.format(precision: 2)}x | {margin_reading(bounds, measure.margin, true)} |"]
     } else {
       let difference = difference_of(a, b, tasks, measure.key)?
       let bounds = bootstrap(size, difference, draws)?
