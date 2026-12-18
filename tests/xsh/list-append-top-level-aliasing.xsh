@@ -255,3 +255,35 @@ let ignored = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
     assert output.stdout == "defer 1\n", f"{append}: {output.stdout}"
   }
 }
+
+test test_scope_list_view_prefix_is_checked_again_after_replacement { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""stream rows() [] -> Stream[Int] { yield 1 }
+var items: List[Any] = []
+var index = 0
+while index < 80 {
+  let label: Any = f"  row {index}  ".trim()
+  items = items.push(label)
+  index += 1
+}
+let scoped = env ({XSH_LIST_APPEND_SCOPE: "first"}) {
+  let extra: Any = f"  row {index}  ".trim()
+  items = items.push(extra)
+  7
+}?
+assert scoped == 7
+let live: Any = rows()
+items[0] = live
+defer { print f"retained {items.len()}" }
+let ignored = env ({XSH_LIST_APPEND_SCOPE: "second"}) {
+  let extra: Any = "would append"
+  items = items.push(extra)
+  7
+}
+""",
+    status: 3,
+    stderr: ["context-scope-escape"],
+  )?
+  assert output.stdout == "retained 81\n", output.stdout
+}
