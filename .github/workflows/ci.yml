@@ -2,7 +2,7 @@ name: Test
 
 on:
   push:
-    branches: [master, ci/runner-minutes]
+    branches: [master]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:

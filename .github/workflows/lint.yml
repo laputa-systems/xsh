@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [master, ci/runner-minutes]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
