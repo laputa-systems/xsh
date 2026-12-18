@@ -394,7 +394,7 @@ mod deadline_tests {
                     if poll { evaluator.check_within_deadline(span) } else { Ok(()) }
                 }).unwrap();
                 assert_eq!(rows.len(), left_count.min(right_count) as usize);
-                let remaining = left_count.saturating_sub(right_count) as usize;
+                let remaining = (left_count - right_count).max(0) as usize;
                 assert!(matches!(&left, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
                 for (index, row) in rows.iter().enumerate() {
                     let LoweredValue::Record(fields) = row else { panic!("zip pair must be a record") };
