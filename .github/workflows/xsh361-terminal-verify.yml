@@ -1,0 +1,54 @@
+name: Verify interactive xshi prompt interrupt
+on:
+  push:
+    branches: [dot/xsh361-terminal-verify]
+permissions: {}
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  cli:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: aarch64-unknown-linux-musl
+
+      - name: Pull the pinned Linux test image
+        run: |
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/arm64 "$image"
+
+      - name: Run the feature-enabled CLI harness
+        run: |
+          printf 'checkout: '
+          git rev-parse HEAD
+          test "$(git hash-object crates/xshi/tests/terminal_storm/mod.rs)" = "6759fe68f31ab464464a89085260fe19a2f7e0bc"
+          # Use the pinned container runner; replace only its scratch test command.
+          old='[CONTAINER_XSH, "dev/main.xsh", "--", "internal", "test-linux-ci"],'
+          new='[FORGE, "test", "--locked", "--profile", "verification", "--target", triple, "-p", "xshi", "--features", "laputa-asterinas", "--test", "cli", "--", "--nocapture"],'
+          awk -v old="$old" -v new="$new" '{ if (index($0, old)) { print "      " new; changed += 1 } else print } END { if (changed != 1) exit 2 }' dev/ci_container.xsh > "$RUNNER_TEMP/helper.xsh"
+          cp "$RUNNER_TEMP/helper.xsh" dev/ci_container.xsh
+          mkdir -p .work/tmp
+          sudo chown -R 1000:1000 .
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test | tee "$RUNNER_TEMP/xshi-cli.log"
+          grep -E '^test terminal_storm::ctrl_c_discards_pending_input_and_returns_to_the_prompt \.\.\. ok' "$RUNNER_TEMP/xshi-cli.log"
+
+      - name: Return the checkout to the runner
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
