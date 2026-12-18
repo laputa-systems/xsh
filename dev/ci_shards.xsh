@@ -324,9 +324,9 @@ pure check_slices(jobs: List[Job]) -> Result[Unit, Error] {
 }
 
 ## Checks the records of the jobs of one suite against the plan: each Rust unit
-## or each native test ran in exactly one job, every native test passed or was
-## skipped, and the jobs are slices 1 to COUNT.
-export proc verify(suite: Suite, plan: Path, records: List[Path]) [fs, error] -> Result[Unit, Error] {
+## or each native test ran once, each native test ran in its planned slice and
+## passed or was skipped, and the jobs are slices 1 to COUNT.
+export proc verify(suite: Suite, plan: Path, records: List[Path], native_timings: Map[Int] = {}) [fs, error] -> Result[Unit, Error] {
   let jobs = [job for job in read_jobs(records)? if job.suite == suite]
   check_slices(jobs)
   match suite {
@@ -347,12 +347,25 @@ export proc verify(suite: Suite, plan: Path, records: List[Path]) [fs, error] ->
       check_lint_slices(slices)
     }
     Native => {
-      let ran: List[Str] = collect {
-        for job in jobs {
-          yield @[case.id for case in finished_cases(fp"{job.directory}/native-events.jsonl")?]
+      let planned: List[Str] = json.read(fp"{plan}/native-ids.json")?.require()?
+      let files = [native_file(id) for id in planned] |> unique-by .
+      let partitions = partition(files, native_timings, jobs[0].count)
+      var assigned: Map[Int] = {}
+      for index in range(partitions.len()) {
+        for file in partitions[index] {
+          assigned[file] = index + 1
         }
       }
-      check_once(Native, json.read(fp"{plan}/native-ids.json")?.require()?, ran)
+      let ran: List[Str] = collect {
+        for job in jobs {
+          for case in finished_cases(fp"{job.directory}/native-events.jsonl")? {
+            let expected = assigned.get(native_file(case.id)) ?? 0
+            return Err(ShardError.BadShape(detail: f"native shard {job.index} ran {case.id}, which belongs to shard {expected}")) when expected != 0 and expected != job.index
+            yield case.id
+          }
+        }
+      }
+      check_once(Native, planned, ran)
     }
   }
 }
@@ -384,7 +397,11 @@ export proc recorded_times(records: List[Path]) [fs, error] -> Result[Timings, E
 proc run_command(argv: List[Str]) [fs, error, io] -> Result[Unit, Error] {
   let paths = [fp"{word}" for word in argv[1..]]
   match argv[0] {
-    "verify" if argv.len() >= 4 => verify(suite_of(argv[1])?, paths[1], paths[2..])
+    "verify" if argv.len() >= 4 => {
+      let suite = suite_of(argv[1])?
+      let native_timings: Map[Int] = if suite == Native { read_timings(fs.cwd()?)?.native } else { {} }
+      verify(suite, paths[1], paths[2..], native_timings:)
+    }
     "timings" if ! paths.is_empty() => {
       print (json.encode(recorded_times(paths)?, pretty: true)?)
     }
