@@ -1,4 +1,4 @@
-name: Trace warm iac source replay once
+name: Trace warm synthetic import replay once
 on:
   push:
     branches: [dot/xsh527-warm-import-trace]
@@ -15,10 +15,19 @@ jobs:
           command -v strace
           root=$(mktemp -d)
           printf 'OBS_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
-          git init -q "$root/iac"
-          git -C "$root/iac" fetch -q --depth=1 https://github.com/joshuarli/iac.git 56b09b4beede77a1c740026b711587246335d50b
-          git -C "$root/iac" checkout -q --detach FETCH_HEAD
-          git -C "$root/iac" rev-parse HEAD
+          mkdir "$root/fixture"
+          cd "$root/fixture"
+          printf 'export pure value() -> Int { 7 }\n' > common_fixture.xsh
+          expressions=()
+          for i in $(seq -w 1 32); do
+            printf 'use common_fixture\nexport pure value() -> Int { common_fixture.value() }\n' > "leaf$i.xsh"
+            printf 'use leaf%s\n' "$i" >> main.xsh
+            expressions+=("leaf$i.value()")
+          done
+          (
+            IFS=+
+            printf 'print (%s)\n' "${expressions[*]}"
+          ) >> main.xsh
           acquire() {
             local revision=$1 sum=$2 dest="$root/$1"
             local asset="xsh-release-$revision-x86_64-linux-musl"
@@ -29,25 +38,29 @@ jobs:
           }
           acquire a82cf23f50872497fecf0d922b99e2d11fc31970 7d71c9fb07681159b4a0c2a39e404b010868f15118857a91d9b2bdcd5120bd09
           acquire ebcd9a641a601af141aa5b5cb8778736b2503f5e f7eddfabd80a2b5f66b104af9572bad51efeb4ba91879e57c36e1f58b6044887
-      - name: Measure verified offline validation plus syscall counts
+      - name: Measure warm program replay plus syscall counts
         shell: bash
         run: |
           set -euo pipefail
-          cd "$OBS_ROOT/iac"
+          cd "$OBS_ROOT/fixture"
           uname -smr
           strace -V | head -1
           for revision in a82cf23f50872497fecf0d922b99e2d11fc31970 ebcd9a641a601af141aa5b5cb8778736b2503f5e; do
             dest="$OBS_ROOT/$revision"
             export HOME="$dest/home" XSH_PREPARED_CACHE="$dest/cache"
             unset XSH_PREPARED_CACHE_VERIFY XSH_PREPARED_CACHE_ORACLE
-            for i in 1 2 3; do "$dest/xsh" bin/iac.xsh -- validate > "$dest/expected"; done
+            for i in 1 2 3; do "$dest/xsh" main.xsh > "$dest/expected"; done
+            test "$(cat "$dest/expected")" = 224
+            XSH_PREPARED_CACHE_RECEIPT="$dest/receipt" "$dest/xsh" main.xsh > "$dest/confirmed"
+            cmp "$dest/expected" "$dest/confirmed"
+            node -e 'const fs=require("node:fs"); const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8").trim().split("\n").at(-1)); if(r.entry.lookup!=="hit") throw Error(JSON.stringify(r)); console.log("verified entry cache hit")' "$dest/receipt"
             find "$dest/cache" -maxdepth 1 -type f -name '*.xshprep' -print | wc -l
-            strace -f -qq -yy -s 0 -o "$dest/trace" -e trace=open,openat,read,readlink,readlinkat "$dest/xsh" bin/iac.xsh -- validate > "$dest/traced"
+            strace -f -qq -yy -s 0 -o "$dest/trace" -e trace=open,openat,read,readlink,readlinkat "$dest/xsh" main.xsh > "$dest/traced"
             cmp "$dest/expected" "$dest/traced"
             sha256sum "$dest/expected"
             for i in $(seq 1 20); do
               begin=$(date +%s%N)
-              "$dest/xsh" bin/iac.xsh -- validate > "$dest/sample"
+              "$dest/xsh" main.xsh > "$dest/sample"
               end=$(date +%s%N)
               cmp "$dest/expected" "$dest/sample"
               printf '%s\n' "$((end - begin))" >> "$dest/times"
