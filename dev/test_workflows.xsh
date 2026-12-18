@@ -41,24 +41,23 @@ export enum TestProfile { Verification, Release }
 ## The executable products available to test plans.
 export enum Product { Xsh, Xsht, Xshi }
 
-## The share of the full contract one runner executes. The three build parts
+## The share of the full contract one runner executes. The two build parts
 ## compile every product and test executable once between them, on separate
-## machines: `BuildLib` the `xsh` library's tests, `BuildXsh` the products and
-## the `xsh` integration tests, and `BuildPackages` the other packages' tests.
-## `Rust` and `Native` run their tests from those builds.
-export enum TestPart { All, BuildLib, BuildXsh, BuildPackages, Rust, Native }
+## machines: `BuildLib` the `xsh` library's tests, which only that part
+## compiles, and `BuildXsh` everything else, so the `xsh` library builds once
+## for the products and every other test executable. `Rust` and `Native` run
+## their tests from those builds.
+export enum TestPart { All, BuildLib, BuildXsh, Rust, Native }
 
 ## An unknown `XSH_CI_TEST_PART` value.
 export error TestPartError = Unsupported(part: Str)
 
-## Parses a test part name: `all`, `build-lib`, `build-xsh`, `build-packages`,
-## `rust` or `native`.
+## Parses a test part name: `all`, `build-lib`, `build-xsh`, `rust` or `native`.
 export pure test_part(name: Str) -> Result[TestPart, Error] {
   match name {
     "all" => Ok(All)
     "build-lib" => Ok(BuildLib)
     "build-xsh" => Ok(BuildXsh)
-    "build-packages" => Ok(BuildPackages)
     "rust" => Ok(Rust)
     "native" => Ok(Native)
     else => Err(TestPartError.Unsupported(part: name))
@@ -237,30 +236,23 @@ export pure xsh_lib_prebuilds(
     [@test_build_arguments(ctx, profile), "-p", "xsh", "--lib"], ctx.root, cargo_environment(ctx)?)]
 }
 
-## Compiles the `xsh` integration test executables of `rust_plan`.
-export pure xsh_test_prebuilds(
+## Compiles the test executables of `rust_plan` that need no `--lib`, and the
+## `oxish-client` library and harness tests. One Cargo command builds the `xsh`
+## tests and the other packages' tests, so the `xsh` library and `xsht` build
+## once for the products and all of them.
+export pure test_executable_prebuilds(
   ctx: context.Context,
   profile: TestProfile,
   privileged = false,
 ) -> Result[List[contract.CommandSpec], Error] {
-  var targets = xsh_test_targets(ctx)
-  targets += ["linux_priv"] when privileged
-  [stages.command("test-build-xsh", ctx.target.triple, "cargo",
-    [@test_build_arguments(ctx, profile), "-p", "xsh", @test_selection(targets)], ctx.root, cargo_environment(ctx)?)]
-}
-
-## Compiles the test executables of every package but `xsh`. The `xsh` crate
-## builds again here, with the features that these packages select.
-export pure package_prebuilds(
-  ctx: context.Context,
-  profile: TestProfile,
-) -> Result[List[contract.CommandSpec], Error] {
   let environment = cargo_environment(ctx)?
   let build = test_build_arguments(ctx, profile)
+  var targets = xsh_test_targets(ctx)
+  targets += ["linux_priv"] when privileged
+  targets += ["soundness", "allocator", "fork", "global"]
   [
-    stages.command("test-build-packages", ctx.target.triple, "cargo",
-      [@build, "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht",
-        @test_selection(["soundness", "allocator", "fork", "global", "integration"])], ctx.root, environment),
+    stages.command("test-build-executables", ctx.target.triple, "cargo",
+      [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", @test_selection(targets)], ctx.root, environment),
     stages.command("test-build-ssh", ctx.target.triple, "cargo",
       [@build, "-p", "oxish-client", "--lib", @ssh_harness_selection()], ctx.root, environment),
   ]
@@ -275,8 +267,7 @@ export pure rust_prebuilds(
 ) -> Result[List[contract.CommandSpec], Error] {
   [
     @xsh_lib_prebuilds(ctx, profile)?,
-    @xsh_test_prebuilds(ctx, profile, privileged)?,
-    @package_prebuilds(ctx, profile)?,
+    @test_executable_prebuilds(ctx, profile, privileged)?,
   ]
 }
 
@@ -559,12 +550,11 @@ export proc full(
         run_commands(lean_lexer_corpus_writer(ctx, profile)?)
       }
       BuildXsh => {
+        run_commands(test_executable_prebuilds(ctx, profile, privileged)?)
         run_commands(product_builds(ctx, profile, all_products())?)
-        run_commands(xsh_test_prebuilds(ctx, profile, privileged)?)
         run_commands(lean_grammar_corpus_writer(ctx, profile)?)
         write_plan(ctx, profile, privileged)
       }
-      BuildPackages => run_commands(package_prebuilds(ctx, profile)?)
       Rust => {
         json.write(fp"{records}/shard.json", {suite: "rust", index: shard.index, count: shard.count})
         run_rust_shard(ctx, profile, privileged, shard, records)

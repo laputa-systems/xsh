@@ -29,7 +29,8 @@ test test_the_host_mounts_the_store_the_tools_and_this_runtime {
   assert has_pair(argv, "-v", "/runner/forge-store:/forge-store")
   assert has_pair(argv, "-v", "/runner/python:/opt/cpython:ro")
   assert has_pair(argv, "-v", "/runner/xsh-cache/digest:/opt/xsh/xsh:ro")
-  assert has_pair(argv, "-v", "/checkout:/work")
+  assert has_pair(argv, "-v", f"/checkout:{ci.CONTAINER_ROOT}")
+  assert has_pair(argv, "-w", ci.CONTAINER_ROOT)
   for setting in [
     "XSH_CODEGEN=forge",
     "XSH_FORGE=/opt/forge/bin/forge",
@@ -46,6 +47,20 @@ test test_the_host_mounts_the_store_the_tools_and_this_runtime {
   }
 
   assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--test-container"]
+}
+
+# Forge refuses to store a unit whose output holds the checkout path as a
+# substring, so no tracked path may contain the container's root: with `/work`,
+# `indexed_run/work_list.rs` kept the `xsh` library out of the store.
+test test_no_tracked_path_contains_the_container_root { |_|
+  let root = fs.cwd()?
+  let listing = run.text git -C $root ls-files
+  let hits = collect {
+    for path in listing.split("\n") {
+      yield path when ci.CONTAINER_ROOT in f"/{path}"
+    }
+  }
+  assert hits.is_empty(), hits.join(", ")
 }
 
 test test_the_lint_container_is_unprivileged_and_has_no_test_settings {
