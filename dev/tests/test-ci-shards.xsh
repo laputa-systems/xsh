@@ -135,7 +135,10 @@ proc write_native_job(ctx: TestContext, name: Str, index: Int, count: Int, resul
   let directory = write_job(ctx, name, "native", index, count)?
   let started = json.encode({event: "run_started", run_id: "run", schema: 1, selected: [result[0] for result in results], workers: 4})?
   let finished = [json.encode({event: "case_finished", case_id: result[0], outcome: result[1], duration_ns: 2000000, run_id: "run", worker: 0})? for result in results]
-  let lines = [started, @finished]
+  let scheduled = [json.encode({event: "case_started", case_id: result[0]})? for result in results]
+  let status = if results |> any { .[1] == "failed" } { 1 } else { 0 }
+  let summary = json.encode({event: "run_finished", selected: results.len(), completed: results.len(), status: status})?
+  let lines = [started, @scheduled, @finished, summary]
   (directory / "native-events.jsonl").write_lines(lines)
   directory
 }
@@ -283,4 +286,24 @@ test test_lint_slices_that_are_missing_or_disagree_about_the_corpus_fail {
     shards.LintSliceRecord(index: 4, count: shards.LINT_SLICES + 1, corpus: corpus_files(), covered: ["e.xsh"]),
   ]
   assert shards.check_lint_slices(wrong_count) is Err(_)
+}
+
+test test_native_shard_rejects_incomplete_and_unknown_lifecycle_rows [fs, error] { |ctx|
+  let plan = write_plan(ctx)?
+  let job = write_native_job(ctx, "native-lifecycle", 1, 1, [["x.xsh::one", "passed"], ["x.xsh::two", "skipped"], ["y.xsh::one", "passed"]])?
+  assert shards.verify(shards.Native, plan, [job]) is Ok(_)
+  let log = job / "native-events.jsonl"
+  let lines = log.read_lines()?.collect()
+  let last = lines.len() - 1
+  for bad in [
+    lines[..last],
+    lines[1..],
+    [@lines[..last], "{\"event\":\"undocumented\"}", lines[last]],
+    [@lines, lines[last]],
+    [@lines[..last], "{\"event\":\"run_finished\",\"selected\":3,\"completed\":3,\"status\":1}"],
+    [@lines[..last], "{\"event\":\"run_finished\",\"selected\":3,\"completed\":2,\"status\":0}"],
+  ] {
+    log.write_lines(bad)
+    assert shards.verify(shards.Native, plan, [job]) is Err(_), bad.join("\n")
+  }
 }
