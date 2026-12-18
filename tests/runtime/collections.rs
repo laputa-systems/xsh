@@ -337,6 +337,14 @@ fn append_form_cost(form: usize, size: usize) -> (u64, u64, String) {
     )
 }
 
+// Successful samples are visible with libtest's `--show-output`.
+fn report_list_append_scaling(scope: &str, form: &str, small: &(u64, u64, String), large: &(u64, u64, String)) {
+    eprintln!(
+        "list-append-scaling scope={scope} form={form} small_alloc_bytes={} large_alloc_bytes={} small_cpu_ns={} large_cpu_ns={}",
+        small.0, large.0, small.1, large.1,
+    );
+}
+
 /// Every way of growing a list variable by one element must stay linear in
 /// both allocation traffic and execution time. Sixteen times as many appends
 /// may cost about sixteen times as much; copying or scanning the whole list
@@ -348,6 +356,7 @@ fn list_append_forms_scale_linearly_in_allocation_and_time() {
         let large = append_form_cost(form, 32000);
         assert_eq!(small.2, "2000 1999\n", "{name}");
         assert_eq!(large.2, "32000 31999\n", "{name}");
+        report_list_append_scaling("procedure", name, &small, &large);
         let bytes_ratio = large.0 as f64 / small.0 as f64;
         let cpu_ratio = large.1 as f64 / small.1.max(1) as f64;
         assert!(
@@ -448,6 +457,7 @@ fn top_level_list_append_forms_scale_linearly_in_allocation_and_time() {
         let large = top_level_append_form_cost(form, 32000);
         assert_eq!(small.2, "2000 1999\n", "{name}");
         assert_eq!(large.2, "32000 31999\n", "{name}");
+        report_list_append_scaling("top-level", name, &small, &large);
         let bytes_ratio = large.0 as f64 / small.0 as f64;
         let cpu_ratio = large.1 as f64 / small.1.max(1) as f64;
         assert!(
