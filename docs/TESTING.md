@@ -1139,6 +1139,17 @@ them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
 tests are committed under `formal/corpora` and checked by the formal job (see
 the [formal README](../formal/README.md), Build and check).
 
+Both Lean jobs record a pass in the Actions cache under the hash of what they
+read: the formal job's Lean checks under `formal/`, the effect table, the
+generated spec tests, the tool lock and `ci.yml`; `lean-corpora` under the two
+corpora, `formal/` and `ci.yml`. A run whose hash has a recorded pass skips
+those checks and says so; the formal job still checks the coverage inventory.
+A pull request sees the passes recorded on master and in its own earlier runs.
+A push to master whose tree a passing pull request run of the same workflow
+already tested, with that run's head the pushed commit or one of its parents,
+runs neither Test nor Lint again: `dev/ci_reuse.xsh` finds the run from the
+`test-tree-TREE` or `lint-tree-TREE` artifact it uploaded, and the gates name it.
+
 ## Host trace corpus
 
 The host trace corpus checks what the runtime does at its boundary with the
