@@ -11,16 +11,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           lfs: true
           persist-credentials: false
       - name: Prove matched stream list growth and retained resource ownership
         shell: bash -euo pipefail {0}
         run: |
           base=3cf157729b2bf341c1696aa0577c6883dc738921
-          candidate=36cc773daa9f98c01b73cdfa6e68e7e374b94efd
-          test "$(git rev-parse HEAD^)" = "$candidate"
-          test "$(git rev-parse "$candidate^")" = "$base"
+          candidate=5e2467770484a307f7fb246e9d1a93694dfb75e6
+          test "$(git rev-parse HEAD^2)" = "$candidate"
+          test "$(git rev-parse "$candidate^^")" = "$base"
           test "$(git diff --name-only "$candidate" HEAD)" = .github/workflows/proof-xsh-225-stream-resource-walk.yml
           test "$(uname -s):$(uname -m)" = Linux:x86_64
           uname -srmo
