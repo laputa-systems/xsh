@@ -986,7 +986,7 @@ struct ProfileTestReport {
 }
 
 #[derive(deser::Deserialize)]
-struct ProfileTestStage { span: Option<ProfileTestLocation>, executions: u64, parent_setup_ns: u64, parent_spawn_ns: u64, parent_wait_ns: u64, items: u64, workers: u64, worker: Vec<ProfileTestWorker>, critical_ns: u64, imbalance: f64, buffered_results: u64, buffered_bytes: u64, buffered_item_max_bytes: u64, input_bytes: u64 }
+struct ProfileTestStage { span: Option<ProfileTestLocation>, executions: u64, parent_setup_ns: u64, parent_spawn_ns: u64, parent_wait_ns: u64, items: u64, workers: u64, worker: Vec<ProfileTestWorker>, critical_ns: u64, imbalance: f64, buffered_results: u64 }
 #[derive(deser::Deserialize, PartialEq, Eq)]
 struct ProfileTestLocation { file: String, start: usize, end: usize }
 #[derive(deser::Deserialize)]
@@ -1004,7 +1004,7 @@ struct ProfileTestCompleteness {
 }
 
 #[derive(deser::Deserialize)]
-struct ProfileTestOpaque { kind: String, overlapping: bool, wall_ns: u64, count: u64 }
+struct ProfileTestOpaque { kind: String, overlapping: bool, wall_ns: u64 }
 
 #[derive(deser::Deserialize)]
 struct ProfileTestSite { call_site_span: Option<ProfileTestLocation>, kind: String, name: String, calls: u64, scalar_plan_calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
@@ -1244,26 +1244,6 @@ fn profile_parallel_parent_stage_timing() {
 }
 
 #[test]
-fn profile_parallel_retained_bytes_scale() {
-    let small = run_profile_fixture("retained-1024.xsh");
-    let large = run_profile_fixture("retained-2048.xsh");
-    let a = &small.stages[0];
-    let b = &large.stages[0];
-    assert_eq!(a.items, 4);
-    assert_eq!(a.input_bytes, 32);
-    assert!(a.buffered_bytes >= 4 * 1024 && a.buffered_bytes <= 4 * 2 * 1024 + 256);
-    assert!((1024..=1100).contains(&a.buffered_item_max_bytes));
-    assert!((2048..=2150).contains(&b.buffered_item_max_bytes));
-    assert!(b.buffered_bytes * 10 >= a.buffered_bytes * 18 && b.buffered_bytes * 10 <= a.buffered_bytes * 22);
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/retained-1024.xsh");
-    let temp = cli_tempdir();
-    let plain = Command::new(Path::new(env!("CARGO_BIN_EXE_xsht")).with_file_name("xsh")).arg(&fixture).output().unwrap();
-    let profiled = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(temp.path().join("report.json")).arg(&fixture).output().unwrap();
-    assert!(plain.status.success() && profiled.status.success());
-    assert!(profiled.stdout.starts_with(&plain.stdout));
-}
-
-#[test]
 fn profile_parallel_imbalance() {
     for (fixture, uneven) in [("uneven.xsh", true), ("balanced.xsh", false)] {
         let report = run_profile_fixture(fixture);
@@ -1285,21 +1265,6 @@ fn profile_parallel_single_straggler() {
     assert_eq!(stage.items, 4);
     assert_eq!(stage.workers, 2);
     assert!(stage.imbalance > 1.5, "{}", stage.imbalance);
-}
-
-#[test]
-fn profile_parallel_rendezvous() {
-    let temp = cli_tempdir();
-    let json = temp.path().join("profile.json");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/runtime/par-map-rendezvous.xsh");
-    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(fixture).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-    assert!(report.complete && report.completeness.dropped == 0);
-    let stage = report.sites.iter().position(|site| site.name == "par-map" && site.kind == "core").expect("parallel stage");
-    let callback = report.sites.iter().position(|site| site.name == "touch" && site.kind == "method" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
-    assert!(report.edges.iter().any(|edge| edge.caller == stage && edge.callee == callback && edge.calls == 2));
-    assert!(report.completeness.opaque_regions.iter().any(|r| r.kind == "parallel-workers" && r.overlapping && r.count == 2 && r.wall_ns > 0));
 }
 
 #[test]

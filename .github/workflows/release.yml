@@ -24,9 +24,6 @@ env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
   RELEASE_TAG: release-${{ github.event.workflow_run.head_sha || github.sha }}
 
-# A green Test and Lint pair on the same master push releases that commit, unless
-# a newer one is waiting. Linux assets publish as soon as they are built; the Darwin assets and refreshed SHA256SUMS are
-# added to the same release when the hosted macOS runner finishes.
 jobs:
   preflight:
     name: Require green CI
@@ -150,7 +147,7 @@ jobs:
     name: Package aarch64-apple-darwin
     permissions:
       contents: read
-    runs-on: xcode-27
+    runs-on: ${{ github.repository == 'laputa-systems/xsh' && github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && 'smol-macos-arm64-xcode27' || 'xcode-27' }}
     env:
       CFLAGS_aarch64_apple_darwin: -mcpu=apple-m1
       CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -C target-cpu=apple-m1
@@ -159,7 +156,6 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-          lfs: true
           ref: ${{ env.RELEASE_SHA }}
 
       - name: Install pinned Rust toolchain
@@ -182,14 +178,14 @@ jobs:
         run: rustup target add aarch64-apple-darwin
 
       - name: Build optimized Darwin binaries
-        run: cargo dev dist --target aarch64-apple-darwin --docker never --ci
+        run: /usr/bin/time -l cargo dev dist --target aarch64-apple-darwin --docker never --ci
 
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
           tools: cpython
           lock: .github/tools.lock.json
       - name: Test Darwin target
-        run: cargo dev release test-runner darwin --target aarch64-apple-darwin
+        run: /usr/bin/time -l cargo dev release test-runner darwin --target aarch64-apple-darwin
 
       - name: Smoke-test product binaries
         run: cargo dev release smoke --target aarch64-apple-darwin

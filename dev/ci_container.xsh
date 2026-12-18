@@ -31,6 +31,13 @@ export error CiContainerError =
 ## Where the host's tools appear inside the container.
 export const CONTAINER_XSH = "/opt/xsh/xsh"
 
+## Where the checkout appears inside the container. Forge refuses to store a
+## unit whose output contains the checkout's path as a substring, and a checkout
+## at `/work` matched the source file `indexed_run/work_list.rs` in the `xsh`
+## library, which then compiled in every run. No source path may hold this
+## name.
+export const CONTAINER_ROOT = "/xsh-ci-checkout"
+
 # Forge refuses a backend that another user could replace, and the runner's
 # tool cache belongs to the runner user, so the container copies the mounted
 # install to a directory that root owns.
@@ -129,9 +136,9 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
     "--platform",
     settings.platform,
     "-v",
-    f"{inputs.root}:/work",
+    f"{inputs.root}:{CONTAINER_ROOT}",
     "-w",
-    "/work",
+    CONTAINER_ROOT,
     "-v",
     f"{inputs.forge}:{FORGE_MOUNT}:ro",
     "-v",
