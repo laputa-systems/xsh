@@ -12,6 +12,8 @@
 ##!     xsh dev/ci_shards.xsh -- verify rust|native PLAN_DIR RECORDS_DIR...
 ##!     xsh dev/ci_shards.xsh -- timings RECORDS_DIR...
 
+use performance.results as native_results
+
 ## The two suites that CI splits.
 export enum Suite { Rust, Native }
 
@@ -160,7 +162,9 @@ export type ShardRecord = {suite: Str, index: Int, count: Int}
 ## A Rust unit and the milliseconds its command took.
 export type UnitTime = {unit: Str, ms: Int}
 
-type Event = {event: Str, case_id: Str?, outcome: Str?, duration_ns: Int?}
+type EventName = {event: Str}
+
+type Event = { case_id: Str?, outcome: Str?, duration_ns: Int?}
 
 type Finished = {id: Str, ns: Int}
 
@@ -169,8 +173,10 @@ type Finished = {id: Str, ns: Int}
 proc finished_cases(file: Path) [fs, error] -> Result[List[Finished], Error] {
   collect {
     for line in file.read_lines()? {
-      let event = json.decode(line)?.require(Event)?
-      continue unless event.event == "case_finished"
+      let value = json.decode(line)?
+      let name = value.require(EventName)?.event
+      continue unless name == "case_finished"
+      let event = value.require(Event)?
       guard let id = event.case_id else {
         return Err(ShardError.BadShape(detail: f"a finished case without an ID in {file}"))
       }
@@ -245,12 +251,24 @@ export proc verify(suite: Suite, plan: Path, records: List[Path]) [fs, error] ->
       check_once(Rust, json.read(fp"{plan}/rust-units.json")?.require()?, ran)
     }
     Native => {
+      let selected = native_results.ids(json.read(plan / "native-ids.json")?.require()?)?
+      let timings = read_timings(fs.cwd()?)?
       let ran: List[Str] = collect {
         for job in jobs {
-          yield @[case.id for case in finished_cases(fp"{job.directory}/native-events.jsonl")?]
+          let assigned = native_selection(selected, timings.native, Shard(index: job.index, count: job.count))
+          guard !assigned.is_empty() else {
+            return Err(ShardError.BadShape(detail: "native shard has no assigned tests"))
+          }
+          let child: Int = json.read(job.directory / "native-exit.json")?.require()?
+          guard child == 0 else {
+            return Err(ShardError.BadShape(detail: "native shard subprocess was unsuccessful"))
+          }
+          let events = (job.directory / "native-events.jsonl").read_text()?
+          let ledger = native_results.xsht_timing_run(events, assigned, child)?
+          yield @ledger.selected
         }
       }
-      check_once(Native, json.read(fp"{plan}/native-ids.json")?.require()?, ran)
+      check_once(Native, selected, ran)
     }
   }
 }

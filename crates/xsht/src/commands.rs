@@ -635,6 +635,12 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 description: "Select exact test IDs from a nonempty JSON string array (cannot combine with FILTER, --exact, or --exact-id)",
             },
             OptionSpec {
+                names: &["--allow-exact-skips"],
+                arg: OptionArg::Flag,
+                repeatable: false,
+                description: "Report skipped IDs without failing an --exact-ids-file run",
+            },
+            OptionSpec {
                 names: &["--progress"],
                 arg: OptionArg::Flag,
                 repeatable: false,

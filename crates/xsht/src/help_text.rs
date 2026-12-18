@@ -434,6 +434,8 @@ equal to it; several FILTERs select every ID any of them selects. Running,
 from a JSON array of strings: the array and each ID must be nonempty, and the
 file must be a regular file of at most 16 MiB (a symlink to one is accepted).
 Every requested ID must exist and occur once, also when listing.
+`--allow-exact-skips` opts an `--exact-ids-file` run into the full-suite skip
+policy. Skips are still reported; missing IDs and failed tests still fail.
 `--list-json` prints the matching IDs as one JSON array, also IDs that contain
 newlines.
 

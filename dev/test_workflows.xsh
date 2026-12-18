@@ -472,7 +472,7 @@ proc native_selection(
   let timings = ci_shards.read_timings(ctx.root)?
   let selected = records / "native-selected.json"
   json.write(selected, ci_shards.native_selection(ids, timings.native, shard))
-  ["--exact-ids-file", selected.display()]
+  ["--allow-exact-skips", "--exact-ids-file", selected.display()]
 }
 
 ## Runs process and library unit tests, followed by one full native suite, and
@@ -525,6 +525,11 @@ export proc full(
     json.write(fp"{records}/shard.json", {suite: "native", index: shard.index, count: shard.count})
   }
   native(ctx, profile, [@selection, "--events-jsonl", fp"{records}/native-events.jsonl".display()])
+  # native propagates any nonzero subprocess exit; reaching here records the
+  # independently observed child success, not a status copied from its ledger.
+  if part == Native {
+    json.write(records / "native-exit.json", 0)
+  }
 }
 
 ## Runs the complete ordinary test contract in the verification profile by

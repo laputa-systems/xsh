@@ -130,8 +130,30 @@ proc write_rust_job(ctx: TestContext, name: Str, index: Int, count: Int, planned
 
 proc write_native_job(ctx: TestContext, name: Str, index: Int, count: Int, results: List[List[Str]]) [fs, error] -> Result[Path, Error] {
   let directory = write_job(ctx, name, "native", index, count)?
-  let lines = [json.encode({event: "case_finished", case_id: result[0], outcome: result[1], duration_ns: 2000000})? for result in results]
-  (directory / "native-events.jsonl").write_lines(lines)
+  let ids = [result[0] for result in results]
+  let passed = [result for result in results if result[1] == "passed"].len()
+  let skipped = [result for result in results if result[1] == "skipped"].len()
+  let failed = results.len() - passed - skipped
+  let status = if failed > 0 { 1 } else { 0 }
+  let common: Map[Any] = {schema: 1, run_id: name}
+  let rows: List[Map[Any]] = collect {
+    yield {...common, event: "run_started", selected: ids, workers: 1}
+    for result in results {
+      let id = result[0]
+      let outcome = result[1]
+      let reason = match outcome {
+        "passed" => null
+        "skipped" => {kind: "test_skip", detail: "host setup not available"}
+        else => {kind: "test_failure", detail: "assertion failed"}
+      }
+      yield {...common, event: "case_started", case_id: id, worker: 0, start_offset_ns: 0}
+      yield {...common, event: "case_finished", case_id: id, outcome: outcome, reason: reason, duration_ns: 2000000}
+    }
+    yield {...common, event: "run_finished", status: status, reason: null, selected: ids.len(), completed: ids.len(),
+      counts: {passed: passed, skipped: skipped, failed: failed, timed_out: 0, cancelled: 0, not_executed: 0}, duration_ns: 8000000}
+  }
+  (directory / "native-events.jsonl").write_lines([json.encode(row)? for row in rows])
+  json.write(directory / "native-exit.json", status)
   directory
 }
 
@@ -179,4 +201,28 @@ test test_the_split_binary_runs_each_test_in_exactly_one_half {
   assert shards.check_split([held], ["other::one"]) is Ok(_)
   assert shards.check_split([held, "other::one"], ["other::two"]) is Err(_)
   assert shards.check_split([held], [held, "other::one"]) is Err(_)
+}
+
+test test_native_shard_verification_rejects_unproven_process_and_ledger_results [fs, error] { |ctx|
+  let plan = write_plan(ctx)?
+  let one = write_native_job(ctx, "native-proof-1", 1, 2, [["x.xsh::one", "passed"], ["x.xsh::two", "skipped"]])?
+  let two = write_native_job(ctx, "native-proof-2", 2, 2, [["y.xsh::one", "passed"]])?
+  assert shards.verify(shards.Native, plan, [one, two]) is Ok(_)
+  let status = two / "native-exit.json"
+  status.remove()
+  assert shards.verify(shards.Native, plan, [one, two]) is Err(_)
+  json.write(status, 1)
+  assert shards.verify(shards.Native, plan, [one, two]) is Err(_)
+  json.write(status, 0)
+  let events = two / "native-events.jsonl"
+  let valid = events.read_lines()?
+  events.write_lines(valid[..3])
+  assert shards.verify(shards.Native, plan, [one, two]) is Err(_)
+  events.write_lines([valid[0], valid[1], valid[2], valid[2], valid[3]])
+  assert shards.verify(shards.Native, plan, [one, two]) is Err(_)
+  let wrong = write_native_job(ctx, "native-wrong-roster", 2, 2, [["wrong.xsh::one", "passed"]])?
+  assert shards.verify(shards.Native, plan, [one, wrong]) is Err(_)
+  let failed = write_native_job(ctx, "native-failed-ledger", 2, 2, [["y.xsh::one", "failed"]])?
+  json.write(failed / "native-exit.json", 0)
+  assert shards.verify(shards.Native, plan, [one, failed]) is Err(_)
 }

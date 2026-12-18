@@ -186,6 +186,26 @@ fn test_exact_set_events_reconcile_pass_skip_failure_timeout_and_unstarted_cases
         let (outcomes, _) = reconciled_native_events(&events, status as u64);
         for (id, expected) in selected.iter().zip(expected) { assert_eq!(outcomes[&format!("tests/cases.xsh::{id}")], expected); }
     }
+    for (name, selected, status, terminal) in [
+        ("shard-skip", "skip", 0, "skipped"),
+        ("shard-fail", "fail", 1, "failed"),
+    ] {
+        let id = format!("tests/cases.xsh::{selected}");
+        let ids_file = root.path().join(format!("{name}-ids.json"));
+        let events = root.path().join(format!("{name}.jsonl"));
+        fs::write(&ids_file, format!("[\"{id}\"]")).unwrap();
+        let output = Command::new(test_bin!("xsht"))
+            .args(["test", "--allow-exact-skips", "--exact-ids-file"])
+            .arg(&ids_file)
+            .arg("--events-jsonl")
+            .arg(&events)
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(status), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+        let (outcomes, _) = reconciled_native_events(&events, status as u64);
+        assert_eq!(outcomes[&id], terminal);
+    }
     let legacy = Command::new(test_bin!("xsht")).args(["test", "--exact", "tests/cases.xsh::skip"]).current_dir(root.path()).output().unwrap();
     assert_eq!(legacy.status.code(), Some(0));
     let existing = root.path().join("existing.jsonl");

@@ -421,6 +421,10 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         if exact_ids_file.is_some() && (!filters.is_empty() || exact || !exact_ids.is_empty()) {
             return Err("`--exact-ids-file` cannot combine with FILTER, `--exact`, or `--exact-id`".to_string());
         }
+        let allow_exact_skips = parsed.flag("--allow-exact-skips");
+        if allow_exact_skips && (exact_ids_file.is_none() || list || list_json) {
+            return Err("`--allow-exact-skips` requires running an `--exact-ids-file` set".to_string());
+        }
         let events_jsonl = parsed.value("--events-jsonl").map(std::path::PathBuf::from);
         if list && events_jsonl.is_some() {
             return Err("`--events-jsonl` cannot combine with `--list`".to_string());
@@ -439,6 +443,7 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
                 exact,
                 exact_ids,
                 exact_ids_file,
+                allow_exact_skips,
                 events_jsonl,
                 progress: parsed.flag("--progress"),
                 nocapture: parsed.flag("--nocapture"),
