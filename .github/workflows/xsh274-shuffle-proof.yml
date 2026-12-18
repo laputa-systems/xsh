@@ -1,0 +1,56 @@
+name: Observe an ordinary shuffle deadline
+on:
+  push:
+    branches: [dot/xsh274-shuffle-proof]
+permissions: {}
+jobs:
+  observe:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: test-target-xsh
+          run-id: 50288902858
+          github-token: ${{ github.token }}
+          path: .work/xsh274-probe
+      - name: Exercise the published build on ordinary source
+        shell: bash -euo pipefail {0}
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          zstd -dc .work/xsh274-probe/test-target-xsh.tar.zst | tar -xi -C "$work"
+          product="$work/target/aarch64-unknown-linux-musl/verification/xsh"
+          test -x "$product"
+          sha256sum "$product"
+          printf 'master-source=e7654e504ba971904f5350aaaf48ad744c37c2fe test-run=50288902858 scratch=%s\n' "$(git rev-parse HEAD)"
+          export XSH_PREPARED_CACHE=off
+          cat > "$work/control.xsh" <<'XSH'
+          let output = [1, 2, 3, 4] |> shuffle(7)
+          print json.encode(output)?
+          let observed = within 1s { [1, 2, 3, 4] |> shuffle(7) }
+          match observed {
+            Ok(value) => assert value == output
+            Err(failure) => fail failure
+          }
+          XSH
+          "$product" "$work/control.xsh"
+          for limit in 1ms 5ms 20ms; do
+            printf 'WITHIN %s\n' "$limit"
+            cat > "$work/shuffle.xsh" <<'XSH'
+          let data = [1] |> repeat(2000000)
+          let observed = within LIMIT { data |> shuffle(7) }
+          match observed {
+            Ok(value) => print f"completed {value.len()}"
+            Err(failure) => { assert failure is Timeout; print "timeout" }
+          }
+          XSH
+            sed -i "s/LIMIT/$limit/" "$work/shuffle.xsh"
+            for repetition in 1 2 3; do "$product" "$work/shuffle.xsh"; done
+          done
