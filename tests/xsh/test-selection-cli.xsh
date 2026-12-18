@@ -48,12 +48,20 @@ test test_selection_rejects_unmatched_exact_filters { |ctx|
 test test_selection_unions_matching_filters { |ctx|
   let root = project(ctx, {
     "a.xsh": "test alpha { |_| }\n",
-    "b.xsh": "test beta { |_| }\n",
+    "b.xsh": "test beta { |_| assert false }\n",
     "c.xsh": "test gamma { |_| }\ntest delta { |_| }\n",
   })?
-  let listed = invoke(ctx, root, ["--list", "tests/c.xsh", "alpha", "tests/c.xsh::gamma"])?
+  let filters = ["tests/c.xsh", "alpha", "tests/c.xsh::gamma"]
+  let listed = invoke(ctx, root, ["--list", @filters])?
   assert listed.status.exited_with(0), listed.stderr
   assert listed.stdout == "tests/a.xsh::alpha\ntests/c.xsh::delta\ntests/c.xsh::gamma\n"
+  let executed = invoke(ctx, root, ["--events-jsonl", "union-events.jsonl", @filters])?
+  assert executed.status.exited_with(0), executed.stderr
+  let _ = reconcile_events(fp"{root}/union-events.jsonl".read_text()?, [
+    {id: "tests/a.xsh::alpha", outcome: "passed"},
+    {id: "tests/c.xsh::delta", outcome: "passed"},
+    {id: "tests/c.xsh::gamma", outcome: "passed"},
+  ], 0)?
   let exact = invoke(ctx, root, ["--list", "--exact", "tests/c.xsh::gamma", "tests/a.xsh::alpha"])?
   assert exact.status.exited_with(0), exact.stderr
   assert exact.stdout == "tests/a.xsh::alpha\ntests/c.xsh::gamma\n"

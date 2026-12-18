@@ -217,19 +217,43 @@ type EventKind = {event: Str}
 
 type CaseResult = {case_id: Str, outcome: Str, duration_ns: Int}
 
+type NativeSummary = {selected: Int, completed: Int, status: Int}
+
 type Finished = {id: Str, ns: Int}
 
 # The finished native cases of one events file, each of which passed or was
 # skipped.
 proc finished_cases(file: Path) [fs, error] -> Result[List[Finished], Error] {
+  var started = false
+  var finished = false
+  var completed = 0
   collect {
     for line in file.read_lines()? {
       let decoded = json.decode(line)?
-      continue unless decoded.require(EventKind)?.event == "case_finished"
-      let result = decoded.require(CaseResult)?
-      return Err(ShardError.NotPassed(suite: Native, unit: result.case_id)) when result.outcome not in ["passed", "skipped"]
-      yield Finished(result.case_id, result.duration_ns)
+      let event = decoded.require(EventKind)?.event
+      return Err(ShardError.BadShape(detail: "event after native shard summary")) when finished
+      if !started {
+        return Err(ShardError.BadShape(detail: "missing initial native shard start")) unless event == "run_started"
+        started = true
+        continue
+      }
+      match event {
+        "case_started" => {}
+        "case_finished" => {
+          let result = decoded.require(CaseResult)?
+          return Err(ShardError.NotPassed(suite: Native, unit: result.case_id)) when result.outcome not in ["passed", "skipped"]
+          completed += 1
+          yield Finished(result.case_id, result.duration_ns)
+        }
+        "run_finished" => {
+          let summary = decoded.require(NativeSummary)?
+          return Err(ShardError.BadShape(detail: "native shard summary does not confirm successful completion")) unless summary.status == 0 and summary.selected == completed and summary.completed == completed
+          finished = true
+        }
+        else => { return Err(ShardError.BadShape(detail: f"unknown native shard event: {event}")) }
+      }
     }
+    return Err(ShardError.BadShape(detail: "missing final native shard summary")) unless finished
   }
 }
 
