@@ -893,6 +893,9 @@ pub(super) fn lower_compact_function_units_into(
     // fresh scan per function would make preparation quadratic in a module's
     // size.
     let global_bindings = global_bindings_by_namespace(declarations, index.defs.iter().map(|function| function.namespace));
+    // These probes lower one fixed root. An import owner is unchanged across
+    // function units: the key already includes the requesting namespace.
+    let pass_memo = Rc::new(RefCell::new(LoweringPassMemo::default()));
     let mut recorder = CompactLowerConstructProbe {
         program,
         scope: Rc::clone(&scope),
@@ -910,7 +913,7 @@ pub(super) fn lower_compact_function_units_into(
         function_defs: Rc::clone(&function_defs),
         scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() })),
         global_bindings: None,
-        pass_memo: Default::default(),
+        pass_memo: Rc::clone(&pass_memo),
     };
     let mut prefixes: FxHashMap<Option<Name>, CompactTopLevelPrefix> = FxHashMap::default();
     let mut scratch = Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() }));
@@ -945,7 +948,7 @@ pub(super) fn lower_compact_function_units_into(
             function_defs: Rc::clone(&function_defs),
             scratch: Rc::clone(&scratch),
             global_bindings: Some(&global_bindings),
-            pass_memo: Default::default(),
+            pass_memo: Rc::clone(&pass_memo),
         };
         let (scc_member_count, scc_group) = index.scc_metadata(&function);
         let unit = probe.lower_function_unit(
