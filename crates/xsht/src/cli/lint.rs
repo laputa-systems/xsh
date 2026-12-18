@@ -1304,7 +1304,7 @@ fn worker_count_for_parallelism(file_count: usize, available: usize) -> usize {
 /// Select entry roots from the candidate-file graph. Explicit file arguments
 /// are always roots; directory discovery starts at files with no inbound edge,
 /// then chooses one stable representative for each otherwise-unreachable
-/// cyclic component.
+/// source component in the uncovered import graph.
 fn select_lint_roots(
     candidates: &[String],
     modules: &FxHashMap<String, WorkspaceModule>,
@@ -1335,52 +1335,85 @@ fn select_lint_roots(
     );
 
     let reachable = reachable_keys(&roots, modules);
-    let mut remaining = candidates
+    let remaining = candidates
         .iter()
+        .map(String::as_str)
         .filter(|key| !reachable.contains(*key))
-        .cloned()
         .collect::<FxHashSet<_>>();
-    while let Some(start) = remaining.iter().next().cloned() {
-        let mut component = Vec::new();
-        let mut pending = vec![start];
-        while let Some(key) = pending.pop() {
-            if !remaining.remove(&key) {
-                continue;
-            }
-            component.push(key.clone());
-            if let Some(module) = modules.get(&key) {
-                for target in module
-                    .imports
-                    .iter()
-                    .filter_map(|import| import.target.as_ref())
-                {
-                    if remaining.contains(target) {
-                        pending.push(target.clone());
-                    }
-                }
-            }
-            for other in candidates {
-                let Some(module) = modules.get(other) else {
-                    continue;
-                };
-                if module
-                    .imports
-                    .iter()
-                    .filter_map(|import| import.target.as_ref())
-                    .any(|target| target == &key)
-                    && remaining.contains(other)
-                {
-                    pending.push(other.clone());
-                }
-            }
-        }
-        if let Some(root) = component.into_iter().min() {
-            roots.insert(root);
-        }
-    }
+    let edges = remaining
+        .iter()
+        .map(|&key| {
+            let targets = modules
+                .get(key)
+                .into_iter()
+                .flat_map(|module| &module.imports)
+                .filter_map(|import| import.target.as_deref())
+                .filter(|target| remaining.contains(*target))
+                .collect();
+            (key, targets)
+        })
+        .collect();
+    roots.extend(uncovered_lint_roots(&edges).into_iter().map(str::to_owned));
     let mut roots = roots.into_iter().collect::<Vec<_>>();
     roots.sort_unstable();
     roots
+}
+
+// Reverse DFS finish order visits source SCCs before their dependencies.
+// An outgoing traversal then covers each source SCC and everything below it.
+fn uncovered_lint_roots<'a>(edges: &FxHashMap<&'a str, Vec<&'a str>>) -> Vec<&'a str> {
+    let mut keys = edges.keys().copied().collect::<Vec<_>>();
+    keys.sort_unstable();
+    let mut seen = FxHashSet::default();
+    let mut finished = Vec::new();
+    for key in keys {
+        let mut pending = vec![(key, false)];
+        while let Some((key, exiting)) = pending.pop() {
+            if exiting {
+                finished.push(key);
+            } else if seen.insert(key) {
+                pending.push((key, true));
+                pending.extend(edges[key].iter().rev().map(|&target| (target, false)));
+            }
+        }
+    }
+
+    seen.clear();
+    let mut roots = Vec::new();
+    for key in finished.into_iter().rev() {
+        if seen.contains(key) {
+            continue;
+        }
+        roots.push(key);
+        let mut pending = vec![key];
+        while let Some(key) = pending.pop() {
+            if seen.insert(key) {
+                pending.extend(edges[key].iter().copied());
+            }
+        }
+    }
+    roots
+}
+
+#[cfg(test)]
+mod root_selection_tests {
+    use super::*;
+
+    #[test]
+    fn uncovered_lint_roots_cover_shared_dependencies_without_extra_roots() {
+        let edges = [
+            ("leaf", vec![]),
+            ("left", vec!["left_peer", "leaf"]),
+            ("left_peer", vec!["left"]),
+            ("right", vec!["right", "leaf"]),
+        ]
+        .into_iter()
+        .collect();
+        let mut roots = uncovered_lint_roots(&edges);
+        roots.sort_unstable();
+        assert_eq!(roots, ["left", "right"]);
+        assert!(uncovered_lint_roots(&FxHashMap::default()).is_empty());
+    }
 }
 
 fn reachable_keys(
