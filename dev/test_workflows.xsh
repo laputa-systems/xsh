@@ -310,8 +310,9 @@ export pure rust_plan(
 
 ## Writes `.work/lexer-corpus.jsonl` and `.work/grammar-corpus.jsonl`, which
 ## CI's Lean corpus job checks with `formal/scripts/LexerCorpus.lean` and
-## `GrammarCorpus.lean`. Only the Rust half of CI writes them: together they
-## hold hundreds of megabytes, so they are uploaded rather than committed.
+## `GrammarCorpus.lean`. Only the build part of CI writes them, so the Lean
+## job does not wait for the tests: together they hold hundreds of megabytes,
+## so they are uploaded rather than committed.
 export pure lean_corpus_writers(
   ctx: context.Context,
   profile: TestProfile,
@@ -499,14 +500,12 @@ export proc full(
       Build => {
         run_commands(product_builds(ctx, profile, all_products())?)
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
+        run_commands(lean_corpus_writers(ctx, profile)?)
         write_plan(ctx, profile, privileged)
       }
       Rust => {
         json.write(fp"{records}/shard.json", {suite: "rust", index: shard.index, count: shard.count})
         run_rust_shard(ctx, profile, privileged, shard, records)
-        if shard.index == 1 {
-          run_commands(lean_corpus_writers(ctx, profile)?)
-        }
       }
       Native => run_commands(product_builds(ctx, profile, all_products())?)
       All => {

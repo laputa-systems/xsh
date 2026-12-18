@@ -84,6 +84,19 @@ jobs:
           tar -cf - target | zstd -T0 -3 -q -o .work/ci/test-target.tar.zst
           ls -l .work/ci
 
+      # The build job writes the lexer and grammar corpora (several hundred MB,
+      # so not committed); lean-corpora checks them against the Lean without
+      # waiting for the tests.
+      - name: Upload the lexer and grammar corpora
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lean-grammar-corpora
+          path: |
+            .work/lexer-corpus.jsonl
+            .work/grammar-corpus.jsonl
+          if-no-files-found: error
+          retention-days: 1
+
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: test-plan
@@ -193,20 +206,6 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
-
-      # The first Rust shard writes the lexer and grammar corpora (several
-      # hundred MB, so not committed); the lean-corpora job checks them against
-      # the Lean.
-      - name: Upload the lexer and grammar corpora
-        if: matrix.part == 'rust' && matrix.shard == '1/2'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: lean-grammar-corpora
-          path: |
-            .work/lexer-corpus.jsonl
-            .work/grammar-corpus.jsonl
-          if-no-files-found: error
-          retention-days: 1
 
   # The required checks keep their names. A gate passes only when the build and
   # every shard passed and the shards together ran each test exactly once.
@@ -388,7 +387,7 @@ jobs:
 
   lean-corpora:
     name: Check the Rust lexer and grammar against the Lean definitions
-    needs: test
+    needs: build
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     permissions:
