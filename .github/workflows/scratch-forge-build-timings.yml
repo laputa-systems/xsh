@@ -1,0 +1,154 @@
+name: Scratch Forge ARM build timings
+
+on:
+  push:
+    branches: [scratch/dot-forge-build-12bc4689]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+    working-directory: source
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Build the Linux test products
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 12bc46898a4c5ced700cdb073ad81d5251e89c3f
+          path: source
+          lfs: true
+          persist-credentials: false
+
+      # The composite actions resolve these inputs in GITHUB_WORKSPACE, not
+      # in defaults.run.working-directory. Mirror only the four locked inputs.
+      - name: Verify pristine source and mirror Forge lock inputs
+        run: |
+          test "$(git rev-parse HEAD)" = 12bc46898a4c5ced700cdb073ad81d5251e89c3f
+          git diff --quiet HEAD
+          mkdir -p ../.github
+          cp Cargo.lock rust-toolchain.toml ..
+          cp .github/tools.lock.json .github/forge.env ../.github/
+          cmp .github/forge.env ../.github/forge.env
+
+      # The pull overlaps the tool install and the Forge restore.
+      - name: Start pulling the pinned Linux test image
+        run: |
+          mkdir -p .work/ci .work/tmp
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          (if docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; then echo 0; else echo "$?"; fi >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - id: forge
+        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: aarch64-unknown-linux-musl
+
+      - name: Wait for the image pull
+        run: |
+          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
+          cat .work/ci/pull.log
+          test "$(cat .work/ci/pull.status)" = 0
+
+      # Cargo compares source times with its build outputs. A fixed time older
+      # than every output keeps the build fresh in the jobs that unpack it.
+      - name: Pin the source file times
+        run: git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
+
+      - name: Build every product and test executable once
+        env:
+          XSH_CI_TEST_PART: build
+        run: |
+          mkdir -p .work/ci/build-profile
+          export XSH_PROFILE_REAL_DOCKER
+          XSH_PROFILE_REAL_DOCKER="$(type -P docker)"
+          shim="$(mktemp -d)"
+          trap 'rm -rf "$shim"' EXIT
+          cat >"$shim/docker" <<'SHIM'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ ${1:-} == run && ${*: -2} == '-- --test-container' ]]; then
+            for arg in "$@"; do
+              if [[ $arg == FORGE_TIMINGS_LOG || $arg == FORGE_TIMINGS_LOG=* ]]; then
+                echo 'duplicate Forge timing setting' >&2
+                exit 2
+              fi
+            done
+            shift
+            exec "$XSH_PROFILE_REAL_DOCKER" run --env FORGE_TIMINGS_LOG=/work/.work/ci/build-profile/forge.tsv "$@"
+          fi
+          exec "$XSH_PROFILE_REAL_DOCKER" "$@"
+          SHIM
+          chmod 700 "$shim/docker"
+          export PATH="$shim:$PATH"
+          mkdir -p .work/tmp
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test 2>&1 | tee .work/ci/build-profile/build.log
+
+      - name: Return the checkout to the runner
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
+
+      - name: Read Forge timing receipt
+        run: |
+          python3 - <<'PY'
+          import collections, pathlib, re
+          p = pathlib.Path('.work/ci/build-profile')
+          units = []
+          counts = collections.Counter()
+          for row in (p / 'forge.tsv').read_text().splitlines():
+              fields = row.split('\t')
+              kind = fields[0]
+              if kind not in ('unit', 'phase', 'work', 'native', 'build'):
+                  raise SystemExit(f'unrecognized Forge timing record: {kind}')
+              counts[kind] += 1
+              if kind != 'unit':
+                  continue
+              if len(fields) != 10:
+                  raise SystemExit('malformed Forge unit timing')
+              _, crate, target, types, start, end, status, backend, detail, inv = fields
+              start, end = int(start), int(end)
+              if not (end >= start > 0 and inv and status in ('hit', 'miss', 'local')):
+                  raise SystemExit('invalid Forge unit timing')
+              units.append((end-start, crate, target, types, status, backend, detail, inv))
+          if not units:
+              raise SystemExit('no Forge compiler timing data; check container forwarding')
+          with (p / 'units.tsv').open('w') as f:
+              print('elapsed_us\tcrate\ttarget\ttypes\tstatus\tbackend\tdetail\tinvocation_id', file=f)
+              for unit in sorted(units, reverse=True):
+                  print(*unit, sep='\t', file=f)
+          raw = (p / 'build.log').read_text()
+          stage_pattern = r'^\[(test-products|test-build-xsh|test-build-packages|test-build-ssh) target=.*$'
+          markers = list(re.finditer(stage_pattern, raw, re.M))
+          expected = ['test-products', 'test-build-xsh', 'test-build-packages', 'test-build-ssh']
+          if [m.group(1) for m in markers] != expected:
+              raise SystemExit('missing, duplicated, or unordered Forge build stages')
+          for i, m in enumerate(markers):
+              stop = markers[i + 1].start() if i + 1 < len(markers) else len(raw)
+              lines = raw[m.start():stop].splitlines()
+              summary = next((line for line in lines if line.startswith('forge: ')), None)
+              if summary is None:
+                  raise SystemExit(f'missing Forge summary for {m.group(1)}')
+              (p / (m.group(1) + '.log')).write_text('\n'.join(lines) + '\n')
+          print('Forge timing rows:', dict(counts))
+          PY
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: forge-build-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source/.work/ci/build-profile/
+          if-no-files-found: error
+          retention-days: 1
