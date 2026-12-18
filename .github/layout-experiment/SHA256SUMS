@@ -1,0 +1,3 @@
+fe71666e15f3bb10d8bc096558fe33dcc28479f0c9f2c131cc04268ecca419ab  rust-layout-reference.patch
+af0400c28246adaee87af21ae43f3a3d09eabf18f35141b1c40cf27925382272  layout-experiment-only.patch
+427779c4a52c82a8311f1045f2b4dc74eeacf496b73df44a3613ab7386eec6a5  layout-arm-ab.sh

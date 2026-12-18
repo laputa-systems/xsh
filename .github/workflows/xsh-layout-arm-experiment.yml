@@ -1,0 +1,102 @@
+name: XSH ARM layout screening
+
+on:
+  push:
+    branches: [scratch/dot-layout-arm-36fec7cd]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scratch-dot-layout-arm-36fec7cd
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  layout-arm:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 115
+    steps:
+      - name: Check out experiment inputs
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          path: recipe
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/layout-experiment/
+      - name: Check out exact pilot source
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: 36fec7cd784d3aa32d74bd786034ca6923606b2f
+          persist-credentials: false
+          lfs: true
+          path: subject
+      - name: Verify inputs and stage the experiment
+        run: |
+          test "$(git -C subject rev-parse HEAD)" = 36fec7cd784d3aa32d74bd786034ca6923606b2f
+          (
+            cd recipe/.github/layout-experiment
+            sha256sum -c SHA256SUMS
+          )
+          for path in Cargo.lock rust-toolchain.toml .github/tools.lock.json .github/forge.env; do
+            install -D -m 644 "subject/$path" "$path"
+          done
+          base="$PWD/recipe/.github/layout-experiment"
+          (
+            cd subject
+            git apply --check "$base/rust-layout-reference.patch"
+            git apply "$base/rust-layout-reference.patch"
+            git apply --check "$base/layout-experiment-only.patch"
+            git apply "$base/layout-experiment-only.patch"
+            git diff --check
+            install -D -m 644 "$base/layout-arm-ab.sh" .work/layout-arm-ab.sh
+          )
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        with:
+          target: aarch64-unknown-linux-musl
+      - name: Check the shared corpus, then repeat exact matched samples
+        working-directory: subject
+        run: bash .work/layout-arm-ab.sh
+      - name: Return experiment files to the runner
+        if: always()
+        run: |
+          if [[ -d subject/.work/layout-receipts ]]; then
+            sudo chown -R "$(id -u):$(id -g)" subject/.work/layout-receipts
+          fi
+      - name: Summarize completed samples
+        if: always()
+        run: |
+          shopt -s nullglob
+          logs=(subject/.work/layout-receipts/sample-*.log)
+          {
+            echo '### ARM layout corpus experiment'
+            echo
+            echo 'Exact pilot base: 36fec7cd784d3aa32d74bd786034ca6923606b2f.'
+            echo 'The first original/reference pair screens integrity; any failed case or mismatched receipt stops the rest.'
+            echo 'Case timings are not job timings. Original lint overlaps the transform.'
+            for file in "${logs[@]}"; do
+              printf '\n#### %s\n\n' "${file##*/}"
+              printf '%s\n' '~~~text'
+              grep -E 'perturbed [0-9]+ repository file|^layout experiment mode=|^layout receipt |^test result:' "$file" || true
+              printf '%s\n' '~~~'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: xsh-layout-arm-evidence
+          path: |
+            subject/.work/layout-receipts/sample-*.log
+            subject/.work/layout-receipts/sample-*.log.receipt
+            subject/.work/layout-receipts/binary.sha256
+          if-no-files-found: ignore
+          retention-days: 1
+

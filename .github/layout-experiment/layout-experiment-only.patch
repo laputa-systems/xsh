@@ -1,0 +1,212 @@
+--- a/crates/xsht/tests/lint_format_invariance.rs
++++ b/crates/xsht/tests/lint_format_invariance.rs
+@@ -449,10 +449,10 @@
+ 
+ /// Runs `baseline` beside `rewritten`; the two lint independent corpus copies,
+ /// so overlapping them halves the wall time of each comparison.
+-fn alongside<T: Send>(
+-    baseline: impl FnOnce() -> DiagnosticSet + Send,
++fn alongside<B: Send, T: Send>(
++    baseline: impl FnOnce() -> B + Send,
+     rewritten: impl FnOnce() -> T,
+-) -> (DiagnosticSet, T) {
++) -> (B, T) {
+     thread::scope(|scope| {
+         let baseline = scope.spawn(baseline);
+         let rewritten = rewritten();
+@@ -553,13 +553,28 @@
+ /// operators, doubles existing blank lines, and joins bracketed lines. Only edits that the formatter
+ /// erases are kept, so the perturbed file is the same program modulo layout.
+ fn perturb_layout(source: &str) -> Option<String> {
++    perturb_layout_with(source, false)
++}
++
++fn perturb_layout_with(source: &str, original: bool) -> Option<String> {
++    let original_output = original
++        .then(|| Formatter::new().format_source(SourceId::new(0), source));
++    if original_output.as_ref().is_some_and(|output| !output.diagnostics.is_empty()) {
++        return None;
++    }
+     let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+-    let canonical = Formatter::new().format_parsed_source(source, &parsed);
++    if original && !parsed.diagnostics.is_empty() {
++        return None;
++    }
++    let canonical = original_output
++        .unwrap_or_else(|| Formatter::new().format_parsed_source(source, &parsed));
+     if !canonical.diagnostics.is_empty() {
+         return None;
+     }
+-    let reference = Formatter::formatted_reference(SourceId::new(0), &canonical.formatted)
+-        .expect("verified canonical output parses");
++    let reference = (!original).then(|| {
++        Formatter::formatted_reference(SourceId::new(0), &canonical.formatted)
++            .expect("verified canonical output parses")
++    });
+     let arena = &parsed.arena.arena;
+     let in_source = |span: xsh::frontend::source::Span| {
+         span.source_id == SourceId::new(0)
+@@ -655,7 +670,7 @@
+     for groups in [parens, breaks, blank_lines, joins] {
+         accept_layout_edits(
+             source,
+-            &reference,
++            (&canonical.formatted, reference.as_ref()),
+             &mut accepted,
+             &groups,
+             &mut (48usize / (1 + source.len() / 16_384)).max(4),
+@@ -859,7 +874,7 @@
+ /// a pair of parentheses, is accepted or rejected as a whole.
+ fn accept_layout_edits(
+     source: &str,
+-    canonical: &FormattedReference<'_>,
++    canonical: (&str, Option<&FormattedReference<'_>>),
+     accepted: &mut Vec<Insertion>,
+     groups: &[Vec<Insertion>],
+     budget: &mut usize,
+@@ -870,7 +885,16 @@
+     *budget -= 1;
+     let mut trial = accepted.clone();
+     trial.extend(groups.iter().flatten().cloned());
+-    if Formatter::new().matches_formatted_reference(&apply(source, &trial), canonical) {
++    let text = apply(source, &trial);
++    let formatter = Formatter::new();
++    let matches = match canonical.1 {
++        Some(reference) => formatter.matches_formatted_reference(&text, reference),
++        None => {
++            let output = formatter.format_source(SourceId::new(0), &text);
++            output.diagnostics.is_empty() && output.formatted == canonical.0
++        }
++    };
++    if matches {
+         *accepted = trial;
+         return;
+     }
+@@ -889,7 +913,10 @@
+     eprintln!("repository corpus: {count} diagnostic(s), layout-independent");
+ }
+ 
+-fn perturb_tree(root: &Path) -> usize {
++type LayoutReceipt = (String, bool, [u8; 32], [u8; 32]);
++
++fn perturb_tree(root: &Path, original: bool, receipt: bool) -> (usize, Vec<LayoutReceipt>) {
++    use sha2::{Digest, Sha256};
+     let mut files = lint_included_files(root);
+     files.sort_by_cached_key(|file| {
+         std::cmp::Reverse(fs::metadata(file).map_or(0, |metadata| metadata.len()))
+@@ -902,14 +929,25 @@
+             .map(|_| {
+                 scope.spawn(|| {
+                     let mut changed = 0;
++                    let mut receipts = Vec::new();
+                     while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                         let source = fs::read_to_string(file).expect("read corpus file");
+-                        if let Some(text) = perturb_layout(&source) {
++                        let output = perturb_layout_with(&source, original);
++                        if receipt {
++                            receipts.push((
++                                file.strip_prefix(root).expect("relative corpus file")
++                                    .to_str().expect("UTF-8 corpus file").to_owned(),
++                                output.is_some(),
++                                Sha256::digest(source.as_bytes()).into(),
++                                Sha256::digest(output.as_deref().unwrap_or(&source).as_bytes()).into(),
++                            ));
++                        }
++                        if let Some(text) = output {
+                             fs::write(file, text).expect("write perturbed file");
+                             changed += 1;
+                         }
+                     }
+-                    changed
++                    (changed, receipts)
+                 })
+             })
+             .collect();
+@@ -920,10 +958,34 @@
+                     .join()
+                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+             })
+-            .sum()
++            .fold((0, Vec::new()), |(total, mut all), (count, mut rows)| {
++                all.append(&mut rows);
++                (total + count, all)
++            })
+     })
+ }
+ 
++fn layout_diagnostic_receipt(diags: &DiagnosticSet) -> [u8; 32] {
++    use sha2::{Digest, Sha256};
++    fn field(hash: &mut Sha256, value: &[u8]) {
++        hash.update((value.len() as u64).to_le_bytes());
++        hash.update(value);
++    }
++    let mut hash = Sha256::new();
++    hash.update((diags.len() as u64).to_le_bytes());
++    for ((file, code), anchors) in diags {
++        field(&mut hash, file.as_bytes());
++        field(&mut hash, code.as_bytes());
++        hash.update((anchors.len() as u64).to_le_bytes());
++        for anchor in anchors {
++            field(&mut hash, anchor.class.as_bytes());
++            hash.update((anchor.offset as u64).to_le_bytes());
++            field(&mut hash, anchor.location.as_bytes());
++        }
++    }
++    hash.finalize().into()
++}
++
+ #[test]
+ fn layout_perturbation_preserves_lints_on_the_repository_corpus() {
+     let started = std::time::Instant::now();
+@@ -931,21 +993,47 @@
+     let perturbed = scratch.path().join("perturbed");
+     copy_corpus(&workspace_root(), &perturbed);
+     let copied = started.elapsed();
+-    let (before, (changed, mut after, transformed, linted)) = alongside(repository_lints, || {
++    let mode = std::env::var("XSH_LAYOUT_EXPERIMENT").ok();
++    assert!(matches!(mode.as_deref(), None | Some("original" | "reference")));
++    let original = mode.as_deref() == Some("original");
++    let ((before, initial_lint), (changed, mut rows, mut after, transformed, linted)) = alongside(|| {
++        let start = std::time::Instant::now();
++        (repository_lints(), start.elapsed())
++    }, || {
+         let transformation = std::time::Instant::now();
+-        let changed = perturb_tree(&perturbed);
++        let (changed, rows) = perturb_tree(&perturbed, original, mode.is_some());
+         let transformed = transformation.elapsed();
+         assert!(changed > 0, "no corpus file accepted a layout perturbation");
+         let lint = std::time::Instant::now();
+         let after = lint_tree(&perturbed, false);
+-        (changed, after, transformed, lint.elapsed())
++        (changed, rows, after, transformed, lint.elapsed())
+     });
+     without_redundant_parens(&mut after);
+     assert_same_diagnostics("perturbed repository", &before, &after);
+     eprintln!(
+-        "perturbed {changed} repository file(s): copy {copied:?}, transform {transformed:?}, lint {linted:?}, total {:?}",
++        "perturbed {changed} repository file(s): copy {copied:?}, original lint {initial_lint:?}, transform {transformed:?}, lint {linted:?}, total {:?}",
+         started.elapsed(),
+     );
++    if let Some(mode) = mode {
++        use sha2::{Digest, Sha256};
++        rows.sort_unstable();
++        let count = rows.len();
++        let mut hash = Sha256::new();
++        for (path, changed, input, output) in rows {
++            hash.update((path.len() as u64).to_le_bytes());
++            hash.update(path.as_bytes());
++            hash.update([u8::from(changed)]);
++            hash.update(input);
++            hash.update(output);
++        }
++        let hex = |digest: [u8; 32]| -> String {
++            digest.iter().map(|b| format!("{b:02x}")).collect()
++        };
++        eprintln!("layout experiment mode={mode}");
++        eprintln!("layout receipt files={count} changed={changed} transforms={} before={} after={}",
++            hex(hash.finalize().into()), hex(layout_diagnostic_receipt(&before)),
++            hex(layout_diagnostic_receipt(&after)));
++    }
+ }
+ 
+ /// `xsht fmt` then `xsht lint --fix` applies the same rewrites as the reverse
