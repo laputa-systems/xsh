@@ -101,7 +101,7 @@ pub struct Parser<'a> {
     /// inside an expression, whose bracket-counting lookaheads need every
     /// `[` closed by `]`.
     declared_type: bool,
-    literal_preparation_checkpoint: Option<fn()>,
+    nested_preparation_checkpoint: Option<fn()>,
 }
 
 /// The second character of a `>>` or `>=` that closed type arguments.
@@ -246,7 +246,7 @@ impl<'a> Parser<'a> {
             diagnostics: Vec::new(),
             split_type_close: None,
             declared_type: false,
-            literal_preparation_checkpoint: None,
+            nested_preparation_checkpoint: None,
         }
     }
 
@@ -277,7 +277,7 @@ impl<'a> Parser<'a> {
     ) -> ArenaParseFragment {
         arena.nesting = crate::syntax::arena::NestingMeter::default();
         let cst = LazyCst::new(self.source_id, self.source, self.token_table.clone());
-        self.literal_preparation_checkpoint = Some(crate::runtime::process::preparation_checkpoint);
+        self.nested_preparation_checkpoint = Some(crate::runtime::process::preparation_checkpoint);
         let start = arena.root_statement_count();
         self.skip_separators();
         while !self.at(TokenKindMatch::Eof) {
@@ -1410,7 +1410,7 @@ mod tests {
                 let symbols = crate::symbol::SymbolOwner::new();
                 let output = symbols.clone().with_current(|| {
                     let mut parser = Parser::from_source(source_id, &source, symbols);
-                    parser.literal_preparation_checkpoint = Some(checkpoint);
+                    parser.nested_preparation_checkpoint = Some(checkpoint);
                     parser.parse_arena_only()
                 });
 
@@ -1439,7 +1439,7 @@ mod tests {
             symbols.clone().with_current(|| {
                 let mut parser = Parser::from_source(source_id, source, symbols);
                 if instrumented {
-                    parser.literal_preparation_checkpoint = Some(checkpoint);
+                    parser.nested_preparation_checkpoint = Some(checkpoint);
                 }
                 parser.parse_arena_only()
             })
@@ -1473,6 +1473,54 @@ mod tests {
             assert!(output.diagnostics.is_empty(), "{source}: {:?}", output.diagnostics);
             assert_eq!(output.arena.statement_ids().count(), 1);
             assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+        }
+    }
+
+    #[test]
+    fn preparation_call_arguments_check_between_groups() {
+        use crate::syntax::arena::{ArenaExprKind, ArenaExprOrRun};
+
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for (length, expected) in [(3, 0), (256, 0), (257, 1), (513, 2)] {
+            for malformed in [false, true] {
+                let items = vec!["1"; length].join(", ");
+                let end = if malformed { ", })" } else { ")" };
+                let source = format!("let value = operation({items}{end}\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                // A malformed argument at the next boundary is still an attempt.
+                let checks = if malformed && length == 256 { 1 } else { expected };
+                assert_eq!(CHECKS.with(|actual| actual.replace(0)), checks, "{length}, {malformed}");
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+                if !malformed {
+                    let arena = &instrumented.arena.arena;
+                    let root = instrumented.arena.statement_ids().next().expect("one call binding");
+                    let ArenaStmtKind::Let { initializer: ArenaExprOrRun::Expr(call), .. } = arena.stmt(root).kind else {
+                        panic!("expected call binding");
+                    };
+                    let ArenaExprKind::Call { args, .. } = arena.expr_kind(call) else {
+                        panic!("expected a call");
+                    };
+                    assert_eq!(arena.call_args(args).len(), length);
+                }
+            }
         }
     }
 
