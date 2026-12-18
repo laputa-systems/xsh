@@ -497,12 +497,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-431 · P3 · A list of Float cannot be sorted
+### XSH-431 · P3 · Adopt native Float sort for benchmark ratios after bootstrap qualification
 
-- **Area:** Stdlib, checker
-- **Where:** the `sort()` stage's `SortKey` bound (`err[check.stream-sort]`)
-- **Problem:** `[3.5, 1.25] |> sort()` is rejected with "SortKey does not support Float", and there is no other Float sort. The code mode report port (`bench/codemode/harness_xsh/luna.xsh`) needed a hand-written merge sort to reproduce Python's `sorted()` over bootstrap means, and `dev/performance/core_bench.xsh` sorts timing samples with a hand-rolled insertion sort.
-- **Recommendation:** Give Float a total order for sorting (IEEE 754 `totalOrder`, as Rust's `f64::total_cmp`, which places NaN deterministically) and admit it as a `SortKey`. Add native tests for negative zero, NaN and infinities next to the existing sort tests. Then replace the merge sort in the port and the insertion sort in `core_bench.xsh`.
+- **Area:** Dev tooling, performance
+- **Where:** `dev/performance/core_bench.xsh` (`ascending`, `describe_floats`, `ratio_spread`) and `dev/bootstrap/xsh-runtime.lock`
+- **Problem:** Current XSH sorts Float keys in IEEE 754 total order. The [native witness](https://github.com/laputa-systems/xsh/actions/runs/50370361648/job/155398323759) checks finite values, signed zeros, infinities, signed NaNs and stable equal keys. The developer bootstrap still pins `702157aa` for all three targets, where Float is not a SortKey, so the benchmark retains its insertion sort.
+- **Recommendation:** Wait for the ordinary bootstrap pin to support Float sorting. Then replace insertion sort on the measured nanosecond-ratio path and match normalized before/after reports on the same samples. Integer nanoseconds divided by a positive integer denominator produce finite ratios with no negative zero; preserve semantics for wider inputs to the exported `describe_floats` helper unless separately qualified. Keep Code Mode's `select_rank`: its [Python-facing rank and whole-report witnesses](https://github.com/laputa-systems/xsh/actions/runs/50370361648/job/155398323958) preserve each signed zero at its original numeric tie rank, whereas IEEE total order places negative zero first.
 - **Fix with:** none
 - **Effort:** S
 
