@@ -33,11 +33,12 @@ jobs:
           export XSH_PREPARED_CACHE=off
           cat > "$work/control.xsh" <<'XSH'
           let output = [1, 2, 3, 4] |> shuffle(7)
+          assert output == [2, 4, 3, 1]
           print json.encode(output)?
           let observed = within 1s { [1, 2, 3, 4] |> shuffle(7) }
           match observed {
             Ok(value) => assert value == output
-            Err(failure) => fail failure
+            Err(failure) => assert false, failure.message
           }
           XSH
           "$product" "$work/control.xsh"
