@@ -175,7 +175,7 @@ proc finished_cases(file: Path) [fs, error] -> Result[List[Finished], Error] {
       continue unless decoded.require(EventKind)?.event == "case_finished"
       let result = decoded.require(CaseResult)?
       return Err(ShardError.NotPassed(suite: Native, unit: result.case_id)) when result.outcome not in ["passed", "skipped"]
-      yield Finished(id: result.case_id, ns: result.duration_ns)
+      yield Finished(result.case_id, result.duration_ns)
     }
   }
 }
