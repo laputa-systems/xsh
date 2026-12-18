@@ -218,15 +218,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-523 · P2 · SIGCHLD disposition changes can abandon a live stream producer
-
-- **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `ChildStatusAuthority`, stream launch, `ProcessStream::cancel` and `terminate_stream_child`
-- **Problem:** An untimed stream launches even when child-status retention is disabled, so its identity starts invalid. Changing SIGCHLD to ignore during iteration also permanently invalidates an existing identity, even if the script immediately restores default. Cancellation then marks the child consumed and returns ECHILD without terminating it, and restoring status retention before its eventual exit can leave an unreaped zombie in a long-lived caller. Reproduced on the Linux verification binary with `for row in run.stream --text sh -c "echo ready; sleep 1; echo survived-break >&2" { process.set_signal_action("CHLD", "ignore")?; process.set_signal_action("CHLD", "default")?; break }`: XSH exited 3 with ECHILD and the producer subsequently printed survived-break. Setting CHLD to ignore before launch also left the producer running. The control without either disposition change exited 0. This was finding 1 of the XSH-256 round 2 review.
-- **Recommendation:** Reject stream launches without status retention and prevent incompatible disposition changes while stream ownership remains live, or provide equivalent identity-safe cancellation. Do not restore unchecked numeric signals.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-524 · P2 · Reaper backlog has no capacity or admission policy
 
 - **Area:** Runtime, process cancellation
