@@ -636,6 +636,15 @@ seconds. `test-lint-format-corpus` formats and lints the repository corpus withi
 seconds. Change selects `test-tooling` without it, and a Change request for a shared core
 path reports that no Change case owns it and lists `native-core/tests` as an available scenario. A Change request
 for `core/NAME.xsh` selects the `core/tests/test-NAME.xsh` module when it exists.
+
+The hosted Linux CI runs the layout perturbation test as four units,
+`test-xsht-lint-format-1of4` to `4of4`. `XSH_LINT_SLICE=INDEX/COUNT` makes
+`lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus`
+perturb one slice of the corpus (files ranked by size and dealt out in snake order,
+so a new file lands in exactly one slice) and lint the whole tree against the baseline;
+unset, it covers the whole corpus. `XSH_LINT_SLICE_RECORD` names the file that receives
+the corpus and the files the slice covered, and `dev/ci_shards.xsh -- verify` fails
+unless the slices together cover every corpus file once.
 The runner admits at most eight tests of one file at a time, so a module that needs more
 than 2,400 CPU-seconds cannot finish in 300 seconds. `core/tests/test-awk.xsh` (3,300
 CPU-seconds, 429 s wall on a host at load 14 to 27) and the single sort-buffer test in
