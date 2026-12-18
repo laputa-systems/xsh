@@ -171,3 +171,19 @@ proc main(...argv: List[Bytes]) { print words.incoming().len() }
   let diagnostic = output.stderr as Str
   assert "List[Str]" in diagnostic and "List[Bytes]" in diagnostic, diagnostic
 }
+
+test test_xsh_reports_launcher_output_failures_without_panicking { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("requires Linux /dev/full")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "launcher-output-failure")?
+  let stderr = fp"{root}/stderr"
+  for flag in ["--help", "-h", "--version", "-V"] {
+    let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, fp"{flag}"], cwd: root, stdout: fp"/dev/full", stderr:)
+    let status = process.run(command)?
+    let diagnostic = stderr.read_text()?
+    assert status.exited_with(1), diagnostic
+    assert diagnostic.starts_with("xsh: failed to write stdout:"), diagnostic
+  }
+}
