@@ -5418,6 +5418,16 @@ mod tests {
     }
 
     #[test]
+    fn stream_wait_authority_does_not_restore_lost_identity() {
+        let mut authority = ChildStatusAuthority::new();
+        let stream = authority.register(1, true);
+        assert!(authority.is_valid(&stream));
+        authority.update_status_retention(false);
+        authority.update_status_retention(true);
+        assert!(!authority.is_valid(&stream));
+    }
+
+    #[test]
     fn child_signal_reset_is_skipped_only_when_no_disposition_needs_it() {
         assert!(child_signals_start_as_defaults_with(|_| false, false));
         assert!(!child_signals_start_as_defaults_with(|_| false, true));
