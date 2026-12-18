@@ -603,15 +603,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** typed-values
 - **Effort:** M
 
-### XSH-526 · P3 · Move lookup-fallback lint behavior tests into native XSH
-
-- **Area:** Agent-first XSHT
-- **Where:** `crates/xsht/tests/lint.rs` (four `absence_lookup_*fallback*` tests); native XSHT lint fixtures
-- **Problem:** The Rust tests verify observable CLI detection, rewrites, and safety exclusions for this complete rule family through internal harness calls.
-- **Recommendation:** Add native XSHT cases for Map and Str literal fallbacks, Path literals, immutable typed aliases, and all five no-fix cases. Check exact edits, standalone typechecking, formatting convergence and the second lint pass. Keep Rust originals until all four old and new cases pass on the same additive revision.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-527 · P3 · A warm program hit reopens and rereads each imported source once per import edge
 
 - **Area:** Modules, performance
