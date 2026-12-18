@@ -1,0 +1,82 @@
+name: Observe checked module return joins
+on:
+  push:
+    branches: [dot/xsh373-module-return-proof]
+permissions: {}
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise ordinary annotated source returns
+        shell: bash -euo pipefail {0}
+        run: |
+          read -r target url size checksum rev < <(grep -m1 '^x86_64-unknown-linux-musl ' dev/bootstrap/xsh-runtime.lock)
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          curl --fail --silent --show-error --location "$url" -o "$work/xsh"
+          test "$(stat -c '%s' "$work/xsh")" = "$size"
+          printf '%s  %s\n' "$checksum" "$work/xsh" | sha256sum -c -
+          chmod 0700 "$work/xsh"
+          printf 'release=%s sha256=%s checkout=%s\n' "$rev" "$checksum" "$(git rev-parse HEAD)"
+          mkdir "$work/modules"
+          cat > "$work/modules/settings.xsh" <<'XSH'
+          ##! Settings.
+          ## Bare fields.
+          export type Bare = {name: Str, level: Int}
+          ## A different declaration with a default.
+          export type Defaulted = {name: Str, level: Int = 1}
+          XSH
+          cat > "$work/modules/goodtuner.xsh" <<'XSH'
+          ##! Good tuner.
+          use settings
+          ## Tune bare settings.
+          export pure tune(s: settings.Bare) -> settings.Bare { s }
+          XSH
+          cp "$work/modules/goodtuner.xsh" "$work/modules/second.xsh"
+          sed 's/settings.Bare/settings.Defaulted/g' "$work/modules/goodtuner.xsh" > "$work/modules/wrong.xsh"
+          cat > "$work/prelude" <<'XSH'
+          use settings
+          use goodtuner
+          use second
+          type C = module { export pure tune(s: settings.Bare) -> settings.Bare }
+          let cv: C = goodtuner
+          pure need(m: C) -> Int { 1 }
+          XSH
+          for name in direct selected-true selected-false wrong-schema; do
+            fixture="$work/$name.xsh"
+            if [ "$name" = wrong-schema ]; then printf 'use wrong\n' > "$fixture"; else : > "$fixture"; fi
+            cat "$work/prelude" >> "$fixture"
+            case "$name" in
+              direct) printf 'let choice = if false { cv } else { second }\nprint need(choice)\n' >> "$fixture";;
+              selected-true) printf 'pure pick(b: Bool) -> C { if b { cv } else { second } }\nprint need(pick(true))\n' >> "$fixture";;
+              selected-false) printf 'pure pick(b: Bool) -> C { if b { cv } else { second } }\nprint need(pick(false))\n' >> "$fixture";;
+              wrong-schema) printf 'pure pick(b: Bool) -> C { if b { cv } else { wrong } }\nprint need(pick(false))\n' >> "$fixture";;
+            esac
+            if XSH_MODULE_PATH="$work/modules" XSH_PREPARED_CACHE=off "$work/xsh" "$fixture" > "$work/stdout" 2> "$work/stderr"; then status=0; else status=$?; fi
+            printf 'CASE %s status=%s\n' "$name" "$status"
+            cat "$work/stdout" "$work/stderr"
+            case "$name" in
+              wrong-schema)
+                test "$status" -eq 2
+                test ! -s "$work/stdout"
+                grep -F 'check.type-mismatch' "$work/stderr" >/dev/null
+                grep -F 'schema declarations' "$work/stderr" >/dev/null
+                ;;
+              *)
+                if [ "$status" -eq 0 ]; then
+                  printf '1\n' | cmp - "$work/stdout"
+                  test ! -s "$work/stderr"
+                else
+                  test "$name" != direct
+                  test ! -s "$work/stdout"
+                  grep -F 'ground producer value disagrees with its checked contract' "$work/stderr" >/dev/null
+                fi
+                ;;
+            esac
+          done
