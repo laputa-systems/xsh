@@ -1,0 +1,110 @@
+name: Compare ordinary shuffle deadline behavior
+on:
+  push:
+    branches: [dot/xsh274-shuffle-verify]
+permissions: {}
+jobs:
+  compare:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 13
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Wait for the exact normal CI artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash -euo pipefail {0}
+        run: |
+          for attempt in $(seq 1 54); do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50290363564/artifacts?name=test-target-xsh" --jq '.total_count')"
+            if [ "$count" -eq 1 ]; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: test-target-xsh
+          run-id: 50288902858
+          github-token: ${{ github.token }}
+          path: .work/shuffle-proof/base
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: test-target-xsh
+          run-id: 50290363564
+          github-token: ${{ github.token }}
+          path: .work/shuffle-proof/candidate
+      - name: Observe same-platform ordinary source and matched samples
+        shell: bash -euo pipefail {0}
+        run: |
+          test "$(git hash-object src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs)" = "7fada66448795fb2651f66f7c4742a3fb2552bfa"
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          for arm in base candidate; do
+            mkdir "$work/$arm"
+            zstd -dc ".work/shuffle-proof/$arm/test-target-xsh.tar.zst" | tar -xi -C "$work/$arm"
+            executable="$work/$arm/target/aarch64-unknown-linux-musl/verification/xsh"
+            test -x "$executable"
+            cp "$executable" "$work/xsh-$arm"
+            sha256sum "$work/xsh-$arm"
+            rm -rf "$work/$arm"
+          done
+          printf 'base=e7654e504ba971904f5350aaaf48ad744c37c2fe candidate=0c5cc7859bbd9fde8b0d78fd41e9ba9ee0446a8c scratch=%s\n' "$(git rev-parse HEAD)"
+          export XSH_PREPARED_CACHE=off
+          cat > "$work/seed.xsh" <<'XSH'
+          let output = [1, 2, 3, 4] |> shuffle(7)
+          assert output == [2, 4, 3, 1]
+          print json.encode(output)?
+          let observed = within 1s { [1, 2, 3, 4] |> shuffle(7) }
+          match observed {
+            Ok(value) => assert value == output
+            Err(failure) => assert false, failure.message
+          }
+          XSH
+          cat > "$work/load.xsh" <<'XSH'
+          let data = [1, 2, 3, 4] |> repeat(500000)
+          var fingerprint = 0
+          for seed in range(12) {
+            let mixed = data |> shuffle(seed)
+            fingerprint += mixed[0] * 100 + mixed[1000000] * 10 + mixed[1999999]
+          }
+          print fingerprint
+          XSH
+          cat > "$work/timeout.template.xsh" <<'XSH'
+          let data = [1] |> repeat(2000000)
+          let observed = within LIMIT { data |> shuffle(7) }
+          match observed {
+            Ok(value) => print f"completed {value.len()}"
+            Err(failure) => { assert failure is Timeout; print "timeout" }
+          }
+          XSH
+          for arm in base candidate; do "$work/xsh-$arm" "$work/seed.xsh" > "$work/seed-$arm"; done
+          cmp "$work/seed-base" "$work/seed-candidate"
+          printf 'SEED '
+          cat "$work/seed-base"
+          for limit in 1ms 5ms 20ms; do
+            sed "s/LIMIT/$limit/" "$work/timeout.template.xsh" > "$work/timeout.xsh"
+            for arm in base candidate; do
+              for iteration in 1 2 3; do
+                printf 'DEADLINE %s %s %s ' "$arm" "$limit" "$iteration"
+                "$work/xsh-$arm" "$work/timeout.xsh"
+              done
+            done
+          done
+          "$work/xsh-base" "$work/load.xsh" > "$work/oracle"
+          "$work/xsh-candidate" "$work/load.xsh" > "$work/warm"
+          cmp "$work/oracle" "$work/warm"
+          for round in 1 2 3 4; do
+            for arm in base candidate candidate base; do
+              /usr/bin/time -o "$work/clock" -f '%e %U %S' "$work/xsh-$arm" "$work/load.xsh" > "$work/out" 2> "$work/stderr"
+              cmp "$work/oracle" "$work/out"
+              test ! -s "$work/stderr"
+              printf 'TIMING %s %s ' "$arm" "$round"
+              cat "$work/clock"
+            done
+          done
+          printf 'ORACLE '
+          cat "$work/oracle"
