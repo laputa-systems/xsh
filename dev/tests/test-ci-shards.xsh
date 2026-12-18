@@ -133,7 +133,9 @@ proc write_rust_job(ctx: TestContext, name: Str, index: Int, count: Int, planned
 
 proc write_native_job(ctx: TestContext, name: Str, index: Int, count: Int, results: List[List[Str]]) [fs, error] -> Result[Path, Error] {
   let directory = write_job(ctx, name, "native", index, count)?
-  let lines = [json.encode({event: "case_finished", case_id: result[0], outcome: result[1], duration_ns: 2000000})? for result in results]
+  let started = json.encode({event: "run_started", run_id: "run", schema: 1, selected: [result[0] for result in results], workers: 4})?
+  let finished = [json.encode({event: "case_finished", case_id: result[0], outcome: result[1], duration_ns: 2000000, run_id: "run", worker: 0})? for result in results]
+  let lines = [started, @finished]
   (directory / "native-events.jsonl").write_lines(lines)
   directory
 }

@@ -160,7 +160,9 @@ export type ShardRecord = {suite: Str, index: Int, count: Int}
 ## A Rust unit and the milliseconds its command took.
 export type UnitTime = {unit: Str, ms: Int}
 
-type Event = {event: Str, case_id: Str?, outcome: Str?, duration_ns: Int?}
+type EventKind = {event: Str}
+
+type CaseResult = {case_id: Str, outcome: Str, duration_ns: Int}
 
 type Finished = {id: Str, ns: Int}
 
@@ -169,14 +171,11 @@ type Finished = {id: Str, ns: Int}
 proc finished_cases(file: Path) [fs, error] -> Result[List[Finished], Error] {
   collect {
     for line in file.read_lines()? {
-      let event = json.decode(line)?.require(Event)?
-      continue unless event.event == "case_finished"
-      guard let id = event.case_id else {
-        return Err(ShardError.BadShape(detail: f"a finished case without an ID in {file}"))
-      }
-      let outcome = event.outcome ?? ""
-      return Err(ShardError.NotPassed(suite: Native, unit: id)) when outcome not in ["passed", "skipped"]
-      yield Finished(id:, ns: event.duration_ns ?? 0)
+      let decoded = json.decode(line)?
+      continue unless decoded.require(EventKind)?.event == "case_finished"
+      let result = decoded.require(CaseResult)?
+      return Err(ShardError.NotPassed(suite: Native, unit: result.case_id)) when result.outcome not in ["passed", "skipped"]
+      yield Finished(id: result.case_id, ns: result.duration_ns)
     }
   }
 }
