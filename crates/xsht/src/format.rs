@@ -54,6 +54,14 @@ pub struct Formatter {
     line_width: usize,
 }
 
+/// A reusable expected output for tests comparing multiple layout variants.
+#[doc(hidden)]
+pub struct FormattedReference<'a> {
+    source_id: SourceId,
+    expected: &'a str,
+    canonical: String,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FormatOutput {
     pub formatted: String,
@@ -394,6 +402,36 @@ impl Formatter {
         let parsed = Parser::parse_source_arena_only(source_id, source);
         let output = self.format_parsed_source_unverified(source, &parsed);
         verify_formatted_output(source_id, source, &parsed, output)
+    }
+
+    /// Prepares the expected bytes and their canonical syntax tree once.
+    #[doc(hidden)]
+    pub fn formatted_reference(
+        source_id: SourceId,
+        expected: &str,
+    ) -> Option<FormattedReference<'_>> {
+        let parsed = Parser::parse_source_arena_only(source_id, expected);
+        parsed.diagnostics.is_empty().then(|| FormattedReference {
+            source_id,
+            expected,
+            canonical: format_equivalence::canonical(&parsed.arena, expected).text,
+        })
+    }
+
+    /// Equivalent to checking that verified formatting emits the reference,
+    /// without reparsing and canonicalizing the same expected bytes per trial.
+    #[doc(hidden)]
+    pub fn matches_formatted_reference(
+        &self,
+        source: &str,
+        reference: &FormattedReference<'_>,
+    ) -> bool {
+        let parsed = Parser::parse_source_arena_only(reference.source_id, source);
+        let output = self.format_parsed_source_unverified(source, &parsed);
+        output.diagnostics.is_empty()
+            && output.formatted == reference.expected
+            && (output.formatted == source
+                || format_equivalence::canonical(&parsed.arena, source).text == reference.canonical)
     }
 
     /// Formats `parsed`, whose root statements must come from `source`.

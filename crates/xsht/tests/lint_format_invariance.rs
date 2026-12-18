@@ -27,7 +27,7 @@ use xsh::frontend::syntax::grouping::mixes_logical;
 use xsh::frontend::syntax::lexer::Lexer;
 use xsh::frontend::syntax::parser::Parser;
 use xsh::frontend::syntax::token::{TokenTable, TokenTag};
-use xsht::format::Formatter;
+use xsht::format::{FormattedReference, Formatter};
 
 #[derive(Clone)]
 struct Anchor {
@@ -553,14 +553,13 @@ fn apply(source: &str, edits: &[Insertion]) -> String {
 /// operators, doubles existing blank lines, and joins bracketed lines. Only edits that the formatter
 /// erases are kept, so the perturbed file is the same program modulo layout.
 fn perturb_layout(source: &str) -> Option<String> {
-    let canonical = Formatter::new().format_source(SourceId::new(0), source);
+    let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+    let canonical = Formatter::new().format_parsed_source(source, &parsed);
     if !canonical.diagnostics.is_empty() {
         return None;
     }
-    let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
-    if !parsed.diagnostics.is_empty() {
-        return None;
-    }
+    let reference = Formatter::formatted_reference(SourceId::new(0), &canonical.formatted)
+        .expect("verified canonical output parses");
     let arena = &parsed.arena.arena;
     let in_source = |span: xsh::frontend::source::Span| {
         span.source_id == SourceId::new(0)
@@ -656,13 +655,32 @@ fn perturb_layout(source: &str) -> Option<String> {
     for groups in [parens, breaks, blank_lines, joins] {
         accept_layout_edits(
             source,
-            &canonical.formatted,
+            &reference,
             &mut accepted,
             &groups,
             &mut (48usize / (1 + source.len() / 16_384)).max(4),
         );
     }
     (!accepted.is_empty()).then(|| apply(source, &accepted))
+}
+
+#[test]
+fn cached_layout_reference_agrees_with_verified_formatting() {
+    let formatter = Formatter::new();
+    let id = SourceId::new(0);
+    let expected = formatter.format_source(id, "let n = 1 + 2\n").formatted;
+    let reference = Formatter::formatted_reference(id, &expected).expect("valid canonical source");
+    for (source, accepted) in [
+        (expected.as_str(), true),
+        ("let n=1+2\n", true),
+        ("let n = (1) + (2)\n", true),
+        ("let n = 1 + 3\n", false),
+        ("let n = (1 +\n", false),
+    ] {
+        let verified = formatter.format_source(id, source);
+        assert_eq!(verified.diagnostics.is_empty() && verified.formatted == expected, accepted, "{source}");
+        assert_eq!(formatter.matches_formatted_reference(source, &reference), accepted, "{source}");
+    }
 }
 
 #[test]
@@ -841,7 +859,7 @@ fn layout_perturbation_requires_redundant_parens() {
 /// a pair of parentheses, is accepted or rejected as a whole.
 fn accept_layout_edits(
     source: &str,
-    canonical: &str,
+    canonical: &FormattedReference<'_>,
     accepted: &mut Vec<Insertion>,
     groups: &[Vec<Insertion>],
     budget: &mut usize,
@@ -852,8 +870,7 @@ fn accept_layout_edits(
     *budget -= 1;
     let mut trial = accepted.clone();
     trial.extend(groups.iter().flatten().cloned());
-    let output = Formatter::new().format_source(SourceId::new(0), &apply(source, &trial));
-    if output.diagnostics.is_empty() && output.formatted == canonical {
+    if Formatter::new().matches_formatted_reference(&apply(source, &trial), canonical) {
         *accepted = trial;
         return;
     }
@@ -909,17 +926,26 @@ fn perturb_tree(root: &Path) -> usize {
 
 #[test]
 fn layout_perturbation_preserves_lints_on_the_repository_corpus() {
+    let started = std::time::Instant::now();
     let scratch = TempDir::new().expect("scratch directory");
     let perturbed = scratch.path().join("perturbed");
     copy_corpus(&workspace_root(), &perturbed);
-    let (before, (changed, mut after)) = alongside(repository_lints, || {
+    let copied = started.elapsed();
+    let (before, (changed, mut after, transformed, linted)) = alongside(repository_lints, || {
+        let transformation = std::time::Instant::now();
         let changed = perturb_tree(&perturbed);
+        let transformed = transformation.elapsed();
         assert!(changed > 0, "no corpus file accepted a layout perturbation");
-        (changed, lint_tree(&perturbed, false))
+        let lint = std::time::Instant::now();
+        let after = lint_tree(&perturbed, false);
+        (changed, after, transformed, lint.elapsed())
     });
     without_redundant_parens(&mut after);
     assert_same_diagnostics("perturbed repository", &before, &after);
-    eprintln!("perturbed {changed} repository file(s)");
+    eprintln!(
+        "perturbed {changed} repository file(s): copy {copied:?}, transform {transformed:?}, lint {linted:?}, total {:?}",
+        started.elapsed(),
+    );
 }
 
 /// `xsht fmt` then `xsht lint --fix` applies the same rewrites as the reverse
