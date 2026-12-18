@@ -109,12 +109,12 @@ export pure select(units: List[Str], recorded: Map[Int], shard: Shard) -> List[S
   [unit for unit in units if unit in chosen]
 }
 
-## The IDs of the native tests whose file belongs to `shard`, in the order of
-## `ids`. A test lands in the shard of its file, so a new test lands in one.
-export pure native_selection(ids: List[Str], recorded: Map[Int], shard: Shard) -> List[Str] {
+## The `xsht test` filters that select the native tests of the files in `shard`.
+## A filter is a file followed by `::`, which only IDs of that file contain, so a
+## test runs with its file and a new test lands in exactly one shard.
+export pure native_filters(ids: List[Str], recorded: Map[Int], shard: Shard) -> List[Str] {
   let files = [native_file(id) for id in ids] |> unique-by .
-  let chosen = select(files, recorded, shard).to_set()
-  [id for id in ids if native_file(id) in chosen]
+  [f"{file}::" for file in select(files, recorded, shard)]
 }
 
 ## Requires that `ran` holds every planned unit once and nothing else.

@@ -680,8 +680,8 @@ docs.build_release(ctx)?
   ]
   for target in ["integration", "ambient_fs_policy", "symbol_plateau", "core_compat_boundaries", "core_compat_extra", "fs_transfer"] {
     expected_stdout += [
-      f"[test-rust:{target}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
-      f"[test-rust:{target} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-rust-{target}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-rust-{target} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
   expected_stdout += [
@@ -708,8 +708,8 @@ docs.build_release(ctx)?
   ]
   for harness in test_workflows.ssh_offline_harnesses {
     expected_stdout += [
-      f"[test-ssh:{harness}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
-      f"[test-ssh:{harness} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-ssh-{harness}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-ssh-{harness} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
   test.expect(

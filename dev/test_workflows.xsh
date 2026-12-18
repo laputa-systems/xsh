@@ -264,7 +264,7 @@ export pure rust_plan(
   let profile_args = ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
   var plan = product_builds(ctx, profile, all_products())?
   for target in xsh_test_targets(ctx) {
-    plan += [stages.command(f"test-rust:{target}", ctx.target.triple, "cargo",
+    plan += [stages.command(f"test-rust-{target}", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh", "--test", target, "--",
         "--skip", "split::", "--skip", "runtime::coverage::"],
       ctx.root, environment)]
@@ -290,17 +290,17 @@ export pure rust_plan(
   plan += [stages.command("test-ssh-unit", ctx.target.triple, "cargo",
     ["cargo", "test", @profile_args, "-p", "oxish-client", "--lib"], ctx.root, environment)]
   for harness in ssh_offline_harnesses {
-    plan += [stages.command(f"test-ssh:{harness}", ctx.target.triple, "cargo",
+    plan += [stages.command(f"test-ssh-{harness}", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "oxish-client", "--test", harness], ctx.root, environment)]
   }
   if privileged {
     plan += [
-      stages.command("test-linux-priv:core_compat_extra", ctx.target.triple, "cargo",
+      stages.command("test-linux-priv-core_compat_extra", ctx.target.triple, "cargo",
         ["cargo", "test", @profile_args, "-p", "xsh", "--test", "core_compat_extra",
           "--", "--ignored", "--nocapture", @privileged_core_compat_filters,
           "--skip", "cp::privileged::test_cp_recursive_block_device_",
           "--skip", "cp::privileged::test_cp_reflink_always_override"], ctx.root, environment),
-      stages.command("test-linux-priv:linux_priv", ctx.target.triple, "cargo",
+      stages.command("test-linux-priv-linux_priv", ctx.target.triple, "cargo",
         ["cargo", "test", @profile_args, "-p", "xsh", "--test", "linux_priv",
           "--", "--ignored", "--nocapture"], ctx.root, environment),
     ]
@@ -458,21 +458,17 @@ proc run_rust_shard(
   json.write(fp"{records}/rust-units.json", times)
 }
 
-# The `xsht test` arguments that select this job's slice of the native
-# tests; all of them when the job is the only one.
+# The `xsht test` filters that select this job's slice of the native tests;
+# none when the job is the only one, so that it runs the whole suite.
 proc native_selection(
   ctx: context.Context,
   profile: TestProfile,
   shard: ci_shards.Shard,
-  records: Path,
 ) [fs, process, env, error, io] -> Result[List[Str], Error] {
   return [] when shard.count == 1
   let planned = plan_directory(ctx) / "native-ids.json"
   let ids: List[Str] = if planned.exists() { json.read(planned)?.require()? } else { list_native(ctx, profile)? }
-  let timings = ci_shards.read_timings(ctx.root)?
-  let selected = records / "native-selected.json"
-  json.write(selected, ci_shards.native_selection(ids, timings.native, shard))
-  ["--exact-ids-file", selected.display()]
+  ci_shards.native_filters(ids, ci_shards.read_timings(ctx.root)?.native, shard)
 }
 
 ## Runs process and library unit tests, followed by one full native suite, and
@@ -520,7 +516,7 @@ export proc full(
     }
   }
   return when part == Rust or part == Build
-  let selection = native_selection(ctx, profile, shard, records)?
+  let selection = native_selection(ctx, profile, shard)?
   if part == Native {
     json.write(fp"{records}/shard.json", {suite: "native", index: shard.index, count: shard.count})
   }
