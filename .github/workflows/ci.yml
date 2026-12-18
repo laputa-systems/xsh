@@ -28,7 +28,8 @@ env:
 jobs:
   # The builds run on separate machines, each from its own Forge store. The
   # test jobs lay their targets over one another: a unit built by two of them
-  # is the same files in both.
+  # is the same files in both, but Cargo rebuilds a unit whose dependency
+  # files are newer than its own, so the test jobs give every file one time.
   build:
     if: ${{ github.event.pull_request.draft != true }}
     name: Build the Linux test products (${{ matrix.id }})
@@ -191,6 +192,7 @@ jobs:
         run: |
           zstd -dc .work/ci/test-target-*.tar.zst | tar -xi
           rm .work/ci/test-target-*.tar.zst
+          find target -exec touch -h -d '2001-01-01 00:00:00 UTC' {} +
           git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
           echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
 
