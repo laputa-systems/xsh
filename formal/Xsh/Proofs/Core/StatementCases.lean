@@ -37,11 +37,23 @@ private def differenceCase (label callSource : String) (arguments : List CallArg
       none (some (.named intName)) [.expression (.binary .sub (ident vName) (ident kName))] none false,
     .assign (.name logVar) .add (.call (ident differenceName) arguments)], 0, expected⟩
 
-private def optionalFallbackBody (tail : List Statement) : List Statement :=
-  [.binding .letBinding (.name valueName) (some (.optional (.named intName))) (.literal .null),
+private def optionalFallbackWith (operand : Expr) (tail : List Statement) : List Statement :=
+  [.binding .letBinding (.name valueName) (some (.optional (.named intName))) operand,
    letOf heldName (.binary .resultFallback (ident valueName)
      (.ifExpr [(.literal (.bool true), .valueBlock (tail ++ [.expression (code "7")]))] (code "0"))),
    .assign (.name logVar) .add (ident heldName)]
+
+private def optionalFallbackBody (tail : List Statement) : List Statement :=
+  optionalFallbackWith (.literal .null) tail
+
+private def optionalFailureMessage := "optional fallback tail marker"
+
+private def optionalFailureTail : List Statement :=
+  [bumpBy "1", .assert (.literal (.bool false)) (some (.literal (.string optionalFailureMessage)))]
+
+private def optionalFailureSource (operand : String) : String :=
+  "let value: Int? = " ++ operand ++
+    "\nlet held = value ?? (if true { log += 1; assert false, \"optional fallback tail marker\"; 7 } else { 0 })\nlog += held"
 
 /-- Each body starts after the shared counter declaration. The Rust observation
 registers a printer first, so it sees the same counter after all other cleanup. -/
@@ -58,6 +70,10 @@ def cases : List Case := [
   ⟨"optional fallback once",
     "let value: Int? = null\nlet held = value ?? (if true { log += 1; 7 } else { 0 })\nlog += held",
     optionalFallbackBody [bumpBy "1"], 0, 8⟩,
+  ⟨"optional fallback raises", optionalFailureSource "null",
+    optionalFallbackBody optionalFailureTail, 3, 1⟩,
+  ⟨"present optional skips failing tail", optionalFailureSource "7",
+    optionalFallbackWith (code "7") optionalFailureTail, 0, 7⟩,
   ⟨"assert success", "assert true\nlog += 1", [.assert (.literal (.bool true)) none, bumpBy "1"], 0, 1⟩,
   ⟨"assert failure", cleanup ++ "assert false\nlog += 10",
     handlers ++ [.assert (.literal (.bool false)) none, bumpBy "10"], 3, 8⟩,
@@ -80,6 +96,21 @@ changes the exact status/counter observation. -/
 theorem repeated_optional_tail_is_detectable :
     scriptEnd (varOf logVar "0" :: optionalFallbackBody [bumpBy "1", bumpBy "1"]) =
       (some 0, some 9) := by
+  decide +kernel
+
+/-- The model exposes the assertion datum carried out of the ordinary tail. -/
+theorem optional_fallback_preserves_assertion_message :
+    (match Xsh.Semantics.CoreControl.runScript unitMachine 90 fullStart
+      (varOf logVar "0" :: optionalFallbackBody optionalFailureTail) with
+     | .failed (.raised (.scalar (.string message))) _ => message
+     | _ => "") = optionalFailureMessage := by
+  decide +kernel
+
+/-- A swallowed failure, modeled by continuing the same tail with its effect
+but no assertion, disagrees with both the required status and counter. -/
+theorem swallowed_optional_tail_failure_is_detectable :
+    scriptEnd (varOf logVar "0" :: optionalFallbackBody [bumpBy "1"]) ≠
+      (some 3, some 1) := by
   decide +kernel
 
 end Xsh.Proofs.Core.StatementCases

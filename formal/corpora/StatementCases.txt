@@ -33,6 +33,18 @@ let value: Int? = null
 let held = value ?? (if true { log += 1; 7 } else { 0 })
 log += held
 
+optional fallback raises	3	1
+var log = 0
+let value: Int? = null
+let held = value ?? (if true { log += 1; assert false, "optional fallback tail marker"; 7 } else { 0 })
+log += held
+
+present optional skips failing tail	0	7
+var log = 0
+let value: Int? = 7
+let held = value ?? (if true { log += 1; assert false, "optional fallback tail marker"; 7 } else { 0 })
+log += held
+
 assert success	0	1
 var log = 0
 assert true
