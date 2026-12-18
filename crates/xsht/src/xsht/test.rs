@@ -44,6 +44,7 @@ pub(crate) struct TestOptions {
     pub(crate) exact: bool,
     pub(crate) exact_ids: Vec<String>,
     pub(crate) exact_ids_file: Option<PathBuf>,
+    pub(crate) allow_exact_skips: bool,
     pub(crate) events_jsonl: Option<std::path::PathBuf>,
     pub(crate) progress: bool,
     pub(crate) nocapture: bool,
@@ -690,14 +691,14 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
     let status_text = if interrupted.is_some() { "CANCELLED" }
         else if failed > 0 { "FAILED" }
-        else if lifecycle_error.is_some() || cleanup_error.is_some() || (!options.exact_ids.is_empty() && skipped > 0) { "INCOMPLETE" }
+        else if lifecycle_error.is_some() || cleanup_error.is_some() || (!options.allow_exact_skips && !options.exact_ids.is_empty() && skipped > 0) { "INCOMPLETE" }
         else { "ok" };
     stdout.push_str(&format!(
         "test result: {status_text}. {passed} passed; {failed} failed; {skipped} skipped\n"
     ));
 
     let completion = RunCompletion::select(interrupted.is_some(), cleanup_error.as_deref(), lifecycle_error.as_deref(),
-        coverage_error.as_deref(), case_failed, !options.exact_ids.is_empty() && skipped > 0);
+        coverage_error.as_deref(), case_failed, !options.allow_exact_skips && !options.exact_ids.is_empty() && skipped > 0);
     let mut status = completion.status();
     if let Err(error) = ledger.final_summary(completion, started.elapsed()) { lifecycle_error.get_or_insert(error); if status != 130 && status != 1 { status = 2; } }
     let mut stderr = stderr;
@@ -2652,7 +2653,7 @@ mod tests {
     }
 
     fn runner_options() -> super::TestOptions {
-        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
+        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, allow_exact_skips: false, events_jsonl: None,
             progress: false, nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }

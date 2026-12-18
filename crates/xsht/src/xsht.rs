@@ -42,6 +42,7 @@ pub(crate) mod test {
         pub(crate) exact: bool,
         pub(crate) exact_ids: Vec<String>,
         pub(crate) exact_ids_file: Option<std::path::PathBuf>,
+        pub(crate) allow_exact_skips: bool,
         pub(crate) events_jsonl: Option<std::path::PathBuf>,
         pub(crate) progress: bool,
         pub(crate) nocapture: bool,
