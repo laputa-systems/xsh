@@ -1,0 +1,560 @@
+{
+  "issue": 289,
+  "source": "28f7bd95e758877bf9f65a097e037f66157a028f",
+  "workflow": "798849d98a640ebc7cccc07df57bc40703ee58f8",
+  "run": 50217784933,
+  "job": 154877687317,
+  "host": "GitHub-hosted Linux 7.0.0-1024-azure x86_64",
+  "profile": "verification",
+  "target": "x86_64-unknown-linux-musl",
+  "toolchain": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "image": "oci.17166969.xyz/xsh/test@sha256:dab9277ced46529d1845ade78b6b7e82761790f898fc2bdbf4114cbb26e401c5",
+  "sha256": {
+    "xsh": "f14ad969df95add1c646e1b066861cc6eb41b687b7de1ea22cd9a56270c741d4",
+    "xsht": "ab28f34b40d977601d0de99e9452bd6f16088fdf96781182956b58f3e9ed3f16"
+  },
+  "method": "Seeded interleaved single-host process CPU, five samples per cell; separate untraced execution allocation pass, cache disabled. Each run verifies all records/order/digest and a used midpoint snapshot; context restores env and cwd. Existing aliasing test file: 10 passed.",
+  "interpretation": "Diagnostic, not a quiet-host or shipping performance gate. cd/within/procedure/callback view CPU within 4% of matching owned label at 8K. Stream view 41.616/99.398/291.496 ms against owned 31.585/61.432/139.312 ms. Stream view allocation 8690718/17328865/34605089 bytes; linear on these sizes, but CPU residual is superlinear. Stream yields midpoint snapshot before appending the second half. Trace, other target platforms, and all-route qualification remain unmeasured.",
+  "samples": [
+    {
+      "route": "plain",
+      "label": "owned",
+      "rows": 2000,
+      "cpu_ms": [
+        24.784,
+        23.46,
+        23.272,
+        23.929,
+        23.588
+      ],
+      "median_cpu_ms": 23.588,
+      "allocation_bytes": 3543138,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "cd",
+      "label": "owned",
+      "rows": 2000,
+      "cpu_ms": [
+        24.244,
+        24.726,
+        24.308,
+        24.184,
+        24.489
+      ],
+      "median_cpu_ms": 24.308,
+      "allocation_bytes": 3581385,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "within",
+      "label": "owned",
+      "rows": 2000,
+      "cpu_ms": [
+        25.085,
+        28.025,
+        26.228,
+        26.122,
+        25.473
+      ],
+      "median_cpu_ms": 26.122,
+      "allocation_bytes": 3725554,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "procedure",
+      "label": "owned",
+      "rows": 2000,
+      "cpu_ms": [
+        23.475,
+        23.702,
+        24.561,
+        24.552,
+        24.405
+      ],
+      "median_cpu_ms": 24.405,
+      "allocation_bytes": 3439274,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "callback",
+      "label": "owned",
+      "rows": 2000,
+      "cpu_ms": [
+        22.821,
+        23.622,
+        23.837,
+        24.892,
+        24.532
+      ],
+      "median_cpu_ms": 23.837,
+      "allocation_bytes": 3438472,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "stream",
+      "label": "owned",
+      "rows": 2000,
+      "cpu_ms": [
+        31.585,
+        32.209,
+        31.364,
+        31.502,
+        32.853
+      ],
+      "median_cpu_ms": 31.585,
+      "allocation_bytes": 8654718,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "plain",
+      "label": "view",
+      "rows": 2000,
+      "cpu_ms": [
+        30.808,
+        23.67,
+        24.016,
+        23.825,
+        24.571
+      ],
+      "median_cpu_ms": 24.016,
+      "allocation_bytes": 3535178,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "cd",
+      "label": "view",
+      "rows": 2000,
+      "cpu_ms": [
+        25.213,
+        25.396,
+        24.632,
+        25.374,
+        24.664
+      ],
+      "median_cpu_ms": 25.213,
+      "allocation_bytes": 3613385,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "within",
+      "label": "view",
+      "rows": 2000,
+      "cpu_ms": [
+        26.884,
+        26.993,
+        27.445,
+        27.483,
+        27.578
+      ],
+      "median_cpu_ms": 27.445,
+      "allocation_bytes": 3757554,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "procedure",
+      "label": "view",
+      "rows": 2000,
+      "cpu_ms": [
+        23.613,
+        23.685,
+        23.305,
+        23.849,
+        24.112
+      ],
+      "median_cpu_ms": 23.685,
+      "allocation_bytes": 3471274,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "callback",
+      "label": "view",
+      "rows": 2000,
+      "cpu_ms": [
+        24.337,
+        23.921,
+        23.575,
+        24.418,
+        25.952
+      ],
+      "median_cpu_ms": 24.337,
+      "allocation_bytes": 3470472,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "stream",
+      "label": "view",
+      "rows": 2000,
+      "cpu_ms": [
+        41.561,
+        41.874,
+        41.616,
+        41.878,
+        41.518
+      ],
+      "median_cpu_ms": 41.616,
+      "allocation_bytes": 8690718,
+      "receipt": "2000 1000 6013890"
+    },
+    {
+      "route": "plain",
+      "label": "owned",
+      "rows": 4000,
+      "cpu_ms": [
+        39.929,
+        40.957,
+        40.485,
+        42.661,
+        42.29
+      ],
+      "median_cpu_ms": 40.957,
+      "allocation_bytes": 7035909,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "cd",
+      "label": "owned",
+      "rows": 4000,
+      "cpu_ms": [
+        41.829,
+        41.138,
+        41.235,
+        40.892,
+        41.903
+      ],
+      "median_cpu_ms": 41.235,
+      "allocation_bytes": 7114156,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "within",
+      "label": "owned",
+      "rows": 4000,
+      "cpu_ms": [
+        45.692,
+        45.498,
+        45.692,
+        45.618,
+        45
+      ],
+      "median_cpu_ms": 45.618,
+      "allocation_bytes": 7402325,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "procedure",
+      "label": "owned",
+      "rows": 4000,
+      "cpu_ms": [
+        40.618,
+        41.006,
+        41.768,
+        40.681,
+        40.113
+      ],
+      "median_cpu_ms": 40.681,
+      "allocation_bytes": 6828621,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "callback",
+      "label": "owned",
+      "rows": 4000,
+      "cpu_ms": [
+        39.785,
+        40.162,
+        42.275,
+        40.443,
+        40.007
+      ],
+      "median_cpu_ms": 40.162,
+      "allocation_bytes": 6827819,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "stream",
+      "label": "owned",
+      "rows": 4000,
+      "cpu_ms": [
+        60.122,
+        61.893,
+        61.432,
+        61.807,
+        60.588
+      ],
+      "median_cpu_ms": 61.432,
+      "allocation_bytes": 17256865,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "plain",
+      "label": "view",
+      "rows": 4000,
+      "cpu_ms": [
+        45.337,
+        41.972,
+        41.065,
+        41.732,
+        40.892
+      ],
+      "median_cpu_ms": 41.732,
+      "allocation_bytes": 7019949,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "cd",
+      "label": "view",
+      "rows": 4000,
+      "cpu_ms": [
+        41.929,
+        43.077,
+        42.779,
+        42.09,
+        41.995
+      ],
+      "median_cpu_ms": 42.09,
+      "allocation_bytes": 7178156,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "within",
+      "label": "view",
+      "rows": 4000,
+      "cpu_ms": [
+        46.92,
+        47.91,
+        47.558,
+        47.089,
+        46.173
+      ],
+      "median_cpu_ms": 47.089,
+      "allocation_bytes": 7466325,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "procedure",
+      "label": "view",
+      "rows": 4000,
+      "cpu_ms": [
+        41.009,
+        41.235,
+        41.893,
+        41.869,
+        41.357
+      ],
+      "median_cpu_ms": 41.357,
+      "allocation_bytes": 6892621,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "callback",
+      "label": "view",
+      "rows": 4000,
+      "cpu_ms": [
+        40.878,
+        41.356,
+        41.861,
+        41.42,
+        42.526
+      ],
+      "median_cpu_ms": 41.42,
+      "allocation_bytes": 6891819,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "stream",
+      "label": "view",
+      "rows": 4000,
+      "cpu_ms": [
+        100.2,
+        99.398,
+        96.639,
+        98.975,
+        100.305
+      ],
+      "median_cpu_ms": 99.398,
+      "allocation_bytes": 17328865,
+      "receipt": "4000 2000 24028890"
+    },
+    {
+      "route": "plain",
+      "label": "owned",
+      "rows": 8000,
+      "cpu_ms": [
+        78.494,
+        73.691,
+        73.816,
+        72.982,
+        72.974
+      ],
+      "median_cpu_ms": 73.691,
+      "allocation_bytes": 14021445,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "cd",
+      "label": "owned",
+      "rows": 8000,
+      "cpu_ms": [
+        73.056,
+        72.813,
+        73.238,
+        78.958,
+        72.664
+      ],
+      "median_cpu_ms": 73.056,
+      "allocation_bytes": 14179692,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "within",
+      "label": "owned",
+      "rows": 8000,
+      "cpu_ms": [
+        81.725,
+        81.553,
+        82.173,
+        82.742,
+        89.997
+      ],
+      "median_cpu_ms": 82.173,
+      "allocation_bytes": 14755861,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "procedure",
+      "label": "owned",
+      "rows": 8000,
+      "cpu_ms": [
+        71.587,
+        71.371,
+        72.151,
+        72.376,
+        71.409
+      ],
+      "median_cpu_ms": 71.587,
+      "allocation_bytes": 13607309,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "callback",
+      "label": "owned",
+      "rows": 8000,
+      "cpu_ms": [
+        72.504,
+        73.159,
+        72.129,
+        71.986,
+        71.292
+      ],
+      "median_cpu_ms": 72.129,
+      "allocation_bytes": 13606507,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "stream",
+      "label": "owned",
+      "rows": 8000,
+      "cpu_ms": [
+        139.412,
+        138.541,
+        139.898,
+        138.935,
+        139.312
+      ],
+      "median_cpu_ms": 139.312,
+      "allocation_bytes": 34461089,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "plain",
+      "label": "view",
+      "rows": 8000,
+      "cpu_ms": [
+        77.158,
+        74.409,
+        75.348,
+        76.001,
+        74.304
+      ],
+      "median_cpu_ms": 75.348,
+      "allocation_bytes": 13989485,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "cd",
+      "label": "view",
+      "rows": 8000,
+      "cpu_ms": [
+        76.33,
+        74.927,
+        83.445,
+        75.68,
+        75.456
+      ],
+      "median_cpu_ms": 75.68,
+      "allocation_bytes": 14307692,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "within",
+      "label": "view",
+      "rows": 8000,
+      "cpu_ms": [
+        92.189,
+        84.247,
+        84.834,
+        85.068,
+        84.089
+      ],
+      "median_cpu_ms": 84.834,
+      "allocation_bytes": 14883861,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "procedure",
+      "label": "view",
+      "rows": 8000,
+      "cpu_ms": [
+        74.404,
+        74.652,
+        74.767,
+        73.555,
+        73.887
+      ],
+      "median_cpu_ms": 74.404,
+      "allocation_bytes": 13735309,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "callback",
+      "label": "view",
+      "rows": 8000,
+      "cpu_ms": [
+        74.272,
+        73.36,
+        73.213,
+        74.831,
+        73.578
+      ],
+      "median_cpu_ms": 73.578,
+      "allocation_bytes": 13734507,
+      "receipt": "8000 4000 96058890"
+    },
+    {
+      "route": "stream",
+      "label": "view",
+      "rows": 8000,
+      "cpu_ms": [
+        292.226,
+        289.772,
+        291.496,
+        289.386,
+        294.611
+      ],
+      "median_cpu_ms": 291.496,
+      "allocation_bytes": 34605089,
+      "receipt": "8000 4000 96058890"
+    }
+  ]
+}
