@@ -9,11 +9,15 @@ pub(crate) fn root_help() -> String {
 Usage:
   xsht <COMMAND> [OPTIONS]
   xsht -h | --help
+  xsht -V | --version
+  xsht --startup
   xsht <COMMAND> -h | --help
   xsht help [COMMAND|TOPIC]
 
 Common options:
-  -h, --help  Show help
+  -h, --help     Show help
+  -V, --version  Print the version and source revision and exit
+  --startup      Start and exit without running a command
 
 Start here:
 "#,
