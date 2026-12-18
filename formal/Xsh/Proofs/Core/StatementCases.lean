@@ -37,6 +37,12 @@ private def differenceCase (label callSource : String) (arguments : List CallArg
       none (some (.named intName)) [.expression (.binary .sub (ident vName) (ident kName))] none false,
     .assign (.name logVar) .add (.call (ident differenceName) arguments)], 0, expected⟩
 
+private def optionalFallbackBody (tail : List Statement) : List Statement :=
+  [.binding .letBinding (.name valueName) (some (.optional (.named intName))) (.literal .null),
+   letOf heldName (.binary .resultFallback (ident valueName)
+     (.ifExpr [(.literal (.bool true), .valueBlock (tail ++ [.expression (code "7")]))] (code "0"))),
+   .assign (.name logVar) .add (ident heldName)]
+
 /-- Each body starts after the shared counter declaration. The Rust observation
 registers a printer first, so it sees the same counter after all other cleanup. -/
 def cases : List Case := [
@@ -49,6 +55,9 @@ def cases : List Case := [
   ⟨"fallback", failureSource ++ "let held = value ?? 5\nlog += held",
     [bindFailed, letOf heldName (.binary .resultFallback (ident valueName) (code "5")),
      .assign (.name logVar) .add (ident heldName)], 0, 5⟩,
+  ⟨"optional fallback once",
+    "let value: Int? = null\nlet held = value ?? (if true { log += 1; 7 } else { 0 })\nlog += held",
+    optionalFallbackBody [bumpBy "1"], 0, 8⟩,
   ⟨"assert success", "assert true\nlog += 1", [.assert (.literal (.bool true)) none, bumpBy "1"], 0, 1⟩,
   ⟨"assert failure", cleanup ++ "assert false\nlog += 10",
     handlers ++ [.assert (.literal (.bool false)) none, bumpBy "10"], 3, 8⟩,
@@ -64,6 +73,13 @@ def cases : List Case := [
 
 theorem statement_cases : cases.all (fun c =>
     scriptEnd (varOf logVar "0" :: c.body) == (some c.status, some c.log)) = true := by
+  decide +kernel
+
+/-- Duplicating the tail's visible effect while returning the same payload
+changes the exact status/counter observation. -/
+theorem repeated_optional_tail_is_detectable :
+    scriptEnd (varOf logVar "0" :: optionalFallbackBody [bumpBy "1", bumpBy "1"]) =
+      (some 0, some 9) := by
   decide +kernel
 
 end Xsh.Proofs.Core.StatementCases

@@ -27,6 +27,12 @@ let value: Result[Int] = try { assert false; 1 }
 let held = value ?? 5
 log += held
 
+optional fallback once	0	8
+var log = 0
+let value: Int? = null
+let held = value ?? (if true { log += 1; 7 } else { 0 })
+log += held
+
 assert success	0	1
 var log = 0
 assert true
