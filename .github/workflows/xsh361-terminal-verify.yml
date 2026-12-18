@@ -39,6 +39,7 @@ jobs:
           printf 'checkout: '
           git rev-parse HEAD
           test "$(git hash-object crates/xshi/tests/terminal_storm/mod.rs)" = "6759fe68f31ab464464a89085260fe19a2f7e0bc"
+          test "$(git hash-object crates/xshi/src/interactive/app.rs)" = "2c0cdd974782f37f66c435a9e5dee74fbd357be5"
           # Use the pinned container runner; replace only its scratch test command.
           old='[CONTAINER_XSH, "dev/main.xsh", "--", "internal", "test-linux-ci"],'
           new='[FORGE, "test", "--locked", "--profile", "verification", "--target", triple, "-p", "xshi", "--features", "laputa-asterinas", "--test", "cli", "--", "--nocapture"],'
