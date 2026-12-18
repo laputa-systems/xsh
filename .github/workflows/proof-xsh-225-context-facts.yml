@@ -1,0 +1,143 @@
+name: Witness reduced scoped XSH list CPU on native x86
+'on':
+  push:
+    branches: [dot/proof-xsh-225-context-facts]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 3
+          lfs: true
+          persist-credentials: false
+      - name: Build exact same-host Linux binaries and measure env label controls
+        shell: bash -euo pipefail {0}
+        run: |
+          base=c78a3140f6ec7bbdddc0af752f57352913203ca3
+          candidate=57a2b5ef5c29748bcb07f894668690c55f4c7881
+          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git rev-parse "$candidate^")" = "$base"
+          test "$(git diff --name-only "$candidate" HEAD)" = .github/workflows/proof-xsh-225-context-facts.yml
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          triple=x86_64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$triple" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          scratch=$(mktemp -d)
+          git worktree add --detach "$scratch/source" "$base"
+          mkdir -p "$scratch/base" "$scratch/candidate"
+          build() {
+            docker run --rm --init --platform linux/amd64 \
+              -v "$scratch/source:/src" -v "$scratch:/bench" -w /src \
+              -e CARGO_TARGET_DIR=/bench/target -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=4 \
+              -e "XSH_SOURCE_REVISION=$2" \
+              -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+              --entrypoint /bin/sh "$image" -ec \
+              'rustc -vV; cargo build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht; cp /bench/target/x86_64-unknown-linux-musl/verification/xsh /bench/target/x86_64-unknown-linux-musl/verification/xsht "$1"' sh "/bench/$1"
+          }
+          build base "$base"
+          git -C "$scratch/source" checkout --detach "$candidate"
+          test "$(git -C "$scratch/source" rev-parse HEAD)" = "$candidate"
+          build candidate "$candidate"
+          cd "$scratch"
+          test "$(./base/xsh --version)" = "xsh 0.0.1 ($base)"
+          test "$(./candidate/xsh --version)" = "xsh 0.0.1 ($candidate)"
+          ./base/xsh --version
+          ./candidate/xsh --version
+          sha256sum base/xsh base/xsht candidate/xsh candidate/xsht
+          test "$(sha256sum base/xsh | cut -d ' ' -f1)" != "$(sha256sum candidate/xsh | cut -d ' ' -f1)"
+          mkdir tests
+          cp source/tests/xsh/list-append-top-level-aliasing.xsh tests/
+          XSH_PREPARED_CACHE=off ./candidate/xsht test list-append-top-level-aliasing
+          python3 - <<'PY'
+          import json, os, pathlib, resource, statistics, subprocess
+          here = pathlib.Path.cwd()
+          common = '''type Row = {id: Int, kind: Int, label: Str, value: Int}
+          pure twice(n: Int) -> Int { n * 2 }
+          let limit = env.int("XSH_COLLECTION_ROWS", 2000)?
+          let halfway = limit / 2
+          let outer_env = env.get_or("XSH_COLLECTION_SCOPE", "absent")?
+          let outer_cwd = fs.cwd()?
+          var rows: List[Row] = []
+          var snapshot: List[Row] = []
+          var i = 0
+          '''
+          body = '''while i < limit {
+            let kind = i % 2
+            let label = LABEL
+            let row = {id: i, kind: kind, label: label, value: twice(i) + kind}
+            match kind {
+              0 => { rows = rows.push(row) }
+              else => { rows += [row] }
+            }
+            i += 1
+            if i == halfway { snapshot = rows }
+          }
+          '''
+          end = '''assert env.get_or("XSH_COLLECTION_SCOPE", "absent")? == outer_env
+          assert fs.cwd()? == outer_cwd
+          assert rows.len() == limit
+          assert snapshot.len() == halfway
+          var digest = 0
+          for j in range(limit) {
+            let row = rows[j]
+            assert row.id == j
+            assert row.kind == j % 2
+            assert row.label == f"row {j}"
+            assert row.value == j * 2 + row.kind
+            if j < halfway { assert snapshot[j] == row }
+            digest += row.value + row.id + row.kind + row.label.byte_len()
+          }
+          print f"{rows.len()} {snapshot.len()} {digest}"
+          '''
+          scope = {
+            'plain': ('',''),
+            'env': ('env ({XSH_COLLECTION_SCOPE: "inner"}) {\n  assert env.get_or("XSH_COLLECTION_SCOPE", "absent")? == "inner"\n','\n}\n'),
+            'cd': ('cd (p"tests") {\n  assert fs.cwd()? != outer_cwd\n','\n}\n'),
+            'within': ('within 1h {\n','\n}\n'),
+          }
+          def cpu():
+            a = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return a.ru_utime + a.ru_stime
+          modes=[('plain',False),('plain',True),('env',False),('env',True)]
+          paths={}
+          for name,trim in modes:
+            path=here / f'{name}-{trim}.xsh'
+            op,cl=scope[name]
+            label='f"  row {i}  ".trim()' if trim else 'f"row {i}"'
+            path.write_text(common+op+body.replace('LABEL',label)+cl+end)
+            paths[name,trim]=path
+          result={}
+          for n in (2000,4000,8000):
+            env=dict(os.environ,XSH_COLLECTION_ROWS=str(n),XSH_PREPARED_CACHE='off')
+            expected=f'{n} {n//2} {sum(i*3+2*(i%2)+len(f"row {i}") for i in range(n))}\n'
+            cases=[(side,name,trim) for name,trim in modes for side in ('base','candidate')]
+            times={case:[] for case in cases}
+            for trial in range(5):
+              for side,name,trim in (cases if trial%2==0 else cases[::-1]):
+                start=cpu()
+                a=subprocess.run([here/side/'xsh',paths[name,trim]],capture_output=True,text=True,env=env,timeout=30)
+                times[side,name,trim].append(1000*(cpu()-start))
+                assert (a.returncode,a.stdout,a.stderr)==(0,expected,''),a
+            for side,name,trim in cases:
+              a=subprocess.run([here/side/'xsht','runtime-stats','--json','stats.json',paths[name,trim]],capture_output=True,text=True,env=env,timeout=30)
+              assert (a.returncode,a.stdout,a.stderr)==(0,expected,''),a
+              alloc=json.loads((here/'stats.json').read_text())['execution']['alloc_bytes']
+              ms=statistics.median(times[side,name,trim])
+              result[side,name,trim,n]=(ms,alloc)
+              print('side='+side, 'scope='+name, 'label='+('view' if trim else 'owned'), 'n='+str(n), 'cpu_ms='+str(round(ms,3)), 'alloc='+str(alloc), 'receipt='+expected.strip(),flush=True)
+          base_view=result['base','env',True,8000]
+          base_owned=result['base','env',False,8000]
+          fixed_view=result['candidate','env',True,8000]
+          fixed_owned=result['candidate','env',False,8000]
+          small_view=result['candidate','env',True,2000]
+          assert base_view[0] > base_owned[0] * 2, 'matched base must reproduce the residual'
+          assert fixed_view[0] < fixed_owned[0] * 1.5, 'remaining env view CPU gap'
+          assert fixed_view[0] < small_view[0] * 5, 'env view CPU scales more than near-linearly'
+          assert fixed_view[1] < small_view[1] * 5, 'env view allocation scales more than near-linearly'
+          assert fixed_view[0] < base_view[0] * 0.65, 'env view CPU improvement not demonstrated'
+          PY
