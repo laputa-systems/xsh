@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 529
+Next: 530
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -20,7 +20,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-528 · P1 · Bring the Test workflow's bottleneck job to about 8 minutes at p90
+### XSH-529 · P1 · Bring the Test workflow's bottleneck job to about 8 minutes at p90
 
 - **Area:** CI
 - **Where:** .github/workflows/ci.yml (test, formal, lean-corpora); dev/ci_container.xsh; laputa-systems/stuff STUF-225
