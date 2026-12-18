@@ -194,20 +194,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # The first Rust shard writes the lexer and grammar corpora (several
-      # hundred MB, so not committed); the lean-corpora job checks them against
-      # the Lean.
-      - name: Upload the lexer and grammar corpora
-        if: matrix.part == 'rust' && matrix.shard == '1/2'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: lean-grammar-corpora
-          path: |
-            .work/lexer-corpus.jsonl
-            .work/grammar-corpus.jsonl
-          if-no-files-found: error
-          retention-days: 1
-
   # The required checks keep their names. A gate passes only when the build and
   # every shard passed and the shards together ran each test exactly once.
   test-gate:
@@ -388,7 +374,7 @@ jobs:
 
   lean-corpora:
     name: Check the Rust lexer and grammar against the Lean definitions
-    needs: test
+    needs: build
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     permissions:
@@ -396,7 +382,69 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          lfs: true
           persist-credentials: false
+
+      # The image pull overlaps the downloads and the tool install.
+      - name: Start pulling the pinned Linux test image
+        run: |
+          mkdir -p .work/ci .work/tmp
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: test-target
+          path: .work/ci
+
+      - name: Unpack the shared build
+        run: |
+          zstd -dc .work/ci/test-target.tar.zst | tar -x
+          rm .work/ci/test-target.tar.zst
+          git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
+          echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - name: Wait for the image pull
+        run: |
+          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
+          cat .work/ci/pull.log
+          test "$(cat .work/ci/pull.status)" = 0
+
+      - name: Allow unprivileged user namespaces
+        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+
+      - name: Give the test user the checkout
+        run: sudo chown -R 1000:1000 .
+
+      - name: Write the lexer and grammar corpora from the shared build
+        env:
+          XSH_CI_TEST_PART: corpora
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
+
+      - name: Return the checkout to the runner
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
+
+      - name: Require both corpora
+        run: |
+          test -s .work/lexer-corpus.jsonl
+          test -s .work/grammar-corpus.jsonl
+
+      - name: Upload the lexer and grammar corpora
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lean-grammar-corpora
+          path: |
+            .work/lexer-corpus.jsonl
+            .work/grammar-corpus.jsonl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
       # Same pinned release as the formal job; bump both with formal/lean-toolchain.
       - name: Install the pinned Lean toolchain
@@ -415,11 +463,6 @@ jobs:
           rm "$archive"
           echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/$name/bin/lean" --version
-
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: lean-grammar-corpora
-          path: .work
 
       - name: Build the Lean lexer and grammar corpus checkers
         run: |
