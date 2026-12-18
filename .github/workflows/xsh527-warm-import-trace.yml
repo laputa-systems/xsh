@@ -17,10 +17,10 @@ jobs:
           printf 'OBS_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
           mkdir "$root/fixture"
           cd "$root/fixture"
-          printf 'export pure value() -> Int { 7 }\n' > common_fixture.xsh
+          printf '##! Shared import fixture.\n## Return the shared fixture value.\nexport pure value() -> Int { 7 }\n' > common_fixture.xsh
           expressions=()
           for i in $(seq -w 1 32); do
-            printf 'use common_fixture\nexport pure value() -> Int { common_fixture.value() }\n' > "leaf$i.xsh"
+            printf '##! Leaf import fixture.\nuse common_fixture\n## Return the shared fixture value once.\nexport pure value() -> Int { common_fixture.value() }\n' > "leaf$i.xsh"
             printf 'use leaf%s\n' "$i" >> main.xsh
             expressions+=("leaf$i.value()")
           done
