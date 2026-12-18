@@ -20,7 +20,7 @@ jobs:
         shell: bash -euo pipefail {0}
         run: |
           for attempt in $(seq 1 54); do
-            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50290363564/artifacts?name=test-target-xsh" --jq '.total_count')"
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50291618716/artifacts?name=test-target-xsh" --jq '.total_count')"
             if [ "$count" -eq 1 ]; then exit 0; fi
             sleep 10
           done
@@ -34,13 +34,13 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: test-target-xsh
-          run-id: 50290363564
+          run-id: 50291618716
           github-token: ${{ github.token }}
           path: .work/shuffle-proof/candidate
       - name: Observe same-platform ordinary source and matched samples
         shell: bash -euo pipefail {0}
         run: |
-          test "$(git hash-object src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs)" = "7fada66448795fb2651f66f7c4742a3fb2552bfa"
+          test "$(git hash-object src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs)" = "fa8a7dd626df47d08b74d15163cde8b8ad423bfe"
           work="$(mktemp -d)"
           trap 'rm -rf -- "$work"' EXIT
           for arm in base candidate; do
@@ -52,7 +52,7 @@ jobs:
             sha256sum "$work/xsh-$arm"
             rm -rf "$work/$arm"
           done
-          printf 'base=e7654e504ba971904f5350aaaf48ad744c37c2fe candidate=0c5cc7859bbd9fde8b0d78fd41e9ba9ee0446a8c scratch=%s\n' "$(git rev-parse HEAD)"
+          printf 'base=e7654e504ba971904f5350aaaf48ad744c37c2fe candidate=df76476fcc645b29a37146d2219abf0cc660cdc2 scratch=%s\n' "$(git rev-parse HEAD)"
           export XSH_PREPARED_CACHE=off
           cat > "$work/seed.xsh" <<'XSH'
           let output = [1, 2, 3, 4] |> shuffle(7)
@@ -62,6 +62,18 @@ jobs:
           match observed {
             Ok(value) => assert value == output
             Err(failure) => assert false, failure.message
+          }
+          for size in [0, 1, 4, 1023, 1024, 1025, 1026, 2050] {
+            let values = collect { for i in range(size) { yield i } }
+            for seed in [0, 7, -1] {
+              let uncancelled = values |> shuffle(seed)
+              let timed = within 1s { values |> shuffle(seed) }
+              match timed {
+                Ok(value) => assert value == uncancelled
+                Err(failure) => assert false, failure.message
+              }
+              print json.encode(uncancelled)?
+            }
           }
           XSH
           cat > "$work/load.xsh" <<'XSH'
@@ -84,7 +96,9 @@ jobs:
           for arm in base candidate; do "$work/xsh-$arm" "$work/seed.xsh" > "$work/seed-$arm"; done
           cmp "$work/seed-base" "$work/seed-candidate"
           printf 'SEED '
-          cat "$work/seed-base"
+          head -n 1 "$work/seed-base"
+          printf 'FULL-SEED-CORPUS '
+          sha256sum "$work/seed-base"
           for limit in 1ms 5ms 20ms; do
             sed "s/LIMIT/$limit/" "$work/timeout.template.xsh" > "$work/timeout.xsh"
             for arm in base candidate; do

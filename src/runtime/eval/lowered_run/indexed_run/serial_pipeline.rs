@@ -82,23 +82,34 @@ fn indexed_select_items(
     }
 }
 
-// Keep the original seed and descending swap order. Check between chunks, not per swap.
+#[inline(always)]
+fn indexed_shuffle_index(state: &mut u64, index: usize) -> usize {
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+    (*state as usize) % (index + 1)
+}
+
+// Keep the original range when no deadline is active. Its loop never dispatches a poll.
+#[inline(always)]
 fn indexed_shuffle_items<T>(
     items: &mut [T],
     seed: u64,
-    mut check_deadline: impl FnMut() -> Result<(), RuntimeError>,
+    check_deadline: Option<&mut dyn FnMut() -> Result<(), RuntimeError>>,
 ) -> Result<(), RuntimeError> {
     let mut state = seed ^ (items.len() as u64).wrapping_mul(0x9e3779b97f4a7c15);
-    let mut remaining = items.len().saturating_sub(1);
-    while remaining != 0 {
-        check_deadline()?;
-        let first = remaining.saturating_sub(1023).max(1);
-        for index in (first..=remaining).rev() {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let swap = (state as usize) % (index + 1);
-            items.swap(index, swap);
+    if let Some(check_deadline) = check_deadline {
+        let mut end = items.len();
+        while end > 1 {
+            check_deadline()?;
+            let first = end.saturating_sub(1024).max(1);
+            for index in (first..end).rev() {
+                items.swap(index, indexed_shuffle_index(&mut state, index));
+            }
+            end = first;
         }
-        remaining = first - 1;
+    } else {
+        for index in (1..items.len()).rev() {
+            items.swap(index, indexed_shuffle_index(&mut state, index));
+        }
     }
     Ok(())
 }
@@ -143,13 +154,13 @@ mod deadline_tests {
         let mut items = original.clone();
         let mut polls = 0;
         let mut deadline = None;
-        let error = indexed_shuffle_items(&mut items, 7, || {
+        let error = indexed_shuffle_items(&mut items, 7, Some(&mut || {
             polls += 1;
             if polls == 2 {
                 deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
             }
             evaluator.check_within_deadline(span)
-        })
+        }))
         .unwrap_err();
         assert_eq!(polls, 2);
         assert_eq!(error.within, deadline);
@@ -159,10 +170,10 @@ mod deadline_tests {
 
         let mut complete = original.clone();
         let mut polls = 0;
-        indexed_shuffle_items(&mut complete, 7, || {
+        indexed_shuffle_items(&mut complete, 7, Some(&mut || {
             polls += 1;
             evaluator.check_within_deadline(span)
-        })
+        }))
         .unwrap();
         assert_eq!(polls, 3);
         assert_ne!(items, complete, "the interrupted shuffle did not finish");
@@ -173,10 +184,24 @@ mod deadline_tests {
     #[test]
     fn materialized_shuffle_preserves_seeded_order() {
         let mut items = [1, 2, 3, 4];
-        indexed_shuffle_items(&mut items, 7, || Ok(())).unwrap();
+        indexed_shuffle_items(&mut items, 7, None).unwrap();
         assert_eq!(items, [2, 4, 3, 1]);
-        indexed_shuffle_items(&mut items[..0], 7, || panic!("empty shuffle polled")).unwrap();
-        indexed_shuffle_items(&mut items[..1], 7, || panic!("singleton shuffle polled")).unwrap();
+
+        for size in [0usize, 1, 4, 1023, 1024, 1025, 1026, 2050] {
+            for seed in [0, 7, u64::MAX] {
+                let mut untimed: Vec<_> = (0..size).collect();
+                let mut timed = untimed.clone();
+                indexed_shuffle_items(&mut untimed, seed, None).unwrap();
+                let mut polls = 0;
+                indexed_shuffle_items(&mut timed, seed, Some(&mut || {
+                    polls += 1;
+                    Ok(())
+                }))
+                .unwrap();
+                assert_eq!(timed, untimed, "size {size}, seed {seed}");
+                assert_eq!(polls, size.saturating_sub(1).div_ceil(1024));
+            }
+        }
     }
 
     #[test]
@@ -2076,7 +2101,11 @@ impl IndexedMaterializedStage {
                     }
                 };
                 let mut items = evaluator.lowered_pipeline_input_items(input, span)?;
-                indexed_shuffle_items(&mut items, seed, || evaluator.check_within_deadline(span))?;
+                if evaluator.within_deadlines.is_empty() {
+                    indexed_shuffle_items(&mut items, seed, None)?;
+                } else {
+                    indexed_shuffle_items(&mut items, seed, Some(&mut || evaluator.check_within_deadline(span)))?;
+                }
                 Ok(LoweredValue::List(items))
             }
             FullStageTag::Repeat => {
