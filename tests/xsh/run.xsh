@@ -1520,13 +1520,16 @@ test test_run_keeps_numeric_prefixes_in_bare_paths { |ctx|
     ctx,
     r"""let paths = run.text printf "%s\n" /tmp/0o/0otmp /tmp/0xtmp /tmp/0btmp ?
 print ${paths.trim()}
+print f"{run.text printf %s /tmp/0otmp ?}"
 print 0o17
 """,
     status: 0,
   )?
-  assert output.stdout == "/tmp/0o/0otmp\n/tmp/0xtmp\n/tmp/0btmp\n15\n"
-  let numeric = test.expect(ctx, "print 1/0otmp\n", status: 2, stderr: ["invalid octal integer literal"])?
-  assert numeric.stdout == ""
+  assert output.stdout == "/tmp/0o/0otmp\n/tmp/0xtmp\n/tmp/0btmp\n/tmp/0otmp\n15\n"
+  for source in ["print 1/0otmp\n", "print f\"{1/0o9}\"\n"] {
+    let numeric = test.expect(ctx, source, status: 2, stderr: ["invalid octal integer literal"])?
+    assert numeric.stdout == ""
+  }
 }
 
 test test_run_accepts_relative_command_paths { |ctx|

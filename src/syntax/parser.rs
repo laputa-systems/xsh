@@ -529,16 +529,21 @@ impl<'a> Parser<'a> {
                 .retain(|diagnostic| diagnostic.code == Some(DiagnosticCode::ParseNestingDepth));
             self.diagnostics.truncate(1);
         }
+        let mut diagnostics = std::mem::take(&mut self.diagnostics);
+        self.remove_octal_word_diagnostics(&mut diagnostics);
+        without_repeated_literal_diagnostics(diagnostics)
+    }
+
+    fn remove_octal_word_diagnostics(&mut self, diagnostics: &mut Vec<Diagnostic>) {
         if !self.octal_word_parts.is_empty() {
             self.octal_word_parts.sort_unstable();
-            self.diagnostics.retain(|diagnostic| {
+            diagnostics.retain(|diagnostic| {
                 diagnostic.code != Some(DiagnosticCode::LexInvalidOctal)
                     || diagnostic.labels.first().is_none_or(|label| {
                         self.octal_word_parts.binary_search(&label.span).is_err()
                     })
             });
         }
-        without_repeated_literal_diagnostics(std::mem::take(&mut self.diagnostics))
     }
 
     /// Parses one construct that counts as a level of nesting: an
