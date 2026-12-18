@@ -56,10 +56,10 @@ jobs:
                 esac
                 case "$case_name" in
                   wire-literal)
-                    printf '%s\n' '## Unrelated wire enum.' 'export enum State: Str { Ready = "ready" }' >> "$plugin"
+                    printf '%s\n' '# Wire name.' 'const spelling = "ready"' '## Unrelated wire enum.' 'export enum State: Str { Ready = "ready" }' >> "$plugin"
                     ;;
                   wire-const)
-                    printf '%s\n' '## Wire name.' 'const spelling = "ready"' '## Unrelated wire enum.' 'export enum State: Str { Ready = spelling }' >> "$plugin"
+                    printf '%s\n' '# Wire name.' 'const spelling = "ready"' '## Unrelated wire enum.' 'export enum State: Str { Ready = spelling }' >> "$plugin"
                     ;;
                 esac
                 ;;
