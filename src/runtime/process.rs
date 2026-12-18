@@ -103,7 +103,7 @@ fn begin_child_launch() -> io::Result<MutexGuard<'static, ChildStatusAuthority>>
     Ok(authority)
 }
 
-fn begin_timed_child_launch() -> io::Result<MutexGuard<'static, ChildStatusAuthority>> {
+fn begin_waitable_child_launch() -> io::Result<MutexGuard<'static, ChildStatusAuthority>> {
     let authority = begin_child_launch()?;
     if !authority.retains_status {
         return Err(io::Error::from_raw_os_error(libc::ECHILD));
@@ -116,7 +116,7 @@ pub(crate) struct ChildStatusRetention {
 }
 
 pub(crate) fn retain_child_status() -> io::Result<ChildStatusRetention> {
-    begin_timed_child_launch().map(|authority| ChildStatusRetention { _authority: authority })
+    begin_waitable_child_launch().map(|authority| ChildStatusRetention { _authority: authority })
 }
 
 fn signal_action_retains_child_status(action: &libc::sigaction) -> bool {
@@ -144,7 +144,12 @@ pub(crate) fn wait_any_child_nohang(
 struct ChildStatusAuthority {
     epoch: u64,
     retains_status: bool,
-    identities: FxHashMap<u32, Weak<AtomicBool>>,
+    identities: FxHashMap<u32, ChildIdentityRegistration>,
+}
+
+struct ChildIdentityRegistration {
+    valid: Weak<AtomicBool>,
+    stream: bool,
 }
 
 impl ChildStatusAuthority {
@@ -159,7 +164,7 @@ impl ChildStatusAuthority {
     fn update_status_retention(&mut self, retains_status: bool) {
         if self.retains_status && !retains_status {
             self.epoch = self.epoch.wrapping_add(1);
-            for identity in self.identities.values().filter_map(Weak::upgrade) {
+            for identity in self.identities.values().filter_map(|entry| entry.valid.upgrade()) {
                 identity.store(false, Ordering::Release);
             }
             self.identities.clear();
@@ -167,11 +172,25 @@ impl ChildStatusAuthority {
         self.retains_status = retains_status;
     }
 
-    fn register(&mut self, pid: u32) -> TimedChildIdentity {
-        self.identities.retain(|_, identity| identity.strong_count() != 0);
+    fn check_signal_action(&self, action: &libc::sigaction) -> io::Result<()> {
+        // A pending reaper keeps its clone of the stream's identity, so the
+        // guard outlives the stream if the child still needs to be collected.
+        if !signal_action_retains_child_status(action)
+            && self.identities.values().any(|entry| entry.stream && entry.valid.strong_count() != 0)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EBUSY));
+        }
+        Ok(())
+    }
+
+    fn register(&mut self, pid: u32, stream: bool) -> TimedChildIdentity {
+        self.identities.retain(|_, entry| entry.valid.strong_count() != 0);
         self.invalidate_pid(pid);
         let valid = Arc::new(AtomicBool::new(self.retains_status));
-        self.identities.insert(pid, Arc::downgrade(&valid));
+        self.identities.insert(
+            pid,
+            ChildIdentityRegistration { valid: Arc::downgrade(&valid), stream },
+        );
         TimedChildIdentity {
             pid,
             epoch: self.epoch,
@@ -195,7 +214,7 @@ impl ChildStatusAuthority {
     }
 
     fn invalidate_pid(&mut self, pid: u32) {
-        if let Some(identity) = self.identities.remove(&pid).and_then(|value| value.upgrade()) {
+        if let Some(identity) = self.identities.remove(&pid).and_then(|entry| entry.valid.upgrade()) {
             identity.store(false, Ordering::Release);
         }
     }
@@ -204,7 +223,7 @@ impl ChildStatusAuthority {
         let matches = self
             .identities
             .get(&identity.pid)
-            .and_then(Weak::upgrade)
+            .and_then(|entry| entry.valid.upgrade())
             .is_some_and(|active| Arc::ptr_eq(&active, &identity.valid));
         if matches {
             self.identities.remove(&identity.pid);
@@ -2049,7 +2068,7 @@ fn spawn_stream_managed(
 fn spawn_managed_inner(
     invocation: &ProcessInvocation,
     options: SpawnManagedOptions,
-    watch_stream_timeout: bool,
+    stream: bool,
     open_redirection: &mut dyn FnMut(&Path, FileRedirectionMode) -> Result<std::fs::File, RunError>,
 ) -> Result<(
     ManagedChild,
@@ -2065,13 +2084,12 @@ fn spawn_managed_inner(
     let executable = invocation_program(invocation)?;
     let cgroup = CgroupScope::cpu_max(invocation.cpu_max, "xsh-spawn").map_err(map_cgroup_error)?;
     let command = command_with_managed_stdio(invocation, executable, options, open_redirection)?;
-    let timed_stream = watch_stream_timeout && invocation.timeout.is_some();
-    let mut launch_authority = if timed_stream {
-        begin_timed_child_launch().map_err(map_wait_error)?
+    let mut launch_authority = if stream {
+        begin_waitable_child_launch().map_err(map_wait_error)?
     } else {
         begin_child_launch().map_err(map_wait_error)?
     };
-    let spawn_deadline = if watch_stream_timeout {
+    let spawn_deadline = if stream {
         invocation.timeout.map(|timeout| Instant::now() + timeout)
     } else {
         None
@@ -2080,7 +2098,7 @@ fn spawn_managed_inner(
         .spawn()
         .map_err(|error| map_exec_error(error, &invocation.target))?;
     let pid = child.id();
-    let identity = launch_authority.register(pid);
+    let identity = launch_authority.register(pid, stream);
     drop(launch_authority);
     let group = match options.group {
         ProcessGroupConfig::Join(pgid) => ProcessGroup::from_pgid(pgid),
@@ -2136,7 +2154,7 @@ fn spawn_managed_inner(
         argv: invocation.argv.clone(),
         cwd: invocation.cwd.clone(),
         env_overlay: invocation.env_overlay.clone(),
-        deadline: if watch_stream_timeout {
+        deadline: if stream {
             spawn_deadline
         } else {
             invocation.timeout.map(|timeout| Instant::now() + timeout)
@@ -2148,7 +2166,7 @@ fn spawn_managed_inner(
         input_error: None,
         accepted_exit_codes: invocation.accepted_exit_codes,
     };
-    if watch_stream_timeout {
+    if stream {
         feed_input(&mut managed.input).map_err(|error| {
             cleanup_stream_spawn_failure(error, group, &identity, &mut timeout_watch)
         })?;
@@ -4286,6 +4304,7 @@ fn change_process_signal_action(
     let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
     if signal == libc::SIGCHLD {
         let mut authority = child_status_authority();
+        authority.check_signal_action(action)?;
         if unsafe { libc::sigaction(signal, action, &mut previous) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -5364,6 +5383,38 @@ mod tests {
             panic!("the cleanup cause remains a process error")
         };
         assert_eq!(cleanup.message, "cleanup failed");
+    }
+
+    #[test]
+    fn stream_wait_authority_rejects_discarding_child_status_until_reaped() {
+        let mut authority = ChildStatusAuthority::new();
+        let mut default: libc::sigaction = unsafe { std::mem::zeroed() };
+        default.sa_sigaction = libc::SIG_DFL;
+        let mut ignored = default;
+        ignored.sa_sigaction = libc::SIG_IGN;
+        let mut no_wait = default;
+        no_wait.sa_flags = libc::SA_NOCLDWAIT;
+
+        let _ordinary_child = authority.register(1, false);
+        let dropped = authority.register(2, true);
+        drop(dropped);
+        assert!(authority.check_signal_action(&ignored).is_ok());
+        assert!(authority.check_signal_action(&no_wait).is_ok());
+
+        let stream = authority.register(3, true);
+        let pending_reap = stream.clone();
+        drop(stream);
+        assert!(authority.check_signal_action(&default).is_ok());
+        for action in [&ignored, &no_wait] {
+            assert_eq!(
+                authority.check_signal_action(action).unwrap_err().raw_os_error(),
+                Some(libc::EBUSY),
+            );
+        }
+
+        authority.invalidate_identity(&pending_reap);
+        assert!(authority.check_signal_action(&ignored).is_ok());
+        assert!(authority.check_signal_action(&no_wait).is_ok());
     }
 
     #[test]
