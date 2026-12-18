@@ -33,6 +33,7 @@ fn main() {
         "delayed-marker" => delayed_marker(args),
         "fork-new-session-leak" => fork_new_session_leak(args),
         "group-leak" => group_leak(args),
+        "foreground-ready" => foreground_ready(args),
         "ready-sleep" => ready_sleep(args),
         "self-signal" => self_signal(args),
         "session" => session(args),
@@ -190,6 +191,23 @@ fn ready_sleep(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     loop {
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn foreground_ready(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let ready = required_path(&mut args, "ready")?;
+    let pid = unsafe { libc::getpid() };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // A started child is not a foreground job until the runner gives it
+    // the terminal. Wait for the kernel's acknowledgment before reporting.
+    while unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) } != pid {
+        if std::time::Instant::now() >= deadline {
+            return Err("the child did not become the foreground job".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    write_file(ready, pid.to_string().as_bytes())?;
+    std::thread::sleep(Duration::from_secs(30));
+    Err("foreground job did not receive an interrupt".to_owned())
 }
 
 /// Reports the process and session IDs as `PID SID`, to the file named by the

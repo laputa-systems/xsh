@@ -851,6 +851,90 @@ cd (root) {{
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn terminal_ctrl_c_interrupts_and_reaps_the_foreground_job() {
+    use ptytest::{CommandSpec, ExitStatus, PtyTest, Scenario, TestEnv};
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+
+    struct OwnedJob(std::os::fd::OwnedFd);
+    impl Drop for OwnedJob {
+        fn drop(&mut self) {
+            let _ = pidfd_send_signal(&self.0, Signal::KILL);
+        }
+    }
+
+    let root = tempfile::tempdir().expect("private foreground job fixture");
+    let ready = root.path().join("ready");
+    let returned = root.path().join("returned");
+    let release = root.path().join("release");
+    let cleaned = root.path().join("cleaned");
+    let script = root.path().join("foreground.xsh");
+    std::fs::write(&script, r#"let helper = Path(args[0])
+let ready = Path(args[1])
+let returned = Path(args[2])
+let release = Path(args[3])
+let cleaned = Path(args[4])
+defer { cleaned.write("cleaned")? }
+let runner = process.current_pid()?
+assert unix.foreground_group()? == runner
+let status = run.status $helper foreground-ready $ready
+assert status.signaled()
+assert status.signal_number()? == 2
+assert unix.foreground_group()? == runner
+returned.write_atomic("returned")?
+for _ in range(2000) {
+  if release.exists()? { break }
+  time.sleep(10ms)
+}
+assert release.exists()?
+"#).expect("write foreground fixture");
+    let command = CommandSpec::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&script)
+        .arg(test_helper())
+        .args([&ready, &returned, &release, &cleaned])
+        .current_dir(root.path())
+        .env("XSH_PREPARED_CACHE", "off");
+    let scenario = Scenario::new("foreground job ctrl-c")
+        .expect("valid fixture name")
+        .environment(TestEnv::hermetic_ascii().expect("private process environment"))
+        .command(command);
+    let mut terminal = PtyTest::spawn(scenario).expect("run xsh on a controlling PTY");
+    let bound = Duration::from_secs(10);
+    let wait_for = |terminal: &mut PtyTest, path: &Path| {
+        let deadline = Instant::now() + bound;
+        loop {
+            match std::fs::read_to_string(path) {
+                Ok(value) => break value,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("read fixture marker {path:?}: {error}"),
+            }
+            assert!(
+                terminal.observe_exit().expect("poll xsh").is_none() && Instant::now() < deadline,
+                "xsh did not write {path:?}: {:?}",
+                String::from_utf8_lossy(terminal.raw_output())
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let pid = wait_for(&mut terminal, &ready).parse::<i32>().expect("foreground child PID");
+    let pidfd = pidfd_open(Pid::from_raw(pid).expect("positive child PID"), PidfdFlags::empty())
+        .expect("open owned child pidfd");
+    let _job = OwnedJob(pidfd);
+
+    terminal.send_bytes(terminal.deadline(bound), b"\x03").expect("type Ctrl+C");
+    assert_eq!(wait_for(&mut terminal, &returned), "returned");
+    // The script still owns the session and has not exited. An absent job
+    // group here proves the runner waited and reaped, not just sent SIGINT.
+    let group = unsafe { libc::getpgid(pid) };
+    let errno = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!((group, errno), (-1, Some(libc::ESRCH)));
+    std::fs::write(&release, "release").expect("release xsh");
+    assert_eq!(terminal.wait_for_exit(terminal.deadline(bound)).expect("wait for xsh"), ExitStatus::Code(0));
+    assert_eq!(std::fs::read_to_string(&cleaned).expect("read cleanup marker"), "cleaned");
+    assert_eq!(terminal.finish(terminal.deadline(bound)).expect("reap xsh"), ExitStatus::Code(0));
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn sigint_cancels_byte_pipeline_and_process_tree() {
