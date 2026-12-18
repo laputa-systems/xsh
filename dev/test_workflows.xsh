@@ -1,5 +1,6 @@
 ##! Optimized process tests, debug assertions, and native corpus execution.
 use cargo_steps
+use ci_shards
 use codegen
 use context
 use docker
@@ -32,23 +33,27 @@ export const ssh_offline_harnesses = [
   "descriptors", "review_probes", "wipe", "private_key_wipe",
 ]
 
+const products_stage = "test-products"
+
 ## The only profiles accepted by process and native tests.
 export enum TestProfile { Verification, Release }
 
 ## The executable products available to test plans.
 export enum Product { Xsh, Xsht, Xshi }
 
-## The share of the full contract one runner executes, so CI can run the Rust
-## and native halves on separate machines.
-export enum TestPart { All, Rust, Native }
+## The share of the full contract one runner executes: `Build` compiles every
+## product and test executable once, and `Rust` and `Native` run their tests
+## from that build on separate machines.
+export enum TestPart { All, Build, Rust, Native }
 
 ## An unknown `XSH_CI_TEST_PART` value.
 export error TestPartError = Unsupported(part: Str)
 
-## Parses a test part name: `all`, `rust` or `native`.
+## Parses a test part name: `all`, `build`, `rust` or `native`.
 export pure test_part(name: Str) -> Result[TestPart, Error] {
   match name {
     "all" => Ok(All)
+    "build" => Ok(Build)
     "rust" => Ok(Rust)
     "native" => Ok(Native)
     else => Err(TestPartError.Unsupported(part: name))
@@ -186,7 +191,7 @@ export pure product_builds(
     }
   }
   [stages.command(
-    "test-products", ctx.target.triple, "cargo",
+    products_stage, ctx.target.triple, "cargo",
     ["cargo", "build", "--locked", "--profile", profile_name(profile), "--target", ctx.target.triple, @product_arguments],
     ctx.root, cargo_environment(ctx)?,
   )]
@@ -259,7 +264,7 @@ export pure rust_plan(
   let profile_args = ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
   var plan = product_builds(ctx, profile, all_products())?
   for target in xsh_test_targets(ctx) {
-    plan += [stages.command("test-rust", ctx.target.triple, "cargo",
+    plan += [stages.command(f"test-rust-{target}", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh", "--test", target, "--",
         "--skip", "split::", "--skip", "runtime::coverage::"],
       ctx.root, environment)]
@@ -277,23 +282,25 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "fork"], ctx.root, environment),
     stages.command("test-allocator-global", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "global"], ctx.root, environment),
-    stages.command("test-xsht", ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
+    stages.command(ci_shards.SPLIT_FOCUSED, ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", ci_shards.SPLIT_FILTER, "--", @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
+    stages.command(ci_shards.SPLIT_REST, ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", "--skip", ci_shards.SPLIT_FILTER, @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
   ]
   plan += [stages.command("test-ssh-unit", ctx.target.triple, "cargo",
     ["cargo", "test", @profile_args, "-p", "oxish-client", "--lib"], ctx.root, environment)]
   for harness in ssh_offline_harnesses {
-    plan += [stages.command("test-ssh", ctx.target.triple, "cargo",
+    plan += [stages.command(f"test-ssh-{harness}", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "oxish-client", "--test", harness], ctx.root, environment)]
   }
   if privileged {
     plan += [
-      stages.command("test-linux-priv", ctx.target.triple, "cargo",
+      stages.command("test-linux-priv-core_compat_extra", ctx.target.triple, "cargo",
         ["cargo", "test", @profile_args, "-p", "xsh", "--test", "core_compat_extra",
           "--", "--ignored", "--nocapture", @privileged_core_compat_filters,
           "--skip", "cp::privileged::test_cp_recursive_block_device_",
           "--skip", "cp::privileged::test_cp_reflink_always_override"], ctx.root, environment),
-      stages.command("test-linux-priv", ctx.target.triple, "cargo",
+      stages.command("test-linux-priv-linux_priv", ctx.target.triple, "cargo",
         ["cargo", "test", @profile_args, "-p", "xsh", "--test", "linux_priv",
           "--", "--ignored", "--nocapture"], ctx.root, environment),
     ]
@@ -303,8 +310,9 @@ export pure rust_plan(
 
 ## Writes `.work/lexer-corpus.jsonl` and `.work/grammar-corpus.jsonl`, which
 ## CI's Lean corpus job checks with `formal/scripts/LexerCorpus.lean` and
-## `GrammarCorpus.lean`. Only the Rust half of CI writes them: together they
-## hold hundreds of megabytes, so they are uploaded rather than committed.
+## `GrammarCorpus.lean`. Only the build part of CI writes them, so the Lean
+## job does not wait for the tests: together they hold hundreds of megabytes,
+## so they are uploaded rather than committed.
 export pure lean_corpus_writers(
   ctx: context.Context,
   profile: TestProfile,
@@ -395,14 +403,86 @@ export pure test_records(ctx: context.Context) -> Path {
   fp"{ctx.root}/.work/test-records/latest"
 }
 
+## Holds what the build part leaves for the test parts: the Rust units and the
+## native test IDs that the jobs divide.
+export pure plan_directory(ctx: context.Context) -> Path {
+  fp"{ctx.root}/.work/ci-plan"
+}
+
+# Every native test ID, from the built `xsht`.
+proc list_native(ctx: context.Context, profile: TestProfile) [fs, process, env, error, io] -> Result[List[Str], Error] {
+  let xsht = product_path(ctx, profile, Xsht)
+  let listing = run.text $xsht test --list-json
+  json.decode(listing)?.require()?
+}
+
+# Writes the units that the test parts divide, so that the jobs check their
+# slices against the same list.
+proc write_plan(
+  ctx: context.Context,
+  profile: TestProfile,
+  privileged: Bool,
+) [fs, process, env, error, io] {
+  let directory = plan_directory(ctx)
+  directory.mkdir()
+  let units = [spec.stage for spec in rust_plan(ctx, profile, privileged)? if spec.stage != products_stage]
+  json.write(directory / "rust-units.json", units)
+  json.write(directory / "native-ids.json", list_native(ctx, profile)?)
+}
+
+# Runs this job's Rust units, each with its own libtest records, and records
+# how long each took.
+proc run_rust_shard(
+  ctx: context.Context,
+  profile: TestProfile,
+  privileged: Bool,
+  shard: ci_shards.Shard,
+  records: Path,
+) [fs, process, env, time, error, io] {
+  let plan = rust_plan(ctx, profile, privileged)?
+  let units = [spec for spec in plan if spec.stage != products_stage]
+  let timings = ci_shards.read_timings(ctx.root)?
+  let chosen = ci_shards.select([spec.stage for spec in units], timings.rust, shard).to_set()
+  run_commands([spec for spec in plan if spec.stage == products_stage])
+  let times: List[ci_shards.UnitTime] = collect {
+    for spec in units {
+      continue unless spec.stage in chosen
+      let directory = fp"{records}/cargo/{spec.stage}"
+      directory.mkdir()
+      let started = time.monotonic()?
+      env ({XSH_CARGO_TIMINGS_DIR: directory.display()}) {
+        run_commands([spec])
+      }
+      yield ci_shards.UnitTime(unit: spec.stage, ms: (time.monotonic()? - started) / 1000000)
+    }
+  }
+  json.write(fp"{records}/rust-units.json", times)
+}
+
+# The `xsht test` filters that select this job's slice of the native tests;
+# none when the job is the only one, so that it runs the whole suite.
+proc native_selection(
+  ctx: context.Context,
+  profile: TestProfile,
+  shard: ci_shards.Shard,
+) [fs, process, env, error, io] -> Result[List[Str], Error] {
+  return [] when shard.count == 1
+  let planned = plan_directory(ctx) / "native-ids.json"
+  let ids: List[Str] = if planned.exists() { json.read(planned)?.require()? } else { list_native(ctx, profile)? }
+  ci_shards.native_filters(ids, ci_shards.read_timings(ctx.root)?.native, shard)
+}
+
 ## Runs process and library unit tests, followed by one full native suite, and
-## records Cargo per-test times and native schedule events for ranking.
+## records Cargo per-test times and native schedule events for ranking. A CI
+## job runs one part of the contract and, for the Rust and native parts, one
+## shard of it.
 export proc full(
   ctx: context.Context,
   profile: TestProfile,
   privileged = false,
   part = All,
-) [fs, process, env, error, io] -> Result[Unit, Error] {
+  shard = ci_shards.Shard(index: 1, count: 1),
+) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   let records = test_records(ctx)
   records.remove()
   let cargo_records = fp"{records}/cargo"
@@ -417,23 +497,34 @@ export proc full(
   fp"{records}/commit".write(commit.stdout)
   env ({XSH_CARGO_TIMINGS_DIR: cargo_records.display()}) {
     match part {
+      Build => {
+        run_commands(product_builds(ctx, profile, all_products())?)
+        run_commands(rust_prebuilds(ctx, profile, privileged)?)
+        run_commands(lean_corpus_writers(ctx, profile)?)
+        write_plan(ctx, profile, privileged)
+      }
+      Rust => {
+        json.write(fp"{records}/shard.json", {suite: "rust", index: shard.index, count: shard.count})
+        run_rust_shard(ctx, profile, privileged, shard, records)
+      }
       Native => run_commands(product_builds(ctx, profile, all_products())?)
-      else => {
+      All => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
         run_commands(rust_plan(ctx, profile, privileged)?)
-        if part == Rust {
-          run_commands(lean_corpus_writers(ctx, profile)?)
-        }
       }
     }
   }
-  return when part == Rust
-  native(ctx, profile, ["--events-jsonl", fp"{records}/native-events.jsonl".display()])
+  return when part == Rust or part == Build
+  let selection = native_selection(ctx, profile, shard)?
+  if part == Native {
+    json.write(fp"{records}/shard.json", {suite: "native", index: shard.index, count: shard.count})
+  }
+  native(ctx, profile, [@selection, "--events-jsonl", fp"{records}/native-events.jsonl".display()])
 }
 
 ## Runs the complete ordinary test contract in the verification profile by
 ## default; release remains available for final verification.
-export proc rust(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc rust(ctx: context.Context) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   full(ctx, execution_profile()?)
 }
 
@@ -465,6 +556,6 @@ export proc linux_test(ctx: context.Context, ci: Bool) [fs, process, env, error,
 }
 
 ## Runs the same filtered process and native gates on the selected Darwin target.
-export proc macos_ci(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc macos_ci(ctx: context.Context) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   full(ctx, execution_profile()?)
 }

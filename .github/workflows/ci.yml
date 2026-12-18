@@ -26,15 +26,11 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  test:
+  build:
     if: ${{ github.event.pull_request.draft != true }}
-    name: Test on Ubuntu (${{ matrix.part }})
+    name: Build the Linux test products
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [rust, native]
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -42,6 +38,13 @@ jobs:
         with:
           lfs: true
           persist-credentials: false
+
+      # The pull overlaps the tool install and the Forge restore.
+      - name: Start pulling the pinned Linux test image
+        run: |
+          mkdir -p .work/ci .work/tmp
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
 
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
@@ -53,39 +56,38 @@ jobs:
         with:
           target: aarch64-unknown-linux-musl
 
-      - name: Pull pinned Linux test image
+      - name: Wait for the image pull
         run: |
-          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          docker pull --platform linux/arm64 "$image"
+          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
+          cat .work/ci/pull.log
+          test "$(cat .work/ci/pull.status)" = 0
 
-      - name: Allow unprivileged user namespaces
-        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      # Cargo compares source times with its build outputs. A fixed time older
+      # than every output keeps the build fresh in the jobs that unpack it.
+      - name: Pin the source file times
+        run: git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
 
-      - name: Give the test user the checkout
+      - name: Build every product and test executable once
+        env:
+          XSH_CI_TEST_PART: build
         run: |
           mkdir -p .work/tmp
-          sudo chown -R 1000:1000 .
-
-      - name: Ensure Linux tests pass
-        env:
-          XSH_CI_TEST_PART: ${{ matrix.part }}
-        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
-
-      - uses: laputa-systems/buildlib/forge-save@v0.15.0
-        if: matrix.part == 'rust'
-        with:
-          key: ${{ steps.forge.outputs.key }}
-          cache-hit: ${{ steps.forge.outputs.cache-hit }}
-          container: 'true'
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
       - name: Return the checkout to the runner
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .
 
-      # The Rust half writes the lexer and grammar corpora (several hundred MB,
-      # so not committed); the lean-corpora job checks them against the Lean.
+      - name: Pack the build for the test jobs
+        run: |
+          mkdir -p .work/ci
+          tar -cf - target | zstd -T0 -3 -q -o .work/ci/test-target.tar.zst
+          ls -l .work/ci
+
+      # The build job writes the lexer and grammar corpora (several hundred MB,
+      # so not committed); lean-corpora checks them against the Lean without
+      # waiting for the tests.
       - name: Upload the lexer and grammar corpora
-        if: matrix.part == 'rust'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: lean-grammar-corpora
@@ -94,6 +96,154 @@ jobs:
             .work/grammar-corpus.jsonl
           if-no-files-found: error
           retention-days: 1
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-plan
+          path: .work/ci-plan
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-target
+          path: .work/ci/test-target.tar.zst
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: laputa-systems/buildlib/forge-save@v0.15.0
+        with:
+          key: ${{ steps.forge.outputs.key }}
+          cache-hit: ${{ steps.forge.outputs.cache-hit }}
+          container: 'true'
+
+  # Each shard runs its slice of one suite from the shared build. The slices
+  # come from dev/ci-timings.json; `test-gate` proves that together they ran
+  # every test once.
+  test:
+    needs: build
+    if: ${{ github.event.pull_request.draft != true }}
+    name: Test shard ${{ matrix.part }} ${{ matrix.shard }}
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: rust, shard: 1/2, id: rust-1}
+          - {part: rust, shard: 2/2, id: rust-2}
+          - {part: native, shard: 1/3, id: native-1}
+          - {part: native, shard: 2/3, id: native-2}
+          - {part: native, shard: 3/3, id: native-3}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+
+      # The image pull overlaps the downloads and the tool install.
+      - name: Start pulling the pinned Linux test image
+        run: |
+          mkdir -p .work/ci .work/tmp
+          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: test-plan
+          path: .work/ci-plan
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: test-target
+          path: .work/ci
+
+      - name: Unpack the shared build
+        run: |
+          zstd -dc .work/ci/test-target.tar.zst | tar -x
+          rm .work/ci/test-target.tar.zst
+          git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
+          echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
+
+      - uses: laputa-systems/buildlib/setup@v0.15.0
+        with:
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - name: Wait for the image pull
+        run: |
+          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
+          cat .work/ci/pull.log
+          test "$(cat .work/ci/pull.status)" = 0
+
+      - name: Allow unprivileged user namespaces
+        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+
+      - name: Give the test user the checkout
+        run: sudo chown -R 1000:1000 .
+
+      - name: Ensure Linux tests pass
+        env:
+          XSH_CI_TEST_PART: ${{ matrix.part }}
+          XSH_CI_SHARD: ${{ matrix.shard }}
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
+
+      - name: Return the checkout to the runner
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
+
+      - name: Upload what this shard ran
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-records-${{ matrix.id }}
+          path: .work/test-records/latest
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The required checks keep their names. A gate passes only when the build and
+  # every shard passed and the shards together ran each test exactly once.
+  test-gate:
+    needs: [build, test]
+    if: ${{ always() && github.event.pull_request.draft != true }}
+    name: Test on Ubuntu (${{ matrix.part }})
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rust, native]
+    permissions:
+      contents: read
+    steps:
+      - name: Require the build and every shard to have passed
+        if: needs.build.result != 'success' || needs.test.result != 'success'
+        run: |
+          echo "::error::build=${{ needs.build.result }} test shards=${{ needs.test.result }}"
+          exit 1
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: test-plan
+          path: .work/ci-plan
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: test-records-${{ matrix.part }}-*
+          path: .work/records
+
+      - name: Check that the shards ran every test once
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_shards.xsh -- verify "${{ matrix.part }}" .work/ci-plan .work/records/*
 
   test-x86_64-pilot:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.x86_64_pilot }}
@@ -248,7 +398,7 @@ jobs:
 
   lean-corpora:
     name: Check the Rust lexer and grammar against the Lean definitions
-    needs: test
+    needs: build
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     permissions:

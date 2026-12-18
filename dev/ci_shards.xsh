@@ -1,0 +1,328 @@
+##! Splits the Linux CI suites across jobs and checks that the split ran every
+##! unit once.
+##!
+##! The units of the Rust suite are its Cargo test commands and the units of
+##! the native suite are its test files. A job runs one shard, `INDEX/COUNT`,
+##! of a suite's units. Units are packed largest first into the lightest shard,
+##! weighted by the milliseconds recorded for them in `dev/ci-timings.json`. A
+##! unit with no record weighs the median of the recorded units, and with no
+##! records at all every unit weighs one, so the shards then hold equal counts.
+##! Every job derives the same partition from the same units and records.
+##!
+##!     xsh dev/ci_shards.xsh -- verify rust|native PLAN_DIR RECORDS_DIR...
+##!     xsh dev/ci_shards.xsh -- timings RECORDS_DIR...
+
+## The two suites that CI splits.
+export enum Suite { Rust, Native }
+
+## One job's slice of a suite: slice `index` of `count`, counting from 1.
+export type Shard = {index: Int, count: Int}
+
+## Recorded run time in milliseconds of the units of each suite.
+export type Timings = {native: Map[Int], rust: Map[Int]}
+
+## Where the recorded times live, relative to the repository root.
+export const TIMINGS_FILE = "dev/ci-timings.json"
+
+## The name of the one test that runs alone as its own unit, in the Cargo test
+## binary whose other tests form the unit that follows.
+export const SPLIT_FILTER = "lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus"
+
+## The unit of the test whose name holds `SPLIT_FILTER`.
+export const SPLIT_FOCUSED = "test-xsht-lint-format"
+
+## The unit of the other tests of that binary.
+export const SPLIT_REST = "test-xsht"
+
+## A shard that is not `INDEX/COUNT`; a planned unit that no job ran, that ran
+## twice or that nobody planned; a native test that did not pass; or a record
+## that has the wrong shape.
+export error ShardError =
+  BadShard(text: Str) |
+  Uncovered(suite: Suite, unit: Str) |
+  Repeated(suite: Suite, unit: Str) |
+  Unplanned(suite: Suite, unit: Str) |
+  NotPassed(suite: Suite, unit: Str) |
+  BadShape(detail: Str)
+
+type Ranked = {key: Int, unit: Str, ms: Int}
+
+## Parses `INDEX/COUNT`, with `1 <= INDEX <= COUNT`.
+export pure parse_shard(text: Str) -> Result[Shard, Error] {
+  let parts = text.split("/")
+  guard parts.len() == 2 else { return Err(ShardError.BadShard(text:)) }
+  let index = parts[0].parse_int() ?? 0
+  let count = parts[1].parse_int() ?? 0
+  guard index >= 1 and index <= count else { return Err(ShardError.BadShard(text:)) }
+  Shard(index:, count:)
+}
+
+## The test file of a native test ID, `FILE::NAME`.
+export pure native_file(id: Str) -> Str {
+  id.split("::", maxsplit: 1)[0]
+}
+
+pure median(values: List[Int]) -> Int {
+  let ordered = values |> sort()
+  ordered[ordered.len() / 2]
+}
+
+# The units with their weights, heaviest first and equal weights in name
+# order. A unit without a record weighs the median record, and one without any
+# record weighs one.
+pure ranked(units: List[Str], recorded: Map[Int]) -> List[Ranked] {
+  let known = [recorded.get(unit) ?? 0 for unit in units if unit in recorded]
+  let fallback = if known.is_empty() { 1 } else { median(known) }
+  let names = units |> sort()
+  let total = names.len()
+  let ranks = {[names[index]]: index for index in range(total)}
+  let items = [
+    Ranked(
+      key: (recorded.get(unit) ?? fallback) * (total + 1) + total - (ranks.get(unit) ?? 0),
+      unit:,
+      ms: recorded.get(unit) ?? fallback,
+    ) for unit in units
+  ]
+  items |> sort-by(desc: true) .key
+}
+
+## Packs `units` into `count` shards, heaviest unit first into the shard with
+## the least weight so far, the lowest index on a tie. Each shard lists its
+## units in name order, so the partition does not depend on the order of `units`.
+export pure partition(units: List[Str], recorded: Map[Int], count: Int) -> List[List[Str]] {
+  var loads = [0 for index in range(count)]
+  var shards: List[List[Str]] = [[] for index in range(count)]
+  for item in ranked(units, recorded) {
+    var lightest = 0
+    for index in range(count) {
+      lightest = index when loads[index] < loads[lightest]
+    }
+    loads[lightest] += item.ms
+    shards[lightest] += [item.unit]
+  }
+  [shard |> sort() for shard in shards]
+}
+
+## The units of `shard`, in the order of `units`.
+export pure select(units: List[Str], recorded: Map[Int], shard: Shard) -> List[Str] {
+  let chosen = partition(units, recorded, shard.count)[shard.index - 1].to_set()
+  [unit for unit in units if unit in chosen]
+}
+
+## The `xsht test` filters that select the native tests of the files in `shard`.
+## A filter is a file followed by `::`, which only IDs of that file contain, so a
+## test runs with its file and a new test lands in exactly one shard.
+export pure native_filters(ids: List[Str], recorded: Map[Int], shard: Shard) -> List[Str] {
+  let files = [native_file(id) for id in ids] |> unique-by .
+  [f"{file}::" for file in select(files, recorded, shard)]
+}
+
+## Requires that `ran` holds every planned unit once and nothing else.
+export pure check_once(suite: Suite, planned: List[Str], ran: List[Str]) -> Result[Unit, Error] {
+  var counts: Map[Int] = {}
+  for unit in ran {
+    counts[unit] = (counts.get(unit) ?? 0) + 1
+  }
+  for unit in planned {
+    let times = counts.get(unit) ?? 0
+    return Err(ShardError.Uncovered(suite:, unit:)) when times == 0
+    return Err(ShardError.Repeated(suite:, unit:)) when times > 1
+  }
+  let known = planned.to_set()
+  for unit in ran {
+    return Err(ShardError.Unplanned(suite:, unit:)) when unit not in known
+  }
+  Ok(())
+}
+
+## The tests of the two halves of the split binary are disjoint by name: the
+## focused unit ran only tests that hold the filter and the rest ran none.
+export pure check_split(focused: List[Str], rest: List[Str]) -> Result[Unit, Error] {
+  for name in focused {
+    return Err(ShardError.Unplanned(suite: Rust, unit: name)) unless SPLIT_FILTER in name
+  }
+  for name in rest {
+    return Err(ShardError.Repeated(suite: Rust, unit: name)) when SPLIT_FILTER in name
+  }
+  Ok(())
+}
+
+## The recorded times of the repository; an absent file records nothing.
+export proc read_timings(root: Path) [fs, error] -> Result[Timings, Error] {
+  let file = fp"{root}/{TIMINGS_FILE}"
+  return Timings(native: {}, rust: {}) unless file.exists()
+  json.read(file)?.require()?
+}
+
+## One job's record of the slice it ran, kept in its records directory.
+export type ShardRecord = {suite: Str, index: Int, count: Int}
+
+## A Rust unit and the milliseconds its command took.
+export type UnitTime = {unit: Str, ms: Int}
+
+type EventKind = {event: Str}
+
+type CaseResult = {case_id: Str, outcome: Str, duration_ns: Int}
+
+type Finished = {id: Str, ns: Int}
+
+# The finished native cases of one events file, each of which passed or was
+# skipped.
+proc finished_cases(file: Path) [fs, error] -> Result[List[Finished], Error] {
+  collect {
+    for line in file.read_lines()? {
+      let decoded = json.decode(line)?
+      continue unless decoded.require(EventKind)?.event == "case_finished"
+      let result = decoded.require(CaseResult)?
+      return Err(ShardError.NotPassed(suite: Native, unit: result.case_id)) when result.outcome not in ["passed", "skipped"]
+      yield Finished(result.case_id, result.duration_ns)
+    }
+  }
+}
+
+pure suite_of(text: Str) -> Result[Suite, Error] {
+  match text {
+    "rust" => Ok(Rust)
+    "native" => Ok(Native)
+    else => Err(ShardError.BadShape(detail: f"unknown suite {text}"))
+  }
+}
+
+# The test names in a libtest output, one per `test NAME ... STATUS` line.
+pure libtest_names(text: Str) -> List[Str] {
+  let rows = [line.fields() for line in text.lines() if line.starts_with("test ")]
+  [fields[1] for fields in rows if fields.len() > 2 and fields[2] == "..."]
+}
+
+# The tests that one Rust unit ran, from the libtest outputs in its directory.
+proc unit_tests(records: Path, unit: Str) [fs, error] -> Result[List[Str], Error] {
+  let directory = fp"{records}/cargo/{unit}"
+  return [] unless directory.exists()
+  collect {
+    for entry in fs.children(directory)? {
+      yield @libtest_names(entry.path.read_text()?)
+    }
+  }
+}
+
+type Job = {directory: Path, suite: Suite, index: Int, count: Int}
+
+proc read_jobs(records: List[Path]) [fs, error] -> Result[List[Job], Error] {
+  collect {
+    for directory in records {
+      let record = json.read(fp"{directory}/shard.json")?.require(ShardRecord)?
+      yield Job(directory:, suite: suite_of(record.suite)?, index: record.index, count: record.count)
+    }
+  }
+}
+
+# The jobs of a suite are slices 1 to COUNT of one count, each once.
+pure check_slices(jobs: List[Job]) -> Result[Unit, Error] {
+  return Err(ShardError.BadShape(detail: "no job ran a slice of the suite")) when jobs.is_empty()
+  let expected = [index + 1 for index in range(jobs[0].count)]
+  let found = [job.index for job in jobs] |> sort()
+  let counts = [job.count for job in jobs] |> unique-by .
+  return Err(ShardError.BadShape(detail: "the jobs of a suite are not slices 1 to COUNT, each once")) when found != expected or counts.len() != 1
+  Ok(())
+}
+
+## Checks the records of the jobs of one suite against the plan: each Rust unit
+## or each native test ran in exactly one job, every native test passed or was
+## skipped, and the jobs are slices 1 to COUNT.
+export proc verify(suite: Suite, plan: Path, records: List[Path]) [fs, error] -> Result[Unit, Error] {
+  let jobs = [job for job in read_jobs(records)? if job.suite == suite]
+  check_slices(jobs)
+  match suite {
+    Rust => {
+      let ran: List[Str] = collect {
+        for job in jobs {
+          let times = json.read(fp"{job.directory}/rust-units.json")?.require(List[UnitTime])?
+          check_split(unit_tests(job.directory, SPLIT_FOCUSED)?, unit_tests(job.directory, SPLIT_REST)?)
+          yield @[time.unit for time in times]
+        }
+      }
+      check_once(Rust, json.read(fp"{plan}/rust-units.json")?.require()?, ran)
+    }
+    Native => {
+      let ran: List[Str] = collect {
+        for job in jobs {
+          yield @[case.id for case in finished_cases(fp"{job.directory}/native-events.jsonl")?]
+        }
+      }
+      check_once(Native, json.read(fp"{plan}/native-ids.json")?.require()?, ran)
+    }
+  }
+}
+
+## Sums the records of the jobs into the contents of `TIMINGS_FILE`: a Rust unit's
+## command time and the case time of each native file, at least a millisecond.
+export proc recorded_times(records: List[Path]) [fs, error] -> Result[Timings, Error] {
+  var native_ns: Map[Int] = {}
+  var rust: Map[Int] = {}
+  for directory in records {
+    let record = json.read(fp"{directory}/shard.json")?.require(ShardRecord)?
+    match suite_of(record.suite)? {
+      Rust => {
+        for time in json.read(fp"{directory}/rust-units.json")?.require(List[UnitTime])? {
+          rust[time.unit] = time.ms
+        }
+      }
+      Native => {
+        for case in finished_cases(fp"{directory}/native-events.jsonl")? {
+          let file = native_file(case.id)
+          native_ns[file] = (native_ns.get(file) ?? 0) + case.ns
+        }
+      }
+    }
+  }
+  Timings(native: {[file]: ns / 1000000 + 1 for {key: file, value: ns} in native_ns}, rust:)
+}
+
+proc run_command(argv: List[Str]) [fs, error, io] -> Result[Unit, Error] {
+  let paths = [fp"{word}" for word in argv[1..]]
+  match argv[0] {
+    "verify" if argv.len() >= 4 => verify(suite_of(argv[1])?, paths[1], paths[2..])
+    "timings" if ! paths.is_empty() => {
+      print (json.encode(recorded_times(paths)?, pretty: true)?)
+    }
+    else => Err(ShardError.BadShard(text: argv.join(" ")))
+  }
+}
+
+proc main(...argv: List[Str]) [fs, error, io] {
+  guard ! argv.is_empty() else {
+    eprint "ci_shards: expected verify SUITE PLAN_DIR RECORDS_DIR... or timings RECORDS_DIR..."
+    exit 2
+  }
+  match run_command(argv) {
+    Ok(_) => {}
+    Err(ShardError.BadShard {text, ..}) => {
+      eprint f"ci_shards: cannot use '{text}': expected verify SUITE PLAN_DIR RECORDS_DIR... or timings RECORDS_DIR..."
+      exit 2
+    }
+    Err(ShardError.Uncovered {unit, ..}) => {
+      eprint f"ci_shards: no job ran {unit}"
+      exit 1
+    }
+    Err(ShardError.Repeated {unit, ..}) => {
+      eprint f"ci_shards: {unit} ran more than once"
+      exit 1
+    }
+    Err(ShardError.Unplanned {unit, ..}) => {
+      eprint f"ci_shards: {unit} ran but is not in the plan"
+      exit 1
+    }
+    Err(ShardError.NotPassed {unit, ..}) => {
+      eprint f"ci_shards: {unit} did not pass"
+      exit 1
+    }
+    Err(ShardError.BadShape {detail, ..}) => {
+      eprint f"ci_shards: {detail}"
+      exit 1
+    }
+    Err(error) => {
+      eprint f"ci_shards: {error.message}"
+      exit 1
+    }
+  }
+}

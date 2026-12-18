@@ -1,5 +1,6 @@
 ##! Container-internal lifecycle commands invoked directly by Docker through XSH.
 use build
+use ci_shards
 use context
 use dist
 use docker
@@ -37,7 +38,7 @@ proc ensure_container_test_identity(ctx: context.Context) [fs, process, env, err
 }
 
 ## Runs target-correct process, debug, native, and privileged gates.
-export proc linux_developer_test(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc linux_developer_test(ctx: context.Context) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   stages.ensure_dir(ctx.target_dir)
   defer docker.repair_mounted_outputs(ctx)
   ensure_container_test_identity(ctx)
@@ -45,13 +46,14 @@ export proc linux_developer_test(ctx: context.Context) [fs, process, env, error,
     ["git", "config", "--global", "--add", "safe.directory", ctx.root.display()], ctx.root, {}))
   let repeat = env.get_or("XSH_OS_STRESS_REPEAT", "25")?
   let part = test_workflows.test_part(env.get_or("XSH_CI_TEST_PART", "all")?)?
+  let shard = ci_shards.parse_shard(env.get_or("XSH_CI_SHARD", "1/1")?)?
   env ({XSH_OS_STRESS_REPEAT: repeat}) {
-    test_workflows.full(ctx, test_workflows.execution_profile()?, privileged: true, part:)
+    test_workflows.full(ctx, test_workflows.execution_profile()?, privileged: true, part:, shard:)
   }
 }
 
 ## Developer and CI Linux tests share the same target and gate contract.
-export proc linux_ci_test(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc linux_ci_test(ctx: context.Context) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   linux_developer_test(ctx)
 }
 
