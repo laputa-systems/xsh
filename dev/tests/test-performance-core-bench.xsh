@@ -675,6 +675,20 @@ test test_the_bench_entry_compares_text_commands_when_python_is_present { |ctx|
   }
 }
 
+# Keep failure output safe to print and bound reads even if a child was noisy.
+proc bench_capture_head(path: Path) [fs] -> Str {
+  let info = fs.stat(path, follow_symlinks: false) ?? { |failure| return f"unavailable: {failure.message}" }
+  if info.kind != "file" {
+    return f"unavailable: expected a regular file, got {info.kind}"
+  }
+
+  let length = if info.size > 1024 { 1024 } else { info.size }
+  match bytes.read_at(path, 0, length, regular: true) {
+    Ok(sample) => f"{sample.len()}/{info.size} bytes (base64): {sample.base64()}"
+    Err(failure) => f"unavailable: {failure.message}"
+  }
+}
+
 test test_a_terminating_signal_cancels_the_bench_run_and_removes_its_work { |ctx|
   let directory = scratch(ctx, "entry-signal")?
   let xsh = fp"{directory}/xsh"
@@ -713,10 +727,10 @@ test test_a_terminating_signal_cancels_the_bench_run_and_removes_its_work { |ctx
     if let child = process.wait_timeout([handle], 6s)? {
       let status = child.status.shell_code()?
       assert status == codes.get(name)?, f"{name}: got {status}"
+      assert ! work.exists()?, f"{name}: workspace was left behind; exited={child.status.exited()}; stdout={bench_capture_head(stdout)}; stderr={bench_capture_head(stderr)}"
     } else {
       test.fail(f"{name}: benchmark did not stop")
     }
-    assert ! work.exists()?, f"{name}: workspace was left behind"
     assert stderr.read_text()? == "measurement interrupted; temporary work was removed\n"
   }
 }
