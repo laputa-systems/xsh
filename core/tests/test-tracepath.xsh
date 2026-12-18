@@ -24,12 +24,14 @@ proc need_loopback(family: Str) [process, net, error] {
   let domain = if family == "inet6" { c.AF_INET6 } else { c.AF_INET }
   let address = if family == "inet6" { "::1" } else { "127.0.0.1" }
   let probe = linux.socket(domain, c.SOCK_DGRAM) ?? { |_|
-    test.skip(f"UDP over {family} is not available")
+    eprint f"could not open a UDP probe for {family}"
+    test.skip("requires a UDP socket for the requested address family")
     return
   }
   defer unix.close_fd(probe)
   if let Err(_) = linux.bind(probe, {family: family, address: address, port: 0}) {
-    test.skip(f"{address} is not configured here")
+    eprint f"could not bind the {family} loopback probe to {address}"
+    test.skip("requires a configured loopback address")
   }
   Ok()
 }

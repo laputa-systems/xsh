@@ -41,21 +41,22 @@ pub fn main() -> ExitCode {
     };
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
 
-    if args.first().and_then(|word| word.to_str()).is_some_and(|word| VERSION.names.contains(&word)) {
+    if let Some(option) = args.first().and_then(|word| word.to_str())
+        && (VERSION.names.contains(&option) || option == STARTUP.names[0])
+    {
         if let Err(message) = validate_text_arguments(&args) {
             eprintln!("xsh: {message}");
             return ExitCode::from(2);
+        }
+        if args.len() != 1 {
+            eprintln!("xsh: {option} does not take arguments");
+            return ExitCode::from(2);
+        }
+        if option == STARTUP.names[0] {
+            return finish(run_startup());
         }
         println!("{}", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION")));
         return ExitCode::SUCCESS;
-    }
-
-    if args.first().and_then(|word| word.to_str()) == Some(STARTUP.names[0]) {
-        if let Err(message) = validate_text_arguments(&args) {
-            eprintln!("xsh: {message}");
-            return ExitCode::from(2);
-        }
-        return finish(run_startup());
     }
 
     match parse_run(args) {

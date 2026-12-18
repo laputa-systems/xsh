@@ -621,6 +621,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
+### XSH-528 · P3 · Cover callable signature annotation lint behavior natively
+
+- **Area:** Agent-first XSHT
+- **Where:** `crates/xsht/tests/lint.rs` (export signature and default parameter annotation tests), `tests/xsh/lint2-annotations.xsh`
+- **Problem:** Native tests do not exercise the CLI cases for declaring an inferred export signature or refusing to remove an explicit default parameter type that matters.
+- **Recommendation:** Port all 16 source cases through the real lint command, preserving exact fixes, no-op cases and checker acceptance. Pair the Rust and native tests on the same revision before deleting redundant Rust behavior. Retain the internal zero-width fix-span invariant in Rust unless exposed independently.
+- **Fix with:** test-audit
+- **Effort:** S
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules

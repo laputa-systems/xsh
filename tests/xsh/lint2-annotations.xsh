@@ -193,3 +193,88 @@ test test_local_inference_annotation_fix_requires_an_identical_material_contract
     assert fixed(script(ctx, source)?, "lint.needless-annotation")? == source, source
   }
 }
+
+const signature_docs = "##! Callable contract fixture.\n## Exported callable.\n"
+
+test test_export_signature_annotation_fixes_only_missing_parts { |ctx|
+  let rule = "lint.declare-export-signature"
+  let cases = [
+    {
+      source: "export pure answer() { 42 }\n",
+      expected: "export pure answer() -> Int { 42 }\n",
+    },
+    {
+      source: "export proc answer() { 42 }\n",
+      expected: "export proc answer() [] -> Result[Int, Error] { 42 }\n",
+    },
+    {
+      source: "export pure add(value = 2) { value + 1 }\n",
+      expected: "export pure add(value = 2) -> Int { value + 1 }\n",
+    },
+    {
+      source: "export pure double(value: Int) { value * 2 }\n",
+      expected: "export pure double(value: Int) -> Int { value * 2 }\n",
+    },
+    {
+      source: "export proc clock() { time.now() }\n",
+      expected: "export proc clock() [time] -> Result[Int, Error] { time.now() }\n",
+    },
+  ]
+  for {source, expected} in cases {
+    let file = script(ctx, signature_docs + source)?
+    assert_checked(file)
+    let rewritten = signature_docs + expected
+    let reported = lint(file, ["--only", rule])?
+    assert reported.status.exited_with(1), reported.stderr
+    assert reported.stderr.split(f"warn[{rule}]").len() == 2, reported.stderr
+    assert fixed(file, rule)? == rewritten, file.read_text()?
+    assert_checked(file)
+    let repeated = lint(file, ["--only", rule, "--fix"])?
+    assert repeated.status.exited_with(0) and rule not in repeated.stderr, repeated.stderr
+    assert file.read_text()? == rewritten
+  }
+}
+
+test test_export_signature_annotation_leaves_complete_private_or_unresolved_signatures { |ctx|
+  let rule = "lint.declare-export-signature"
+  for source in [
+    "export stream values() { yield 42 }\n",
+    "export pure identity(value) { value }\n",
+    "pure answer() { 42 }\n",
+    "export pure answer() -> Int { 42 }\n",
+    "export proc answer() [] -> Int { 42 }\n",
+  ] {
+    let complete = if source.starts_with("export ") { signature_docs + source } else { source }
+    let file = script(ctx, complete)?
+    assert_checked(file)
+    let report = lint(file, ["--only", rule, "--fix"])?
+    assert report.status.exited_with(0) and rule not in report.stderr, report.stderr
+    assert file.read_text()? == complete
+  }
+}
+
+test test_default_parameter_annotation_retains_domains_and_comments { |ctx|
+  let rule = "lint.default-param-type"
+  for source in [
+    "pure choose(value: UInt = 4) -> UInt { value }\n",
+    "pure choose(value: Int? = 4) -> Int? { value }\n",
+    "pure choose(value: Int? = null) -> Int? { value }\n",
+    "pure choose(value: List[Int] = []) -> List[Int] { value }\n",
+    "type Config = {jobs: Int}\npure choose(value: Config = {jobs: 4}) -> Config { value }\n",
+  ] {
+    let file = script(ctx, source)?
+    assert_checked(file)
+    let report = lint(file, ["--only", rule, "--fix"])?
+    assert report.status.exited_with(0) and rule not in report.stderr, report.stderr
+    assert file.read_text()? == source
+  }
+
+  # A comment immediately inside the annotation is rejected by the grammar.
+  # Lint must not rewrite the malformed source or drop its comment.
+  let malformed = "pure choose(value:\n# keep this contract comment\nInt = 4) -> Int { value }\n"
+  let file = script(ctx, malformed)?
+  let refused = run.capture --text --accept=[0, 1, 2] "xsht" lint --only $rule --fix $file
+  assert refused.status.exited_with(2), refused.stderr
+  assert "err[parse.expected-ident]" in refused.stderr and rule not in refused.stderr, refused.stderr
+  assert file.read_text()? == malformed
+}
