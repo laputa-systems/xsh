@@ -45,7 +45,12 @@ jobs:
         run: |
           mkdir -p .work/ci .work/tmp
           image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          (if docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; then echo 0; else echo "$?"; fi >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+          (
+            rc=0
+            docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null || rc=$?
+            printf '%s\n' "$rc" >.work/ci/pull.status.tmp
+            mv .work/ci/pull.status.tmp .work/ci/pull.status
+          ) >/dev/null 2>&1 </dev/null &
 
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
@@ -149,6 +154,9 @@ jobs:
         if: always()
         with:
           name: forge-build-timings-${{ github.run_id }}-${{ github.run_attempt }}
-          path: source/.work/ci/build-profile/
+          path: |
+            source/.work/ci/build-profile/
+            source/.work/ci/pull.log
+            source/.work/ci/pull.status
           if-no-files-found: error
           retention-days: 1
