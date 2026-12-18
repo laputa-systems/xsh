@@ -21,6 +21,15 @@ let value: Result[Int] = try { assert false; 1 }
 let held = value?
 log += 1
 
+question failure unwinds script	3	9
+var log = 0
+errdefer { log += 7 }
+defer { log += log }
+log += 1
+let value: Result[Int] = try { assert false, "question cleanup original error"; 1 }
+let held = value?
+log += 10
+
 fallback	0	5
 var log = 0
 let value: Result[Int] = try { assert false; 1 }
