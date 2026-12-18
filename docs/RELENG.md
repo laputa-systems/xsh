@@ -282,12 +282,18 @@ contain, whose Test and Lint runs passed.
 
 ### With the workflow
 
+Darwin releases from `laputa-systems/xsh` on `master` use the
+`smol-macos-arm64-xcode27` runner. Forks and other refs use `xcode-27`.
+The build and test logs include CPU time and peak resident memory.
+The Darwin checkout has no Git LFS objects. If that changes, provision
+Git LFS on the guest before enabling LFS checkout.
+
 `.github/workflows/release.yml` checks when Test or Lint finishes on a push to
 master. Publication requires the latest exact-commit push run of both workflows
 to pass. A commit that already has its release is skipped. The prerelease
 publishes as soon as the Linux assets are built, using `cargo dev release
 validate|archive --targets` for the Linux triples. The Darwin assets, their archive and the full `SHA256SUMS` are
-added when the hosted macOS build finishes, after a check that the Linux
+added when the macOS build finishes, after a check that the Linux
 archive checksums are unchanged. Dispatch the workflow to release a master
 commit by hand; dispatch requires every other workflow on the commit to be
 green.

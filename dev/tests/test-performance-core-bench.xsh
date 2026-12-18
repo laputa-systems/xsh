@@ -678,9 +678,7 @@ test test_the_bench_entry_compares_text_commands_when_python_is_present { |ctx|
 # Keep failure output safe to print and bound reads even if a child was noisy.
 proc bench_capture_head(path: Path) [fs] -> Str {
   let info = fs.stat(path, follow_symlinks: false) ?? { |failure| return f"unavailable: {failure.message}" }
-  if info.kind != "file" {
-    return f"unavailable: expected a regular file, got {info.kind}"
-  }
+  return f"unavailable: expected a regular file, got {info.kind}" when info.kind != "file"
 
   let length = if info.size > 1024 { 1024 } else { info.size }
   match bytes.read_at(path, 0, length, regular: true) {
