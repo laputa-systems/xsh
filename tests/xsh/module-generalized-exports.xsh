@@ -564,12 +564,12 @@ test test_static_module_holds_a_callable_inside_a_value_entry { |ctx|
     let output = test.expect(ctx, f"use hs\nuse holders\ntype K = module {{ export let {entry} }}\npure need(m: K) -> Int {{ 1 }}\nprint need(holders)\n", status: 0, env: vars)?
     assert output.stdout == "1\n", f"{entry}: {output.stdout}"
   }
-  let loaded = test.expect(ctx, """use hs
+  let inferred_loaded = test.expect(ctx, """use hs
 type K = module { export let inferred: hs.H }
 let m = module.load(Path(args[0]))?.require(K)?
 print "accepted"
 """, status: 0, args: [f"{root}/holders.xsh"], env: vars)?
-  assert loaded.stdout == "accepted\n", loaded.stdout
+  assert inferred_loaded.stdout == "accepted\n", inferred_loaded.stdout
   for entry in ["plain: hs.G", "inferred: hs.G", "inu: Union[hs.G, Str]", "ua: hs.G"] {
     let contract = f"use hs\ntype K = module {{ export let {entry} }}\n"
     let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(error) => assert error is MismatchedExport }\n", status: 0, args: [f"{root}/holders.xsh"], env: vars)?
