@@ -203,6 +203,17 @@ jobs:
           echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/$name/bin/lean" --version
 
+      # Lake rebuilds a module only when its traced inputs change, so a restored
+      # build from an earlier formal/ tree costs only the changed modules.
+      - name: Restore the Lean build
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            .work/formal-build
+            .work/lake-cache
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-
+
       # Builds every module under formal/ (a superset of `lake build`), then rejects project
       # axioms, sorry, native_decide and closed coverage roots that are not project theorems.
       - name: Build every formal module and audit its axioms
@@ -264,6 +275,15 @@ jobs:
           rm "$archive"
           echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/$name/bin/lean" --version
+
+      - name: Restore the Lean build
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            .work/formal-build
+            .work/lake-cache
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-
 
       - uses: actions/download-artifact@v8.0.2
         with:
