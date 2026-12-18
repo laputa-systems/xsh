@@ -1,0 +1,104 @@
+name: Verify ordinary module cache attribution
+on:
+  push:
+    branches: [dot/xsh323-warm-attribution]
+permissions: {}
+jobs:
+  attribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Observe normal prepared module receipts
+        shell: bash -euo pipefail {0}
+        run: |
+          read -r target url size checksum rev < <(grep -m1 '^x86_64-unknown-linux-musl ' dev/bootstrap/xsh-runtime.lock)
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          curl --fail --silent --show-error --location "$url" -o "$work/xsh"
+          test "$(stat -c '%s' "$work/xsh")" = "$size"
+          printf '%s  %s\n' "$checksum" "$work/xsh" | sha256sum -c -
+          chmod 0700 "$work/xsh"
+          printf 'release=%s sha256=%s checkout=%s\n' "$rev" "$checksum" "$(git rev-parse HEAD)"
+          cat > "$work/driver.xsh" <<'XSH'
+          type Known = module { export pure run() -> Int }
+          proc main(source: Path) [fs, error] {
+            let tool = module.load(source)?.require(Known)?
+            print tool.run()
+          }
+          XSH
+          for case_name in plain record-annotated record-inferred wire-literal wire-const imported-family imported-facet; do
+            root="$work/$case_name"
+            mkdir -m 0700 -p "$root/modules" "$root/cache" "$root/default"
+            plugin="$root/modules/plugin.xsh"
+            cat > "$plugin" <<'XSH'
+          ##! Ordinary plugin fixture.
+          ## Observable value for the host driver.
+          export pure run() -> Int { 7 }
+          XSH
+            case "$case_name" in
+              record-annotated|record-inferred|wire-literal|wire-const)
+                cat >> "$plugin" <<'XSH'
+          ## The returned record schema.
+          export type Answer = {n: Int}
+          XSH
+                case "$case_name" in
+                  record-inferred)
+                    printf '%s\n' '## Produce a typed record with an inferred return.' 'export pure produce() { Answer(n: 7) }' >> "$plugin"
+                    ;;
+                  *)
+                    printf '%s\n' '## Produce a typed record with a declared return.' 'export pure produce() -> Answer { Answer(n: 7) }' >> "$plugin"
+                    ;;
+                esac
+                case "$case_name" in
+                  wire-literal)
+                    printf '%s\n' '## Unrelated wire enum.' 'export enum State: Str { Ready = "ready" }' >> "$plugin"
+                    ;;
+                  wire-const)
+                    printf '%s\n' '## Wire name.' 'const spelling = "ready"' '## Unrelated wire enum.' 'export enum State: Str { Ready = spelling }' >> "$plugin"
+                    ;;
+                esac
+                ;;
+              imported-family|imported-facet)
+                cat > "$root/modules/errhelper.xsh" <<'XSH'
+          ##! Error declaration fixture.
+          ## The ordinary imported error family.
+          export error MyError = Broken | Late : Timeout
+          XSH
+                tmp="$root/with-import.xsh"
+                printf '%s\n' '##! Ordinary plugin fixture.' 'use errhelper' '' '## Observable value for the host driver.' 'export pure run() -> Int { 7 }' > "$tmp"
+                case "$case_name" in
+                  imported-family) printf '%s\n' '## Uses the imported family.' 'export pure produce(x: Int) -> Result[Int, errhelper.MyError] { Ok(x) }' >> "$tmp";;
+                  imported-facet) printf '%s\n' '## Uses the imported facet.' 'export pure produce(x: Int) -> Result[Int, errhelper.Timeout] { Ok(x) }' >> "$tmp";;
+                esac
+                mv "$tmp" "$plugin"
+                ;;
+            esac
+            printf '\nCASE %s\n' "$case_name"
+            for phase in off cold warm1 warm2; do
+              receipt="$root/$phase.jsonl"
+              policy="$root/cache"
+              if [ "$phase" = off ]; then policy=off; fi
+              if ! XSH_MODULE_PATH="$root/modules" XDG_CACHE_HOME="$root/default" XSH_PREPARED_CACHE="$policy" XSH_PREPARED_CACHE_RECEIPT="$receipt" "$work/xsh" "$work/driver.xsh" "$plugin" > "$root/stdout" 2> "$root/stderr"; then
+                cat "$root/stderr" >&2
+                exit 1
+              fi
+              printf '7\n' | cmp - "$root/stdout"
+              test ! -s "$root/stderr"
+              test "$(wc -l < "$receipt")" -eq 1
+              printf 'RECEIPT %s %s ' "$case_name" "$phase"
+              jq -c '{entry, modules, units}' "$receipt"
+              if [ "$phase" = off ]; then
+                jq -e '.modules.disabled == 1' "$receipt" >/dev/null
+              elif [ "$phase" = cold ]; then
+                jq -e '.modules.miss == 1' "$receipt" >/dev/null
+              else
+                jq -e '((.modules.hit // 0) + (.modules.hit_checked // 0)) == 1 and (.modules.rejected // 0) == 0' "$receipt" >/dev/null
+              fi
+            done
+          done
+          printf '\nAll 28 output and receipt checks passed.\n'
