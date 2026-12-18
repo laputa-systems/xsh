@@ -1100,6 +1100,20 @@ printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
   ]
 }
 
+# Fixture setup uses its own repository, not the caller's Git state.
+proc gate_fixture_git(source: Path, args: List[Str]) [process, env, error] {
+  let unset = collect {
+    for entry in env.entries() {
+      if entry.name.starts_with(b"GIT_") {
+        yield "-u"
+        yield entry.name as Str
+      }
+    }
+  }
+  let result = run.capture --text env @unset GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C $source @args
+  assert result.status.exited_with(0), f"git {args.join(" ")}: {result.stderr.trim()}"
+}
+
 test test_gate_docker_uses_linked_worktree_common_dir_despite_git_overrides { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let root = test.temp_dir(ctx, name: "gate-linked-git")?
@@ -1107,10 +1121,14 @@ test test_gate_docker_uses_linked_worktree_common_dir_despite_git_overrides { |c
   let linked = fp"{root}/linked"
   source.mkdir()
   fp"{source}/tracked".write("tracked\n")
-  let _ = run.capture --text git -C $source init --quiet
-  let _ = run.capture --text git -C $source add .
-  let _ = run.capture --text git -C $source -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m fixture
-  let _ = run.capture --text git -C $source worktree add --quiet --detach $linked
+  env ({GIT_INDEX_FILE: f"{root}/missing-index-parent/index"}) {
+    gate_fixture_git(source, ["init", "--quiet"])
+    gate_fixture_git(source, ["add", "."])
+    gate_fixture_git(source, [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "fixture",
+    ])
+    gate_fixture_git(source, ["worktree", "add", "--quiet", "--detach", linked.display()])
+  }
   let tools = fp"{root}/tools"
   tools.mkdir()
   let log = fp"{root}/docker.log"
