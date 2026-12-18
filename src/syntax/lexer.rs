@@ -951,6 +951,13 @@ pub fn representative_token_texts() -> Vec<(TokenTag, String)> {
     texts
 }
 
+/// The integer spelling was lexed as octal, but its digits are invalid.
+pub(super) fn invalid_octal_spelling(text: &str) -> bool {
+    text.strip_prefix("0o").is_some_and(|digits| {
+        digits.is_empty() || !digits.bytes().all(|byte| matches!(byte, b'0'..=b'7'))
+    })
+}
+
 fn is_ident_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }

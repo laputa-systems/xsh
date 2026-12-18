@@ -71,6 +71,7 @@ export type HostInputs = {
   xsh: Path,
   image: Str,
   test_part: Str,
+  test_shard: Str,
 }
 
 pure suite_name(suite: Suite) -> Str {
@@ -113,6 +114,8 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
       "HOST_GID=1000",
       "-e",
       f"XSH_CI_TEST_PART={inputs.test_part}",
+      "-e",
+      f"XSH_CI_SHARD={inputs.test_shard}",
     ]
   } else {
     []
@@ -166,12 +169,11 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
 }
 
 ## The commands the container half runs in order. It first copies the Forge
-## install to a root-owned directory. `cargo dev` would run the debug `xsh`
-## under Forge's wrapper settings, so the test suite runs it directly.
+## install to a root-owned directory. The test suite runs its dev glue on the
+## pinned runtime this half already runs on, so no debug `xsh` is built first.
 export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[Str]] {
   let triple = target_settings(target).triple
   let release = f"target/{triple}/release"
-  let debug = [f"target/{triple}/debug/xsh", "dev/main.xsh", "--"]
   let checks = match suite {
     Lint => [
       [FORGE, "build", "--release", "--target", triple, "-p", "xsh", "--bin", "xsh", "-p", "xsht", "--bin", "xsht"],
@@ -180,8 +182,7 @@ export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[
       [f"{release}/xsh", "dev/main.xsh", "--", "docs", "check"],
     ],
     Test => [
-      [FORGE, "build", "--quiet", "--target", triple, "-p", "xsh", "--bin", "xsh"],
-      [@debug, "internal", "test-linux-ci"],
+      [CONTAINER_XSH, "dev/main.xsh", "--", "internal", "test-linux-ci"],
     ],
   }
   [["cp", "-RP", FORGE_MOUNT, FORGE_ROOT], @checks]
@@ -225,6 +226,7 @@ proc host_inputs() [fs, process, env, time, error] -> Result[HostInputs, Error] 
     xsh: applet.current_exe()?.resolve()?,
     image: ci_image.pinned_image(root)?,
     test_part: env.get("XSH_CI_TEST_PART") ?? "all",
+    test_shard: env.get("XSH_CI_SHARD") ?? "1/1",
   }
 }
 

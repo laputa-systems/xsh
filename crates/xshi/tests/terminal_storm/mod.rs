@@ -486,6 +486,70 @@ fn terminal_storm_restores_termios_after_seeded_signals() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_discards_pending_input_and_returns_to_the_prompt() {
+    use std::io::Write;
+
+    struct OwnedChild(Child);
+
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    let home = tempfile::tempdir().expect("temporary HOME");
+    let home_path = home.path().canonicalize().expect("canonical HOME");
+    let mut terminal = Terminal::new();
+    let baseline = terminal.state();
+    let plan = Plan {
+        seed: u64::MAX - 1,
+        signal: libc::SIGINT,
+        after: Duration::ZERO,
+    };
+    let mut child = OwnedChild(spawn(&terminal, &home_path, &tag_for(plan.seed), Hangup::Default));
+    assert_raw(&wait_until_raw(&mut terminal, &mut child.0, Instant::now()));
+
+    // Enter an incomplete command and press Ctrl+C on the raw PTY. This is
+    // an input byte, not the externally delivered SIGINT in the storm.
+    terminal
+        .master
+        .write_all(b"touch interrupted;\x03")
+        .expect("send terminal Ctrl+C");
+    let deadline = Instant::now() + RAW_BOUND;
+    let mut transcript = Vec::new();
+    loop {
+        transcript.extend(terminal.drain());
+        if let Some(cancel) = transcript.windows(4).position(|bytes| bytes == b"^C\r\n") {
+            // Wait for raw input to be enabled for the new prompt, not just
+            // for the canceled editor to print its marker.
+            if transcript[cancel + 4..].windows(8).any(|bytes| bytes == b"\x1b[?2004h") {
+                break;
+            }
+        }
+        assert!(
+            child.0.try_wait().expect("poll xshi after Ctrl+C").is_none() && Instant::now() < deadline,
+            "no prompt after Ctrl+C: {:?}",
+            String::from_utf8_lossy(&transcript)
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    terminal
+        .master
+        .write_all(b"touch completed\rexit\r")
+        .expect("submit the next command and exit");
+    let status = wait_for_exit(&plan, Instant::now(), &mut child.0, &mut terminal);
+    assert_eq!(status.code(), Some(0), "xshi did not exit normally");
+    assert!(!home_path.join("interrupted").exists(), "canceled command ran");
+    assert!(home_path.join("completed").is_file(), "next command did not run");
+    assert_eq!(terminal.state(), baseline, "xshi did not restore the terminal");
+}
+
 #[test]
 fn an_inherited_ignored_hangup_stays_ignored_in_raw_mode() {
     let home = tempfile::tempdir().expect("temporary HOME");

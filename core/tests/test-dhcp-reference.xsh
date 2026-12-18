@@ -12,7 +12,8 @@ pure dnsmasq_flags() -> List[Str] {
 proc require_tools() [process, error] -> Result[Bool, Error] {
   for tool in ["dnsmasq", "tcpdump"] {
     if process.which(tool) is Err(_) {
-      test.skip(f"{tool} is not installed; the reference server runs in the Linux test image")
+      eprint f"reference tool not found on PATH: {tool}"
+      test.skip("requires DHCP reference tools from the Linux test image")
       return Ok(false)
     }
   }

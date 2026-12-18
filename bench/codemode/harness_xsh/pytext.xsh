@@ -1,6 +1,5 @@
-##! The Python str and bytes operations the judge's text follows: str.strip, str.rstrip and
-##! str.splitlines with Python's whitespace and line boundaries, code point offsets for str.find, and
-##! bytes.decode(errors="replace").
+##! The Python str operations the judge's text follows: str.strip, str.rstrip and
+##! str.splitlines with Python's whitespace and line boundaries, and code point offsets for str.find.
 
 const LEADING = rx"^[\t\n\x0b\x0c\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]+"
 const TRAILING = rx"[\t\n\x0b\x0c\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]+$"
@@ -43,9 +42,4 @@ export pure repr(text: Str) -> Result[Str, Error] {
     body = body.replace(control, with: "\\x" + HEX.byte_slice(code / 16, length: 1) + HEX.byte_slice(code % 16, length: 1))
   }
   Ok(quote + body + quote)
-}
-
-## bytes.decode("utf-8", errors="replace"): each maximal invalid subpart becomes one U+FFFD.
-export pure decode_replace(data: Bytes) -> Result[Str, Error] {
-  Ok(data.decode_lossy())
 }

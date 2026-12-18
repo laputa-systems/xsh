@@ -136,3 +136,23 @@ test test_xsh_prints_its_version_and_the_source_revision_when_it_was_built_with_
   assert help.stdout.starts_with("xsh "), help.stdout
   assert "-V, --version" in help.stdout, help.stdout
 }
+
+test test_xsh_rejects_operands_in_standalone_modes { |ctx|
+  let script = test.temp_file(ctx, name: "not-run.xsh", contents: bytes.from_text(print_arguments))?
+  for flag in ["--startup", "--version", "-V"] {
+    let output = run.capture --text ${ctx.xsh_bin} $flag $script
+    assert output.status.exited_with(2), output.stderr
+    assert output.stdout == ""
+    assert output.stderr == f"xsh: {flag} does not take arguments\n", output.stderr
+  }
+
+  let startup = run.capture --text ${ctx.xsh_bin} --startup
+  assert startup.status.exited_with(0), startup.stderr
+  assert startup.stdout == ""
+  assert startup.stderr == ""
+
+  let script_output = run.capture --text ${ctx.xsh_bin} $script --startup --version
+  assert script_output.status.exited_with(0), script_output.stderr
+  assert script_output.stdout == "--startup\n--version\n"
+  assert script_output.stderr == ""
+}

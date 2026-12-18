@@ -114,7 +114,8 @@ test test_selection_round_trips_newline_ids_via_json { |ctx|
 type Header = {event: Str, schema: Int, run_id: Str}
 type Started = {selected: List[Str], workers: Int}
 type CaseStart = {case_id: Str, worker: Int, start_offset_ns: Int}
-type CaseEnd = {case_id: Str, outcome: Str, duration_ns: Int, reason: Str?}
+type CaseEnd = {case_id: Str, outcome: Str, duration_ns: Int}
+type Outcome = {id: Str, outcome: Str}
 type Counts = {passed: Int, failed: Int, skipped: Int, timed_out: Int, cancelled: Int, not_executed: Int}
 type Finished = {status: Int, selected: Int, completed: Int, counts: Counts, duration_ns: Int}
 
@@ -130,13 +131,14 @@ test test_selection_file_matches_repeated_ids_and_events_reconcile { |ctx|
   assert file.stdout == repeated.stdout and file.stdout == f"{alpha}\n{beta}\n"
   let executed = invoke(ctx, root, ["--exact-ids-file", "ids.json", "--events-jsonl", "events.jsonl"])?
   assert executed.status.exited_with(0), executed.stderr
-  assert_passed_events(fp"{root}/events.jsonl".read_text()?, [alpha, beta])
+  let _ = reconcile_events(fp"{root}/events.jsonl".read_text()?, [{id: alpha, outcome: "passed"}, {id: beta, outcome: "passed"}], 0)?
 }
 
-proc assert_passed_events(ledger: Str, selected: List[Str]) {
+proc reconcile_events(ledger: Str, expected: List[Outcome], status: Int) -> Result[Record] {
   assert ledger.ends_with("\n")
   let rows = ledger.split("\n")
-  assert rows.len() == 3 + 2 * selected.len()
+  assert rows.len() >= 3
+  let selected = [case.id for case in expected]
   let first = json.decode(rows[0])?
   let run_header = first.require(Header)?
   let started = first.require(Started)?
@@ -159,8 +161,14 @@ proc assert_passed_events(ledger: Str, selected: List[Str]) {
       assert header.event == "case_finished"
       assert "reason" in row.require(Record)?
       let case = row.require(CaseEnd)?
-      assert case.case_id in active and case.case_id not in done and case.outcome == "passed" and case.duration_ns >= 0
-      active = [id for id in active if id != case.case_id]
+      assert case.case_id in selected and case.case_id not in done and case.duration_ns >= 0
+      if case.outcome == "not_executed" {
+        assert case.case_id not in active
+      } else {
+        assert case.case_id in active
+        active = [id for id in active if id != case.case_id]
+      }
+      assert {id: case.case_id, outcome: case.outcome} in expected
       done += [case.case_id]
     }
   }
@@ -171,8 +179,69 @@ proc assert_passed_events(ledger: Str, selected: List[Str]) {
   assert run_header.schema == 1 and header.event == "run_finished" and header.schema == 1 and header.run_id == run_header.run_id
   assert active.is_empty() and done.len() == selected.len()
   for id in selected { assert id in done }
-  assert end.status == 0 and end.selected == selected.len() and end.completed == selected.len() and end.duration_ns >= 0
-  assert end.counts == {passed: selected.len(), failed: 0, skipped: 0, timed_out: 0, cancelled: 0, not_executed: 0}
+  assert end.status == status and end.selected == selected.len() and end.completed == selected.len() and end.duration_ns >= 0
+  assert end.counts == {
+    passed: [case for case in expected if case.outcome == "passed"].len(),
+    failed: [case for case in expected if case.outcome == "failed"].len(),
+    skipped: [case for case in expected if case.outcome == "skipped"].len(),
+    timed_out: [case for case in expected if case.outcome == "timed_out"].len(),
+    cancelled: [case for case in expected if case.outcome == "cancelled"].len(),
+    not_executed: [case for case in expected if case.outcome == "not_executed"].len(),
+  }
+  Ok(last.require(Record)?)
+}
+
+test test_exact_set_events_preserve_portable_outcomes_and_refusals { |ctx|
+  let root = project(ctx, {"cases.xsh": """
+test pass { |_| }
+test skip { |_| test.skip("capability unavailable") }
+test fail { |_| assert false }
+test unstarted { |_| assert false }
+"""})?
+  let passed = {id: "tests/cases.xsh::pass", outcome: "passed"}
+  let skipped = {id: "tests/cases.xsh::skip", outcome: "skipped"}
+  let failed = {id: "tests/cases.xsh::fail", outcome: "failed"}
+  let unstarted = {id: "tests/cases.xsh::unstarted", outcome: "not_executed"}
+  for scenario in [
+    {name: "pass", status: 0, extra: [], expected: [passed]},
+    {name: "skip", status: 2, extra: [], expected: [passed, skipped]},
+    {name: "fail-fast", status: 1, extra: ["--fail-fast"], expected: [failed, unstarted]},
+  ] {
+    let events = f"{scenario.name}.jsonl"
+    let ids = [arg for case in scenario.expected for arg in ["--exact-id", case.id]]
+    let output = invoke(ctx, root, ["--jobs", "2", "--events-jsonl", events, @scenario.extra, @ids])?
+    assert output.status.exited_with(scenario.status), output.stdout + output.stderr
+    let _ = reconcile_events(fp"{root}/{events}".read_text()?, scenario.expected, scenario.status)?
+  }
+
+  let legacy = invoke(ctx, root, ["--exact", skipped.id])?
+  assert legacy.status.exited_with(0), legacy.stderr
+  fp"{root}/existing.jsonl".write("retained result")
+  let existing = invoke(ctx, root, ["--exact-id", passed.id, "--events-jsonl", "existing.jsonl"])?
+  assert existing.status.exited_with(2), existing.stderr
+  assert existing.stdout.is_empty()
+  assert fp"{root}/existing.jsonl".read_text()? == "retained result"
+  let listed = invoke(ctx, root, ["--list", "--events-jsonl", "list.jsonl"])?
+  assert listed.status.exited_with(2), listed.stderr
+  assert !fp"{root}/list.jsonl".exists()?
+}
+
+type FailureReason = {kind: Str}
+type CoverageFailure = {reason: FailureReason}
+
+test test_coverage_output_refusal_preserves_the_passing_case { |ctx|
+  let root = project(ctx, {"pass.xsh": "test pass { |_| }\n"})?
+  fp"{root}/coverage-directory".mkdir()
+  let id = "tests/pass.xsh::pass"
+  for extra in [[], ["--events-jsonl", "coverage-events.jsonl"]] {
+    let output = invoke(ctx, root, ["--exact-id", id, "--cov-json", "coverage-directory", @extra])?
+    assert output.status.exited_with(1), output.stdout + output.stderr
+    assert "coverage-json ... FAILED" in output.stdout, output.stdout
+    if !extra.is_empty() {
+      let end = reconcile_events(fp"{root}/coverage-events.jsonl".read_text()?, [{id, outcome: "passed"}], 1)?
+      assert end.require(CoverageFailure)?.reason.kind == "coverage_failure"
+    }
+  }
 }
 
 test test_selection_rejects_invalid_exact_id_files_and_conflicting_options { |ctx|
@@ -286,7 +355,7 @@ test test_discovery_progress_is_opt_in_and_separate_from_list_json { |ctx|
   assert ran.status.exited_with(0), ran.stderr
   assert ran.stdout.starts_with("running 1 tests\n"), ran.stdout
   assert ran.stderr == shown.stderr
-  assert_passed_events(fp"{root}/run.jsonl".read_text()?, ["tests/progress.xsh::pass"])
+  let _ = reconcile_events(fp"{root}/run.jsonl".read_text()?, [{id: "tests/progress.xsh::pass", outcome: "passed"}], 0)?
 }
 
 test test_runner_admits_another_file_while_one_file_is_at_its_active_limit { |ctx|

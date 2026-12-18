@@ -18,35 +18,78 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # A push to master whose tree a pull request run of this workflow already
+  # passed (see dev/ci_reuse.xsh) skips the lint and names that run instead.
   lint:
     if: ${{ github.event.pull_request.draft != true }}
     name: Lint on Ubuntu
     runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           lfs: true
+          # The parents are read from the commit, which a depth of 1 would graft.
+          fetch-depth: 2
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - name: Find a passing pull request run of this tree
+        id: reuse
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh --
+          find "$GITHUB_REPOSITORY" .github/workflows/lint.yml lint-tree --require 'Lint on Ubuntu'
+          >>"$GITHUB_OUTPUT"
+
+      - name: Rely on the pull request run that passed this tree
+        if: steps.reuse.outputs.run != ''
+        env:
+          RUN: ${{ steps.reuse.outputs.run }}
+        run: >-
+          echo "::notice::pull request run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN passed this tree"
+
+      # A pull request run names the tree it lints, so a push of the same tree can reuse it.
+      - name: Name the tree this pull request run lints
+        id: tree
+        if: github.event_name == 'pull_request'
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh -- tree >>"$GITHUB_OUTPUT"
+
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lint-tree-${{ steps.tree.outputs.tree }}
+          path: .github/workflows/lint.yml
+          if-no-files-found: error
+          retention-days: 7
+
+      - if: steps.reuse.outputs.run == ''
+        uses: laputa-systems/buildlib/setup@v0.15.0
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
 
       - id: forge
+        if: steps.reuse.outputs.run == ''
         uses: laputa-systems/buildlib/forge-restore@v0.15.0
         with:
           target: aarch64-unknown-linux-musl
 
       - name: Pull pinned Linux test image
+        if: steps.reuse.outputs.run == ''
         run: |
           image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
           docker pull --platform linux/arm64 "$image"
 
       - name: Ensure XSH checks, lints and generated docs pass
+        if: steps.reuse.outputs.run == ''
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
 
-      - uses: laputa-systems/buildlib/forge-save@v0.15.0
+      - if: steps.reuse.outputs.run == ''
+        uses: laputa-systems/buildlib/forge-save@v0.15.0
         with:
           key: ${{ steps.forge.outputs.key }}
           cache-hit: ${{ steps.forge.outputs.cache-hit }}

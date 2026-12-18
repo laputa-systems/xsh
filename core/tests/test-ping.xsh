@@ -41,7 +41,8 @@ proc need_icmp(family: Str) [process, net, error] {
   let probe = linux.socket(domain, c.SOCK_DGRAM)?
   defer unix.close_fd(probe)
   if let Err(_) = linux.bind(probe, {family: family, address: address, port: 0}) {
-    test.skip(f"{address} is not configured here")
+    eprint f"could not bind the {family} loopback probe to {address}"
+    test.skip("requires a configured loopback address")
   }
   Ok()
 }

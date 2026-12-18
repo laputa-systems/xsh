@@ -712,7 +712,8 @@ pub enum Class {
 impl Class {
     pub fn matches(self, token: &GrammarToken<'_>) -> bool {
         match self {
-            Self::Tag(tag) => token.tag == tag,
+            Self::Tag(tag) => token.tag == tag
+                && (tag != TokenTag::Int || !crate::syntax::lexer::invalid_octal_spelling(token.text)),
             Self::Keyword(keyword) => token.keyword == Some(keyword),
             Self::Word(word) => {
                 matches!(
@@ -1292,15 +1293,19 @@ pub fn grammar_tokens<'s>(source: &'s str, table: &TokenTable) -> Vec<GrammarTok
     tokens
 }
 
-/// Lexes `source` and returns its grammar terminals, or `None` when the lexer
-/// reports a diagnostic.
+/// Lexes `source` and returns its grammar terminals. An invalid octal
+/// spelling can still be read as a bare command word part, but not an integer.
 pub fn lex_grammar_tokens(source: &str) -> Option<Vec<GrammarToken<'_>>> {
     let lexed =
         crate::syntax::lexer::Lexer::new(crate::source::SourceId::new(0), source).lex_compact();
-    lexed
-        .diagnostics
-        .is_empty()
+    grammar_lex_diagnostics_allow_parse(&lexed.diagnostics)
         .then(|| grammar_tokens(source, &lexed.token_table))
+}
+
+fn grammar_lex_diagnostics_allow_parse(diagnostics: &[crate::diagnostic::Diagnostic]) -> bool {
+    diagnostics.iter().all(|diagnostic| {
+        diagnostic.code == Some(crate::diagnostic::DiagnosticCode::LexInvalidOctal)
+    })
 }
 
 /// Effect names, from the effect vocabulary.

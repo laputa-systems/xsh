@@ -4,6 +4,14 @@ test test_expand_initial_and_backspace { |ctx|
   assert output == "    x\t\nabc\u{8}\tx"
 }
 
+test test_expand_initial_tabs_stop_at_backspace { |ctx|
+  let input = test.temp_file(ctx, name: "backspace-tabs", contents: b"\x08\tzero\n \t\x08\tafter-indent\n\treset\tlast\n")?
+  let initial = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/expand.xsh" -- -t 4 --initial $input
+  assert initial == b"\x08\tzero\n    \x08\tafter-indent\n    reset\tlast\n"
+  let normal = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/expand.xsh" -- -t 4 $input
+  assert normal == b"\x08    zero\n    \x08 after-indent\n    reset   last\n"
+}
+
 test test_expand_absolute_and_relative_stops { |ctx|
   let input = test.temp_file(ctx, name: "tabs", contents: b"\ta\tb\tc")?
   let relative = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/expand.xsh" -- -t "1,+5" $input

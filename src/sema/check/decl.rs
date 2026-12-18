@@ -1939,6 +1939,24 @@ impl Checker {
                                     let checked = binding.schemas.expectation.clone();
                                     if ty.contains_typed_callable() {
                                         exports.value_contracts.extend(self.value_export_contracts(program, module.name, name, annotation, checked, &ty));
+                                        // Materialized inferred fields still carry their actual
+                                        // declaration's schema identity, not a structural guess.
+                                        if annotation.is_none()
+                                            && let ArenaExprOrRun::Expr(expression) = initializer
+                                            && let Type::Record(fields) = &ty
+                                        {
+                                            for (field, value, alias) in self.inferred_export_record_callables(program, expression) {
+                                                if let Some(field_type @ Type::Callable(_)) = fields.get(&field)
+                                                    && self.expr_types.get_expr(program, value) == Some(field_type)
+                                                {
+                                                    use crate::sema::constants::SchemaComponent::Field;
+                                                    exports.value_contracts.insert(
+                                                        vec![Field(name), Field(field)],
+                                                        self.scheme_value_contract(program, &alias.signature),
+                                                    );
+                                                }
+                                            }
+                                        }
                                     }
                                     exports.values.insert(name, ty);
                                 }

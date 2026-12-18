@@ -1,19 +1,33 @@
 use bench.codemode.harness_xsh.bindings
+use bench.codemode.harness_xsh.boundary
 use bench.codemode.harness_xsh.evaluate
 use bench.codemode.harness_xsh.parity
 use bench.codemode.harness_xsh.pytext
 
 test decoding_replaces_each_maximal_invalid_subpart_as_python_does {
-  assert pytext.decode_replace(b"")? == ""
-  assert pytext.decode_replace(bytes.from_ints([0, 239, 187, 191, 194, 128, 224, 160, 128, 244, 143, 191, 191])?)? == "\x00\u{feff}\u{80}\u{800}\u{10ffff}"
-  assert pytext.decode_replace(bytes.from_ints([225, 128, 65, 240, 144, 128, 66])?)? == "\u{fffd}A\u{fffd}B"
-  assert pytext.decode_replace(bytes.from_ints([224, 159, 128, 244, 144, 128, 128])?)? == "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}"
-  assert pytext.decode_replace(bytes.from_ints([194, 255, 194, 128])?)? == "\u{fffd}\u{fffd}\u{80}"
-  assert pytext.decode_replace(bytes.from_ints([97, 255, 98])?)? == "a\u{fffd}b"
-  assert pytext.decode_replace(bytes.from_ints([226, 130])?)? == "\u{fffd}"
-  assert pytext.decode_replace(bytes.from_ints([120, 237, 160, 128, 121])?)? == "x\u{fffd}\u{fffd}\u{fffd}y"
-  assert pytext.decode_replace(bytes.from_ints([240, 159, 152])?)? == "\u{fffd}"
-  assert pytext.decode_replace(bytes.from_ints([195, 169, 192, 175])?)? == "é\u{fffd}\u{fffd}"
+  assert boundary.clip(b"")? == ""
+  assert boundary.clip(bytes.from_ints([0, 239, 187, 191, 194, 128, 224, 160, 128, 244, 143, 191, 191])?)? == "\x00\u{feff}\u{80}\u{800}\u{10ffff}"
+  assert boundary.clip(bytes.from_ints([225, 128, 65, 240, 144, 128, 66])?)? == "\u{fffd}A\u{fffd}B"
+  assert boundary.clip(bytes.from_ints([224, 159, 128, 244, 144, 128, 128])?)? == "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}"
+  assert boundary.clip(bytes.from_ints([194, 255, 194, 128])?)? == "\u{fffd}\u{fffd}\u{80}"
+  assert boundary.clip(bytes.from_ints([97, 255, 98])?)? == "a\u{fffd}b"
+  assert boundary.clip(bytes.from_ints([226, 130])?)? == "\u{fffd}"
+  assert boundary.clip(bytes.from_ints([120, 237, 160, 128, 121])?)? == "x\u{fffd}\u{fffd}\u{fffd}y"
+  assert boundary.clip(bytes.from_ints([240, 159, 152])?)? == "\u{fffd}"
+  assert boundary.clip(bytes.from_ints([195, 169, 192, 175])?)? == "é\u{fffd}\u{fffd}"
+}
+
+test boundary_keeps_lossy_output_and_child_status {
+  let execution = boundary.execute(
+    ["/bin/sh", "-c", r"printf 'a\342\202b'; printf '\377\000c' >&2; exit 7"],
+    "lossy-output-fixture",
+    15s,
+    null,
+  )?
+  assert execution.exit == 7
+  assert execution.stdout == "a\u{fffd}b"
+  assert execution.stderr == "\u{fffd}\0c"
+  assert ! execution.timed_out
 }
 
 test feedback_is_clipped_by_lines_then_characters {

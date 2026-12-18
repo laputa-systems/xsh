@@ -328,12 +328,12 @@ proc run_pi(argv: List[Str], prompt: Str, workdir: Path, events: Path, limit: Du
       handle.cancel(signal: "KILL", kill_after: 0ms)
     }
     let wall = seconds_since(clock)?
-    let out = pytext.decode_replace(stdout.read_bytes()?)?
+    let out = stdout.read_bytes()?.decode_lossy()
     events.write(kept_events(out))
     guard let done = finished else {
       return Ok(PiRun(out:, err: "", exit: null, wall:, timed_out: true))
     }
-    let err = pytext.decode_replace(stderr.read_bytes()?)?
+    let err = stderr.read_bytes()?.decode_lossy()
     let exit: Int? = if done.status.exited() { done.status.exit_code()? } else { -done.status.signal_number()? }
     PiRun(out:, err:, exit:, wall:, timed_out: false)
   }?
@@ -501,9 +501,9 @@ export proc ask_muse(prompt: Str, room: Path, events: Path) [fs, process, time, 
       handle.cancel(signal: "KILL", kill_after: 0ms)
     }
     let wall = seconds_since(clock)?
-    let out = pytext.decode_replace(stdout.read_bytes()?)?
+    let out = stdout.read_bytes()?.decode_lossy()
     events.write(out)
-    let err = pytext.decode_replace(stderr.read_bytes()?)?
+    let err = stderr.read_bytes()?.decode_lossy()
     guard let done = finished else {
       stderr_file(events).write(f"muse ran longer than the {config.LUNA_AUTHOR_TIMEOUT_S} s author budget\n{err}")
       let timed_out = Reply(

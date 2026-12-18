@@ -1,4 +1,5 @@
 use cargo_steps
+use ci_shards
 use fixtures
 use stage as stages
 use test_workflows
@@ -678,10 +679,10 @@ docs.build_release(ctx)?
   var expected_stdout = [
     "[docs-build target=x86_64-unknown-linux-musl] cargo build --release",
   ]
-  for _ in ["integration", "ambient_fs_policy", "symbol_plateau", "core_compat_boundaries", "core_compat_extra", "fs_transfer"] {
+  for target in ["integration", "ambient_fs_policy", "symbol_plateau", "core_compat_boundaries", "core_compat_extra", "fs_transfer"] {
     expected_stdout += [
-      "[test-rust-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
-      "[test-rust target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-rust-{target}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-rust-{target} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
   expected_stdout += [
@@ -697,6 +698,14 @@ docs.build_release(ctx)?
     "[test-allocator-fork target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-allocator-global-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-allocator-global target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+  ]
+  for unit in ci_shards.lint_slice_units() {
+    expected_stdout += [
+      f"[{unit}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[{unit} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    ]
+  }
+  expected_stdout += [
     "[test-xsht-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-xsht target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
   ]
@@ -704,10 +713,10 @@ docs.build_release(ctx)?
     "[test-ssh-unit-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-ssh-unit target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
   ]
-  for _ in test_workflows.ssh_offline_harnesses {
+  for harness in test_workflows.ssh_offline_harnesses {
     expected_stdout += [
-      "[test-ssh-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
-      "[test-ssh target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-ssh-{harness}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[test-ssh-{harness} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
   test.expect(
@@ -748,8 +757,16 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test fork preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global preload=",
+  ]
+  for _ in range(ci_shards.LINT_SLICES) {
+    expected_log += [
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration {ci_shards.SPLIT_FILTER} --no-run {preloaded}",
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration {ci_shards.SPLIT_FILTER} -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
+    ]
+  }
+  expected_log += [
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration --no-run {preloaded}",
-    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
   ]
   for selection in ["--lib", @[f"--test {harness}" for harness in test_workflows.ssh_offline_harnesses]] {
     expected_log += [
@@ -839,7 +856,11 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test allocator preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test fork preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test global preload=",
-    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
+    @[
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration {ci_shards.SPLIT_FILTER} -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload="
+      for _ in range(ci_shards.LINT_SLICES)
+    ],
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --lib preload=",
     @[f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --test {harness} preload=" for harness in test_workflows.ssh_offline_harnesses],
   ]
