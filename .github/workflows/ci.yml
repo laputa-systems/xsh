@@ -26,18 +26,16 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  test:
+  test-rust:
     if: ${{ github.event.pull_request.draft != true }}
-    name: Test on Ubuntu (${{ matrix.part }})
+    name: Test on Ubuntu (rust)
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [rust, native]
+    env:
+      XSH_CI_TEST_PART: rust
     permissions:
       contents: read
-    steps:
+    steps: &linux-test-steps
       - uses: actions/checkout@v7.0.1
         with:
           lfs: true
@@ -67,12 +65,10 @@ jobs:
           sudo chown -R 1000:1000 .
 
       - name: Ensure Linux tests pass
-        env:
-          XSH_CI_TEST_PART: ${{ matrix.part }}
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
       - uses: laputa-systems/buildlib/forge-save@v0.15.0
-        if: matrix.part == 'rust'
+        if: env.XSH_CI_TEST_PART == 'rust'
         with:
           key: ${{ steps.forge.outputs.key }}
           cache-hit: ${{ steps.forge.outputs.cache-hit }}
@@ -85,7 +81,7 @@ jobs:
       # The Rust half writes the lexer and grammar corpora (several hundred MB,
       # so not committed); the lean-corpora job checks them against the Lean.
       - name: Upload the lexer and grammar corpora
-        if: matrix.part == 'rust'
+        if: env.XSH_CI_TEST_PART == 'rust'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: lean-grammar-corpora
@@ -94,6 +90,17 @@ jobs:
             .work/grammar-corpus.jsonl
           if-no-files-found: error
           retention-days: 1
+
+  test-native:
+    if: ${{ github.event.pull_request.draft != true }}
+    name: Test on Ubuntu (native)
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    env:
+      XSH_CI_TEST_PART: native
+    permissions:
+      contents: read
+    steps: *linux-test-steps
 
   test-x86_64-pilot:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.x86_64_pilot }}
@@ -237,7 +244,9 @@ jobs:
 
   lean-corpora:
     name: Check the Rust lexer and grammar against the Lean definitions
-    needs: test
+    # Only the Rust lane produces the corpora. Native remains an independent
+    # Test workflow gate and still determines the workflow conclusion.
+    needs: test-rust
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     permissions:
