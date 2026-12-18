@@ -57,7 +57,11 @@ test test_gnu_chown_separator_log { |ctx|
   let listing = process.command_argv(p"/usr/bin/getent", [p"/usr/bin/getent", p"group"], s.root, {LC_ALL: "C"}, b"", out, err, timeout: 10s)
   assert process.run(listing)?.shell_code()? == 0, err.read_text()?
   let count = [line for line in out.read_text()?.split("\n") if line.starts_with(membership.name + ":")].len()
-  if count != 1 { test.skip(f"group {membership.name} is not unique"); return }
+  if count != 1 {
+    eprint f"getent returned {count} entries for group {membership.name}"
+    test.skip("current group is not uniquely listed")
+    return
+  }
   uu.succeeds(uu.invoke(s, "chown", ["", "."])?)
   for owner in [f"{account.uid}", account.name, ""] {
     for member in [f"{membership.gid}", membership.name, ""] {

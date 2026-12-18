@@ -781,7 +781,10 @@ test test_uu_rm_rm_recursive_very_deep_hierarchy { |ctx|
   unix.close_fd(fd)
   let r = uu.invoke(s, "rm", ["-rf", "deep"], timeout: 240s)?
   uu.succeeds(r)
-  if depth < 32768 { test.skip(f"filesystem stops nesting at {depth} levels") }
+  if depth < 32768 {
+    eprint f"fixture reached {depth} levels of directory nesting"
+    test.skip("filesystem nesting limit prevents the deep-directory fixture")
+  }
   uu.no_output(r)
   assert ! dir_exists(s, "deep")?
 }
