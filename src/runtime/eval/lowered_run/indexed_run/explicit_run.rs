@@ -11602,7 +11602,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(());
         }
         if Evaluator::context_scope_value_escapes(value)
-            || prefix.is_some_and(|items| !crate::runtime::eval::shared_list_is_inert(items)
+            || prefix.is_some_and(|items| !crate::runtime::eval::shared_list_is_context_plain(items)
                 && items.iter().any(Evaluator::context_scope_value_escapes))
         {
             return Err(context_assignment_escape(span));
