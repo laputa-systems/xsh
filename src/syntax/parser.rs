@@ -101,7 +101,7 @@ pub struct Parser<'a> {
     /// inside an expression, whose bracket-counting lookaheads need every
     /// `[` closed by `]`.
     declared_type: bool,
-    list_preparation_checkpoint: Option<fn()>,
+    literal_preparation_checkpoint: Option<fn()>,
 }
 
 /// The second character of a `>>` or `>=` that closed type arguments.
@@ -246,7 +246,7 @@ impl<'a> Parser<'a> {
             diagnostics: Vec::new(),
             split_type_close: None,
             declared_type: false,
-            list_preparation_checkpoint: None,
+            literal_preparation_checkpoint: None,
         }
     }
 
@@ -277,7 +277,7 @@ impl<'a> Parser<'a> {
     ) -> ArenaParseFragment {
         arena.nesting = crate::syntax::arena::NestingMeter::default();
         let cst = LazyCst::new(self.source_id, self.source, self.token_table.clone());
-        self.list_preparation_checkpoint = Some(crate::runtime::process::preparation_checkpoint);
+        self.literal_preparation_checkpoint = Some(crate::runtime::process::preparation_checkpoint);
         let start = arena.root_statement_count();
         self.skip_separators();
         while !self.at(TokenKindMatch::Eof) {
@@ -1410,7 +1410,7 @@ mod tests {
                 let symbols = crate::symbol::SymbolOwner::new();
                 let output = symbols.clone().with_current(|| {
                     let mut parser = Parser::from_source(source_id, &source, symbols);
-                    parser.list_preparation_checkpoint = Some(checkpoint);
+                    parser.literal_preparation_checkpoint = Some(checkpoint);
                     parser.parse_arena_only()
                 });
 
@@ -1420,6 +1420,59 @@ mod tests {
                     assert_eq!(output.arena.statement_ids().count(), 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn preparation_brace_parsing_checks_between_entries() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        let source_id = SourceId::new(0);
+        let parse = |source: &str, instrumented| {
+            let symbols = crate::symbol::SymbolOwner::new();
+            symbols.clone().with_current(|| {
+                let mut parser = Parser::from_source(source_id, source, symbols);
+                if instrumented {
+                    parser.literal_preparation_checkpoint = Some(checkpoint);
+                }
+                parser.parse_arena_only()
+            })
+        };
+        for (length, expected) in [(3, 0), (513, 2)] {
+            let items = (0..length).map(|i| format!("field_{i}: 1")).collect::<Vec<_>>().join(", ");
+            for malformed in [false, true] {
+                let end = if malformed { ", invalid: )}" } else { "}" };
+                let source = format!("let values = {{{items}{end}\n");
+                let standalone = parse(&source, false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(&source, true);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), expected);
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed);
+                assert_eq!(
+                    format!("{:?}", instrumented.diagnostics),
+                    format!("{:?}", standalone.diagnostics)
+                );
+                if !malformed {
+                    assert_eq!(instrumented.arena.statement_ids().count(), 1);
+                }
+            }
+        }
+
+        for source in [
+            "let value = {...base, field: 1}\n",
+            "let value = {[\"key\"]: 1}\n",
+            "let value = {[x]: x for x in [1]}\n",
+        ] {
+            let output = parse(source, true);
+            assert!(output.diagnostics.is_empty(), "{source}: {:?}", output.diagnostics);
+            assert_eq!(output.arena.statement_ids().count(), 1);
+            assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
         }
     }
 

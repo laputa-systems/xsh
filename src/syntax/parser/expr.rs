@@ -2018,7 +2018,7 @@ impl<'a> Parser<'a> {
             }
             // Keep a single large list from delaying the preparation gate.
             if parsed.is_multiple_of(256)
-                && let Some(checkpoint) = self.list_preparation_checkpoint
+                && let Some(checkpoint) = self.literal_preparation_checkpoint
             {
                 checkpoint();
             }
@@ -2091,6 +2091,13 @@ impl<'a> Parser<'a> {
         // comprehension after it would otherwise replace those entries.
         let mut first_entry: Option<usize> = None;
         while !self.at(TokenKindMatch::RBrace) && !self.at(TokenKindMatch::Eof) {
+            // Check only between complete entries on the preparation path.
+            if !entries.is_empty()
+                && entries.len().is_multiple_of(256)
+                && let Some(checkpoint) = self.literal_preparation_checkpoint
+            {
+                checkpoint();
+            }
             let field_start = self.current_start();
             let leading_entries = first_entry.map(|first| {
                 let written = self.source[first..field_start]
