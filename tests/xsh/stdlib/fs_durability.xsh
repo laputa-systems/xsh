@@ -95,6 +95,30 @@ test test_fs_durability_reaches_the_requested_macos_fcntl { |ctx|
   assert trace.read_lines()? == EXPECTED
 }
 
+# Strace can emit this trailer when it detaches a thread without decoding
+# a syscall. Keep every other row subject to the count and syscall checks.
+pure strace_detach_trailer(line: Str) -> Bool {
+  let fields = line.fields()
+  return false unless fields.len() == 4 and fields[1..] == ["???(", "<detached", "...>"]
+  guard let pid = fields[0].parse_int_decimal() else { return false }
+  pid > 0 and fields[0] == f"{pid}"
+}
+
+pure fsync_trace_calls(trace: Str) -> List[Str] {
+  [line for line in trace.lines() if !strace_detach_trailer(line)]
+}
+
+test test_fsync_trace_ignores_only_the_strace_detach_trailer {
+  let fsync = "7770  fsync(4)                          = 0"
+  let detached = "7773  ???( <detached ...>"
+  let fdatasync = "7770  fdatasync(4)                      = 0"
+  let named_detach = "7773  fsync(5 <detached ...>"
+  let non_pid = "worker  ???( <detached ...>"
+  let extra_fields = "7773  ???( <detached ...> extra"
+  let rows = [fsync, detached, fdatasync, named_detach, non_pid, extra_fields]
+  assert fsync_trace_calls(rows.join("\n") + "\n") == [fsync, fdatasync, named_detach, non_pid, extra_fields]
+}
+
 test test_fs_durability_is_fsync_on_linux { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("strace traces Linux system calls")
@@ -110,7 +134,7 @@ test test_fs_durability_is_fsync_on_linux { |ctx|
   let argv = [p"strace", p"-f", p"-qq", p"-o", trace, p"-e", p"trace=fsync,fdatasync,syncfs,sync_file_range,sync", ctx.xsh_bin, script, work]
   run_checked(process.command_argv(p"strace", argv, dir, {XSH_PREPARED_CACHE: "off"}, b"", fp"{dir}/.out", err, timeout: 60s), err)
   let traced = trace.read_text()?
-  let calls = traced.lines().collect()
+  let calls = fsync_trace_calls(traced)
   assert calls.len() == EXPECTED.len(), traced
   for call in calls {
     assert "fsync(" in call, traced
