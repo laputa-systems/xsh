@@ -121,14 +121,44 @@ fn indexed_allocation_error(kind: &str, span: Span) -> RuntimeError {
 }
 
 fn indexed_range_values<T>(start: i64, end: i64, span: Span, integer: impl FnMut(i64) -> T) -> Result<Vec<T>, RuntimeError> {
+    indexed_range_values_with_deadline(start, end, span, integer, None)
+}
+
+fn indexed_range_values_with_deadline<T>(
+    start: i64,
+    end: i64,
+    span: Span,
+    integer: impl FnMut(i64) -> T,
+    poll: Option<&mut dyn FnMut() -> Result<(), RuntimeError>>,
+) -> Result<Vec<T>, RuntimeError> {
+    fn fill<T>(
+        values: &mut Vec<T>,
+        range: impl Iterator<Item = i64>,
+        integer: impl FnMut(i64) -> T,
+        poll: Option<&mut dyn FnMut() -> Result<(), RuntimeError>>,
+    ) -> Result<(), RuntimeError> {
+        if let Some(poll) = poll {
+            let mut integer = integer;
+            for (index, value) in range.enumerate() {
+                if index & 1023 == 0 {
+                    poll()?;
+                }
+                values.push(integer(value));
+            }
+        } else {
+            values.extend(range.map(integer));
+        }
+        Ok(())
+    }
+
     let count = usize::try_from(start.abs_diff(end))
         .map_err(|_| indexed_allocation_error("range", span))?;
     let mut values = Vec::new();
     values.try_reserve_exact(count).map_err(|_| indexed_allocation_error("range", span))?;
     if start <= end {
-        values.extend((start..end).map(integer));
+        fill(&mut values, start..end, integer, poll)?;
     } else {
-        values.extend((end + 1..=start).rev().map(integer));
+        fill(&mut values, (end + 1..=start).rev(), integer, poll)?;
     }
     Ok(values)
 }

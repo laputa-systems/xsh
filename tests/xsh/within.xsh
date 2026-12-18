@@ -32,6 +32,17 @@ test test_within_returns_the_body_value_when_it_finishes_in_time {
   assert late is Ok(_) or timed_out(late)
 }
 
+test test_within_preserves_eager_range_order_and_endpoints {
+  let ranges = within 30s {
+    let ascending = [0] |> range(1, 4)
+    let descending = [0] |> range(4, 1)
+    let empty = [0] |> range(1, 1)
+    [ascending, descending, empty]
+  }
+
+  assert ranges == Ok([[1, 2, 3], [4, 3, 2], []])
+}
+
 test test_within_stops_a_sleep_and_reports_timeout {
   let started = time.now()
   let result = within 50ms {

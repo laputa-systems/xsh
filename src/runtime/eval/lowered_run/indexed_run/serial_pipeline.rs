@@ -3,7 +3,7 @@ use super::{
     FullStageTag, FullTag,
     LoweredValue, Name, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
     TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys,
-    indexed_allocation_error, indexed_error, indexed_range_values, indexed_value,
+    indexed_allocation_error, indexed_error, indexed_range_values, indexed_range_values_with_deadline, indexed_value,
     lowered_bytes_value, lowered_count_key, lowered_nonnegative_count, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list,
     lowered_reduce_fields_owned, lowered_reduce_group_insert, lowered_reduce_key_value_owned,
@@ -331,6 +331,58 @@ mod deadline_tests {
             ));
             evaluator.close_within_deadline(deadline);
         }
+    }
+
+    #[test]
+    fn materialized_range_polls_before_first_item_and_during_fill() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for (start, end) in [(0, 2049), (2049, 0)] {
+            for (stop_at, count) in [(1, 0), (2, 1024)] {
+                let mut polls = 0;
+                let mut filled = 0;
+                let mut deadline = None;
+                let result = indexed_range_values_with_deadline(start, end, span, |value| {
+                    filled += 1;
+                    value
+                }, Some(&mut || {
+                    polls += 1;
+                    if polls == stop_at {
+                        deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                    }
+                    evaluator.check_within_deadline(span)
+                }));
+                let Err(error) = result else { panic!("range completed after a deadline") };
+                assert_eq!(polls, stop_at);
+                assert_eq!(filled, count);
+                assert_eq!(error.within, deadline);
+                assert_eq!(error.span, Some(span));
+                evaluator.close_within_deadline(deadline.unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn materialized_range_preserves_order_and_reservation_error() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        for (start, end) in [(0, 0), (0, 4), (4, 0), (0, 2049), (2049, 0), (i64::MIN, i64::MIN + 3), (i64::MAX, i64::MAX - 3)] {
+            let mut polls = 0;
+            let plain = indexed_range_values(start, end, span, |value| value).unwrap();
+            let timed = indexed_range_values_with_deadline(start, end, span, |value| value, Some(&mut || {
+                polls += 1;
+                Ok(())
+            })).unwrap();
+            assert_eq!(timed, plain);
+            assert_eq!(polls, plain.len().div_ceil(1024));
+        }
+
+        let result = indexed_range_values_with_deadline(i64::MIN, i64::MAX, span, |value| value, Some(&mut || {
+            panic!("capacity overflow must precede the first deadline poll")
+        }));
+        let Err(error) = result else { panic!("an oversized range was allocated") };
+        assert_eq!(error.span, Some(span));
+        assert!(error.propagated);
+        assert!(error.within.is_none());
     }
 
     #[test]
@@ -2298,7 +2350,14 @@ impl IndexedMaterializedStage {
                     )
                     .with_span(span));
                 };
-                Ok(LoweredValue::List(indexed_range_values(*start, *end, span, LoweredValue::Int)?))
+                let values = if evaluator.within_deadlines.is_empty() {
+                    indexed_range_values(*start, *end, span, LoweredValue::Int)?
+                } else {
+                    indexed_range_values_with_deadline(*start, *end, span, LoweredValue::Int, Some(&mut || {
+                        evaluator.check_within_deadline(span)
+                    }))?
+                };
+                Ok(LoweredValue::List(values))
             }
             FullStageTag::Sum => {
                 let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
