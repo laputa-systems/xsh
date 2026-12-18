@@ -28,7 +28,7 @@ pure loopback_address_unavailable(errno: Int?) -> Bool {
 }
 
 # Skip only for the expected host limitation, not for a fixture error.
-proc need_loopback(family: Str) [process, net, error] {
+proc need_loopback(family: Str) [process, env, net, error] {
   guard system.uname()?.sysname == "Linux" else {
     test.skip("requires a UDP socket for the requested address family")
     return
