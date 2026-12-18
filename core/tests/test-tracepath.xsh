@@ -17,23 +17,54 @@ proc tracepath(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result
   Ok({status: status.shell_code()?, stdout: out.read_text()?, stderr: err.read_text()?})
 }
 
-# Skips the test unless UDP over the loopback address of `family` can be
-# bound, which the probes need.
+# Linux EPROTONOSUPPORT and EAFNOSUPPORT mean the family cannot do UDP.
+pure udp_family_unavailable(errno: Int?) -> Bool {
+  errno == 93 or errno == 97
+}
+
+# Linux EADDRNOTAVAIL is distinct from a failed socket or an occupied port.
+pure loopback_address_unavailable(errno: Int?) -> Bool {
+  errno == 99
+}
+
+# Skip only for the expected host limitation, not for a fixture error.
 proc need_loopback(family: Str) [process, net, error] {
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("requires a UDP socket for the requested address family")
+    return
+  }
   let c = linux.net_constants()
   let domain = if family == "inet6" { c.AF_INET6 } else { c.AF_INET }
   let address = if family == "inet6" { "::1" } else { "127.0.0.1" }
-  let probe = linux.socket(domain, c.SOCK_DGRAM) ?? { |_|
+  let probe = linux.socket(domain, c.SOCK_DGRAM) ?? { |failure|
+    assert udp_family_unavailable(failure.errno), failure.message
     eprint f"could not open a UDP probe for {family}"
     test.skip("requires a UDP socket for the requested address family")
     return
   }
   defer unix.close_fd(probe)
-  if let Err(_) = linux.bind(probe, {family: family, address: address, port: 0}) {
+  if let Err(failure) = linux.bind(probe, {family: family, address: address, port: 0}) {
+    assert loopback_address_unavailable(failure.errno), failure.message
     eprint f"could not bind the {family} loopback probe to {address}"
     test.skip("requires a configured loopback address")
   }
   Ok()
+}
+
+test test_tracepath_only_skips_for_an_unavailable_udp_family_or_loopback_address {
+  assert udp_family_unavailable(93)
+  assert udp_family_unavailable(97)
+  assert loopback_address_unavailable(99)
+  assert ! udp_family_unavailable(99)
+  assert ! loopback_address_unavailable(97)
+
+  # Missing errno, EACCES, EMFILE and EADDRINUSE are not unavailable addresses.
+  assert ! udp_family_unavailable(null)
+  assert ! loopback_address_unavailable(null)
+  for errno in [13, 24, 98] {
+    assert ! udp_family_unavailable(errno)
+    assert ! loopback_address_unavailable(errno)
+  }
 }
 
 test test_tracepath_reaches_the_loopback_destination_in_one_hop { |ctx|
