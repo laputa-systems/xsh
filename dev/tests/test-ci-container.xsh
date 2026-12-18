@@ -55,9 +55,10 @@ test test_the_host_mounts_the_store_the_tools_and_this_runtime {
 test test_no_tracked_path_contains_the_container_root { |_|
   let root = fs.cwd()?
   let listing = run.text git -C $root ls-files
-  var hits: List[Str] = []
-  for path in listing.split("\n") {
-    hits += [path] when ci.CONTAINER_ROOT in f"/{path}"
+  let hits = collect {
+    for path in listing.split("\n") {
+      yield path when ci.CONTAINER_ROOT in f"/{path}"
+    }
   }
   assert hits.is_empty(), hits.join(", ")
 }

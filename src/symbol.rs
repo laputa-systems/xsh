@@ -8,6 +8,8 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{OnceLock, RwLock};
 
+// Written by build.rs from the xsh-registry symbol lists alone, so the table is the
+// same in every checkout and Forge can store this crate.
 include!(concat!(env!("OUT_DIR"), "/preloaded_symbols.rs"));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
