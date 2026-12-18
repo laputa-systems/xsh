@@ -391,14 +391,12 @@ stream inventories(slot: Int) [fs, error] -> Stream[List[Any]] {
   }
   yield items
   let root = fs.tempdir()?
-  let closed = fs.tempdir()?
-  closed.close()
   items[slot] = root
-  items[1] = closed
+  items[1] = Err(error.failure("retained error"))
   yield items
 }
 for slot in [0, 79] {
-  let lists = inventories(slot).collect()?
+  let lists = inventories(slot) |> collect()
   assert lists.len() == 3
   assert lists[0].len() == 0
   assert lists[1].len() == 80
@@ -407,12 +405,11 @@ for slot in [0, 79] {
   assert lists[2].len() == 80
   assert lists[2][2].require(Str)? == "row 2"
   let held = lists[2][slot].require(FsRoot)?
-  let closed = lists[2][1].require(FsRoot)?
-  assert closed.exists(p".") is Err(_)
+  assert lists[2][1] is Err(_)
   assert held.exists(p".")?
-  let path = held.host_path()?
+  let location = held.host_path()?
   held.close()
-  assert ! path.exists()
+  assert ! location.exists()?
 }
 print ok
 """,
