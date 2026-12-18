@@ -389,15 +389,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** XSH-254
 - **Effort:** S
 
-### XSH-361 · P3 · Signal behavior untested: unix.poll_fds and network waits in cleanup, foreground job control, xshi
-
-- **Area:** signals, tests
-- **Where:** tests/runtime/signal_storm.rs; tests/xsh; xshi
-- **Problem:** The lane 93 tests cover process and pipeline waits, run.capture, run.text, byte pipelines, fs.copy_file and par-map in cleanup and hooks. unix.poll_fds and network job waits in cleanup were checked only by hand (poll_fds: runs on after the first signal, ends on escalation in 0.3 s); network waits were not exercised. Ctrl-C from a foreground terminal (the terminal's process group receives INT, children included) and xshi were not tested by the review or the lane.
-- **Recommendation:** Add storm cases for unix.poll_fds and a network job wait in cleanup after a handled signal and after the decided outcome; add a pty-driven test that sends Ctrl-C to a foreground xsh with a running child; add an xshi interrupt test.
-- **Fix with:** XSH-254
-- **Effort:** M
-
 ### XSH-365 · P3 · Lowering one large module is quadratic in its statement count
 
 - **Area:** lowering, performance
