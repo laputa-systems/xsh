@@ -15767,7 +15767,7 @@ mod tests {
                 ));
                 let _symbols = program.symbol_owner().enter();
                 let run = |force_frames, open| {
-                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.shared_sources()).clone());
                     evaluator.force_frames = force_frames;
                     evaluator.indexed_program = Some(Arc::clone(&program));
                     // Only the logical stack needs seeding; this keeps the
