@@ -32,8 +32,10 @@ without the whitespace at its end, is the width spec. `parseWidthSpec` reads
 it: `>N` aligns right, `<N` aligns left and `0N` pads with zeros, where `N` is
 ASCII digits for a width from 1 to `2 ^ 30 - 1`; any other spec is
 `parse.fmt-spec`. That the expression ends at that `:` is a fact about the
-grammar, whose expressions hold a `:` only inside brackets; the corpus checks
-it wherever the Rust parser reads the expression without a diagnostic. What
+grammar, whose expressions hold a `:` only inside brackets. An octal-looking
+part of a bare command word remains text when the command is an expression;
+it does not affect where that expression ends. The corpus checks the split
+wherever the Rust parser reads the expression without a diagnostic. What
 the width does to the text is a matter of display, not of this module.
 
 The Rust parser and checker implement these rules by hand: `IntLiteral`,
@@ -57,7 +59,7 @@ open Xsh.Values
 
 /-- The BLAKE3 digest of the Rust text that implements this module. -/
 def numberLiteralRustDigest : String :=
-  "e7fa1a7393496df41b606f1f42f112cda1732766a3924aa472d9b0d5be5dfef4"
+  "9bf975b4d61e1c979b7d06e01740d605fd06050c5519055ad4e697fbfec88c70"
 
 /-! ## Units -/
 

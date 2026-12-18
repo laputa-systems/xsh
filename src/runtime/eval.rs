@@ -3275,45 +3275,79 @@ mod semantic_float_equality_tests {
     }
 }
 
-const INERT_LIST_CACHE: usize = 16;
-const INERT_LIST_CACHE_MIN_LEN: usize = 64;
+const SHARED_LIST_FACT_CACHE: usize = 16;
+const SHARED_LIST_FACT_MIN_LEN: usize = 64;
+
+#[derive(Clone, Copy, Default)]
+struct SharedListFacts {
+    inert: bool,
+    context_plain: bool,
+}
+
+struct SharedListFactEntry {
+    items: std::sync::Weak<Vec<LoweredValue>>,
+    facts: SharedListFacts,
+}
 
 thread_local! {
-    static INERT_SHARED_LISTS: std::cell::RefCell<[Option<std::sync::Weak<Vec<LoweredValue>>>; INERT_LIST_CACHE]> =
-        const { std::cell::RefCell::new([const { None }; INERT_LIST_CACHE]) };
+    static SHARED_LIST_FACTS: std::cell::RefCell<[Option<SharedListFactEntry>; SHARED_LIST_FACT_CACHE]> =
+        const { std::cell::RefCell::new([const { None }; SHARED_LIST_FACT_CACHE]) };
 }
 
 /// Whether every item of a shared list is inert at every depth: no host
 /// resource, stream, error payload, callable or view can be reached from it.
 /// A short list answers only for its own leaves, so an unremembered answer
-/// never costs more than the walk it would save. A positive answer for a long
-/// list is remembered by identity: the weak entry
-/// keeps the address from being reused, and `Arc::make_mut` moves a list that
-/// has a weak reference, so a remembered identity always names the contents
-/// that were scanned.
+/// never costs more than the walk it would save.
 fn shared_list_is_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
-    if items.len() < INERT_LIST_CACHE_MIN_LEN {
+    if items.len() < SHARED_LIST_FACT_MIN_LEN {
         return items.iter().all(LoweredValue::is_inert_leaf);
     }
-    if shared_list_is_known_inert(items) {
+    if known_shared_list_facts(items).inert {
         return true;
     }
     let inert = items.iter().all(LoweredValue::is_inert);
     if inert {
-        remember_inert_shared_list(items);
+        remember_shared_list_facts(items, SharedListFacts { inert: true, context_plain: true });
     }
     inert
 }
 
-fn shared_list_is_known_inert(items: &Arc<Vec<LoweredValue>>) -> bool {
-    let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % INERT_LIST_CACHE;
-    INERT_SHARED_LISTS.with_borrow(|cache| cache[entry].as_ref().is_some_and(|known| std::ptr::eq(known.as_ptr(), address)))
+/// Whether a shared list contains only ordinary data that a context scope can
+/// never refuse. Unlike inertness, this includes string and byte views: they
+/// cannot carry a resource, but still need binding normalization.
+fn shared_list_is_context_plain(items: &Arc<Vec<LoweredValue>>) -> bool {
+    if known_shared_list_facts(items).context_plain || shared_list_is_inert(items) {
+        return true;
+    }
+    let context_plain = items.iter().all(|item| item.is_plain_data(true));
+    if context_plain && items.len() >= SHARED_LIST_FACT_MIN_LEN {
+        remember_shared_list_facts(items, SharedListFacts { inert: false, context_plain: true });
+    }
+    context_plain
 }
 
-fn remember_inert_shared_list(items: &Arc<Vec<LoweredValue>>) {
-    let entry = (Arc::as_ptr(items) as usize >> 4) % INERT_LIST_CACHE;
-    INERT_SHARED_LISTS.with_borrow_mut(|cache| cache[entry] = Some(Arc::downgrade(items)));
+fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
+    let address = Arc::as_ptr(items);
+    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    SHARED_LIST_FACTS.with_borrow(|cache| cache[entry].as_ref()
+        .filter(|known| std::ptr::eq(known.items.as_ptr(), address))
+        .map_or_else(SharedListFacts::default, |known| known.facts))
+}
+
+/// A weak entry pins the address, and `Arc::make_mut` moves the list if a weak
+/// entry exists, so a memoized identity always names the contents it proved.
+fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListFacts) {
+    let address = Arc::as_ptr(items);
+    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    SHARED_LIST_FACTS.with_borrow_mut(|cache| {
+        match &mut cache[entry] {
+            Some(known) if std::ptr::eq(known.items.as_ptr(), address) => {
+                known.facts.inert |= facts.inert;
+                known.facts.context_plain |= facts.context_plain;
+            }
+            slot => *slot = Some(SharedListFactEntry { items: Arc::downgrade(items), facts }),
+        }
+    });
 }
 
 const LIST_EXTENSION_CACHE: usize = 16;
@@ -3341,17 +3375,34 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
         Arc::make_mut(items).append(suffix);
         return;
     }
-    // A checked inert prefix stays inert exactly when the incoming delta is inert.
-    let inert = shared_list_is_known_inert(items) && suffix.iter().all(LoweredValue::is_inert);
+    let facts = known_shared_list_facts(items);
+    let inert = facts.inert && suffix.iter().all(LoweredValue::is_inert);
+    let context_plain = inert || facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
     let source = Arc::downgrade(items);
     let prefix = items.len();
     Arc::make_mut(items).append(suffix);
-    if inert {
-        remember_inert_shared_list(items);
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
     }
     let target = Arc::downgrade(items);
     let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_plain_list_facts_do_not_imply_inertness_or_survive_other_writes() {
+    let view = lowered_str_view_value(Arc::from(" row "), 1, 4);
+    let mut items = Arc::new(vec![view; SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_context_plain(&items));
+    assert!(!shared_list_is_inert(&items));
+
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(7)]);
+    assert!(known_shared_list_facts(&items).context_plain);
+    assert!(!known_shared_list_facts(&items).inert);
+
+    Arc::make_mut(&mut items)[0] = LoweredValue::Int(0);
+    assert!(!known_shared_list_facts(&items).context_plain);
 }
 
 /// The length of the prefix that `items` shares with `accepted` when `items`
@@ -3382,14 +3433,20 @@ impl LoweredValue {
     }
 
     fn is_inert(&self) -> bool {
+        self.is_plain_data(false)
+    }
+
+    fn is_plain_data(&self, allow_views: bool) -> bool {
         match self {
-            Self::Record(fields) => fields.values().all(Self::is_inert),
-            Self::RecordVec(fields) => fields.iter().all(|(_, value)| value.is_inert()),
-            Self::Map(values) => values.values().all(Self::is_inert),
-            Self::List(items) => items.iter().all(Self::is_inert),
+            Self::Record(fields) => fields.values().all(|value| value.is_plain_data(allow_views)),
+            Self::RecordVec(fields) => fields.iter().all(|(_, value)| value.is_plain_data(allow_views)),
+            Self::Map(values) => values.values().all(|value| value.is_plain_data(allow_views)),
+            Self::List(items) => items.iter().all(|value| value.is_plain_data(allow_views)),
+            Self::SharedList(items) if allow_views => shared_list_is_context_plain(items),
             Self::SharedList(items) => shared_list_is_inert(items),
-            Self::Tag(tag) => tag.fields.iter().all(Self::is_inert),
-            Self::ResultOk(value) => value.is_inert(),
+            Self::Tag(tag) => tag.fields.iter().all(|value| value.is_plain_data(allow_views)),
+            Self::ResultOk(value) => value.is_plain_data(allow_views),
+            Self::StrView(_) | Self::BytesView(_) if allow_views => true,
             value => value.is_inert_leaf(),
         }
     }

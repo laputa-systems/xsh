@@ -37,7 +37,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust lexer text that implements this module. -/
 def lexerRustDigest : String :=
-  "77657cc7c74d8afbffc8ca8cd25836c17273dec001935c810c01e96b488ac1b0"
+  "d9fe369ad3170a67c668570dbb536d48fd706a28446fac3ed17d28a76ee2ea9f"
 
 /-- How many interpolation scans may be open at once (`MAX_NESTING_DEPTH`). -/
 def maxNestingDepth : Nat := 128
