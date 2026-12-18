@@ -3536,6 +3536,25 @@ impl<'a> ProducerProof<'a> {
         Ok(Some((*actual).clone()))
     }
 
+    // A scoped driver variable is not a synthetic MatchExpr temporary. Use the
+    // lexical binding's ordinary producer proof, including every assignment,
+    // rather than accepting the driver's retained type at the point of use.
+    pub(super) fn reassigned_driver_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
+        if self.index.demand == crate::runtime::eval::ProducerDemand::Absent
+            || super::super::driver_owner_index(owner).is_none()
+            || self.store.tags.get(instruction) != Some(&FullTag::ExprParam)
+        { return Ok(None); }
+        let decoder = self.owner(owner)?;
+        let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { unreachable!() };
+        let binding = self.binding(owner, instruction, slot)?;
+        let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding else { return Ok(None) };
+        if declared_slot != slot
+            || !matches!(decoder.statement_view(declaration)?, schema::StmtView::Let { .. } | schema::StmtView::LetInt { .. } | schema::StmtView::LetBool { .. })
+            || !self.index.owners[&owner].writers.get(&binding).is_some_and(|writers| writers.len() > 1)
+        { return Ok(None); }
+        self.derived_argument_type(owner, instruction)
+    }
+
     pub(super) fn guarded_record_argument(&mut self, owner: u32, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
         if !matches!(expected, Type::Record(_)) { return Ok(false); }
         let decoder = self.owner(owner)?;
