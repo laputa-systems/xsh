@@ -71,6 +71,7 @@ export type HostInputs = {
   xsh: Path,
   image: Str,
   test_part: Str,
+  test_shard: Str,
 }
 
 pure suite_name(suite: Suite) -> Str {
@@ -113,6 +114,8 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
       "HOST_GID=1000",
       "-e",
       f"XSH_CI_TEST_PART={inputs.test_part}",
+      "-e",
+      f"XSH_CI_SHARD={inputs.test_shard}",
     ]
   } else {
     []
@@ -223,6 +226,7 @@ proc host_inputs() [fs, process, env, time, error] -> Result[HostInputs, Error] 
     xsh: applet.current_exe()?.resolve()?,
     image: ci_image.pinned_image(root)?,
     test_part: env.get("XSH_CI_TEST_PART") ?? "all",
+    test_shard: env.get("XSH_CI_SHARD") ?? "1/1",
   }
 }
 
