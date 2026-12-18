@@ -1,0 +1,88 @@
+name: Measure repeated par-map setup
+'on':
+  push:
+    branches: [dot/xsh-192-par-map-setup]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          lfs: true
+          persist-credentials: false
+      - name: Build exact Linux verification binaries and measure stage setup
+        shell: bash -euo pipefail {0}
+        run: |
+          source=6a280348856ab3ca20af7116034a0bb32a655b4c
+          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git diff --name-only "$source" HEAD)" = .github/workflows/proof-xsh-192-par-map-setup.yml
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          uname -srmo
+          cat /proc/loadavg
+          triple=x86_64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$triple" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          printf 'Test image: %s\n' "$image"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          scratch=$(mktemp -d)
+          git worktree add --detach "$scratch/source" "$source"
+          test "$(git -C "$scratch/source" rev-parse HEAD)" = "$source"
+          docker run --rm --init --platform linux/amd64 \
+            -v "$scratch/source:/src" -v "$scratch:/bench" -w /src \
+            -e CARGO_TARGET_DIR=/bench/target -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=4 \
+            -e "XSH_SOURCE_REVISION=$source" \
+            -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+            --entrypoint /bin/sh "$image" -ec \
+            'rustc -vV; cargo build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht; cp /bench/target/x86_64-unknown-linux-musl/verification/xsh /bench/target/x86_64-unknown-linux-musl/verification/xsht /bench'
+          cd "$scratch"
+          test "$(./xsh --version)" = "xsh 0.0.1 ($source)"
+          ./xsh --version
+          file xsh xsht
+          sha256sum xsh xsht
+          cat /proc/loadavg
+          python3 - <<'PY'
+          import json, os, pathlib, resource, statistics, subprocess, tempfile, time
+          root = pathlib.Path.cwd()
+          env = dict(os.environ, XSH_PREPARED_CACHE="off")
+          expected = b"101000\n"
+          fixtures = {kind: root / "source" / "dev" / "performance" / "par_map" / ("setup-"+kind+".xsh") for kind in ("one","many")}
+          rows = {"one": [], "many": []}
+          profiles = {"one": [], "many": []}
+          def cpu():
+              p = resource.getrusage(resource.RUSAGE_CHILDREN)
+              return p.ru_utime + p.ru_stime
+          def call(*args):
+              return subprocess.run(args, capture_output=True, check=True, timeout=30, env=env)
+          for fixture in fixtures.values():
+              control = call(root/"xsh", fixture)
+              assert (control.stdout, control.stderr) == (expected, b""), control
+          for i in range(11):
+              for kind in (("one","many") if i%2 == 0 else ("many","one")):
+                  start, work = time.monotonic_ns(), cpu()
+                  result = call(root/"xsh", fixtures[kind])
+                  cpu_ns, wall_ns = round((cpu()-work)*1e9), time.monotonic_ns()-start
+                  assert (result.stdout, result.stderr) == (expected, b""), result
+                  rows[kind].append({"cpu_ns":cpu_ns,"wall_ns":wall_ns})
+          with tempfile.TemporaryDirectory(dir=root) as d:
+              for i in range(5):
+                  for kind in (("one","many") if i%2 == 0 else ("many","one")):
+                      path = pathlib.Path(d) / f"{kind}-{i}.json"
+                      result = call(root/"xsht","profile","--json",path,fixtures[kind])
+                      before, mark, _ = result.stdout.partition(b"profile: complete:")
+                      assert before == expected and mark and not result.stderr, result
+                      payload = json.loads(path.read_bytes())
+                      assert payload["complete"] is True and payload["stages"], payload
+                      sums = dict((k,sum(s[k] for s in payload["stages"])) for k in
+                          ("executions","items","workers","parent_setup_ns","parent_spawn_ns","parent_wait_ns"))
+                      sums["worker_setup_ns"] = sum(w["setup_ns"] for s in payload["stages"] for w in s["worker"])
+                      assert (sums["executions"],sums["items"],sums["workers"]) == ((1,2000,4) if kind=="one" else (20,2000,80)), sums
+                      profiles[kind].append(sums)
+          for kind in ("one","many"):
+              print("PAR_MAP_SETUP "+json.dumps(dict(kind=kind,unprofiled=rows[kind],profiles=profiles[kind],stdout=expected.decode())),flush=True)
+          print("PAR_MAP_SETUP_RATIOS "+json.dumps({k:[round(m[k]/o[k],4) for m,o in zip(rows["many"],rows["one"])] for k in ("cpu_ns","wall_ns")}),flush=True)
+          PY
+          cat /proc/loadavg
