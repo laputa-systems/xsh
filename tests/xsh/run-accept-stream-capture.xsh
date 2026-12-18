@@ -188,12 +188,13 @@ for chunk in rows { io.write_stdout_bytes(chunk)? }
   assert output.stdout == ""
 }
 
-test test_timed_process_stream_requires_retained_child_status { |ctx|
+test test_ordinary_process_stream_requires_retained_child_status { |ctx|
   let started = test.temp_path(ctx, name: "stream-no-child-status-started")
   let source = r"""process.set_signal_action("CLD", "ignore")?
+assert process.signal_action("CHLD")? == "ignore"
 let started = Path(args[0])
 let outcome: Result[Unit, Error] = try {
-  let rows = run.stream --text --timeout=5s sh -c "touch \"$1\"" sh $started ?
+  let rows = run.stream --textTIMEOUT_OPTION sh -c "touch \"$1\"" sh $started ?
   for chunk in rows { var byte_count = chunk.byte_len() }
   Ok()
 }
@@ -202,68 +203,43 @@ match outcome {
   else => exit 98
 }
 assert ! started.exists()?
+process.set_signal_action("CHLD", "default")?
 print "not spawned"
 """
-  let output = test.expect(ctx, source, status: 0, args: [started])?
-  assert output.stdout == "not spawned\n"
-}
-
-test test_process_stream_timeout_preserves_unobservable_child_identity { |ctx|
-  let ready = test.temp_path(ctx, name: "stream-timeout-echild-ready")
-  let acknowledged = test.temp_path(ctx, name: "stream-timeout-echild-ack")
-  let survived = test.temp_path(ctx, name: "stream-timeout-echild-survived")
-  let source = r"""let ready = Path(args[0])
-let acknowledged = Path(args[1])
-let survived = Path(args[2])
-let rows = run.stream --bytes --timeout=5s sh -c "printf x && touch \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.01; done; printf survived > \"$3\"" sh $ready $acknowledged $survived ?
-var ready_attempts = 0
-while ! ready.exists()? and ready_attempts < 5000 { time.sleep(1ms)?; ready_attempts += 1 }
-assert ready.exists()?
-process.set_signal_action("CLD", "ignore")?
-process.set_signal_action("CLD", "default")?
-let outcome: Result[Unit, Error] = try {
-  for chunk in rows { var byte_count = chunk.len() }
-  Ok()
-}
-match outcome {
-  Err(is HostIo) => {}
-  else => exit 98
-}
-acknowledged.write("go")?
-var attempts = 0
-while ! survived.exists()? and attempts < 5000 { time.sleep(1ms)?; attempts += 1 }
-assert survived.exists()?
-print "survived"
-"""
-  let output = test.expect(ctx, source, status: 0, args: [ready, acknowledged, survived])?
-  assert output.stdout == "survived\n"
-}
-
-test test_process_stream_cancel_reports_unobservable_child_identity { |ctx|
-  let acknowledged = test.temp_path(ctx, name: "stream-cancel-echild-ack")
-  let survived = test.temp_path(ctx, name: "stream-cancel-echild-survived")
-  let source = r"""let acknowledged = Path(args[0])
-let survived = Path(args[1])
-let rows = run.stream --bytes --timeout=5s sh -c "printf x; while [ ! -e \"$1\" ]; do sleep 0.01; done; printf survived > \"$2\"" sh $acknowledged $survived ?
-let outcome: Result[Unit, Error] = try {
-  for _chunk in rows {
-    process.set_signal_action("CLD", "ignore")?
-    break
+  for timeout_option in ["", " --timeout=5s"] {
+    let variant = source.replace("TIMEOUT_OPTION", with: timeout_option)
+    let output = test.expect(ctx, variant, status: 0, args: [started])?
+    assert output.stdout == "not spawned\n"
   }
-  Ok()
 }
-match outcome {
-  Err(is HostIo) => {}
-  else => exit 98
+
+test test_live_process_stream_preserves_waitable_child_status { |ctx|
+  let source = r"""for row in run.stream --textTIMEOUT_OPTION sh -c "printf 'ready\\n'; exec sleep 2" {
+  assert row == "ready"
+  process.set_signal_action("CHLD", "default")?
+  let outcome: Result[Unit, Error] = try {
+    process.set_signal_action("CLD", "ignore")?
+    Ok()
+  }
+  match outcome {
+    Err(is HostIo) => {}
+    else => exit 98
+  }
+  assert process.signal_action("CHLD")? == "default"
+  print $row
+  break
 }
-acknowledged.write("go")?
-var attempts = 0
-while ! survived.exists()? and attempts < 5000 { time.sleep(1ms)?; attempts += 1 }
-assert survived.exists()?
-print "survived"
+process.set_signal_action("CLD", "ignore")?
+assert process.signal_action("CHLD")? == "ignore"
+process.set_signal_action("CHLD", "default")?
+assert process.signal_action("CLD")? == "default"
+print "collected"
 """
-  let output = test.expect(ctx, source, status: 0, args: [acknowledged, survived])?
-  assert output.stdout == "survived\n"
+  for timeout_option in ["", " --timeout=5s"] {
+    let variant = source.replace("TIMEOUT_OPTION", with: timeout_option)
+    let output = test.expect(ctx, variant, status: 0)?
+    assert output.stdout == "ready\ncollected\n"
+  }
 }
 
 test test_accept_stream_decode_failure_is_a_checked_process_error { |ctx|
