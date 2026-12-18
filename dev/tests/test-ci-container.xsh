@@ -68,8 +68,7 @@ test test_each_suite_copies_forge_then_builds_with_it {
   ]
   assert ci.container_commands(ci.Test, ci.Arm64) == [
     copy,
-    [forge, "build", "--quiet", "--target", "aarch64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh"],
-    ["target/aarch64-unknown-linux-musl/debug/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"],
+    ["/opt/xsh/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"],
   ]
 }
 
@@ -83,8 +82,8 @@ test test_native_runner_target_sets_platform_link_flags_and_binary_paths {
   assert [word for word in argv |> where "AARCH64" in .].is_empty()
 
   let commands = ci.container_commands(ci.Test, target)
-  assert commands[1][4] == "x86_64-unknown-linux-musl"
-  assert commands[2][0] == "target/x86_64-unknown-linux-musl/debug/xsh"
+  assert commands[1] == ["/opt/xsh/xsh", "dev/main.xsh", "--", "internal", "test-linux-ci"]
+  assert commands.len() == 2
 }
 
 test test_non_native_target_is_refused_before_tools_are_needed { |ctx|
