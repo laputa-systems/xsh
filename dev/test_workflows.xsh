@@ -41,19 +41,24 @@ export enum TestProfile { Verification, Release }
 ## The executable products available to test plans.
 export enum Product { Xsh, Xsht, Xshi }
 
-## The share of the full contract one runner executes: `Build` compiles every
-## product and test executable once, and `Rust` and `Native` run their tests
-## from that build on separate machines.
-export enum TestPart { All, Build, Rust, Native }
+## The share of the full contract one runner executes. The three build parts
+## compile every product and test executable once between them, on separate
+## machines: `BuildLib` the `xsh` library's tests, `BuildXsh` the products and
+## the `xsh` integration tests, and `BuildPackages` the other packages' tests.
+## `Rust` and `Native` run their tests from those builds.
+export enum TestPart { All, BuildLib, BuildXsh, BuildPackages, Rust, Native }
 
 ## An unknown `XSH_CI_TEST_PART` value.
 export error TestPartError = Unsupported(part: Str)
 
-## Parses a test part name: `all`, `build`, `rust` or `native`.
+## Parses a test part name: `all`, `build-lib`, `build-xsh`, `build-packages`,
+## `rust` or `native`.
 export pure test_part(name: Str) -> Result[TestPart, Error] {
   match name {
     "all" => Ok(All)
-    "build" => Ok(Build)
+    "build-lib" => Ok(BuildLib)
+    "build-xsh" => Ok(BuildXsh)
+    "build-packages" => Ok(BuildPackages)
     "rust" => Ok(Rust)
     "native" => Ok(Native)
     else => Err(TestPartError.Unsupported(part: name))
@@ -209,47 +214,75 @@ pure xsh_test_targets(ctx: context.Context) -> List[Str] {
   targets
 }
 
-## Compiles every test executable of `rust_plan` without running it, so the
-## `xsh` library's test build overlaps the integration test builds instead of
-## following them. Cargo applies `--lib` to every selected package, so the
-## `xsh` and `oxish-client` library tests build apart from the other packages'
-## test targets.
-export pure rust_prebuilds(
+pure test_build_arguments(ctx: context.Context, profile: TestProfile) -> List[Str] {
+  ["cargo", "test", "--no-run", "--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
+}
+
+pure test_selection(targets: List[Str]) -> List[Str] {
+  collect {
+    for target in targets {
+      yield @["--test", target]
+    }
+  }
+}
+
+## Compiles the `xsh` library's own tests. Cargo applies `--lib` to every
+## selected package, so this and the `oxish-client` library tests build apart
+## from the test targets of the same packages.
+export pure xsh_lib_prebuilds(
+  ctx: context.Context,
+  profile: TestProfile,
+) -> Result[List[contract.CommandSpec], Error] {
+  [stages.command("test-build-xsh-lib", ctx.target.triple, "cargo",
+    [@test_build_arguments(ctx, profile), "-p", "xsh", "--lib"], ctx.root, cargo_environment(ctx)?)]
+}
+
+## Compiles the `xsh` integration test executables of `rust_plan`.
+export pure xsh_test_prebuilds(
   ctx: context.Context,
   profile: TestProfile,
   privileged = false,
 ) -> Result[List[contract.CommandSpec], Error] {
+  var targets = xsh_test_targets(ctx)
+  targets += ["linux_priv"] when privileged
+  [stages.command("test-build-xsh", ctx.target.triple, "cargo",
+    [@test_build_arguments(ctx, profile), "-p", "xsh", @test_selection(targets)], ctx.root, cargo_environment(ctx)?)]
+}
+
+## Compiles the test executables of every package but `xsh`. The `xsh` crate
+## builds again here, with the features that these packages select.
+export pure package_prebuilds(
+  ctx: context.Context,
+  profile: TestProfile,
+) -> Result[List[contract.CommandSpec], Error] {
   let environment = cargo_environment(ctx)?
-  let build = ["cargo", "test", "--no-run", "--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
-  var xsh_targets = xsh_test_targets(ctx)
-  xsh_targets += ["linux_priv"] when privileged
-  let xsh_selection = collect {
-    for target in xsh_targets {
-      yield @["--test", target]
-    }
-  }
-  let package_selection = collect {
-    for target in ["soundness", "allocator", "fork", "global", "integration"] {
-      yield @["--test", target]
-    }
-  }
+  let build = test_build_arguments(ctx, profile)
   [
-    stages.command("test-build-xsh", ctx.target.triple, "cargo",
-      [@build, "-p", "xsh", "--lib", @xsh_selection], ctx.root, environment),
     stages.command("test-build-packages", ctx.target.triple, "cargo",
-      [@build, "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", @package_selection], ctx.root, environment),
+      [@build, "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht",
+        @test_selection(["soundness", "allocator", "fork", "global", "integration"])], ctx.root, environment),
     stages.command("test-build-ssh", ctx.target.triple, "cargo",
       [@build, "-p", "oxish-client", "--lib", @ssh_harness_selection()], ctx.root, environment),
   ]
 }
 
+## Compiles every test executable of `rust_plan` without running it. The CI
+## build parts run these builds on separate machines.
+export pure rust_prebuilds(
+  ctx: context.Context,
+  profile: TestProfile,
+  privileged = false,
+) -> Result[List[contract.CommandSpec], Error] {
+  [
+    @xsh_lib_prebuilds(ctx, profile)?,
+    @xsh_test_prebuilds(ctx, profile, privileged)?,
+    @package_prebuilds(ctx, profile)?,
+  ]
+}
+
 # `--test NAME` for each offline `oxish-client` harness.
 pure ssh_harness_selection() -> List[Str] {
-  collect {
-    for harness in ssh_offline_harnesses {
-      yield @["--test", harness]
-    }
-  }
+  test_selection(ssh_offline_harnesses)
 }
 
 ## Specifies process boundaries once so ordinary tests and coverage run the
@@ -282,8 +315,13 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "fork"], ctx.root, environment),
     stages.command("test-allocator-global", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "global"], ctx.root, environment),
-    stages.command(ci_shards.SPLIT_FOCUSED, ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", ci_shards.SPLIT_FILTER, "--", @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
+  ]
+  for index in range(1, ci_shards.LINT_SLICES + 1) {
+    plan += [stages.command(ci_shards.lint_slice_unit(index), ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", ci_shards.SPLIT_FILTER, "--", @sibling_syntax_exclusions, @xsht_integration_exclusions],
+      ctx.root, environment)]
+  }
+  plan += [
     stages.command(ci_shards.SPLIT_REST, ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", "--skip", ci_shards.SPLIT_FILTER, @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
   ]
@@ -308,25 +346,44 @@ export pure rust_plan(
   plan
 }
 
-## Writes `.work/lexer-corpus.jsonl` and `.work/grammar-corpus.jsonl`, which
-## CI's Lean corpus job checks with `formal/scripts/LexerCorpus.lean` and
-## `GrammarCorpus.lean`. Only the build part of CI writes them, so the Lean
-## job does not wait for the tests: together they hold hundreds of megabytes,
-## so they are uploaded rather than committed.
-export pure lean_corpus_writers(
+## Writes `.work/lexer-corpus.jsonl`, which CI's Lean corpus job checks with
+## `formal/scripts/LexerCorpus.lean`. Only a build part of CI writes it, so the
+## Lean job does not wait for the tests: with the grammar corpus it holds
+## hundreds of megabytes, so it is uploaded rather than committed.
+export pure lean_lexer_corpus_writer(
   ctx: context.Context,
   profile: TestProfile,
 ) -> Result[List[contract.CommandSpec], Error] {
-  let environment = cargo_environment(ctx)?
-  let profile_args = ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
-  [
-    stages.command("write-lean-lexer-corpus", ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, "-p", "xsh", "--lib", "syntax::grammar::lean::tests::write_lean_lexer_corpus",
-        "--", "--ignored", "--exact"], ctx.root, environment),
-    stages.command("write-lean-grammar-corpus", ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, "-p", "xsh", "--test", "integration", "grammar::write_lean_grammar_corpus",
-        "--", "--ignored", "--exact"], ctx.root, environment),
-  ]
+  [stages.command("write-lean-lexer-corpus", ctx.target.triple, "cargo",
+    ["cargo", "test", @lean_writer_arguments(ctx, profile), "--lib", "syntax::grammar::lean::tests::write_lean_lexer_corpus",
+      "--", "--ignored", "--exact"], ctx.root, cargo_environment(ctx)?)]
+}
+
+## Writes `.work/grammar-corpus.jsonl`, which the Lean corpus job checks with
+## `formal/scripts/GrammarCorpus.lean`.
+export pure lean_grammar_corpus_writer(
+  ctx: context.Context,
+  profile: TestProfile,
+) -> Result[List[contract.CommandSpec], Error] {
+  [stages.command("write-lean-grammar-corpus", ctx.target.triple, "cargo",
+    ["cargo", "test", @lean_writer_arguments(ctx, profile), "--test", "integration", "grammar::write_lean_grammar_corpus",
+      "--", "--ignored", "--exact"], ctx.root, cargo_environment(ctx)?)]
+}
+
+pure lean_writer_arguments(ctx: context.Context, profile: TestProfile) -> List[Str] {
+  ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple, "-p", "xsh"]
+}
+
+## Runs one unit of the Rust plan. A slice of the split lint test also learns
+## which slice it is and where to record the corpus files it covered.
+export proc run_unit(ctx: context.Context, spec: contract.CommandSpec) [fs, process, env, error, io] -> Result[Unit, Error] {
+  guard let index = ci_shards.lint_slice_index(spec.stage) else {
+    return run_commands([spec])
+  }
+  let record = fp"{test_records(ctx)}/{ci_shards.LINT_SLICE_DIRECTORY}/{index}of{ci_shards.LINT_SLICES}.json"
+  env ({XSH_LINT_SLICE: ci_shards.lint_slice_selection(index), XSH_LINT_SLICE_RECORD: record.display()}) {
+    run_commands([spec])
+  }
 }
 
 ## Executes compiler steps with the existing allocator policy. Test execution
@@ -451,7 +508,7 @@ proc run_rust_shard(
       directory.mkdir()
       let started = time.monotonic()?
       env ({XSH_CARGO_TIMINGS_DIR: directory.display()}) {
-        run_commands([spec])
+        run_unit(ctx, spec)
       }
       yield ci_shards.UnitTime(unit: spec.stage, ms: (time.monotonic()? - started) / 1000000)
     }
@@ -497,12 +554,17 @@ export proc full(
   fp"{records}/commit".write(commit.stdout)
   env ({XSH_CARGO_TIMINGS_DIR: cargo_records.display()}) {
     match part {
-      Build => {
+      BuildLib => {
+        run_commands(xsh_lib_prebuilds(ctx, profile)?)
+        run_commands(lean_lexer_corpus_writer(ctx, profile)?)
+      }
+      BuildXsh => {
         run_commands(product_builds(ctx, profile, all_products())?)
-        run_commands(rust_prebuilds(ctx, profile, privileged)?)
-        run_commands(lean_corpus_writers(ctx, profile)?)
+        run_commands(xsh_test_prebuilds(ctx, profile, privileged)?)
+        run_commands(lean_grammar_corpus_writer(ctx, profile)?)
         write_plan(ctx, profile, privileged)
       }
+      BuildPackages => run_commands(package_prebuilds(ctx, profile)?)
       Rust => {
         json.write(fp"{records}/shard.json", {suite: "rust", index: shard.index, count: shard.count})
         run_rust_shard(ctx, profile, privileged, shard, records)
@@ -510,11 +572,13 @@ export proc full(
       Native => run_commands(product_builds(ctx, profile, all_products())?)
       All => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
-        run_commands(rust_plan(ctx, profile, privileged)?)
+        for spec in rust_plan(ctx, profile, privileged)? {
+          run_unit(ctx, spec)
+        }
       }
     }
   }
-  return when part == Rust or part == Build
+  return when part != All and part != Native
   let selection = native_selection(ctx, profile, shard)?
   if part == Native {
     json.write(fp"{records}/shard.json", {suite: "native", index: shard.index, count: shard.count})

@@ -26,11 +26,22 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # The builds run on separate machines, each from its own Forge store. The
+  # test jobs lay their targets over one another: a unit built by two of them
+  # is the same files in both, but Cargo rebuilds a unit whose dependency
+  # files are newer than its own, so the test jobs give every file one time.
   build:
     if: ${{ github.event.pull_request.draft != true }}
-    name: Build the Linux test products
+    name: Build the Linux test products (${{ matrix.id }})
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: build-lib, id: lib}
+          - {part: build-xsh, id: xsh}
+          - {part: build-packages, id: packages}
     permissions:
       contents: read
     steps:
@@ -54,7 +65,7 @@ jobs:
       - id: forge
         uses: laputa-systems/buildlib/forge-restore@v0.15.0
         with:
-          target: aarch64-unknown-linux-musl
+          target: aarch64-unknown-linux-musl-${{ matrix.id }}
 
       - name: Wait for the image pull
         run: |
@@ -67,9 +78,9 @@ jobs:
       - name: Pin the source file times
         run: git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
 
-      - name: Build every product and test executable once
+      - name: Build this part of the products and test executables
         env:
-          XSH_CI_TEST_PART: build
+          XSH_CI_TEST_PART: ${{ matrix.part }}
         run: |
           mkdir -p .work/tmp
           dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
@@ -79,25 +90,37 @@ jobs:
         run: sudo chown -R "$(id -u):$(id -g)" .
 
       - name: Pack the build for the test jobs
+        env:
+          BUILD_ID: ${{ matrix.id }}
         run: |
           mkdir -p .work/ci
-          tar -cf - target | zstd -T0 -3 -q -o .work/ci/test-target.tar.zst
+          tar -cf - target | zstd -T0 -3 -q -o ".work/ci/test-target-$BUILD_ID.tar.zst"
           ls -l .work/ci
 
-      # The build job writes the lexer and grammar corpora (several hundred MB,
+      # The build parts write the lexer and grammar corpora (several hundred MB,
       # so not committed); lean-corpora checks them against the Lean without
       # waiting for the tests.
-      - name: Upload the lexer and grammar corpora
+      - name: Upload the lexer corpus
+        if: matrix.part == 'build-lib'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: lean-grammar-corpora
-          path: |
-            .work/lexer-corpus.jsonl
-            .work/grammar-corpus.jsonl
+          name: lean-corpus-lexer
+          path: .work/lexer-corpus.jsonl
           if-no-files-found: error
           retention-days: 1
 
-      - uses: actions/upload-artifact@v7.0.2
+      - name: Upload the grammar corpus
+        if: matrix.part == 'build-xsh'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lean-corpus-grammar
+          path: .work/grammar-corpus.jsonl
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the test plan
+        if: matrix.part == 'build-xsh'
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: test-plan
           path: .work/ci-plan
@@ -107,8 +130,8 @@ jobs:
 
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-target
-          path: .work/ci/test-target.tar.zst
+          name: test-target-${{ matrix.id }}
+          path: .work/ci/test-target-${{ matrix.id }}.tar.zst
           compression-level: 0
           overwrite: true
           if-no-files-found: error
@@ -133,8 +156,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: rust, shard: 1/2, id: rust-1}
-          - {part: rust, shard: 2/2, id: rust-2}
+          - {part: rust, shard: 1/3, id: rust-1}
+          - {part: rust, shard: 2/3, id: rust-2}
+          - {part: rust, shard: 3/3, id: rust-3}
           - {part: native, shard: 1/3, id: native-1}
           - {part: native, shard: 2/3, id: native-2}
           - {part: native, shard: 3/3, id: native-3}
@@ -160,13 +184,15 @@ jobs:
 
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: test-target
+          pattern: test-target-*
+          merge-multiple: true
           path: .work/ci
 
       - name: Unpack the shared build
         run: |
-          zstd -dc .work/ci/test-target.tar.zst | tar -x
-          rm .work/ci/test-target.tar.zst
+          zstd -dc .work/ci/test-target-*.tar.zst | tar -xi
+          rm .work/ci/test-target-*.tar.zst
+          find target -exec touch -h -d '2001-01-01 00:00:00 UTC' {} +
           git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
           echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
 
@@ -437,7 +463,8 @@ jobs:
 
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: lean-grammar-corpora
+          pattern: lean-corpus-*
+          merge-multiple: true
           path: .work
 
       - name: Build the Lean lexer and grammar corpus checkers
