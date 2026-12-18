@@ -1,0 +1,72 @@
+name: Check static and dynamic record exports
+on:
+  push:
+    branches: [dot/xsh372-record-export-proof]
+permissions: {}
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check ordinary source with the pinned released binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          cd "$d"
+          curl -fsSLo xsh --retry 3 https://github.com/laputa-systems/xsh/releases/download/release-f365db77bc8ff2e2adbf957c15ad599a8349c4fb/xsh-release-f365db77bc8ff2e2adbf957c15ad599a8349c4fb-x86_64-linux-musl
+          printf '%s  xsh\n' 8ea9882a494bde47114d66a091ebfd4a99d7e30eff1a9ac6b8838692010e4208 | sha256sum -c -
+          chmod 700 xsh
+          export XSH_MODULE_PATH="$d" XSH_PREPARED_CACHE=off
+          printf '##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n' > rows.xsh
+          printf '##! Other schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n' > other.xsh
+          cat > hs.xsh <<'XSH'
+          ##! Holder shapes.
+          use rows
+          use other
+          ## Matching holder.
+          export type H = {f: pure(r: rows.Row[Int]) -> rows.Row[Int]}
+          ## Nonmatching holder.
+          export type G = {f: pure(r: other.Row[Str]) -> other.Row[Str]}
+          XSH
+          cat > q.xsh <<'XSH'
+          ##! Ordinary holder module.
+          use rows
+          use hs
+          pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }
+          ## An inferred record.
+          export let plain = {f: keep}
+          ## An annotated control.
+          export let annotated: hs.H = {f: keep}
+          XSH
+          cat > dynamic.xsh <<'XSH'
+          use hs
+          type Matching = module { export let plain: hs.H }
+          type Nonmatching = module { export let plain: hs.G }
+          let raw = module.load(Path(args[0]))?
+          match raw.require(Matching) { Ok(_) => print "dynamic accepted"; Err(error) => print $error.message }
+          match raw.require(Nonmatching) { Ok(_) => print "incorrectly accepted"; Err(error) => assert error is MismatchedExport }
+          XSH
+          test "$(./xsh dynamic.xsh -- "$d/q.xsh")" = 'dynamic accepted'
+          printf '%s\n' 'dynamic accepted matching export and rejected mismatched export'
+          for slot in plain annotated; do
+            for contract in H G; do
+              printf 'use hs\nuse q\ntype K = module { export let %s: hs.%s }\npure need(m: K) -> Int { 1 }\nprint need(q)\n' "$slot" "$contract" > static.xsh
+              status=0
+              ./xsh static.xsh > out 2> err || status=$?
+              printf '%s %s status %s\n' "$slot" "$contract" "$status"
+              cat out err
+              if [[ "$slot $contract" = 'annotated H' ]]; then
+                test "$status" = 0
+                test "$(cat out)" = 1
+              elif [[ "$contract" = G ]]; then
+                test "$status" = 2
+                grep -Fq 'check.type-mismatch' err
+              elif [[ "$status" != 0 ]]; then
+                test "$status" = 2
+                grep -Fq 'check.type-mismatch' err
+              else
+                test "$(cat out)" = 1
+              fi
+            done
+          done
