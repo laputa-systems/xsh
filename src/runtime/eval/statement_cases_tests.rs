@@ -43,7 +43,10 @@ fn production_matches_lean_statement_cases() {
         });
         assert_eq!(output.status, status, "{label}: {}", String::from_utf8_lossy(&output.stderr));
         assert_eq!(output.stdout, format!("{log}\n").as_bytes(), "{label}");
-        if label == "optional fallback raises" {
+        if label == "question failure unwinds script" {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("question cleanup original error"), "{stderr}");
+        } else if label == "optional fallback raises" {
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(stderr.contains("optional fallback tail marker"), "{stderr}");
         } else if label == "present optional skips failing tail" {
@@ -51,7 +54,7 @@ fn production_matches_lean_statement_cases() {
         }
         count += 1;
     }
-    assert_eq!(count, 17);
+    assert_eq!(count, 18);
 }
 
 #[test]

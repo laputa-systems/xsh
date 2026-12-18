@@ -27,6 +27,21 @@ private def failureSource := "let value: Result[Int] = try { assert false; 1 }\n
 private def handlers : List Statement :=
   [.defer .error (.valueBlock [bumpBy "7"]), .defer .exit (.valueBlock [bumpBy "1"])]
 
+private def questionCleanupMessage := "question cleanup original error"
+
+private def questionCleanupError : Statement :=
+  .defer .error (.valueBlock [bumpBy "7"])
+
+private def questionCleanupAlways : Statement :=
+  .defer .exit (.valueBlock [.assign (.name logVar) .add (ident logVar)])
+
+private def questionCleanupBody (actions : List Statement) : List Statement :=
+  actions ++ [bumpBy "1",
+    .binding .letBinding (.name valueName) (some (.result (.named intName)))
+      (.capture [.assert (.literal (.bool false)) (some (.literal (.string questionCleanupMessage))),
+        .expression (code "1")]),
+    letOf heldName (.tryExpr (ident valueName)), bumpBy "10"]
+
 -- The witness machine spells vName as "value" and kName as "key".
 private def differenceSource := "pure difference(value: Int, key: Int = 7) -> Int { value - key }\n"
 private def differenceName := name 274 (by decide)
@@ -64,6 +79,9 @@ def cases : List Case := [
     tailDeclarations ++ [letOf heldName (.call (ident valueTailProc) []), bumpBy "1"], 0, 1⟩,
   ⟨"explicit propagation", failureSource ++ "let held = value?\nlog += 1",
     [bindFailed, letOf heldName (.tryExpr (ident valueName)), bumpBy "1"], 3, 0⟩,
+  ⟨"question failure unwinds script",
+    "errdefer { log += 7 }\ndefer { log += log }\nlog += 1\nlet value: Result[Int] = try { assert false, \"question cleanup original error\"; 1 }\nlet held = value?\nlog += 10",
+    questionCleanupBody [questionCleanupError, questionCleanupAlways], 3, 9⟩,
   ⟨"fallback", failureSource ++ "let held = value ?? 5\nlog += held",
     [bindFailed, letOf heldName (.binary .resultFallback (ident valueName) (code "5")),
      .assign (.name logVar) .add (ident heldName)], 0, 5⟩,
@@ -111,6 +129,21 @@ but no assertion, disagrees with both the required status and counter. -/
 theorem swallowed_optional_tail_failure_is_detectable :
     scriptEnd (varOf logVar "0" :: optionalFallbackBody [bumpBy "1"]) ≠
       (some 3, some 1) := by
+  decide +kernel
+
+/-- The raised error is the one carried by the operand, after script cleanup. -/
+theorem question_cleanup_preserves_assertion_message :
+    (match Xsh.Semantics.CoreControl.runScript unitMachine 90 fullStart
+      (varOf logVar "0" :: questionCleanupBody [questionCleanupError, questionCleanupAlways]) with
+     | .failed (.raised (.scalar (.string message))) _ => message
+     | _ => "") = questionCleanupMessage := by
+  decide +kernel
+
+/-- Reversing the registration order models replaying the original actions
+in FIFO order, an observation distinguished by the exact counter. -/
+theorem fifo_question_cleanup_is_detectable :
+    scriptEnd (varOf logVar "0" ::
+      questionCleanupBody [questionCleanupAlways, questionCleanupError]) = (some 3, some 16) := by
   decide +kernel
 
 end Xsh.Proofs.Core.StatementCases
