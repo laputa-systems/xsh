@@ -1,0 +1,181 @@
+name: Witness stream list resource-scan scaling
+'on':
+  push:
+    branches: [dot/proof-xsh-225-stream-resource-walk]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 3
+          lfs: true
+          persist-credentials: false
+      - name: Prove matched stream list growth and retained resource ownership
+        shell: bash -euo pipefail {0}
+        run: |
+          base=3cf157729b2bf341c1696aa0577c6883dc738921
+          candidate=36cc773daa9f98c01b73cdfa6e68e7e374b94efd
+          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git rev-parse "$candidate^")" = "$base"
+          test "$(git diff --name-only "$candidate" HEAD)" = .github/workflows/proof-xsh-225-stream-resource-walk.yml
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          uname -srmo
+          triple=x86_64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$triple" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          printf 'Test image: %s\n' "$image"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          scratch=$(mktemp -d)
+          git worktree add --detach "$scratch/source" "$base"
+          mkdir "$scratch/base" "$scratch/candidate"
+          build() {
+            test "$(git -C "$scratch/source" rev-parse HEAD)" = "$2"
+            docker run --rm --init --platform linux/amd64 \
+              -v "$scratch/source:/src" -v "$scratch:/bench" -w /src \
+              -e CARGO_TARGET_DIR=/bench/target -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=4 \
+              -e "XSH_SOURCE_REVISION=$2" \
+              -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+              --entrypoint /bin/sh "$image" -ec \
+              'rustc -vV; cargo build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht; cp /bench/target/x86_64-unknown-linux-musl/verification/xsh /bench/target/x86_64-unknown-linux-musl/verification/xsht "$1"' sh "/bench/$1"
+          }
+          build base "$base"
+          git -C "$scratch/source" checkout --detach "$candidate"
+          build candidate "$candidate"
+          cd "$scratch"
+          test "$(./base/xsh --version)" = "xsh 0.0.1 ($base)"
+          test "$(./candidate/xsh --version)" = "xsh 0.0.1 ($candidate)"
+          ./base/xsh --version
+          ./candidate/xsh --version
+          file base/xsh candidate/xsh
+          sha256sum base/xsh base/xsht candidate/xsh candidate/xsht
+          mkdir tests
+          cp source/tests/xsh/list-append-top-level-aliasing.xsh tests/
+          XSH_PREPARED_CACHE=off ./candidate/xsht test list-append-top-level-aliasing
+          for side in base candidate; do
+            (
+              cd source
+              for name in resource_yield_keeps_mixed_view_lists_and_prior_snapshots resource_yield_transfers_children_and_roots; do
+                XSH_PREPARED_CACHE=off "../$side/xsht" test --exact "$name" | tee "../$side-$name.txt"
+                grep -F '1 passed; 0 failed; 0 skipped' "../$side-$name.txt"
+              done
+            )
+          done
+          python3 - <<'PY'
+          import json, os, pathlib, random, resource, statistics, subprocess
+          here = pathlib.Path.cwd()
+          common = '''type Row = {id: Int, kind: Int, label: Str, value: Int}
+          pure twice(n: Int) -> Int { n * 2 }
+          let limit = env.int("XSH_COLLECTION_ROWS", 2000)?
+          let halfway = limit / 2
+          let outer_env = env.get_or("XSH_COLLECTION_SCOPE", "absent")?
+          let outer_cwd = fs.cwd()?
+          var rows: List[Row] = []
+          var snapshot: List[Row] = []
+          var i = 0
+          '''
+          body = '''while i < limit {
+            let kind = i % 2
+            let label = LABEL
+            let row = {id: i, kind: kind, label: label, value: twice(i) + kind}
+            match kind {
+              0 => { rows = rows.push(row) }
+              else => { rows += [row] }
+            }
+            i += 1
+            if i == halfway { snapshot = rows }
+          }
+          '''
+          end = '''assert env.get_or("XSH_COLLECTION_SCOPE", "absent")? == outer_env
+          assert fs.cwd()? == outer_cwd
+          assert rows.len() == limit
+          assert snapshot.len() == halfway
+          var digest = 0
+          for j in range(limit) {
+            let row = rows[j]
+            assert row.id == j
+            assert row.kind == j % 2
+            assert row.label == f"row {j}"
+            assert row.value == j * 2 + row.kind
+            if j < halfway { assert snapshot[j] == row }
+            digest += row.value + row.id + row.kind + row.label.byte_len()
+          }
+          print f"{rows.len()} {snapshot.len()} {digest}"
+          '''
+          scope = {
+              'plain': ('',''),
+              'cd': ('cd (p"tests") {\n  assert fs.cwd()? != outer_cwd\n','\n}\n'),
+              'within': ('within 1h {\n','\n}\n'),
+          }
+          prefix = common[:common.index('var rows:')]
+          locals_ = common[len(prefix):]
+          outtype = 'type Inventory = {rows: List[Row], snapshot: List[Row]}\n'
+          cases = {}
+          for label, expr in [('owned','f"row {i}"'),('view','f"  row {i}  ".trim()')]:
+              transformed = body.replace('LABEL',expr)
+              for name,(op,cl) in scope.items():
+                  cases[name,label] = common + op + transformed + cl + end
+              ordinary = locals_ + transformed + '{rows: rows, snapshot: snapshot}\n'
+              cases['procedure',label] = prefix + outtype + 'proc build(limit: Int) [] -> Inventory {\nlet halfway = limit / 2\n' + ordinary + '}\nlet result = build(limit)\nlet rows = result.rows\nlet snapshot = result.snapshot\n' + end
+              cases['callback',label] = prefix + 'let inventory = [limit] |> map { |count|\nlet limit = count\nlet halfway = limit / 2\n' + ordinary + '}\nlet rows = inventory[0].rows\nlet snapshot = inventory[0].snapshot\n' + end
+              cases['stream',label] = prefix + 'stream build(limit: Int) [] -> Stream[List[Row]] {\nlet halfway = limit / 2\n' + locals_ + transformed.replace('snapshot = rows','snapshot = rows; yield snapshot') + 'yield rows\n}\nlet inventory = build(limit).collect()?\nassert inventory.len() == 2\nlet snapshot = inventory[0]\nlet rows = inventory[1]\n' + end
+          paths = {}
+          for case, text in cases.items():
+              if case[0] not in ('plain','stream'):
+                  continue
+              p = here / ('-'.join(case) + '.xsh')
+              p.write_text(text)
+              paths[case] = p
+          def cpu():
+              r = resource.getrusage(resource.RUSAGE_CHILDREN)
+              return r.ru_utime + r.ru_stime
+          def result(n):
+              digest = sum(i*3+2*(i%2)+len(f"row {i}") for i in range(n))
+              return f'{n} {n//2} {digest}\n'
+          def invoke(args,env,want,tag):
+              p = subprocess.run(args,capture_output=True,text=True,env=env,timeout=30)
+              assert (p.returncode,p.stdout,p.stderr)==(0,want,''),(tag,p)
+              return p.stdout.strip()
+          def env_for(n):
+              return dict(os.environ,XSH_COLLECTION_ROWS=str(n),XSH_PREPARED_CACHE='off')
+          for side in ('base','candidate'):
+              for case,p in paths.items():
+                  invoke([here/side/'xsh',p],env_for(128),result(128),(side,case))
+          order = [(side,case) for side in ('base','candidate') for case in paths]
+          rng = random.Random(225)
+          report = {}
+          for n in (2000,4000,8000):
+              env = env_for(n)
+              want = result(n)
+              times = {cell:[] for cell in order}
+              for trial in range(5):
+                  rng.shuffle(order)
+                  for side,case in order:
+                      start = cpu()
+                      invoke([here/side/'xsh',paths[case]],env,want,(side,case))
+                      times[side,case].append(round((cpu()-start)*1000,3))
+              for side,case in order:
+                  stat_path = here / 'stats.json'
+                  stat_path.unlink(missing_ok=True)
+                  receipt = invoke([here/side/'xsht','runtime-stats','--json',stat_path,paths[case]],env,want,(side,case))
+                  alloc = json.loads(stat_path.read_text())['execution']['alloc_bytes']
+                  assert type(alloc) is int and alloc > 0,(side,case,alloc)
+                  median = statistics.median(times[side,case])
+                  report[side,*case,n] = (median,alloc)
+                  print('STREAM_RESULT '+json.dumps(dict(side=side,route=case[0],label=case[1],rows=n,cpu_ms=times[side,case],median_cpu_ms=median,allocation_bytes=alloc,receipt=receipt)),flush=True)
+          base_view = report['base','stream','view',8000]
+          base_owned = report['base','stream','owned',8000]
+          new_view = report['candidate','stream','view',8000]
+          new_owned = report['candidate','stream','owned',8000]
+          small = report['candidate','stream','view',2000]
+          assert base_view[0] > base_owned[0]*1.4, 'matched base did not reproduce the stream residual'
+          assert new_view[0] < base_view[0]*0.80, 'view improvement not demonstrated'
+          assert new_view[0] < new_owned[0]*1.35, 'remaining stream view CPU gap'
+          assert new_view[0] < small[0]*5, 'stream view CPU grows more than 5x for 4x rows'
+          assert new_view[1] < small[1]*5, 'stream view allocations grow more than 5x for 4x rows'
+          for k in ('owned','view'):
+              assert report['candidate','plain',k,8000][1] == report['base','plain',k,8000][1], 'plain allocation changed'
+          PY
