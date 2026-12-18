@@ -59,7 +59,7 @@ test test_profile_parallel_retained_bytes_scale { |ctx|
   let b = retained_stage(ctx, root, fp"{fixtures}/retained-2048.xsh")?
   assert a.items == 4
   assert a.input_bytes == 32
-  assert a.buffered_bytes >= 4 * 1024 and a.buffered_bytes <= 4 * 2 * 1024 + 256
+  assert a.buffered_bytes >= 4KiB and a.buffered_bytes <= 8KiB + 256
   assert a.buffered_item_max_bytes >= 1024 and a.buffered_item_max_bytes <= 1100
   assert b.buffered_item_max_bytes >= 2048 and b.buffered_item_max_bytes <= 2150
   assert b.buffered_bytes * 10 >= a.buffered_bytes * 18 and b.buffered_bytes * 10 <= a.buffered_bytes * 22
@@ -87,8 +87,8 @@ test test_profile_parallel_rendezvous { |ctx|
   assert ! callbacks.is_empty(), "missing two-call touch site"
   let stage = stages[0]
   let callback = callbacks[0]
-  assert (report.edges |> any { |edge| edge.caller == stage and edge.callee == callback and edge.calls == 2 })
-  assert (report.completeness.opaque_regions |> any { |region|
-    region.kind == "parallel-workers" and region.overlapping and region.count == 2 and region.wall_ns > 0
-  })
+  assert report.edges |> any { .caller == stage and .callee == callback and .calls == 2 }
+  assert report.completeness.opaque_regions |> any {
+    .kind == "parallel-workers" and .overlapping and .count == 2 and .wall_ns > 0
+  }
 }

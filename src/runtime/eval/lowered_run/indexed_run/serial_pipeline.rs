@@ -334,6 +334,78 @@ mod deadline_tests {
     }
 
     #[test]
+    fn materialized_zip_polls_before_first_pair_and_between_pairs() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for stop_at in [1, 2] {
+            let mut left = IndexedPipelineItems::Materialized(
+                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let right = (0..2049).map(LoweredValue::Int).collect();
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let Err(error) = result else { panic!("zip completed after a deadline") };
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+            let remaining = if stop_at == 1 { 2049 } else { 1025 };
+            assert!(matches!(&left, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
+        }
+    }
+
+    #[test]
+    fn materialized_zip_exhaustion_does_not_poll() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for (left_count, right_count) in [(0, 1), (1, 0)] {
+            let mut left = IndexedPipelineItems::Materialized(
+                (0..left_count).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let right = (0..right_count).map(LoweredValue::Int).collect();
+            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+            let rows = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
+                evaluator.check_within_deadline(span)
+            }).unwrap();
+            assert!(rows.is_empty());
+            evaluator.close_within_deadline(deadline);
+        }
+    }
+
+    #[test]
+    fn materialized_zip_preserves_shortest_order_with_polling() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for (left_count, right_count) in [(0, 2), (2, 0), (2, 3), (3, 2), (1025, 1026), (1026, 1025)] {
+            for poll in [false, true] {
+                let mut left = IndexedPipelineItems::Materialized(
+                    (0..left_count).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+                );
+                let right = (100..100 + right_count).map(LoweredValue::Int).collect();
+                let rows = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
+                    if poll { evaluator.check_within_deadline(span) } else { Ok(()) }
+                }).unwrap();
+                assert_eq!(rows.len(), left_count.min(right_count) as usize);
+                let remaining = (left_count - right_count).max(0) as usize;
+                assert!(matches!(&left, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
+                for (index, row) in rows.iter().enumerate() {
+                    let LoweredValue::Record(fields) = row else { panic!("zip pair must be a record") };
+                    assert!(matches!(fields.get("left"), Some(LoweredValue::Int(value)) if *value == index as i64));
+                    assert!(matches!(fields.get("right"), Some(LoweredValue::Int(value)) if *value == 100 + index as i64));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn materialized_batch_polls_before_first_item_and_between_batches() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         let mut evaluator = Evaluator::new(Vec::new());
@@ -528,6 +600,31 @@ fn indexed_batch_items(
         batches.push(LoweredValue::List(batch));
     }
     Ok(batches)
+}
+
+// Pair materialized rows without letting a long Zip monopolize its deadline.
+// The caller still owns right collection and closing the left input.
+fn indexed_zip_items(
+    evaluator: &mut Evaluator,
+    left: &mut IndexedPipelineItems,
+    right: Vec<LoweredValue>,
+    span: Span,
+    mut check_deadline: impl FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>,
+) -> Result<Vec<LoweredValue>, RuntimeError> {
+    let mut pairs = Vec::with_capacity(right.len());
+    for (index, right) in right.into_iter().enumerate() {
+        if index & 1023 == 0
+            && !matches!(&*left, IndexedPipelineItems::Materialized(input) if input.len() == 0)
+        {
+            check_deadline(evaluator, span)?;
+        }
+        let Some(value) = left.next(evaluator, span)? else { break };
+        pairs.push(LoweredValue::Record(Arc::new(btree_map(vec![
+            (Arc::from("left"), value),
+            (Arc::from("right"), right),
+        ]))));
+    }
+    Ok(pairs)
 }
 
 fn indexed_batch_rows(
@@ -1978,17 +2075,15 @@ impl IndexedMaterializedStage {
                 );
                 let right = evaluator.lowered_pipeline_input_items(other, span)?;
                 let mut left = IndexedPipelineItems::new(evaluator, input, span)?;
-                let driven = (|| -> Result<Vec<LoweredValue>, RuntimeError> {
-                    let mut pairs = Vec::with_capacity(right.len());
-                    for right in right {
-                        let Some(value) = left.next(evaluator, span)? else { break };
-                        pairs.push(LoweredValue::Record(Arc::new(btree_map(vec![
-                            (Arc::from("left"), value),
-                            (Arc::from("right"), right),
-                        ]))));
-                    }
-                    Ok(pairs)
-                })();
+                let driven = if matches!(&left, IndexedPipelineItems::Materialized(_))
+                    && !evaluator.within_deadlines.is_empty()
+                {
+                    indexed_zip_items(evaluator, &mut left, right, span, |evaluator, span| {
+                        evaluator.check_within_deadline(span)
+                    })
+                } else {
+                    indexed_zip_items(evaluator, &mut left, right, span, |_, _| Ok(()))
+                };
                 let close = left.cancel(evaluator, span);
                 match driven {
                     Ok(pairs) => {
