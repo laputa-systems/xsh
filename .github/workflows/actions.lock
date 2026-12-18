@@ -12,6 +12,7 @@ workflows:
         - 'laputa-systems/buildlib@v0.15.0'
     '.github/workflows/lint.yml':
         - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
         - 'laputa-systems/buildlib@v0.15.0'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
