@@ -1042,7 +1042,7 @@ mod tests {
 
         /// Hand-written sources for the lexer decisions that the
         /// repository rarely or never makes.
-        pub const EDGES: [&str; 40] = [
+        pub const EDGES: [&str; 41] = [
             "",
             "\"unterminated",
             "\"a\\",
@@ -1072,6 +1072,7 @@ mod tests {
             "$(a (b) c) $(a\n) $",
             "0o 0o8 0oz 0o7_ 1e 1E- 1.e3 1.5e3ms 1KBps 1KB 1KiBx 1min 2h3",
             "a\\\nb",
+            "run /tmp/0o/0oscratch /tmp/0xwork /tmp/0bwork",
             "run a \\",
             "run a \\ b",
             "run a\t\\\r\nb",
@@ -1139,8 +1140,9 @@ mod tests {
         ];
 
         /// Hand-written sources for the width spec of an f-string part.
-        pub const FMT_SPEC_EDGES: [&str; 12] = [
+        pub const FMT_SPEC_EDGES: [&str; 13] = [
             r#"f"{x:>4} {x:<4} {x:04} {x:>0004} {x:>1} {x:<007} {x:0001}""#,
+            r#"f"{run.text printf %s /tmp/0oscratch ?}" f"{(run.text printf %s /tmp/0oscratch ?):>12}"#,
             r#"f"{x:>0} {x:00} {x:0} {x:} {x: >4} {x:>4 } {x:^4} {x:>+4} {x:4}""#,
             r#"f"{x:>18446744073709551615} {x:>18446744073709551616} {x:099999999999999999999}""#,
             r#"f"{x::4}" f"{x:>4:5}" f"{x:>4x}" f"{x:0o7}" f"{x:1e3}" f"{x:>-1}""#,
@@ -1308,7 +1310,7 @@ mod tests {
                 let _ = write!(line, "[\"{code}\",{},{}]", span.start, span.end);
             }
             line.push_str("],\"grammar\":");
-            if lexed.diagnostics.is_empty() {
+            if crate::syntax::grammar::grammar_lex_diagnostics_allow_parse(&lexed.diagnostics) {
                 line.push('[');
                 for (index, token) in grammar_tokens(source, table).iter().enumerate() {
                     if index > 0 {

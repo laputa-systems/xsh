@@ -478,6 +478,7 @@ fn split_fmt_interpolation_for(
                     .is_none_or(|span| span.start() < expression_end)
             })
             .collect();
+        parser.remove_octal_word_diagnostics(&mut diagnostics);
         diagnostics.append(&mut parser.finish_diagnostics());
         arena.shift_spans_since(marks, offset);
         let shift = |span: Span| Span::new(source_id, span.start() + offset, span.end() + offset);

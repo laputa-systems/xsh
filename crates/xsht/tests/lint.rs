@@ -696,12 +696,10 @@ fn signature_cli_migration_retains_comments_and_advanced_cli_policy() {
 }
 
 #[test]
-fn default_parameter_annotation_keeps_domains_context_and_ambiguous_defaults() {
+fn default_parameter_annotation_ignores_legacy_record_and_recovered_comment() {
+    // The CLI fixtures use current record syntax and reject malformed input
+    // before linting. Keep these legacy and recovery arena inputs in Rust.
     for source in [
-        "pure choose(value: UInt = 4) -> UInt { value }\n",
-        "pure choose(value: Int? = 4) -> Int? { value }\n",
-        "pure choose(value: Int? = null) -> Int? { value }\n",
-        "pure choose(value: List[Int] = []) -> List[Int] { value }\n",
         "type Config { jobs: Int }\npure choose(value: Config = {jobs: 4}) -> Config { value }\n",
         "pure choose(value:\n# keep this contract comment\nInt = 4) -> Int { value }\n",
     ] {
@@ -740,18 +738,14 @@ fn linter_env_strings_ignore_shadowed_env_bindings() {
 }
 
 #[test]
-fn declare_export_signature_inserts_only_missing_signature_parts() {
-    for (source, expected) in [
-        ("export pure answer() { 42 }\n", Some("export pure answer() -> Int { 42 }\n")),
-        ("export proc answer() { 42 }\n", Some("export proc answer() [] -> Result[Int, Error] { 42 }\n")),
-        ("export stream values() { yield 42 }\n", None),
-        ("export pure add(value = 2) { value + 1 }\n", Some("export pure add(value = 2) -> Int { value + 1 }\n")),
-        ("export pure double(value: Int) { value * 2 }\n", Some("export pure double(value: Int) -> Int { value * 2 }\n")),
-        ("export proc clock() { time.now() }\n", Some("export proc clock() [time] -> Result[Int, Error] { time.now() }\n")),
-        ("export pure identity(value) { value }\n", None),
-        ("pure answer() { 42 }\n", None),
-        ("export pure answer() -> Int { 42 }\n", None),
-        ("export proc answer() [] -> Int { 42 }\n", None),
+fn declare_export_signature_uses_zero_width_fix_spans() {
+    // Native CLI tests own the rewritten text; only Rust can see fix spans.
+    for source in [
+        "export pure answer() { 42 }\n",
+        "export proc answer() { 42 }\n",
+        "export pure add(value = 2) { value + 1 }\n",
+        "export pure double(value: Int) { value * 2 }\n",
+        "export proc clock() { time.now() }\n",
     ] {
         let parsed = parse_lint_source(source);
         assert!(parsed.diagnostics.is_empty(), "{source}: {:?}", parsed.diagnostics);
@@ -762,20 +756,13 @@ fn declare_export_signature_inserts_only_missing_signature_parts() {
             only: Some(vec![DiagnosticCode::LintDeclareExportSignature]),
             ..LintOptions::default()
         }).diagnostics;
-        if let Some(expected) = expected {
-            assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
-            let mut fixed = source.to_owned();
-            let mut fixes: Vec<_> = diagnostics[0].fix_hints.iter().map(|hint| {
-                (hint.span.unwrap(), hint.replacement.as_ref().unwrap())
-            }).collect();
-            fixes.sort_by_key(|(span, _)| span.start());
-            for (span, replacement) in fixes.into_iter().rev() {
-                assert_eq!(span.start(), span.end(), "{source}: a fix only inserts text");
-                fixed.insert_str(span.start(), replacement);
-            }
-            assert_eq!(fixed, expected, "{source}");
-        } else {
-            assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        let hints = &diagnostics[0].fix_hints;
+        assert!(!hints.is_empty(), "{source}: missing fix hints");
+        for hint in hints.iter() {
+            let span = hint.span.unwrap();
+            assert!(hint.replacement.is_some(), "{source}: missing replacement");
+            assert_eq!(span.start(), span.end(), "{source}: a fix only inserts text");
         }
     }
 }
