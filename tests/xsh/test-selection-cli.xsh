@@ -110,8 +110,9 @@ test test_selection_round_trips_newline_ids_via_json { |ctx|
   let selected = invoke(ctx, root, ["--list-json", "--exact-ids-file", "ids.json"])?
   assert selected.status.exited_with(0), selected.stderr
   assert selected.stdout == listed.stdout
-  let executed = invoke(ctx, root, ["--exact-ids-file", "ids.json"])?
+  let executed = invoke(ctx, root, ["--exact-ids-file", "ids.json", "--events-jsonl", "newline-events.jsonl"])?
   assert executed.status.exited_with(0), executed.stderr
+  let _ = reconcile_events(fp"{root}/newline-events.jsonl".read_text()?, [{id: "tests/with\nnewline.xsh::chosen", outcome: "passed"}], 0)?
   for extra in [["--list"], ["--events-jsonl", "events.jsonl"]] {
     let output = invoke(ctx, root, ["--list-json", @extra])?
     assert output.status.exited_with(2)
