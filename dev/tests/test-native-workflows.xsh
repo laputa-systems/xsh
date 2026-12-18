@@ -274,16 +274,36 @@ test test_gate_native_scratch_is_private_under_a_setgid_parent { |ctx|
 
 test test_ci_test_part_names_select_one_half_and_reject_unknown_names {
   assert test_workflows.test_part("all") == Ok(test_workflows.All)
-  assert test_workflows.test_part("build") == Ok(test_workflows.Build)
+  assert test_workflows.test_part("build-lib") == Ok(test_workflows.BuildLib)
+  assert test_workflows.test_part("build-xsh") == Ok(test_workflows.BuildXsh)
+  assert test_workflows.test_part("build-packages") == Ok(test_workflows.BuildPackages)
+  assert test_workflows.test_part("build") is Err(_)
   assert test_workflows.test_part("rust") == Ok(test_workflows.Rust)
   assert test_workflows.test_part("native") == Ok(test_workflows.Native)
   assert test_workflows.test_part("Native") is Err(_)
   assert test_workflows.test_part("") is Err(_)
 }
 
+test test_ci_build_parts_compile_each_test_build_once {
+  for privileged in [true, false] {
+    let ctx = fixtures.linux_context(p"/repo")?
+    let verification = test_workflows.Verification
+    let parts = [
+      @test_workflows.xsh_lib_prebuilds(ctx, verification)?,
+      @test_workflows.xsh_test_prebuilds(ctx, verification, privileged:)?,
+      @test_workflows.package_prebuilds(ctx, verification)?,
+    ]
+    assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-xsh", "test-build-packages", "test-build-ssh"]
+    assert parts == test_workflows.rust_prebuilds(ctx, verification, privileged:)?
+  }
+}
+
 test test_lean_corpus_writers_run_the_ignored_rust_writers_in_the_test_profile {
   let ctx = fixtures.linux_context(p"/repo")?
-  let plan = test_workflows.lean_corpus_writers(ctx, test_workflows.Verification)?
+  let plan = [
+    @test_workflows.lean_lexer_corpus_writer(ctx, test_workflows.Verification)?,
+    @test_workflows.lean_grammar_corpus_writer(ctx, test_workflows.Verification)?,
+  ]
   assert [spec.stage for spec in plan] == ["write-lean-lexer-corpus", "write-lean-grammar-corpus"]
   for spec in plan {
     assert spec.argv[..2] == ["cargo", "test"]

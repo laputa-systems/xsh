@@ -24,19 +24,48 @@ export type Timings = {native: Map[Int], rust: Map[Int]}
 ## Where the recorded times live, relative to the repository root.
 export const TIMINGS_FILE = "dev/ci-timings.json"
 
-## The name of the one test that runs alone as its own unit, in the Cargo test
+## The name of the one test that runs apart from the others, in the Cargo test
 ## binary whose other tests form the unit that follows.
 export const SPLIT_FILTER = "lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus"
 
-## The unit of the test whose name holds `SPLIT_FILTER`.
+## The name that the units of the test whose name holds `SPLIT_FILTER` start with.
 export const SPLIT_FOCUSED = "test-xsht-lint-format"
 
 ## The unit of the other tests of that binary.
 export const SPLIT_REST = "test-xsht"
 
-## A shard that is not `INDEX/COUNT`; a planned unit that no job ran, that ran
-## twice or that nobody planned; a native test that did not pass; or a record
-## that has the wrong shape.
+## How many slices the test divides the repository corpus into, one unit each.
+export const LINT_SLICES = 4
+
+## Where a slice's record goes, under the records of its job.
+export const LINT_SLICE_DIRECTORY = "lint-slices"
+
+## The `XSH_LINT_SLICE` value that selects slice `index`, counting from 1.
+export pure lint_slice_selection(index: Int) -> Str {
+  f"{index}/{LINT_SLICES}"
+}
+
+## The unit that runs slice `index` of the split test, counting from 1.
+export pure lint_slice_unit(index: Int) -> Str {
+  f"{SPLIT_FOCUSED}-{index}of{LINT_SLICES}"
+}
+
+## The units that run the slices of the split test.
+export pure lint_slice_units() -> List[Str] {
+  [lint_slice_unit(index + 1) for index in range(LINT_SLICES)]
+}
+
+## The slice, counting from 1, that `unit` runs; none for any other unit.
+export pure lint_slice_index(unit: Str) -> Int? {
+  for index in range(1, LINT_SLICES + 1) {
+    return index when unit == lint_slice_unit(index)
+  }
+  null
+}
+
+## A shard that is not `INDEX/COUNT`; a planned unit or corpus file that no job
+## ran, that ran twice or that nobody planned; a native test that did not pass;
+## or a record that has the wrong shape.
 export error ShardError =
   BadShard(text: Str) |
   Uncovered(suite: Suite, unit: Str) |
@@ -147,6 +176,30 @@ export pure check_split(focused: List[Str], rest: List[Str]) -> Result[Unit, Err
   Ok(())
 }
 
+## The corpus files that one slice of the split test covered, as its record lists
+## them next to every file of the corpus.
+export type LintSliceRecord = {index: Int, count: Int, corpus: List[Str], covered: List[Str]}
+
+## Requires that `records` hold slices 1 to `LINT_SLICES` of one corpus, each
+## once, and that together they cover every file of that corpus once.
+export pure check_lint_slices(records: List[LintSliceRecord]) -> Result[Unit, Error] {
+  let found = [record.index for record in records] |> sort()
+  let expected = [index + 1 for index in range(LINT_SLICES)]
+  let counts = [record.count for record in records] |> unique-by .
+  return Err(ShardError.BadShape(detail: f"the lint slices are not 1 to {LINT_SLICES}, each once")) when found != expected or counts != [LINT_SLICES]
+  let corpus = records[0].corpus
+  return Err(ShardError.BadShape(detail: "the lint slices have no corpus")) when corpus.is_empty()
+  for record in records {
+    return Err(ShardError.BadShape(detail: f"lint slice {record.index} saw another corpus than slice 1")) when record.corpus != corpus
+  }
+  let covered: List[Str] = collect {
+    for record in records {
+      yield @record.covered
+    }
+  }
+  check_once(Rust, corpus, covered)
+}
+
 ## The recorded times of the repository; an absent file records nothing.
 export proc read_timings(root: Path) [fs, error] -> Result[Timings, Error] {
   let file = fp"{root}/{TIMINGS_FILE}"
@@ -194,6 +247,26 @@ pure libtest_names(text: Str) -> List[Str] {
   [fields[1] for fields in rows if fields.len() > 2 and fields[2] == "..."]
 }
 
+# The tests that the units of the split test's slices ran in one job.
+proc slice_tests(records: Path) [fs, error] -> Result[List[Str], Error] {
+  collect {
+    for unit in lint_slice_units() {
+      yield @unit_tests(records, unit)?
+    }
+  }
+}
+
+# The slice records that one job kept.
+proc slice_records(records: Path) [fs, error] -> Result[List[LintSliceRecord], Error] {
+  let directory = fp"{records}/{LINT_SLICE_DIRECTORY}"
+  return [] unless directory.exists()
+  collect {
+    for entry in fs.children(directory)? {
+      yield json.read(entry.path)?.require(LintSliceRecord)?
+    }
+  }
+}
+
 # The tests that one Rust unit ran, from the libtest outputs in its directory.
 proc unit_tests(records: Path, unit: Str) [fs, error] -> Result[List[Str], Error] {
   let directory = fp"{records}/cargo/{unit}"
@@ -237,11 +310,17 @@ export proc verify(suite: Suite, plan: Path, records: List[Path]) [fs, error] ->
       let ran: List[Str] = collect {
         for job in jobs {
           let times = json.read(fp"{job.directory}/rust-units.json")?.require(List[UnitTime])?
-          check_split(unit_tests(job.directory, SPLIT_FOCUSED)?, unit_tests(job.directory, SPLIT_REST)?)
+          check_split(slice_tests(job.directory)?, unit_tests(job.directory, SPLIT_REST)?)
           yield @[time.unit for time in times]
         }
       }
+      let slices: List[LintSliceRecord] = collect {
+        for job in jobs {
+          yield @slice_records(job.directory)?
+        }
+      }
       check_once(Rust, json.read(fp"{plan}/rust-units.json")?.require()?, ran)
+      check_lint_slices(slices)
     }
     Native => {
       let ran: List[Str] = collect {
