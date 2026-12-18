@@ -178,7 +178,7 @@ test test_recorded_times_sum_the_cases_of_each_native_file [fs, error] { |ctx|
 }
 
 test test_the_split_binary_runs_each_test_in_exactly_one_half {
-  let held = "lint_format_invariance::layout"
+  let held = "lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus"
   assert shards.check_split([held], ["other::one"]) is Ok(_)
   assert shards.check_split([held, "other::one"], ["other::two"]) is Err(_)
   assert shards.check_split([held], [held, "other::one"]) is Err(_)

@@ -1257,7 +1257,7 @@
     "test-ssh-protocol": 5000,
     "test-ssh-review_probes": 2000,
     "test-ssh-wipe": 1000,
-    "test-xsht": 6000,
-    "test-xsht-lint-format": 528000
+    "test-xsht": 85000,
+    "test-xsht-lint-format": 526000
   }
 }

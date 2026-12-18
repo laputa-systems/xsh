@@ -24,11 +24,11 @@ export type Timings = {native: Map[Int], rust: Map[Int]}
 ## Where the recorded times live, relative to the repository root.
 export const TIMINGS_FILE = "dev/ci-timings.json"
 
-## The name part that selects the tests of the one Cargo test binary that runs
-## as two units, named by their stages.
-export const SPLIT_FILTER = "lint_format_invariance::"
+## The name of the one test that runs alone as its own unit, in the Cargo test
+## binary whose other tests form the unit that follows.
+export const SPLIT_FILTER = "lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus"
 
-## The unit of the tests whose names hold `SPLIT_FILTER`.
+## The unit of the test whose name holds `SPLIT_FILTER`.
 export const SPLIT_FOCUSED = "test-xsht-lint-format"
 
 ## The unit of the other tests of that binary.
