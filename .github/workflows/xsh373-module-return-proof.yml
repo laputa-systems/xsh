@@ -55,7 +55,7 @@ jobs:
           let cv: C = goodtuner
           pure need(m: C) -> Int { 1 }
           XSH
-          for name in direct selected-true selected-false wrong-schema; do
+          for name in direct selected-true selected-false checked-before checked-inside joined-local wrong-schema; do
             fixture="$work/$name.xsh"
             if [ "$name" = wrong-schema ]; then printf 'use wrong\n' > "$fixture"; else : > "$fixture"; fi
             cat "$work/prelude" >> "$fixture"
@@ -63,6 +63,9 @@ jobs:
               direct) printf 'let choice = if false { cv } else { second }\nprint need(choice)\n' >> "$fixture";;
               selected-true) printf 'pure pick(b: Bool) -> C { if b { cv } else { second } }\nprint need(pick(true))\n' >> "$fixture";;
               selected-false) printf 'pure pick(b: Bool) -> C { if b { cv } else { second } }\nprint need(pick(false))\n' >> "$fixture";;
+              checked-before) printf 'let typed_second: C = second\npure pick(b: Bool) -> C { if b { cv } else { typed_second } }\nprint need(pick(false))\n' >> "$fixture";;
+              checked-inside) printf 'pure pick(b: Bool) -> C { if b { cv } else { let typed_second: C = second; typed_second } }\nprint need(pick(false))\n' >> "$fixture";;
+              joined-local) printf 'pure pick(b: Bool) -> C { let chosen = if b { cv } else { second }; chosen }\nprint need(pick(false))\n' >> "$fixture";;
               wrong-schema) printf 'pure pick(b: Bool) -> C { if b { cv } else { wrong } }\nprint need(pick(false))\n' >> "$fixture";;
             esac
             if XSH_MODULE_PATH="$work/modules" XSH_PREPARED_CACHE=off "$work/xsh" "$fixture" > "$work/stdout" 2> "$work/stderr"; then status=0; else status=$?; fi
