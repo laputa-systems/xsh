@@ -282,8 +282,13 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "fork"], ctx.root, environment),
     stages.command("test-allocator-global", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--test", "global"], ctx.root, environment),
-    stages.command(ci_shards.SPLIT_FOCUSED, ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", ci_shards.SPLIT_FILTER, "--", @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
+  ]
+  for index in range(1, ci_shards.LINT_SLICES + 1) {
+    plan += [stages.command(ci_shards.lint_slice_unit(index), ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", ci_shards.SPLIT_FILTER, "--", @sibling_syntax_exclusions, @xsht_integration_exclusions],
+      ctx.root, environment)]
+  }
+  plan += [
     stages.command(ci_shards.SPLIT_REST, ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", "--skip", ci_shards.SPLIT_FILTER, @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
   ]
@@ -327,6 +332,18 @@ export pure lean_corpus_writers(
       ["cargo", "test", @profile_args, "-p", "xsh", "--test", "integration", "grammar::write_lean_grammar_corpus",
         "--", "--ignored", "--exact"], ctx.root, environment),
   ]
+}
+
+## Runs one unit of the Rust plan. A slice of the split lint test also learns
+## which slice it is and where to record the corpus files it covered.
+export proc run_unit(ctx: context.Context, spec: contract.CommandSpec) [fs, process, env, error, io] -> Result[Unit, Error] {
+  guard let index = ci_shards.lint_slice_index(spec.stage) else {
+    return run_commands([spec])
+  }
+  let record = fp"{test_records(ctx)}/{ci_shards.LINT_SLICE_DIRECTORY}/{index}of{ci_shards.LINT_SLICES}.json"
+  env ({XSH_LINT_SLICE: ci_shards.lint_slice_selection(index), XSH_LINT_SLICE_RECORD: record.display()}) {
+    run_commands([spec])
+  }
 }
 
 ## Executes compiler steps with the existing allocator policy. Test execution
@@ -451,7 +468,7 @@ proc run_rust_shard(
       directory.mkdir()
       let started = time.monotonic()?
       env ({XSH_CARGO_TIMINGS_DIR: directory.display()}) {
-        run_commands([spec])
+        run_unit(ctx, spec)
       }
       yield ci_shards.UnitTime(unit: spec.stage, ms: (time.monotonic()? - started) / 1000000)
     }
@@ -510,7 +527,9 @@ export proc full(
       Native => run_commands(product_builds(ctx, profile, all_products())?)
       All => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
-        run_commands(rust_plan(ctx, profile, privileged)?)
+        for spec in rust_plan(ctx, profile, privileged)? {
+          run_unit(ctx, spec)
+        }
       }
     }
   }

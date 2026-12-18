@@ -872,15 +872,123 @@ fn formatting_preserves_lints_on_the_repository_corpus() {
     eprintln!("repository corpus: {count} diagnostic(s), layout-independent");
 }
 
-fn perturb_tree(root: &Path) -> usize {
-    let mut files = lint_included_files(root);
-    files.sort_by_cached_key(|file| {
-        std::cmp::Reverse(fs::metadata(file).map_or(0, |metadata| metadata.len()))
+const SLICE_VARIABLE: &str = "XSH_LINT_SLICE";
+const SLICE_RECORD_VARIABLE: &str = "XSH_LINT_SLICE_RECORD";
+
+#[derive(Debug, PartialEq)]
+struct CorpusSlice {
+    index: usize,
+    count: usize,
+}
+
+fn parse_corpus_slice(text: &str) -> Option<CorpusSlice> {
+    let (index, count) = text.split_once('/')?;
+    let (index, count) = (index.parse::<usize>().ok()?, count.parse::<usize>().ok()?);
+    (1..=count)
+        .contains(&index)
+        .then_some(CorpusSlice { index: index - 1, count })
+}
+
+fn corpus_slice() -> CorpusSlice {
+    let Some(text) = std::env::var_os(SLICE_VARIABLE) else {
+        return CorpusSlice { index: 0, count: 1 };
+    };
+    let text = text.to_string_lossy();
+    parse_corpus_slice(&text)
+        .unwrap_or_else(|| panic!("{SLICE_VARIABLE} must be INDEX/COUNT with 1 <= INDEX <= COUNT, not {text:?}"))
+}
+
+fn slice_assignments(files: &[(String, u64)], count: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by(|&left, &right| {
+        files[right]
+            .1
+            .cmp(&files[left].1)
+            .then_with(|| files[left].0.cmp(&files[right].0))
     });
+    let mut slices = vec![0; files.len()];
+    for (rank, position) in order.into_iter().enumerate() {
+        let turn = rank % count;
+        slices[position] = if (rank / count) % 2 == 0 { turn } else { count - 1 - turn };
+    }
+    slices
+}
+
+struct PerturbedTree {
+    changed: usize,
+    corpus: Vec<String>,
+    covered: Vec<String>,
+}
+
+fn json_string(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            ch if ch.is_control() => quoted.push_str(&format!("\\u{:04x}", u32::from(ch))),
+            ch => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn json_strings(items: &[String]) -> String {
+    let items: Vec<String> = items.iter().map(|item| json_string(item)).collect();
+    format!("[{}]", items.join(","))
+}
+
+fn record_slice(slice: &CorpusSlice, tree: &PerturbedTree) {
+    let Some(path) = std::env::var_os(SLICE_RECORD_VARIABLE).map(PathBuf::from) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create slice record directory");
+    }
+    let record = format!(
+        "{{\"index\":{},\"count\":{},\"corpus\":{},\"covered\":{}}}\n",
+        slice.index + 1,
+        slice.count,
+        json_strings(&tree.corpus),
+        json_strings(&tree.covered)
+    );
+    fs::write(&path, record).expect("write slice record");
+}
+
+fn perturb_tree(root: &Path, slice: &CorpusSlice) -> PerturbedTree {
+    let sized: Vec<(PathBuf, String, u64)> = lint_included_files(root)
+        .into_iter()
+        .map(|file| {
+            let relative = file
+                .strip_prefix(root)
+                .expect("corpus file below root")
+                .to_string_lossy()
+                .into_owned();
+            let size = fs::metadata(&file).map_or(0, |metadata| metadata.len());
+            (file, relative, size)
+        })
+        .collect();
+    let keyed: Vec<(String, u64)> = sized
+        .iter()
+        .map(|(_, relative, size)| (relative.clone(), *size))
+        .collect();
+    let assignments = slice_assignments(&keyed, slice.count);
+    let mut chosen: Vec<&(PathBuf, String, u64)> = sized
+        .iter()
+        .zip(&assignments)
+        .filter_map(|(entry, &assigned)| (assigned == slice.index).then_some(entry))
+        .collect();
+    chosen.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| left.1.cmp(&right.1)));
+    let files: Vec<&PathBuf> = chosen.iter().map(|entry| &entry.0).collect();
+    let mut corpus: Vec<String> = sized.iter().map(|entry| entry.1.clone()).collect();
+    corpus.sort();
+    let mut covered: Vec<String> = chosen.iter().map(|entry| entry.1.clone()).collect();
+    covered.sort();
     let next = AtomicUsize::new(0);
     let workers = thread::available_parallelism()
         .map_or(1, std::num::NonZero::get);
-    thread::scope(|scope| {
+    let changed = thread::scope(|scope| {
         let workers: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
@@ -904,22 +1012,89 @@ fn perturb_tree(root: &Path) -> usize {
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             })
             .sum()
-    })
+    });
+    PerturbedTree {
+        changed,
+        corpus,
+        covered,
+    }
 }
 
 #[test]
 fn layout_perturbation_preserves_lints_on_the_repository_corpus() {
+    let slice = corpus_slice();
     let scratch = TempDir::new().expect("scratch directory");
     let perturbed = scratch.path().join("perturbed");
     copy_corpus(&workspace_root(), &perturbed);
-    let (before, (changed, mut after)) = alongside(repository_lints, || {
-        let changed = perturb_tree(&perturbed);
-        assert!(changed > 0, "no corpus file accepted a layout perturbation");
-        (changed, lint_tree(&perturbed, false))
+    let (before, (tree, mut after)) = alongside(repository_lints, || {
+        let tree = perturb_tree(&perturbed, &slice);
+        assert!(tree.changed > 0, "no corpus file accepted a layout perturbation");
+        (tree, lint_tree(&perturbed, false))
     });
     without_redundant_parens(&mut after);
     assert_same_diagnostics("perturbed repository", &before, &after);
-    eprintln!("perturbed {changed} repository file(s)");
+    record_slice(&slice, &tree);
+    eprintln!(
+        "perturbed {} of {} repository file(s), slice {} of {}",
+        tree.changed,
+        tree.covered.len(),
+        slice.index + 1,
+        slice.count
+    );
+}
+
+#[test]
+fn corpus_slices_cover_each_file_exactly_once() {
+    let files: Vec<(String, u64)> = (0..97)
+        .map(|index| (format!("dir/file-{index:03}.xsh"), ((index * 37) % 11) as u64 * 1000))
+        .collect();
+    let reversed: Vec<(String, u64)> = files.iter().rev().cloned().collect();
+    for count in 1..=8 {
+        let assigned = slice_assignments(&files, count);
+        let mirrored = slice_assignments(&reversed, count);
+        let mut members = vec![Vec::new(); count];
+        let mut loads = vec![0u64; count];
+        for ((name, size), &slice) in files.iter().zip(&assigned) {
+            assert!(slice < count, "{name} was assigned slice {slice} of {count}");
+            members[slice].push(name.clone());
+            loads[slice] += size;
+        }
+        let mut covered: Vec<String> = members.concat();
+        covered.sort();
+        let mut expected: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+        expected.sort();
+        assert_eq!(covered, expected, "{count} slices do not cover each file once");
+        assert!(members.iter().all(|slice| !slice.is_empty()), "an empty slice of {count}");
+        let spread = loads.iter().max().unwrap_or(&0) - loads.iter().min().unwrap_or(&0);
+        assert!(spread <= 10_000, "{count} slices differ by {spread} bytes");
+        for ((name, _), &slice) in reversed.iter().zip(&mirrored) {
+            let position = files.iter().position(|(other, _)| other == name).expect("file in both orders");
+            assert_eq!(assigned[position], slice, "{name} moved with the input order");
+        }
+        let mut grown = files.clone();
+        grown.push((String::from("dir/new-file.xsh"), 4000));
+        let regrown = slice_assignments(&grown, count);
+        assert!(
+            regrown.iter().all(|&slice| slice < count),
+            "the new file has no slice of {count}"
+        );
+        assert_eq!(regrown.len(), grown.len());
+    }
+}
+
+#[test]
+fn corpus_slice_selection_accepts_only_index_over_count() {
+    assert_eq!(parse_corpus_slice("2/4"), Some(CorpusSlice { index: 1, count: 4 }));
+    assert_eq!(parse_corpus_slice("1/1"), Some(CorpusSlice { index: 0, count: 1 }));
+    for text in ["", "1", "0/4", "5/4", "1/0", "a/4", "1/b", "1/2/3", "-1/2"] {
+        assert_eq!(parse_corpus_slice(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn corpus_slice_records_are_json() {
+    assert_eq!(json_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+    assert_eq!(json_strings(&[String::from("x"), String::from("y")]), "[\"x\",\"y\"]");
 }
 
 /// `xsht fmt` then `xsht lint --fix` applies the same rewrites as the reverse

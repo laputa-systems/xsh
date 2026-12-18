@@ -1259,6 +1259,9 @@
     "test-ssh-unit": 246,
     "test-ssh-wipe": 259,
     "test-xsht": 40184,
-    "test-xsht-lint-format": 497636
+    "test-xsht-lint-format-1of4": 130000,
+    "test-xsht-lint-format-2of4": 130000,
+    "test-xsht-lint-format-3of4": 130000,
+    "test-xsht-lint-format-4of4": 130000
   }
 }

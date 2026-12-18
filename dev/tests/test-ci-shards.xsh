@@ -140,6 +140,30 @@ proc write_native_job(ctx: TestContext, name: Str, index: Int, count: Int, resul
   directory
 }
 
+pure corpus_files() -> List[Str] {
+  ["a.xsh", "b.xsh", "c.xsh", "d.xsh", "e.xsh"]
+}
+
+# The records of slices 1 to `LINT_SLICES`, which covered `covered[0]` to `covered[LINT_SLICES - 1]` of `corpus`.
+pure slice_records(corpus: List[Str], covered: List[List[Str]]) -> List[shards.LintSliceRecord] {
+  [
+    shards.LintSliceRecord(index: index + 1, count: shards.LINT_SLICES, corpus:, covered: covered[index])
+    for index in range(shards.LINT_SLICES)
+  ]
+}
+
+pure even_slices() -> List[shards.LintSliceRecord] {
+  slice_records(corpus_files(), [["a.xsh"], ["b.xsh", "c.xsh"], ["d.xsh"], ["e.xsh"]])
+}
+
+proc write_slices(directory: Path, records: List[shards.LintSliceRecord]) [fs, error] {
+  let slices = directory / shards.LINT_SLICE_DIRECTORY
+  slices.mkdir()
+  for record in records {
+    json.write(slices / f"{record.index}of{record.count}.json", record)
+  }
+}
+
 proc write_plan(ctx: TestContext) [fs, error] -> Result[Path, Error] {
   let directory = test.temp_dir(ctx, name: "plan")?
   json.write(directory / "rust-units.json", ["a", "b", "c"])
@@ -151,6 +175,9 @@ test test_the_jobs_of_a_suite_pass_when_together_they_ran_the_plan_once [fs, err
   let plan = write_plan(ctx)?
   let first = write_rust_job(ctx, "rust-1", 1, 2, ["a"])?
   let second = write_rust_job(ctx, "rust-2", 2, 2, ["b", "c"])?
+  let slices = even_slices()
+  write_slices(first, slices[..2])
+  write_slices(second, slices[2..])
   assert shards.verify(shards.Rust, plan, [first, second]) is Ok(_)
   let one = write_native_job(ctx, "native-1", 1, 2, [["x.xsh::one", "passed"], ["x.xsh::two", "skipped"]])?
   let two = write_native_job(ctx, "native-2", 2, 2, [["y.xsh::one", "passed"]])?
@@ -161,10 +188,18 @@ test test_a_missing_job_a_repeated_unit_or_a_failed_test_fails_the_suite [fs, er
   let plan = write_plan(ctx)?
   let first = write_rust_job(ctx, "rust-1", 1, 2, ["a", "b"])?
   let second = write_rust_job(ctx, "rust-2", 2, 2, ["b", "c"])?
+  write_slices(first, even_slices())
   assert shards.verify(shards.Rust, plan, [first]) is Err(_)
   assert shards.verify(shards.Rust, plan, [first, second]) is Err(_)
   let lone = write_rust_job(ctx, "rust-lone", 2, 2, ["a", "b", "c"])?
+  write_slices(lone, even_slices())
   assert shards.verify(shards.Rust, plan, [lone]) is Err(_)
+  let whole = write_rust_job(ctx, "rust-whole", 1, 1, ["a", "b", "c"])?
+  assert shards.verify(shards.Rust, plan, [whole]) is Err(_), "a job that kept no slice records passed"
+  write_slices(whole, even_slices()[..3])
+  assert shards.verify(shards.Rust, plan, [whole]) is Err(_), "a missing slice passed"
+  write_slices(whole, even_slices())
+  assert shards.verify(shards.Rust, plan, [whole]) is Ok(_)
   let failed = write_native_job(ctx, "native-all", 1, 1, [["x.xsh::one", "passed"], ["x.xsh::two", "failed"], ["y.xsh::one", "passed"]])?
   assert shards.verify(shards.Native, plan, [failed]) is Err(_)
   let short = write_native_job(ctx, "native-short", 1, 1, [["x.xsh::one", "passed"], ["y.xsh::one", "passed"]])?
@@ -184,4 +219,68 @@ test test_the_split_binary_runs_each_test_in_exactly_one_half {
   assert shards.check_split([held], ["other::one"]) is Ok(_)
   assert shards.check_split([held, "other::one"], ["other::two"]) is Err(_)
   assert shards.check_split([held], [held, "other::one"]) is Err(_)
+}
+
+test test_the_lint_slices_pass_when_together_they_cover_the_corpus_once {
+  assert shards.check_lint_slices(even_slices()) is Ok(_)
+  assert shards.lint_slice_units().len() == shards.LINT_SLICES
+  assert shards.lint_slice_units().to_set().len() == shards.LINT_SLICES
+  for unit in shards.lint_slice_units() {
+    assert unit.starts_with(shards.SPLIT_FOCUSED), unit
+  }
+}
+
+test test_a_lint_slice_that_misses_repeats_or_invents_a_file_is_named {
+  let corpus = corpus_files()
+  let missed = slice_records(corpus, [["a.xsh"], ["b.xsh", "c.xsh"], ["d.xsh"], []])
+  if let Err(shards.ShardError.Uncovered {unit, ..}) = shards.check_lint_slices(missed) {
+    assert unit == "e.xsh"
+  } else {
+    test.fail("a corpus file that no slice covered passed")
+  }
+  let repeated = slice_records(corpus, [["a.xsh", "b.xsh"], ["b.xsh", "c.xsh"], ["d.xsh"], ["e.xsh"]])
+  if let Err(shards.ShardError.Repeated {unit, ..}) = shards.check_lint_slices(repeated) {
+    assert unit == "b.xsh"
+  } else {
+    test.fail("a corpus file that two slices covered passed")
+  }
+  let invented = slice_records(corpus, [["a.xsh"], ["b.xsh", "c.xsh"], ["d.xsh"], ["e.xsh", "z.xsh"]])
+  if let Err(shards.ShardError.Unplanned {unit, ..}) = shards.check_lint_slices(invented) {
+    assert unit == "z.xsh"
+  } else {
+    test.fail("a covered file outside the corpus passed")
+  }
+}
+
+test test_a_new_corpus_file_lands_in_exactly_one_lint_slice {
+  let grown = [@corpus_files(), "new.xsh"]
+  let once = slice_records(grown, [["a.xsh"], ["b.xsh", "c.xsh"], ["d.xsh", "new.xsh"], ["e.xsh"]])
+  assert shards.check_lint_slices(once) is Ok(_)
+  let none = slice_records(grown, [["a.xsh"], ["b.xsh", "c.xsh"], ["d.xsh"], ["e.xsh"]])
+  assert shards.check_lint_slices(none) is Err(shards.ShardError.Uncovered {unit: "new.xsh", ..})
+  let twice = slice_records(grown, [["a.xsh", "new.xsh"], ["b.xsh", "c.xsh"], ["d.xsh", "new.xsh"], ["e.xsh"]])
+  assert shards.check_lint_slices(twice) is Err(shards.ShardError.Repeated {unit: "new.xsh", ..})
+}
+
+test test_lint_slices_that_are_missing_or_disagree_about_the_corpus_fail {
+  let slices = even_slices()
+  assert shards.check_lint_slices([]) is Err(_)
+  assert shards.check_lint_slices(slices[..3]) is Err(_)
+  assert shards.check_lint_slices([@slices, slices[0]]) is Err(_)
+  let empty = slice_records([], [[], [], [], []])
+  assert shards.check_lint_slices(empty) is Err(_)
+  let other = [
+    slices[0],
+    slices[1],
+    slices[2],
+    shards.LintSliceRecord(index: 4, count: shards.LINT_SLICES, corpus: ["a.xsh", "b.xsh", "c.xsh", "d.xsh"], covered: ["e.xsh"]),
+  ]
+  assert shards.check_lint_slices(other) is Err(_)
+  let wrong_count = [
+    slices[0],
+    slices[1],
+    slices[2],
+    shards.LintSliceRecord(index: 4, count: shards.LINT_SLICES + 1, corpus: corpus_files(), covered: ["e.xsh"]),
+  ]
+  assert shards.check_lint_slices(wrong_count) is Err(_)
 }
