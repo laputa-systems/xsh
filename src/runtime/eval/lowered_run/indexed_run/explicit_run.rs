@@ -5,7 +5,7 @@ use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, f
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
 use crate::runtime::eval::indexed::full::in_place::{CallStore, ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, NO_NODE, OperandMode};
-use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, ScalarCall, ScalarCallSite};
+use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, MAX_SCALAR_LOGICAL_FRAMES, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
     IndexedLiveSerialStage, IndexedSerialPipeline, IndexedSerialStep, IndexedStageEngine,
@@ -7546,7 +7546,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn scalar_fast_path_ready(&self) -> bool {
         self.evaluator.scalar_fast_path_ready()
             && !self.evaluator.indexed_root_publication_pending()
-            && self.evaluator.call_stack.len() < MAX_CALL_DEPTH
+            && self.scalar_call_depth_ready()
+    }
+
+    #[inline]
+    fn scalar_call_depth_ready(&self) -> bool {
+        self.evaluator.call_stack.len() <= MAX_CALL_DEPTH - MAX_SCALAR_LOGICAL_FRAMES
     }
 
     fn slot_take_blocked(&self, index: usize, slot: usize, span: Span) -> bool {
@@ -7922,6 +7927,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         plan: &ScalarCall,
         next: FrameContinuation,
     ) -> Result<Option<FrameContinuation>, RuntimeError> {
+        // Scoped scalar calls also elide nested frames. Near the limit, let
+        // the frame route admit each call in order and report the actual one
+        // that overflows rather than accepting a whole compact plan.
+        if !self.scalar_call_depth_ready() {
+            return Ok(Some(next));
+        }
         let span = plan.call_span;
         if self.scalar_fast_path_ready()
             && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, caller, plan)
@@ -15740,6 +15751,45 @@ mod tests {
                     LoweredFunctionKey::Name(function), CallableKind::Pure, &[], Span::new(source_id, 0, 0),
                 ).expect("prepared call").expect("arguments evaluate");
                 assert!(matches!(value, Value::Int(123)));
+            }
+        });
+    }
+
+    #[test]
+    fn scalar_calls_respect_the_same_logical_depth_as_frames() {
+        crate::runtime::eval::run_eval(|| {
+            for (call, caller) in [("outer(0)", "outer"), ("forward(leaf, 0)", "forward")] {
+                let (program, source_id) = full_program(&format!(
+                    "pure leaf(value: Int) -> Int {{ value + 1 }}\n\
+                     pure outer(value: Int) -> Int {{ leaf(value) + 1 }}\n\
+                     pure forward(f: pure(value: Int) -> Int, value: Int) -> Int {{ f(value) }}\n\
+                     let _ = {call}\n",
+                ));
+                let _symbols = program.symbol_owner().enter();
+                let run = |force_frames, open| {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.force_frames = force_frames;
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    // Only the logical stack needs seeding; this keeps the
+                    // boundary check independent of a large recursive run.
+                    evaluator.call_stack.resize(open, TracebackFrame {
+                        kind: TracebackFrameKind::Pure,
+                        name: LoweredFunctionKey::Name(Name::intern("older")).traceback_name(),
+                        definition_span: None,
+                        call_span: None,
+                    });
+                    (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                        evaluator.eval_indexed_driver_step(step, Span::new(source_id, 0, 0))
+                            .expect("indexed driver step")
+                            .map(|_| ())
+                    }).map_err(|error| (error.kind, error.message, error.span))
+                };
+                assert_eq!(run(false, MAX_CALL_DEPTH - 2), Ok(()), "{call}");
+                assert_eq!(run(true, MAX_CALL_DEPTH - 2), Ok(()), "{call}");
+                let overflow = run(true, MAX_CALL_DEPTH - 1).unwrap_err();
+                assert_eq!(overflow.0, "stack-overflow", "{call}");
+                assert!(overflow.1.ends_with(&format!("{caller} -> leaf")), "{call}: {overflow:?}");
+                assert_eq!(run(false, MAX_CALL_DEPTH - 1), Err(overflow), "{call}");
             }
         });
     }
