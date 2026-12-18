@@ -421,7 +421,7 @@ fn grammar_recognizes_every_parsed_repository_source() {
 }
 
 /// Sources the parser rejects.
-const PARSER_REJECTED: [&str; 22] = [
+const PARSER_REJECTED: [&str; 24] = [
     "let = 1\n",
     "if ready { } else\n",
     "proc build { }\n",
@@ -444,6 +444,8 @@ const PARSER_REJECTED: [&str; 22] = [
     "fail as\n",
     "exit is\n",
     "fail is\n",
+    "let invalid = 1/0otmp\n",
+    "run printf /tmp/0otmp (1/0o9)\n",
 ];
 
 /// The recognizer rejects what the parser rejects, so recognition is not
@@ -1716,6 +1718,11 @@ fn write_lean_grammar_corpus() {
     for (index, source) in PARSER_REJECTED.iter().enumerate() {
         let tokens = lex_grammar_tokens(source).expect("lexes");
         lines.push(lean_corpus_line(&format!("rejected:{index}"), &tokens, false));
+    }
+    for (index, source) in ["run /tmp/0otmp/true\n", "run printf /tmp/0o/0o9 /tmp/0xwork /tmp/0bwork\n"].iter().enumerate() {
+        assert_parser_and_grammar_agree(source, true);
+        let tokens = lex_grammar_tokens(source).expect("bare command word lexes");
+        lines.push(lean_corpus_line(&format!("octal-path:{index}"), &tokens, true));
     }
     let out = root.join(".work/grammar-corpus.jsonl");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();

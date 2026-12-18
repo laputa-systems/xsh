@@ -873,6 +873,11 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     let span = self.current_span();
+                    if self.current_tag() == TokenTag::Int
+                        && crate::syntax::lexer::invalid_octal_spelling(self.span_text(span))
+                    {
+                        self.octal_word_parts.push(span);
+                    }
                     bare_text.push_str(self.span_text(span));
                     arena.push_bare_word_part_source_span(span);
                     end = span.end();
