@@ -551,14 +551,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** test-audit
 - **Effort:** S
 
-### XSH-438 · P3 · `.require(T)` on a `Map[Any]` value checks, then fails at run time
-
-- **Area:** Stdlib, JSON, checker
-- **Where:** `.require(T)` on a value statically typed `Map[Any]`
-- **Problem:** `xsht check` accepts `.require(Row)` on a `Map[Any]`, but at run time the schema check fails with "schema check failed at $: expected Record, found Map" and exit 3. The same call on the decoded `Any` succeeds. Repro: `type Row = {id: Str}`; `let decoded = json.decode("{\"id\": \"a\"}")?`; `let fields: Map[Any] = decoded.require()?`; `print f"{decoded.require(Row)?.id}"` prints `a`; `print f"{fields.require(Row)?.id}"` fails the schema check with exit 3. The code mode port (`bench/codemode/harness_xsh/tasks.xsh`) calls `require` on the decoded value instead. Related: XSH-397.
-- **Recommendation:** Let a `Map` value satisfy a record schema at run time, or reject the call in the checker; add a native test.
-- **Fix with:** root-cause
-- **Effort:** S
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
