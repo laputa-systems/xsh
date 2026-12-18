@@ -96,6 +96,33 @@ test test_archives_are_byte_identical_for_the_same_inputs { |ctx|
   assert fp"{first}/SHA256SUMS".read_text()? == fp"{second}/SHA256SUMS".read_text()?
 }
 
+test test_linux_subset_and_full_release_list_the_same_linux_archives { |ctx|
+  let subset = test.temp_dir(ctx, name: "linux-published")?
+  let full = test.temp_dir(ctx, name: "release-full")?
+  # The early publish workflow passes x86-64 first.
+  let linux = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+  for triple in targets.release_triples {
+    let suffix = targets.release_suffix(triple)?
+    for product in targets.products {
+      let name = f"{product}-{tag}-{suffix}"
+      fp"{full}/{name}".write(name)
+      if triple in linux { fp"{subset}/{name}".write(name) }
+    }
+  }
+
+  release.package_archives(subset, tag, linux)
+  release.package_archives(full, tag)
+  for triple in linux {
+    let name = f"xsh-{tag}-{triple}.tar.xz"
+    assert fp"{subset}/{name}".read_bytes()? == fp"{full}/{name}".read_bytes()?
+  }
+
+  let full_sums = fp"{full}/SHA256SUMS".read_lines()?
+  let linux_sums = [line for line in full_sums if ! line.ends_with("-aarch64-apple-darwin.tar.xz")]
+  assert linux_sums.len() == linux.len()
+  assert fp"{subset}/SHA256SUMS".read_text()? == linux_sums.join("\n") + "\n"
+}
+
 test test_archives_need_a_release_tag_and_every_product { |ctx|
   let dist = test.temp_dir(ctx, name: "release-archive-incomplete")?
   match release.package_archives(dist, " ") {
