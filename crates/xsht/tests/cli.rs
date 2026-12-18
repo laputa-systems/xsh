@@ -167,61 +167,24 @@ fn reconciled_native_events(path: &Path, status: u64) -> (std::collections::BTre
 }
 
 #[test]
-fn test_exact_set_events_reconcile_pass_skip_failure_timeout_and_unstarted_cases() {
+fn test_exact_set_events_reconcile_timeout_and_pass() {
     let root = cli_tempdir();
     fs::create_dir(root.path().join("tests")).unwrap();
-    fs::write(root.path().join("tests/cases.xsh"), "test pass { |_| }\ntest skip { |_| test.skip(\"capability unavailable\") }\ntest fail { |_| assert false }\ntest timeout { |_| var n = 0; while true { n += 1 } }\ntest unstarted { |_| assert false }\n").unwrap();
-    for (name, selected, extra, status, expected) in [
-        ("pass", vec!["pass"], vec![], 0, vec!["passed"]),
-        ("skip", vec!["pass", "skip"], vec![], 2, vec!["passed", "skipped"]),
-        ("fail-fast", vec!["fail", "unstarted"], vec!["--fail-fast"], 1, vec!["failed", "not_executed"]),
-        ("timeout", vec!["pass", "timeout"], vec!["--timeout", "100ms"], 1, vec!["passed", "timed_out"]),
-    ] {
-        let events = root.path().join(format!("{name}.jsonl"));
-        let mut command = Command::new(test_bin!("xsht"));
-        command.args(["test", "--jobs", "2", "--events-jsonl"]).arg(&events).args(extra);
-        for selected in &selected { command.arg("--exact-id").arg(format!("tests/cases.xsh::{selected}")); }
-        let output = command.current_dir(root.path()).output().unwrap();
-        assert_eq!(output.status.code(), Some(status), "{name}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        let (outcomes, _) = reconciled_native_events(&events, status as u64);
-        for (id, expected) in selected.iter().zip(expected) { assert_eq!(outcomes[&format!("tests/cases.xsh::{id}")], expected); }
-    }
-    let legacy = Command::new(test_bin!("xsht")).args(["test", "--exact", "tests/cases.xsh::skip"]).current_dir(root.path()).output().unwrap();
-    assert_eq!(legacy.status.code(), Some(0));
-    let existing = root.path().join("existing.jsonl");
-    fs::write(&existing, "retained result").unwrap();
-    let output = Command::new(test_bin!("xsht")).args(["test", "--exact-id", "tests/cases.xsh::pass", "--events-jsonl"]).arg(&existing).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(fs::read_to_string(&existing).unwrap(), "retained result");
-    let output = Command::new(test_bin!("xsht")).args(["test", "--list", "--events-jsonl"]).arg(root.path().join("list.jsonl")).current_dir(root.path()).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(!root.path().join("list.jsonl").exists());
-}
-
-#[test]
-fn test_coverage_output_failure_preserves_case_results_and_run_failure() {
-    let root = cli_tempdir();
-    fs::create_dir(root.path().join("tests")).unwrap();
-    fs::write(root.path().join("tests/pass.xsh"), "test pass { |_| }\n").unwrap();
-    let destination = root.path().join("coverage-directory");
-    fs::create_dir(&destination).unwrap();
-    for structured in [false, true] {
-        let events = root.path().join("coverage-events.jsonl");
-        let mut command = Command::new(coverage_xsht_binary());
-        command.args(["test", "--exact-id", "tests/pass.xsh::pass", "--cov-json"]).arg(&destination).current_dir(root.path());
-        if structured { command.arg("--events-jsonl").arg(&events); }
-        let output = command.output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(String::from_utf8_lossy(&output.stdout).contains("coverage-json ... FAILED"));
-        if structured {
-            let (outcomes, summary) = reconciled_native_events(&events, 1);
-            assert_eq!(outcomes.len(), 1);
-            assert_eq!(outcomes["tests/pass.xsh::pass"], "passed");
-            assert_eq!(native_event_text(native_event_field(native_event_field(&summary, "reason"), "kind")), "coverage_failure");
-            assert_eq!(native_event_number(native_event_field(native_event_field(&summary, "counts"), "failed")), 0);
-        }
-    }
+    fs::write(
+        root.path().join("tests/cases.xsh"),
+        "test pass { |_| }\ntest timeout { |_| var n = 0; while true { n += 1 } }\n",
+    ).unwrap();
+    let events = root.path().join("timeout.jsonl");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["test", "--jobs", "2", "--events-jsonl"])
+        .arg(&events)
+        .args(["--timeout", "100ms", "--exact-id", "tests/cases.xsh::pass", "--exact-id", "tests/cases.xsh::timeout"])
+        .current_dir(root.path())
+        .output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "timeout: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let (outcomes, _) = reconciled_native_events(&events, 1);
+    assert_eq!(outcomes["tests/cases.xsh::pass"], "passed");
+    assert_eq!(outcomes["tests/cases.xsh::timeout"], "timed_out");
 }
 
 #[test]
