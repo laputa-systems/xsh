@@ -22,8 +22,11 @@ type RendezvousReport = {
 
 proc capture_profile(ctx: TestContext, root: Path, fixture: Path, folded: Bool) -> Result[Capture] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
-  let json_path = fp"{root}/profile.json"
-  let stacks = fp"{root}/profile.folded"
+  let mode = if folded { "folded" } else { "json" }
+  let run_dir = fp"{root}/{fixture.name()}-{mode}"
+  run_dir.mkdir()
+  let json_path = fp"{run_dir}/profile.json"
+  let stacks = fp"{run_dir}/profile.folded"
   let folded_args: List[Union[Str, Path]] = if folded { ["--folded", stacks] } else { [] }
   let captured = run.capture --bytes $tool profile --json $json_path @folded_args $fixture
   assert captured.status.success, captured.stderr.decode_lossy()
