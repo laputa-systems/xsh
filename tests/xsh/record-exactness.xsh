@@ -123,3 +123,57 @@ test record_unknown_fields_linter_retains_explicit_policies { |ctx|
     assert "lint.redundant-require" not in linted.stderr, linted.stderr
   }
 }
+
+type MapSchemaEntry = {id: Str, state: ExactnessState}
+
+test record_schema_accepts_string_keyed_maps {
+  let raw = json.decode(r"""{"id":"a","state":"ready","extra":1}""")?
+  let fields: Map[Any] = raw.require()?
+  let entry = fields.require(MapSchemaEntry)?
+  assert entry.id == "a"
+  assert entry.state == Ready
+  assert json.encode(entry)? == r"""{"extra":1,"id":"a","state":"ready"}"""
+  assert json.encode(fields)? == r"""{"extra":1,"id":"a","state":"ready"}"""
+  let stripped = fields.require_stripped(MapSchemaEntry)?
+  assert stripped.state == Ready
+  assert json.encode(stripped)? == r"""{"id":"a","state":"ready"}"""
+  if let Err(error) = fields.require_exact(MapSchemaEntry) {
+    assert "extra: unexpected field extra" in error.message, error.message
+  } else {
+    assert false, "reject unknown map field"
+  }
+  let clean: Map[Any] = {["id"]: "b", ["state"]: "ready"}
+  assert clean.require_exact(MapSchemaEntry)?.id == "b"
+}
+
+test record_schema_reports_invalid_map_fields {
+  let wrong: Map[Any] = {["id"]: 3, ["state"]: "ready"}
+  if let Err(error) = wrong.require(MapSchemaEntry) {
+    assert "id: expected Str, found Int" in error.message, error.message
+  } else {
+    assert false, "reject wrong field type"
+  }
+  let missing: Map[Any] = {["id"]: "a"}
+  if let Err(error) = missing.require(MapSchemaEntry) {
+    assert "missing required field state" in error.message, error.message
+  } else {
+    assert false, "reject missing field"
+  }
+  let numeric: Any = {[1]: "ready"}
+  if let Err(error) = numeric.require_stripped(MapSchemaEntry) {
+    assert "non-string map key" in error.message, error.message
+  } else {
+    assert false, "reject non-string map keys even when stripping"
+  }
+}
+
+type MapSchemaLeaf = {id: Str}
+type MapSchemaEnvelope = {item: MapSchemaLeaf, maybe: MapSchemaLeaf?, rows: List[MapSchemaLeaf]}
+
+test record_schema_publishes_nested_map_conversions {
+  let source: Any = {item: {["id"]: "nested"}, maybe: {["id"]: "optional"}, rows: [{["id"]: "listed"}]}
+  let value = source.require(MapSchemaEnvelope)?
+  assert value.item.id == "nested"
+  assert value.maybe?.id == "optional"
+  assert value.rows[0].id == "listed"
+}

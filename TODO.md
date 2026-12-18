@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 528
+Next: 529
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -610,6 +610,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** On a warm hit, each manifest alias row (one per import edge) canonicalizes its path spelling, reopens the file, checks its identity and rereads its content to compare with the source already read through the `b'f'` row. iac's `validate` (40 sources, 573 KB) at iac `56b09b4` on release `a82cf23f` makes 177 opens of 39 `.xsh` sources and 370 `readlink` calls; `lib/inventory.xsh` is opened 26 times, `lib/check.xsh` 21. Release `a9b1734f` made 179 opens and 1,630 `readlink` calls. Measured with `strace -f -e trace=open,openat,readlink,readlinkat ... xsh bin/iac.xsh -- validate` after a warm-up run. Found by iac's fewer-and-faster baseline (iac `docs/roadmap.md`, FF-0); its direct `validate` wall is 60 to 80 ms.
 - **Recommendation:** Check each distinct spelling once per replay: memoize the canonical path and the identity already verified for a canonical file, and compare an alias row against the module's stored `(dev, ino)` and content without reopening it when the spelling maps to an already-verified canonical path. Keep the refusals for a changed file, a different identity and a spelling that now resolves elsewhere (XSH-307). Acceptance: one open and one read per distinct source on a warm iac `validate`, the same refusals in the prepared-cache tests, and opens and `readlink` counts recorded before and after.
 - **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-528 · P3 · Cover callable signature annotation lint behavior natively
+
+- **Area:** Agent-first XSHT
+- **Where:** `crates/xsht/tests/lint.rs` (export signature and default parameter annotation tests), `tests/xsh/lint2-annotations.xsh`
+- **Problem:** Native tests do not exercise the CLI cases for declaring an inferred export signature or refusing to remove an explicit default parameter type that matters.
+- **Recommendation:** Port all 16 source cases through the real lint command, preserving exact fixes, no-op cases and checker acceptance. Pair the Rust and native tests on the same revision before deleting redundant Rust behavior. Retain the internal zero-width fix-span invariant in Rust unless exposed independently.
+- **Fix with:** test-audit
 - **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
