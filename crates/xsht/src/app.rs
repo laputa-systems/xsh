@@ -191,6 +191,8 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
 
     match command {
         "--help" | "-h" => Ok(Command::Help(root_help())),
+        "--version" | "-V" => Ok(Command::Text(format!("{}\n", xsh::version::version_line("xsht", env!("CARGO_PKG_VERSION"))))),
+        "--startup" => Ok(Command::Text(String::new())),
         "help" => parse_help(&args[1..]),
         "check" => parse_check(&args[1..]),
         "fmt" => parse_fmt(&args[1..]),
@@ -885,6 +887,16 @@ mod tests {
                 assert!(parse_tool(words).is_ok(), "example does not parse: {example}");
             }
         }
+    }
+
+    #[test]
+    fn version_and_startup_exit_without_a_command() {
+        let Ok(Command::Text(version)) = parse_tool(vec!["--version".to_string()]) else {
+            panic!("xsht --version did not print text");
+        };
+        assert!(version.starts_with("xsht "), "{version}");
+        assert!(matches!(parse_tool(vec!["-V".to_string()]), Ok(Command::Text(text)) if text == version));
+        assert!(matches!(parse_tool(vec!["--startup".to_string()]), Ok(Command::Text(text)) if text.is_empty()));
     }
 
     #[test]

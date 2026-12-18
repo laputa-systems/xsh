@@ -9,8 +9,12 @@ on:
 
 permissions: {}
 
+# A release takes over an hour, so one run holds the group and only the newest
+# waiting run is kept: the newest green commit releases, not every commit it
+# superseded. A run that will not release gets a group of its own so it cannot
+# displace a waiting release.
 concurrency:
-  group: release-${{ github.event.workflow_run.head_sha || github.sha }}
+  group: ${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'master' && github.event.workflow_run.head_repository.full_name == github.repository)) && 'release' || format('release-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -20,8 +24,8 @@ env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
   RELEASE_TAG: release-${{ github.event.workflow_run.head_sha || github.sha }}
 
-# A green Test and Lint pair on the same master push releases that commit. Linux assets publish
-# as soon as they are built; the Darwin assets and refreshed SHA256SUMS are
+# A green Test and Lint pair on the same master push releases that commit, unless
+# a newer one is waiting. Linux assets publish as soon as they are built; the Darwin assets and refreshed SHA256SUMS are
 # added to the same release when the hosted macOS runner finishes.
 jobs:
   preflight:
