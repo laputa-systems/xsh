@@ -1,0 +1,116 @@
+name: Isolate merged XSH context CPU on native x86
+'on':
+  push:
+    branches: [dot/proof-xsh-225-merged-env]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          lfs: true
+          persist-credentials: false
+      - name: Build exact native merged source and replay matched labels
+        shell: bash -euo pipefail {0}
+        run: |
+          source=c78a3140f6ec7bbdddc0af752f57352913203ca3
+          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git diff --name-only "$source" HEAD)" = .github/workflows/proof-xsh-225-merged-env.yml
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          triple=x86_64-unknown-linux-musl
+          image="$(dev/bootstrap/xsh-run "$triple" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          scratch=$(mktemp -d)
+          git worktree add --detach "$scratch/source" "$source"
+          mkdir "$scratch/measure"
+          docker run --rm --init --platform linux/amd64 \
+            -v "$scratch/source:/src" -v "$scratch:/bench" -w /src \
+            -e CARGO_TARGET_DIR=/bench/target -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=4 \
+            -e "XSH_SOURCE_REVISION=$source" \
+            -e 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
+            --entrypoint /bin/sh "$image" -ec \
+            'rustc -vV; cargo build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht; cp /bench/target/x86_64-unknown-linux-musl/verification/xsh /bench/target/x86_64-unknown-linux-musl/verification/xsht /bench/measure/'
+          cd "$scratch/measure"
+          test "$(./xsh --version)" = "xsh 0.0.1 ($source)"
+          ./xsh --version
+          ./xsht --version
+          sha256sum xsh xsht
+          python3 - <<'PY'
+          import json, os, pathlib, resource, statistics, subprocess
+          here = pathlib.Path.cwd()
+          common = '''type Row = {id: Int, kind: Int, label: Str, value: Int}
+          pure twice(n: Int) -> Int { n * 2 }
+          let limit = env.int("XSH_COLLECTION_ROWS", 2000)?
+          let halfway = limit / 2
+          let outer_env = env.get_or("XSH_COLLECTION_SCOPE", "absent")?
+          let outer_cwd = fs.cwd()?
+          var rows: List[Row] = []
+          var snapshot: List[Row] = []
+          var i = 0
+          '''
+          body = '''while i < limit {
+            let kind = i % 2
+            let label = LABEL
+            let row = {id: i, kind: kind, label: label, value: twice(i) + kind}
+            match kind {
+              0 => { rows = rows.push(row) }
+              else => { rows += [row] }
+            }
+            i += 1
+            if i == halfway { snapshot = rows }
+          }
+          '''
+          end = '''assert env.get_or("XSH_COLLECTION_SCOPE", "absent")? == outer_env
+          assert fs.cwd()? == outer_cwd
+          assert rows.len() == limit
+          assert snapshot.len() == halfway
+          var digest = 0
+          for j in range(limit) {
+            let row = rows[j]
+            assert row.id == j
+            assert row.kind == j % 2
+            assert row.label == f"row {j}"
+            assert row.value == j * 2 + row.kind
+            if j < halfway { assert snapshot[j] == row }
+            digest += row.value + row.id + row.kind + row.label.byte_len()
+          }
+          print f"{rows.len()} {snapshot.len()} {digest}"
+          '''
+          scope = {
+            'plain': ('',''),
+            'env': ('env ({XSH_COLLECTION_SCOPE: "inner"}) {\n  assert env.get_or("XSH_COLLECTION_SCOPE", "absent")? == "inner"\n','\n}\n'),
+            'cd': ('cd (p"tests") {\n  assert fs.cwd()? != outer_cwd\n','\n}\n'),
+            'within': ('within 1h {\n','\n}\n'),
+          }
+          def cpu():
+            a = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return a.ru_utime + a.ru_stime
+          modes=[('plain',False),('plain',True),('env',False),('env',True)]
+          paths={}
+          for name,trim in modes:
+            path=here / f'{name}-{trim}.xsh'
+            op,cl=scope[name]
+            label='f"  row {i}  ".trim()' if trim else 'f"row {i}"'
+            path.write_text(common+op+body.replace('LABEL',label)+cl+end)
+            paths[name,trim]=path
+          for n in (2000,4000,8000):
+            env=dict(os.environ,XSH_COLLECTION_ROWS=str(n),XSH_PREPARED_CACHE='off')
+            expected=f'{n} {n//2} {sum(i*3+2*(i%2)+len(f"row {i}") for i in range(n))}\n'
+            times={mode:[] for mode in modes}
+            for trial in range(5):
+              for mode in (modes if trial%2==0 else modes[::-1]):
+                start=cpu()
+                a=subprocess.run([here/'xsh',paths[mode]],capture_output=True,text=True,env=env,timeout=30)
+                times[mode].append(1000*(cpu()-start))
+                assert (a.returncode,a.stdout,a.stderr)==(0,expected,''),a
+            for name,trim in modes:
+              a=subprocess.run([here/'xsht','runtime-stats','--json','stats.json',paths[name,trim]],capture_output=True,text=True,env=env,timeout=30)
+              assert (a.returncode,a.stdout,a.stderr)==(0,expected,''),a
+              stat=json.loads((here/'stats.json').read_text())
+              print('scope='+name, 'label='+('view' if trim else 'owned'), 'n='+str(n), 'cpu_ms='+str(round(statistics.median(times[name,trim]),3)), 'alloc='+str(stat['execution']['alloc_bytes']), 'receipt='+expected.strip(),flush=True)
+          PY
