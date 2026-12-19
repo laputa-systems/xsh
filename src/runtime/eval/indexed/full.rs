@@ -5697,7 +5697,7 @@ impl FullBuilder {
                 };
                 program.function_definition_spans.get(function).copied()
             });
-            IrBuildError::format("full_ir_verification", span, 0, 0).with_detail(Some(error.message.clone()))
+            IrBuildError::format("full_ir_verification", span, 0, 0).with_detail(Some(error.source_build_detail()))
         })?;
         for (instruction, owner, ty) in contexts {
             let type_id = self.semantic.intern_type(&mut program.store.semantic, &ty)?;

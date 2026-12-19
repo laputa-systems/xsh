@@ -2554,7 +2554,15 @@ fn body_propagated_error_matches_owner(store: &FullStore, scope: Option<&SchemeS
         }
         PropagationBoundary::Unavailable => return Err(IrVerifyError::new("generic propagation has no owner result boundary")),
     };
-    if !compatible { return Err(IrVerifyError::new("generic propagated error disagrees with its owner boundary")); }
+    if !compatible {
+        let note = match boundary {
+            PropagationBoundary::ResultError(_) => Some("result return"),
+            PropagationBoundary::StreamProducer(_) => Some("stream producer"),
+            PropagationBoundary::ProcApplication { .. } => Some("procedure application"),
+            _ => None,
+        };
+        return Err(IrVerifyError::new("generic propagated error disagrees with its owner boundary").with_source_note(note));
+    }
     Ok(())
 }
 
