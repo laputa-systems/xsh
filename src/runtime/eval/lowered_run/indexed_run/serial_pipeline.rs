@@ -334,6 +334,53 @@ mod deadline_tests {
     }
 
     #[test]
+    fn materialized_text_lines_polls_cumulative_scanned_bytes() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for text in ["a".repeat(2050), "\n".repeat(2050)] {
+            let text: Arc<str> = Arc::from(text);
+            for stop_at in [1, 2, 3] {
+                let mut remaining = 0;
+                let mut polls = 0;
+                let mut deadline = None;
+                let result = indexed_text_lines(text.clone(), 0, text.len(), |bytes, cursor, end| {
+                    indexed_text_newline_with_deadline(bytes, cursor, end, &mut remaining, || {
+                        polls += 1;
+                        if polls == stop_at {
+                            deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                        }
+                        evaluator.check_within_deadline(span)
+                    })
+                });
+                let Err(error) = result else { panic!("text.lines completed after its deadline") };
+                assert_eq!(polls, stop_at);
+                assert_eq!(error.within, deadline);
+                assert_eq!(error.span, Some(span));
+                evaluator.close_within_deadline(deadline.unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn materialized_text_lines_keeps_utf8_views_and_line_breaks() {
+        let text: Arc<str> = Arc::from(format!("§{}é\r\nα\n\nω\rTAIL", "a".repeat(1023)));
+        let end = text.len() - 4;
+        let mut remaining = 0;
+        let mut polls = 0;
+        let rows = indexed_text_lines(text.clone(), 2, end, |bytes, cursor, end| {
+            indexed_text_newline_with_deadline(bytes, cursor, end, &mut remaining, || {
+                polls += 1;
+                Ok(())
+            })
+        }).unwrap();
+        let first = format!("{}é", "a".repeat(1023));
+        assert_eq!(rows.iter().map(lowered_str_value).collect::<Vec<_>>(),
+            [Some(first.as_str()), Some("α"), Some(""), Some("ω")]);
+        assert_eq!(polls, 2);
+    }
+
+
+    #[test]
     fn materialized_range_polls_before_first_item_and_during_fill() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         let mut evaluator = Evaluator::new(Vec::new());
@@ -653,6 +700,55 @@ fn indexed_batch_items(
     }
     Ok(batches)
 }
+
+// Keep line offsets relative to the original backing text in both scan modes.
+fn indexed_text_lines(
+    text: Arc<str>,
+    start: usize,
+    end: usize,
+    mut find_newline: impl FnMut(&[u8], usize, usize) -> Result<Option<usize>, RuntimeError>,
+) -> Result<Vec<LoweredValue>, RuntimeError> {
+    let bytes = text.as_bytes();
+    let mut cursor = start;
+    let mut lines = Vec::new();
+    while cursor < end {
+        let newline = find_newline(bytes, cursor, end)?;
+        let line_end = newline.unwrap_or(end);
+        let view_end = if line_end > cursor && bytes[line_end - 1] == b'\r' {
+            line_end - 1
+        } else {
+            line_end
+        };
+        lines.push(lowered_str_view_value(text.clone(), cursor, view_end));
+        let Some(newline) = newline else { break };
+        cursor = newline + 1;
+    }
+    Ok(lines)
+}
+
+fn indexed_text_newline_with_deadline(
+    bytes: &[u8],
+    mut cursor: usize,
+    end: usize,
+    remaining: &mut usize,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<Option<usize>, RuntimeError> {
+    while cursor < end {
+        if *remaining == 0 {
+            poll()?;
+            *remaining = 1024;
+        }
+        let scanned = (end - cursor).min(*remaining);
+        if let Some(offset) = bytes[cursor..cursor + scanned].iter().position(|byte| *byte == b'\n') {
+            *remaining -= offset + 1;
+            return Ok(Some(cursor + offset));
+        }
+        *remaining -= scanned;
+        cursor += scanned;
+    }
+    Ok(None)
+}
+
 
 // Pair materialized rows without letting a long Zip monopolize its deadline.
 // The caller still owns right collection and closing the left input.
@@ -2057,24 +2153,18 @@ impl IndexedMaterializedStage {
                     )
                     .with_span(span));
                 };
-                let bytes = text.as_bytes();
-                let mut cursor = start;
-                let mut lines = Vec::new();
-                while cursor < end {
-                    let newline = bytes[cursor..end]
-                        .iter()
-                        .position(|byte| *byte == b'\n')
-                        .map(|offset| cursor + offset);
-                    let line_end = newline.unwrap_or(end);
-                    let view_end = if line_end > cursor && bytes[line_end - 1] == b'\r' {
-                        line_end - 1
-                    } else {
-                        line_end
-                    };
-                    lines.push(lowered_str_view_value(text.clone(), cursor, view_end));
-                    let Some(newline) = newline else { break };
-                    cursor = newline + 1;
-                }
+                let lines = if evaluator.within_deadlines.is_empty() {
+                    indexed_text_lines(text, start, end, |bytes, cursor, end| {
+                        Ok(bytes[cursor..end].iter().position(|byte| *byte == b'\n').map(|offset| cursor + offset))
+                    })?
+                } else {
+                    let mut remaining = 0;
+                    indexed_text_lines(text, start, end, |bytes, cursor, end| {
+                        indexed_text_newline_with_deadline(bytes, cursor, end, &mut remaining, || {
+                            evaluator.check_within_deadline(span)
+                        })
+                    })?
+                };
                 Ok(LoweredValue::List(lines))
             }
             FullStageTag::JsonLines => {
