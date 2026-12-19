@@ -756,7 +756,7 @@ test test_second_native_holder_is_busy { |ctx|
   let root = lease_root(ctx, "lease-busy")?
   let held = leases.native_lease(root)?
   assert lease_refusal(root) == "busy: lease busy: native-suite.lock"
-  assert held.locks.len() == 2
+  assert held.performance.shared and ! held.suite.shared
 }
 
 test test_ordinary_worker_cannot_enter_exclusive_measurement { |ctx|
@@ -781,7 +781,7 @@ test test_measurement_cannot_enter_ordinary_worker { |ctx|
     Err(failure) => assert failure.message == "lease busy: final-performance.lock"
   }
 
-  assert held.locks.len() == 2
+  assert held.performance.shared and ! held.suite.shared
 }
 
 test test_symlinked_lease_file_is_rejected { |ctx|
@@ -825,7 +825,11 @@ test test_quarantine_preserves_lease_inode_and_blocks_next_worker { |ctx|
   let before = {
     let held = leases.native_lease(root)?
     let inode = fs.stat(native)?.ino
+    assert fs.lock_identity(held.suite)?.ino == inode
     leases.mark_cleanup_unresolved(held, "container=x")
+    assert fs.lock_identity(held.suite)?.ino == inode
+    assert fs.lock(native, nonblocking: true) is Err(is WouldBlock)
+    assert fs.lock(held.performance.path, nonblocking: true) is Err(is WouldBlock)
     inode
   }
   assert fs.stat(native)?.ino == before

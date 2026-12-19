@@ -1864,11 +1864,28 @@ qualify on Asterinas.
 | Workload | Target |
 |---|---|
 | Metadata traversal | match or beat the pinned ish scanner |
-| Pruned discovery | match or beat `fd` |
+| Pruned discovery | beat `fd` on equivalent discovery workloads, with no greater CPU cost |
 | Stale-tree validation | at least 3× faster than `sweep` at FS-0 |
 | Recursive deletion | beat native `rm -rf` on representative development trees |
 | `sweep` end to end | at least 2× faster on representative home-directory fixtures |
 | `xshi` `fdu` | match the pinned ish in behavior and throughput |
+
+### `fd` retirement gate (owner direction, 2026-12-19)
+
+Native pruned discovery is the first FS-1 deliverable. Once XSH beats `fd`, retire the
+external `fd` dependency rather than keep two traversal engines. Qualify the exact
+options and semantics used by `sweep` first: roots, pruning, ignore/hidden policy,
+name/type matching, symlinks, mount boundaries, raw filenames and errors. Compare
+identical result sets and equivalent work on native APFS and Linux musl (XFS and
+ext4), with wall time, total CPU, peak memory and visited-entry counts. The real
+4.29-million-entry home-directory discovery fixture is the primary macOS gate.
+Target at least 1.5× faster wall time and no greater CPU than `fd`, as a stretch
+beyond the required measured win. Do not force index materialization for discovery.
+
+Consume the qualified native discovery in usr immediately; audit other first-party
+fleet `fd` callers and migrate them incrementally. Remove managed `fd` installation
+and lock entries only after all required callers and supported hosts qualify; do not
+reimplement unused `fd` features or remove a user's independently installed tools.
 
 ### Boundaries
 
