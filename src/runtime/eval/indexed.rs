@@ -155,6 +155,7 @@ pub struct IrVerifyErrorDetail {
     pub span: Option<Span>,
     /// What the verifier was working on when the error was raised.
     pub context: Option<VerifyContext>,
+    source_note: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,7 +206,20 @@ impl IrVerifyError {
             message: message.into(),
             span,
             context: VERIFYING.get(),
+            source_note: None,
         }))
+    }
+
+    fn with_source_note(mut self, note: Option<&'static str>) -> Self {
+        self.0.source_note = note;
+        self
+    }
+
+    fn source_build_detail(&self) -> String {
+        match self.source_note {
+            Some(note) => format!("{} ({note})", self.message),
+            None => self.message.clone(),
+        }
     }
 }
 
