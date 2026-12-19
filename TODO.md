@@ -191,15 +191,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-519 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
-
-- **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `ProcessStream::next`, `ProcessStream::cancel` and `terminate_stream_child`
-- **Problem:** An untimed stream can collect its leader while a descendant still holds stdout open, then the descendant writes the row that triggers an early break. The consumed guard skips the direct PID signal, but cleanup still signals the saved process group. That reaches surviving members, yet if all members have left and the PGID is reused a later group signal can target an unrelated group. Misdelivery is unproven; this precedes XSH-256.
-- **Recommendation:** Keep the leader's wait status until stdout closes or cancellation finishes so its number stays reserved, and never target the producer's new group, which can include the consumer. Add a test where a descendant writes after leader exit and cleanup never signals a recycled group.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-520 · P2 · A stream timeout can wait forever for a regrouped stopped producer
 
 - **Area:** Runtime, process cancellation
