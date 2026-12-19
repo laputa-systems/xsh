@@ -145,13 +145,13 @@ pub(super) fn test_error_kind(value: &Value) -> Option<String> {
 
 #[cfg(feature = "native-tests")]
 pub(super) fn test_temp_path(
-    evaluator: &mut Evaluator,
+    evaluator: &Evaluator,
     ctx: &RecordMap,
     name: &str,
     span: Span,
 ) -> Result<PathValue, RuntimeError> {
     let root = record_path(ctx, "temp_root", span)?;
-    evaluator.test_temp_counter += 1;
+    let index = evaluator.test_temp_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let prefix = if name.trim().is_empty() {
         "tmp".to_string()
     } else {
@@ -162,7 +162,7 @@ pub(super) fn test_temp_path(
             })
             .collect()
     };
-    root.join_text(&format!("{prefix}-{}", evaluator.test_temp_counter))
+    root.join_text(&format!("{prefix}-{index}"))
         .map_err(|error| error.with_span(span))
 }
 

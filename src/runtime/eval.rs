@@ -3994,7 +3994,7 @@ pub struct Evaluator {
     #[cfg(feature = "native-tests")]
     pub(super) test_cancellation: Option<TestCancellation>,
     #[cfg(feature = "native-tests")]
-    test_temp_counter: u64,
+    test_temp_counter: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Drop for Evaluator {
@@ -4271,6 +4271,8 @@ struct LoweredSharedState {
     #[cfg(feature = "native-tests")]
     native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
+    test_temp_counter: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(feature = "native-tests")]
     linux_fake: Option<Arc<LinuxFake>>,
     #[cfg(feature = "native-tests")]
     unix_fake: Option<Arc<UnixFake>>,
@@ -4344,6 +4346,7 @@ impl PreparedTestProgram {
                     &self.setup_shared
                 };
                 let mut evaluator = Evaluator::new_lowered_worker(shared);
+                evaluator.test_temp_counter = Arc::default();
                 evaluator.route_witness_sink = route_witness_sink;
                 evaluator.route_witness_invocation = route_witness_invocation;
                 evaluator.force_frames |= force_frames;
@@ -4656,7 +4659,7 @@ impl Evaluator {
             #[cfg(feature = "native-tests")]
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
-            test_temp_counter: 0,
+            test_temp_counter: Arc::default(),
         }
     }
 
@@ -5023,6 +5026,8 @@ impl Evaluator {
             #[cfg(feature = "native-tests")]
             native_test_host: self.native_test_host.clone(),
             #[cfg(feature = "native-tests")]
+            test_temp_counter: Arc::clone(&self.test_temp_counter),
+            #[cfg(feature = "native-tests")]
             linux_fake: self.linux_fake.clone(),
             #[cfg(feature = "native-tests")]
             unix_fake: self.unix_fake.clone(),
@@ -5147,7 +5152,7 @@ impl Evaluator {
             #[cfg(feature = "native-tests")]
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
-            test_temp_counter: 0,
+            test_temp_counter: Arc::clone(&shared.test_temp_counter),
         }
     }
 
