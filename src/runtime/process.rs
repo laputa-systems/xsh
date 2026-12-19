@@ -2922,13 +2922,26 @@ impl ProcessStream {
             if self.status.is_none()
                 && !matches!(self.timeout.as_ref(), Some(ProcessStreamTimeout::Watching(_)))
             {
-                match poll_stream_child(&mut self.child, &self.identity)? {
-                    ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => {
-                        self.child.consumed = true;
-                        self.status = Some(status);
-                        policy.process_group_finished(self.child.process_group());
+                if self.child.deadline.is_none() && self.stdout.is_some() {
+                    // An untimed stream can still receive output from another
+                    // member after its leader exits. Keep the leader waitable
+                    // while ordinary stream cleanup may still need the group.
+                    match self.identity.observe()? {
+                        ChildIdentityObservation::Running => {}
+                        ChildIdentityObservation::Exited => self.child.input = None,
+                        ChildIdentityObservation::Lost => {
+                            return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+                        }
                     }
-                    _ => {}
+                } else {
+                    match poll_stream_child(&mut self.child, &self.identity)? {
+                        ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => {
+                            self.child.consumed = true;
+                            self.status = Some(status);
+                            policy.process_group_finished(self.child.process_group());
+                        }
+                        _ => {}
+                    }
                 }
             }
             if let Some(status) = &self.status
@@ -5383,6 +5396,75 @@ mod tests {
             panic!("the cleanup cause remains a process error")
         };
         assert_eq!(cleanup.message, "cleanup failed");
+    }
+
+    #[test]
+    fn untimed_stream_retains_leader_wait_until_late_stdout_closes() {
+        struct ReleaseAfterPoll {
+            identity: TimedChildIdentity,
+            release: std::path::PathBuf,
+            retained: Option<bool>,
+            finished: usize,
+        }
+
+        impl CancellationPolicy for ReleaseAfterPoll {
+            fn check_process_group(&mut self, _group: ProcessGroup) -> CancellationDecision {
+                if self.retained.is_none() {
+                    self.retained = Some(matches!(
+                        self.identity.observe().unwrap(),
+                        ChildIdentityObservation::Exited
+                    ));
+                    std::fs::write(&self.release, b"").unwrap();
+                }
+                CancellationDecision::Continue
+            }
+
+            fn process_group_finished(&mut self, _group: ProcessGroup) {
+                self.finished += 1;
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut invocation = sleep_invocation();
+        invocation.target = b"/bin/sh".to_vec();
+        invocation.argv0 = b"/bin/sh".to_vec();
+        invocation.argv = vec![
+            b"-c".to_vec(),
+            br#"(i=0; while [ "$i" -lt 100 ] && [ ! -e release ]; do
+                     /bin/sleep 0.05; i=$((i+1)); done
+                 if [ -e release ]; then printf 'late row\n'; fi) & exit 0"#.to_vec(),
+        ];
+        invocation.cwd = root.path().to_path_buf();
+        let mut stream = ProcessStream::start(&invocation).unwrap();
+        let mut policy = ReleaseAfterPoll {
+            identity: stream.identity.clone(),
+            release: root.path().join("release"),
+            retained: None,
+            finished: 0,
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match stream.identity.observe().unwrap() {
+                ChildIdentityObservation::Exited => break,
+                ChildIdentityObservation::Running if Instant::now() < deadline => {
+                    std::thread::sleep(WAIT_POLL);
+                }
+                _ => panic!("leader did not exit while the descendant held stdout"),
+            }
+        }
+
+        let row = stream.next(&mut policy, None).unwrap();
+        let finished_before_eof = policy.finished;
+        let consumed_before_eof = stream.child.consumed;
+        let eof = stream.next(&mut policy, None).unwrap();
+        assert_eq!(row.as_deref(), Some(b"late row\n".as_slice()));
+        assert!(eof.is_none());
+        assert_eq!(policy.retained, Some(true));
+        assert_eq!(finished_before_eof, 0);
+        assert!(!consumed_before_eof);
+        assert_eq!(policy.finished, 1);
+        assert_eq!(stream.status.as_ref().unwrap().code, Some(0));
+        assert!(stream.child.consumed);
     }
 
     #[test]
