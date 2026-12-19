@@ -342,6 +342,18 @@ test test_traceroute_wait_and_sendwait_pace_the_probes { |ctx|
 test test_traceroute_tcp_syn_reaches_open_and_closed_ports { |ctx|
   requires.linux_kernel("Linux socket families are unavailable on this host")
   let c = linux.net_constants()
+  # Ask the kernel for the same socket that TCP traceroute requires before
+  # interpreting the applet's output. Only a permission refusal is a skip.
+  let raw_allowed = match linux.socket(c.AF_INET, c.SOCK_RAW, c.IPPROTO_ICMP) {
+    Ok(fd) => {
+      unix.close_fd(fd)
+      true
+    }
+    Err(failure) => {
+      assert (failure.errno ?? 0) in [1, 13], failure.message
+      false
+    }
+  }
   let server = linux.socket(c.AF_INET, c.SOCK_STREAM)?
   defer unix.close_fd(server)
   linux.bind(server, {family: "inet", address: "127.0.0.1", port: 0})
@@ -350,14 +362,15 @@ test test_traceroute_tcp_syn_reaches_open_and_closed_ports { |ctx|
 
   let ran = traceroute(ctx, ["-T", "-n", "-q2", "-p", f"{open_port}", "127.0.0.1"])?
 
-  if ran.status != 0 {
+  if !raw_allowed {
     assert ran.status == 1
-    assert ran.stderr == "You do not have enough privileges to use this traceroute method.\nsocket: Operation not permitted\n", ran.stderr
+    assert rx"^You do not have enough privileges to use this traceroute method\.\nsocket: (Operation not permitted|Permission denied)\n$".matches(ran.stderr), ran.stderr
     assert ran.stdout == ""
     test.skip("TCP probes need a raw ICMP socket")
     return
   }
 
+  assert ran.status == 0, ran.stderr
   assert ran.stdout.lines()[0] == "traceroute to 127.0.0.1 (127.0.0.1), 30 hops max, 60 byte packets"
   assert_hop(ran.stdout.lines()[1], 1, "127\\.0\\.0\\.1", 2)
 
