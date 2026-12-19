@@ -4,9 +4,9 @@ use targets
 const lock_line = "x86_64-unknown-linux-musl https://example.invalid/a.tar.xz 10 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 test test_crabc_is_the_dist_default_and_musl_the_named_fallback {
-  assert libc.parse_provider("")? == libc.Crabc
-  assert libc.parse_provider("crabc")? == libc.Crabc
-  assert libc.parse_provider("musl")? == libc.Musl
+  assert libc.parse_provider("")? == .Crabc
+  assert libc.parse_provider("crabc")? == .Crabc
+  assert libc.parse_provider("musl")? == .Musl
   match libc.parse_provider("glibc") {
     Ok(_) => test.fail("an unknown provider was accepted")
     Err(error) => assert error.message == "LibcError.UnknownProvider"
@@ -17,7 +17,7 @@ test test_darwin_dist_has_no_libc_provider {
   env ({XSH_LIBC: "crabc"}) {
     assert libc.dist_provider(targets.resolve("aarch64-apple-darwin")?)? == null
     assert libc.dist_provider(targets.resolve("aarch64-unknown-linux-musl")?)? == libc.Crabc
-  }?
+  }
   env ({XSH_LIBC: "musl"}) {
     assert libc.dist_provider(targets.resolve("x86_64-unknown-linux-musl")?)? == libc.Musl
   }?

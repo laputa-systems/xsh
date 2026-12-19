@@ -443,7 +443,7 @@ export pure internal_argv(
 export proc dist_libc_arguments(ctx: context.Context) [fs, process, env, error, io] -> Result[List[Str], Error] {
   let provider = libc.dist_provider(ctx.target)?
   return [] when provider == null
-  return ["-e", f"{libc.variable}=musl"] when provider == libc.Musl
+  return ["-e", f"{libc.variable}=musl"] when provider == .Musl
   let product = libc.product_root(ctx.root, ctx.target.triple)?
   ["-v", f"{product}:{libc.container_root}:ro", "-e", f"{libc.variable}=crabc", "-e", f"{libc.product_variable}={libc.container_root}"]
 }
