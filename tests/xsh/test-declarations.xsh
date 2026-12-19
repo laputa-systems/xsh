@@ -1,3 +1,13 @@
+test parallel_workers_get_distinct_script_paths { |ctx|
+  let source = "print process.script_path()?.display()"
+  let parent = test.expect(ctx, source, status: 0)?.stdout
+  let workers = [1, 2] |> par-map(jobs: 2) { |_|
+    test.expect(ctx, source, status: 0)?.stdout
+  }
+  assert parent not in workers
+  assert workers[0] != workers[1]
+}
+
 test test_declaration_is_checked_without_execution { |ctx|
   let result = test.run_xsh(
     ctx,
