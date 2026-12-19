@@ -407,6 +407,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The conversion is lexical and does not require the target to exist or resolve symlinks.",
             &["path", "absolute", "cwd"],
         )),
+        ("fs", "rewrite_locked") => Some((
+            "Rewrites and syncs the regular file behind an active exclusive lock.",
+            "Writes the bytes at offset zero, removes any old suffix and syncs the file through the locked descriptor without reopening its path or releasing the lock. The rewrite is not an atomic replacement and errors can leave partial changes. A shared, directory, released or foreign lock fails with fs-lock.",
+            &["filesystem", "locking", "ownership"],
+        )),
         ("fs", "lock_identity") => Some((
             "Reads the device and inode of a live lock's file or directory.",
             "dev and ino come from the locked descriptor and can be compared with FsRoot.stat. A released lock or a lock from another evaluator fails with fs-lock.",

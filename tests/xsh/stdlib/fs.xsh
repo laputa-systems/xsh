@@ -1034,6 +1034,31 @@ test test_fs_lock_identity_matches_open_directory { |ctx|
   test.error_kind(fs.lock_identity(alias), "fs-lock", message: "lock handle is not active")
 }
 
+test test_fs_rewrite_locked_retains_held_file_and_refuses_other_kinds { |ctx|
+  let dir = test.temp_dir(ctx, name: "locked-rewrite")?
+  let file = fp"{dir}/lease"
+  file.write_atomic("old data and a trailing suffix")
+  let held = fs.lock(file)?
+  let original = fs.lock_identity(held)?
+  let moved = fp"{dir}/moved"
+  file.rename(to: moved)
+  file.write_atomic("replacement")
+  fs.rewrite_locked(held, bytes.from_text("fence"))
+  assert moved.read_text()? == "fence"
+  assert file.read_text()? == "replacement"
+  assert fs.lock_identity(held)? == original
+  assert fs.lock(moved, nonblocking: true) is Err(is WouldBlock)
+  let alias = held
+  fs.unlock(held)
+  test.error_kind(fs.rewrite_locked(alias, bytes.from_text("closed")), "fs-lock", message: "lock handle is not active")
+  let shared = fs.lock(moved, shared: true)?
+  test.error_kind(fs.rewrite_locked(shared, bytes.from_text("shared")), "fs-lock", message: "rewrite requires an exclusive regular-file lock")
+  assert moved.read_text()? == "fence"
+  assert file.read_text()? == "replacement"
+  let directory = fs.lock(dir)?
+  test.error_kind(fs.rewrite_locked(directory, bytes.from_text("directory")), "fs-lock", message: "rewrite requires an exclusive regular-file lock")
+}
+
 test test_fs_lock_nonblocking_distinguishes_contention_from_path_errors { |ctx|
   let dir = test.temp_dir(ctx, name: "lock-contention")?
   let path = fp"{dir}/held"

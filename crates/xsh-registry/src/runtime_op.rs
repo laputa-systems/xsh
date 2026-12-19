@@ -787,4 +787,5 @@ pub enum RuntimeOp {
     FsWatch,
     PathResolveLenient,
     FsWriteNew,
+    FsRewriteLocked,
 }

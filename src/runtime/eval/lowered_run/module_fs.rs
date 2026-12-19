@@ -1,6 +1,6 @@
 use super::{
     Evaluator, ControlFlow, LoweredValue, NativeArgumentValues, RuntimeError, RuntimeOp, Span,
-    fs_module, lowered_bool_arg_or, lowered_bytes_or_str_owned, lowered_fs_root_dir,
+    fs_module, lowered_bool_arg_or, lowered_bytes_arg, lowered_bytes_or_str_owned, lowered_fs_root_dir,
     lowered_fs_root_read_result, lowered_int_arg, lowered_int_arg_or, lowered_optional_int_arg,
     lowered_path_arg, lowered_path_list_arg, lowered_record_arg, lowered_result_err_value,
     lowered_result_ok, lowered_root_id, lowered_runtime_result, lowered_runtime_stream_result,
@@ -611,10 +611,10 @@ impl Evaluator {
     }
 
     pub(super) fn eval_lowered_fs_lock_handle_values(
-        &mut self, op: RuntimeOp, mut values: NativeArgumentValues, span: Span,
+        &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let value = {
-            let Some(LoweredValue::FsLock(lock)) = values.pop() else {
+            let Some(LoweredValue::FsLock(lock)) = values.first() else {
                 return Err(RuntimeError::new("type-error", "expected FsLock").with_span(span));
             };
             if !std::sync::Arc::ptr_eq(&lock.owner, &self.resource_owner) {
@@ -631,6 +631,19 @@ impl Evaluator {
                     RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
                 )));
             };
+            if op == RuntimeOp::FsRewriteLocked {
+                let Some(data) = values.get(1) else {
+                    return Err(RuntimeError::new("type-error", "expected Bytes").with_span(span));
+                };
+                let data = lowered_bytes_arg(data, "fs.rewrite_locked", span)?;
+                let result = match self.host_capabilities[index].as_ref().map(|entry| &entry.value) {
+                    Some(super::super::HostCapability::Lock(file)) => {
+                        fs_module::rewrite_locked_file(file, lock.shared, data, span)
+                    }
+                    _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
+                };
+                return Ok(ControlFlow::Continue(lowered_unit_result(result)));
+            }
             if op == RuntimeOp::FsLockIdentity {
                 let result = match self.host_capabilities[index].as_ref().map(|entry| &entry.value) {
                     Some(super::super::HostCapability::Lock(file)) => fs_module::lock_identity(file, span),

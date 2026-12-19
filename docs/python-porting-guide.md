@@ -442,9 +442,9 @@ Linux x86_64.
 - **Python `flock` and `fs.lock` coordinate.** Both take `flock(2)` on the
   same file, so a Python holder makes the XSH port report busy and the
   reverse; test both directions. Nonblocking contention is a failure with
-  `errno` 11. There is no exclusive create (XSH-420): publish a new file with
-  `fs.temp_sibling` and `fs.rename_noreplace`. A held `FsLock` cannot write
-  its file (XSH-422), so a write by path must recheck the device and inode.
+  `errno` 11. Use `path.write_new(data)` to publish a new file without replacing
+  an existing one. To rewrite a regular file already locked exclusively, use
+  `fs.rewrite_locked(lock, data)` instead of reopening its path.
 - **Match `argparse` usage errors per subcommand.** A subcommand's error
   prints that subcommand's usage, wrapped at 78 columns when not on a
   terminal, under the program name `dev/util-linux/check.py MODE`; unrecognized arguments are
