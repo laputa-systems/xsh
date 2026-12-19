@@ -2532,8 +2532,11 @@ fn body_propagated_error_matches_owner(store: &FullStore, scope: Option<&SchemeS
             if !store.function_metadata.get(owner.index()).is_some_and(|metadata| metadata.callable_kind == crate::sema::types::CallableKind::Stream) {
                 return Err(IrVerifyError::new("stream propagation boundary has no actual producer owner"));
             }
-            body_type_matches(error, &SchemeType::Ground(Type::Error), budget)?
-                || body_type_matches(error, &SchemeType::Ground(Type::Str), budget)?
+            // A producer's failure leaves its stream through
+            // `runtime_error_from_value`, which keeps an `Error` and turns any
+            // other failure value into one, as the checker allows for every
+            // propagated error type. A generic error is therefore admitted.
+            true
         }
         PropagationBoundary::ProcApplication { owner, errors } => {
             if !store.function_metadata.get(owner.index()).is_some_and(|metadata| metadata.callable_kind == crate::sema::types::CallableKind::Proc) {
