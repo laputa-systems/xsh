@@ -49,6 +49,7 @@ test test_frozen_matrix_has_no_duplicate_names { |ctx|
   let registered = profile_bench.registered(false)
   assert registered.len() == 36 and registered.to_set().len() == 36
   assert profile_bench.registered(true)[-2..] == ["pm-help", "pm-catalog"]
+  assert profile_bench.selectable(false) == [@registered, "one-byte-control", "one-byte-slice", "one-byte-text", "one-byte-ints"]
   # The workloads read their package oracles; empty ones stand in, as the
   # Python test's mocked fixture returned empty bytes.
   let fixtures = ctx.temp_root
@@ -236,7 +237,7 @@ test test_help_list_and_usage_errors { |ctx|
   assert "Ctrl-C cancels the run and cleans temporary work" in help.stdout
   assert "second Ctrl-C forces exit" in help.stdout
   let listed = harness(ctx.xsh_bin, ["--list"])?
-  assert listed.status == 0 and listed.stdout.lines() == profile_bench.registered(false)
+  assert listed.status == 0 and listed.stdout.lines() == profile_bench.selectable(false)
   for case in [
     {arguments: ["--repeats", "0", "--list"], message: "--repeats must be positive"},
     {arguments: ["--list", "--case", "spawn-128"], message: "--list cannot be combined with execution options"},

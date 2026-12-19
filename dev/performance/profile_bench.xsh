@@ -100,6 +100,8 @@ const core_families = ["wc", "sort", "awk", "traversal", "json"]
 
 const core_shape_names = ["small", "medium", "large"]
 
+const byte_loop_modes = ["control", "slice", "text", "ints"]
+
 const usage = "usage: profile_bench.xsh [-h] [--xsh XSH] [--xsht XSHT] [--case CASE] [--list]\n                         [--laputa LAPUTA] [--source-root SOURCE_ROOT]\n                         [--repeats REPEATS] [--json JSON] [--instructions]\n                         [--base-xsht BASE_XSHT] [--window-lock WINDOW_LOCK]"
 
 const awk_program = "{ total += $2; groups[$3]++ } END { print NR, total, groups[0], groups[12] }"
@@ -155,11 +157,16 @@ export pure core_cases() -> List[Str] {
   [f"core-{family}-{shape}" for family in core_families for shape in core_shape_names]
 }
 
-## Every case the command line accepts: the frozen workloads, the core cases
+## The default cohort: the frozen workloads, the core cases
 ## and, with a Laputa checkout, the PM entry points.
 export pure registered(laputa: Bool) -> List[Str] {
   let pm = if laputa { ["pm-help", "pm-catalog"] } else { [] }
   [@frozen_names(), @core_cases(), @pm]
+}
+
+## All accepted selectors, including the opt-in one-byte loop controls.
+export pure selectable(laputa: Bool) -> List[Str] {
+  [@registered(laputa), @[f"one-byte-{mode}" for mode in byte_loop_modes]]
 }
 
 ## The command line that runs `case` with `binary`.
@@ -839,7 +846,8 @@ export pure help_text() -> Str {
     "  --xsh XSH             XSH executable",
     "  --xsht XSHT           XSHT executable",
     "  --case CASE           select a registered case, repeatable",
-    "  --list                list registered cases",
+    "  --list                list registered and opt-in cases",
+    "  --case one-byte-MODE  profile a byte loop (control, slice, text, ints)",
     "  --laputa LAPUTA       Laputa checkout for PM cases",
     "  --source-root SOURCE_ROOT",
     "                        XSH source checkout",
@@ -874,6 +882,13 @@ proc case_workload(name: Str, base: Path, source_root: Path, laputa: Path?) -> R
   }
   if name in core_cases() {
     return Ok(Prepared(prepare_core_case(name, base, source_root)?, fp"{base}/{name}"))
+  }
+  if name.starts_with("one-byte-") {
+    let mode = name.split("-")[-1]
+    let cwd = fp"{base}/run-{name}"
+    cwd.mkdir()
+    let case = workload(name, "bytes", mode, fp"{source_root}/dev/performance/fixtures/one-byte-loop.xsh", [mode], b"200000\n", 0)
+    return Ok(Prepared(case, cwd))
   }
   let parts = name.split("-")
   if parts[0] in ["json", "directory"] {
@@ -943,14 +958,14 @@ export proc command_line(arguments: List[Str], checkout: Path) -> Int {
     print help_text()
     return 0
   }
-  let known = registered(options.laputa != null)
+  let known = selectable(options.laputa != null)
   if options.list {
     return usage_error("--list cannot be combined with execution options") when ! options.cases.is_empty() or options.xsh != null or options.xsht != null or options.json != null
     for name in known { print $name }
     return 0
   }
   return usage_error("--xsh and --xsht are required") when options.xsh == null or options.xsht == null
-  let names = if options.cases.is_empty() { known } else { options.cases }
+  let names = options.cases
   let unique = names.to_set()
   let unknown = [name for name in names if name not in known]
   return usage_error("unknown or repeated case") when unique.len() != names.len() or ! unknown.is_empty()
