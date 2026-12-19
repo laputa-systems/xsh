@@ -2,7 +2,7 @@
 # ends the whole group with cancel even after the leader has exited.
 
 proc alive(pid: Int) [process, error] -> Bool {
-  return (process.list()? |> where .pid == pid and .status != "Z" |> count()) > 0
+  (process.list()? |> where .pid == pid and .status != "Z" |> count()) > 0
 }
 
 proc leader_script(root: Path) [fs, error] -> Path {
@@ -15,7 +15,7 @@ sleep 30 &
 : > "$1/leader.ready"
 wait
 """)
-  return script
+  script
 }
 
 test test_cancel_ends_a_term_ignoring_group_member_after_the_leader_exits { |ctx|
@@ -24,18 +24,18 @@ test test_cancel_ends_a_term_ignoring_group_member_after_the_leader_exits { |ctx
   let out = fp"{root}/out"
   let handle = spawn process.command_argv(
     "sh",
-    ["sh", script.display(), root.display()],
+    ["sh", script, root],
     stdout: out,
     new_session: true,
   )?
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
   wait until fp"{root}/leader.ready".exists() and fp"{root}/member.ready".exists() within 10s every 10ms
-  let member = fp"{root}/member.pid".read_text()?.trim().parse_int()?
+  let member = fp"{root}/member.pid".read_text()?.trim() as Int
   defer { let _ = process.kill(member, signal: "KILL") }
   assert alive(member)?, "the member must be running before cancel"
 
   let started = time.now()
-  handle.cancel(signal: "TERM", kill_after: 1s)?
+  handle.cancel(signal: "TERM", kill_after: 1s)
   assert ! alive(member)?, "cancel must end a member that ignores TERM"
   assert time.now() - started < 8000, "cancel must return soon after kill_after"
   assert out.read_text()? == "leader-started\n"
@@ -46,14 +46,14 @@ test test_cancel_does_not_wait_for_kill_after_when_the_group_exits_on_term { |ct
   let ready = fp"{root}/ready"
   let handle = spawn process.command_argv(
     "sh",
-    ["sh", "-c", r"sleep 30 & : > $1; wait", "sh", ready.display()],
+    ["sh", "-c", r"sleep 30 & : > $1; wait", "sh", ready],
     new_session: true,
   )?
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
   wait until ready.exists() within 10s every 10ms
 
   let started = time.now()
-  handle.cancel(signal: "TERM", kill_after: 20s)?
+  handle.cancel(signal: "TERM", kill_after: 20s)
   assert time.now() - started < 5000, "a group that exits on TERM must not wait for kill_after"
 }
 
