@@ -1138,8 +1138,15 @@ impl<'a> Parser<'a> {
     ) -> Vec<(Name, Option<TypeExprId>, Option<ExprId>, bool, crate::source::Span)> {
         let mut params = Vec::new();
         let mut reported_untyped = false;
+        let mut attempted = 0usize;
         self.skip_newlines();
         while !self.at(TokenKindMatch::RParen) && !self.at(TokenKindMatch::Eof) {
+            if attempted != 0 && attempted & 255 == 0
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
+            {
+                checkpoint();
+            }
+            attempted += 1;
             let start = self.current_start();
             let rest = self.consume_rest_marker();
             let Some(name) = self.expect_ident("expected parameter name") else {
