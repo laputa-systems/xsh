@@ -127,6 +127,13 @@ test test_summaries_report_median_and_range_per_metric {
   assert "\"cycles\":{\"max\":30.0,\"median\":20.0,\"min\":10.0}" in written, written
 }
 
+test test_describe_floats_preserves_signed_zero_tie_order {
+  let result = core_bench.describe_floats([0.0, -0.0])?
+  assert json.encode(result.min)? == "0.0"
+  assert json.encode(result.max)? == "-0.0"
+  assert core_bench.describe_floats([]) is Err(_)
+}
+
 test test_unequal_or_partial_samples_are_rejected {
   let one = core_bench.Sample(wall_ns: 1000000000, cpu_ns: 1000000000, cycles: null)
   let uneven: Map[List[core_bench.Sample]] = {a: [one], b: []}
