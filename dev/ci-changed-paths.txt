@@ -1,0 +1,36 @@
+# The one table that maps a change's paths to the CI job groups it must run
+# (dev/ci_changes.xsh reads it; .github/workflows/ci.yml gates its jobs on it).
+#
+# @groups names the job groups. Each other line is PATTERN GROUPS:
+#   PATTERN  a glob over the repository-relative path; * matches any run of characters, / included
+#   GROUPS   * for every group, - for none, or a comma-separated list
+# The first rule that matches a path decides it. A path that matches no rule runs every group, so a
+# new kind of file runs everything until a rule below names it.
+#
+# test: the Test workflow's build, test shards, the Lean checks and the Lean corpus check. The Lint
+# workflow is not filtered: it checks prose, generated docs and every .xsh file, so it runs on every
+# change.
+@groups test
+
+# The workflow, this table and the script that reads it run everything. So do the other CI scripts
+# and the pinned tools.
+.github/**                           *
+dev/**                               *
+
+# Many documents are test inputs. docs/SPEC.md, docs/TESTING.md, docs/SPEC-INTERACTIVE.md and
+# docs/DESIGN.md are named by formal/coverage.json, the grammar and the Lean sources; docs/templates/,
+# docs/snippets/ (the doc examples, which the fuzz corpus and the lint walk), docs/user-tour.* and the
+# getting-started and agent guides are read by the docs check and the registry tests. None of them is
+# skippable, and a new file under docs/ runs everything until a rule below names it.
+docs/snippets/**                     *
+docs/templates/**                    *
+
+# Records that only dev/prose.xsh reads, in the Lint workflow: tickets, the roadmap and dated records
+# (RFCs, reviews, measurements, design studies). Only markdown is skipped, so a script or a data
+# file added next to a record runs everything.
+TODO.md                              -
+docs/roadmap.md                      -
+docs/rfc/*.md                        -
+docs/reviews/*.md                    -
+docs/measurements/*.md               -
+docs/design/*.md                     -
