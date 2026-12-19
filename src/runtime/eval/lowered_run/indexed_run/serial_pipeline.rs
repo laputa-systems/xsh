@@ -147,6 +147,38 @@ mod deadline_tests {
     use super::*;
 
     #[test]
+    fn materialized_json_lines_polls_before_first_row_and_across_blank_rows() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let input = format!("{}not JSON\n", " \r\n".repeat(1024));
+        for stop_at in [1, 2] {
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = crate::modules::json::parse_json_lines_with_poll::<LoweredValue>(&input, span, || {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let error = result.err().expect("deadline must precede the malformed row");
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+        }
+        let mut polls = 0;
+        let result = crate::modules::json::parse_json_lines_with_poll::<LoweredValue>(
+            "not JSON\n",
+            span,
+            || { polls += 1; Ok(()) },
+        );
+        assert_eq!(polls, 1);
+        assert!(result.err().expect("an active poll must not swallow a malformed row").within.is_none());
+    }
+
+    #[test]
     fn materialized_shuffle_checks_deadline_between_swaps() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         let mut evaluator = Evaluator::new(Vec::new());
@@ -2175,7 +2207,13 @@ impl IndexedMaterializedStage {
                     )
                     .with_span(span));
                 };
-                let values = crate::modules::json::parse_json_lines(text, span)?;
+                let values = if evaluator.within_deadlines.is_empty() {
+                    crate::modules::json::parse_json_lines(text, span)?
+                } else {
+                    crate::modules::json::parse_json_lines_with_poll(text, span, || {
+                        evaluator.check_within_deadline(span)
+                    })?
+                };
                 Ok(LoweredValue::List(values))
             }
             FullStageTag::BytesChunks => {
