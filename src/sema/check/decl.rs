@@ -1043,6 +1043,31 @@ impl Checker {
         self.generalize_pending_function(program, def_id)?;
         let pending = self.declaration_inference.pending(declaration)?.clone();
         let callable = Arc::clone(pending.generalized()?);
+        // The indexed generic producer boundary only transports Error or Str.
+        // Check resolved source contributions before publishing its body facts.
+        if pending.kind == crate::sema::types::CallableKind::Stream && callable.is_quantified() {
+            let incompatible = self.producer_propagations
+                .get(&effect_declaration)
+                .into_iter()
+                .flat_map(|sites| sites.iter())
+                .filter_map(|(&span, errors)| {
+                    errors.iter().find_map(|error| {
+                        let error = self.type_constraints.resolve(error).ok()?;
+                        let domain = error.unvalidated();
+                        (!domain.contains_inference() && !domain.contains_recovery()
+                            && !super::types::producer_error_domain_fits(domain, &Type::Error)
+                            && !super::types::producer_error_domain_fits(domain, &Type::Str))
+                            .then_some((span, error))
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !incompatible.is_empty() {
+                for (span, error) in incompatible {
+                    self.error(span, &format!("a generic stream producer cannot propagate {error}; use Error or Str, or handle it inside a capture"), DiagnosticCode::CheckTryError);
+                }
+                return None;
+            }
+        }
         let effects = match (pending.kind, effect_fact) {
             (_, Some(fact)) => fact.effective.clone(),
             (crate::sema::types::CallableKind::Pure, None) => super::CheckedEffects::unknown(),
