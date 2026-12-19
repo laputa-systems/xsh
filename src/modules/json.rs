@@ -13,8 +13,19 @@ fn btree_map<K: Ord, V>(entries: impl IntoIterator<Item = (K, V)>) -> BTreeMap<K
 
 #[allow(clippy::single_call_fn)]
 pub(crate) fn parse_json_lines<T: crate::modules::codec::DecodeValue>(text: &str, span: Span) -> Result<Vec<T>, RuntimeError> {
+    parse_json_lines_with_poll(text, span, || Ok(()))
+}
+
+pub(crate) fn parse_json_lines_with_poll<T: crate::modules::codec::DecodeValue>(
+    text: &str,
+    span: Span,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<Vec<T>, RuntimeError> {
     let mut values = Vec::new();
-    for line in text.lines() {
+    for (index, line) in text.lines().enumerate() {
+        if index & 1023 == 0 {
+            poll()?;
+        }
         if line.trim().is_empty() {
             continue;
         }
