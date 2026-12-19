@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 530
+Next: 532
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -226,6 +226,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Define a capacity and backpressure policy that preserves outstanding wait ownership, and retire completed worker state without waiting for another handoff.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### XSH-530 · P2 · Built-in effects cannot be interpreted, so tests and dry runs fake the host by hand
+
+- **Area:** Effects
+- **Where:** docs/SPEC.md (9.6 Effects); formal/Xsh/Effects/Capture.lean; formal/Xsh/Effects/ApiClassification.lean; laputa-systems/stuff xsh/repomod/merge_test.xsh, xsh/repomod/merge_fake.xsh, xsh/repomod/fix.xsh
+- **Problem:** Effects describe and bound what code touches but cannot change what touching it means. Consumers rebuild that by hand: Stuff tests merge policy by spawning a fake GitHub HTTP server (merge_fake.xsh), repomod fix threads a dry_run flag through its code, and clock-dependent tests depend on wall time. Each consumer reinvents an interpretation of an effect, and the checker sees none of it. How handlers lower also shapes call representation in the native compilation IR, so deciding after that IR settles costs more.
+- **Recommendation:** Settle the design in the RFC as stage 1 of algebraic effects: scoped handlers for the built-in host effects whose clauses return a value or abort (no captured continuations), operations taken from the API classification rows, and a handled effect removed from the inferred set the way a capturing try removes error, designed so user-defined effects and one-shot resumptions can follow. Gate implementation on paper rewrites of three consumers that show deleted machinery. Design only during stabilization; implement alongside native compilation.
+- **Fix with:** architect
+- **Effort:** L
+- **Design:** docs/rfc/XSH-530-host-effect-handlers.md
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -523,7 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
 - **Fix with:** test-audit
 - **Effort:** S
-
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -532,6 +541,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-480 · P3 · The code mode report takes minutes in the debug build because the bootstrap runs in the interpreter
 
 - **Area:** Bench codemode, performance
@@ -585,6 +595,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Check each distinct spelling once per replay: memoize the canonical path and the identity already verified for a canonical file, and compare an alias row against the module's stored `(dev, ino)` and content without reopening it when the spelling maps to an already-verified canonical path. Keep the refusals for a changed file, a different identity and a spelling that now resolves elsewhere (XSH-307). Acceptance: one open and one read per distinct source on a warm iac `validate`, the same refusals in the prepared-cache tests, and opens and `readlink` counts recorded before and after.
 - **Fix with:** make-it-fast
 - **Effort:** S
+
+### XSH-531 · P3 · `par-map` collects its whole input before downstream stages see results
+
+- **Area:** Streams
+- **Where:** docs/SPEC.md 13.5 (Configuration and parallelism: the eager stage and the work-list exception)
+- **Problem:** Unproven. Except for a queue piped straight into one `par-map` consumed by a `for` loop, `par-map` is an eager stage: it maps every item before the next stage receives any result. A fan-out pipeline therefore holds all results in memory and cannot overlap downstream work or stop early. No fleet consumer has yet been shown to pay for this.
+- **Recommendation:** First find a Buildlib or repomod pipeline that pays for the eager stage and measure the cost. If one does, make `par-map` stream results to the next stage with a bounded in-flight window for backpressure, keep its result order and error rules, and prove parity with the eager stage on the existing `par-map` tests.
+- **Fix with:** make-it-fast
+- **Effort:** M
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
@@ -739,6 +758,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-368 · P4 · Shared module fact rows: later-import-wins and collect-yield removal have no reachable input
 
 - **Area:** Checker, tests
@@ -756,13 +782,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Check the callback's result against the list's item type as a list literal's items are, so the module's exact type meets the contract. Failing test first in `tests/xsh/module-contract-types.xsh`.
 - **Fix with:** root-cause
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
 
@@ -831,8 +850,9 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Area:** stdlib, filesystem
 - **Where:** `write_marker` in `dev/leases.xsh`.
-- **Status:** `Path.write_new` is available for exclusive name creation and refuses an existing entry, including a dangling symlink. The lease marker deliberately stages and syncs its full contents before a no-replace rename, then syncs the directory. It removes the unpublished sibling on ordinary pre-publication errors when cleanup succeeds.
-- **Remaining:** Abrupt death before rename may leave a staged sibling. Verify whether these siblings need reclamation and, if so, test cleanup without deleting an active writer's stage or weakening atomic publication, no-clobber behavior, or durability. A direct `Path.write_new` would expose the name before its contents are complete and is not a substitute.
+- **Problem:** `Path.write_new` is available for exclusive name creation and refuses an existing entry, including a dangling symlink. The lease marker deliberately stages and syncs its full contents before a no-replace rename, then syncs the directory. It removes the unpublished sibling on ordinary pre-publication errors when cleanup succeeds.
+- **Recommendation:** Abrupt death before rename may leave a staged sibling. Verify whether these siblings need reclamation and, if so, test cleanup without deleting an active writer's stage or weakening atomic publication, no-clobber behavior, or durability. A direct `Path.write_new` would expose the name before its contents are complete and is not a substitute.
+- **Fix with:** none
 - **Effort:** S
 
 ### XSH-422 · P4 · A held FsLock cannot read or write the file it locks

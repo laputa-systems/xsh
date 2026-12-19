@@ -1750,6 +1750,9 @@ These come from the campaign but are language design, each needing its own RFC:
   consumes-resource and observes-identity, which decide whether reordering,
   elimination, fusion, parallelization and allocation placement are legal.
   `xsh-registry` and the Lean effect definitions are the starting point.
+  Language-level effect handlers are
+  [XSH-530](rfc/XSH-530-host-effect-handlers.md), and their lowering is part
+  of this IR's design.
 - **Capabilities, not only effects.** An effect says what kind of operation code
   may perform; a capability says which authority it holds. Move toward code
   whose authority comes from the resources passed to it (`FsRoot`, `FsLock`,
@@ -1760,7 +1763,10 @@ These come from the campaign but are language design, each needing its own RFC:
   containers, projections and several indirect control-flow cases. Investigate
   inferred uniqueness, escape analysis and light affine resource semantics to
   move instead of copy, allocate on the stack, reuse storage and drop redundant
-  checks. Do not add a Rust-style borrow checker to ordinary XSH.
+  checks. Do not add a Rust-style borrow checker to ordinary XSH. Include
+  in-place reuse in the style of Koka's Perceus and FBIP work: an update to a
+  collection that has one owner mutates its storage instead of copying it,
+  with no observable difference. XSH-225's storage model must allow this.
 
 ### Principles
 
@@ -1768,7 +1774,9 @@ Source files stay directly executable. High-level code need not cost more at
 run time. Types, effects and ownership are inferred where possible. Host
 interactions and resource access stay legible. Optimization preserves the
 executable language contracts. Deployed executables do not need the full
-compiler.
+compiler. A feature that adds syntax ships only after `bench/codemode`
+measures it against the frozen baseline, and features the compiler infers
+without new syntax are preferred.
 
 ### Execution modes
 
