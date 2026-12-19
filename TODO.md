@@ -907,12 +907,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** architect
 - **Effort:** M
 
-### XSH-516 · P4 · Some native skip reasons still interpolate host configuration values
+### XSH-516 · P4 · Qualify native skip reasons on hosts that trigger them
 
 - **Area:** Tests, provider independence
-- **Where:** `core/tests/test-gnu-chown.xsh` (group name), `core/tests/test-dhcp-reference.xsh` (missing tool name), `core/tests/test-ping.xsh` and `core/tests/test-tracepath.xsh` (address/family), `core/tests/test-uu-rm.xsh` (nesting depth), `core/tests/support/util_linux.xsh` (command name), `tests/xsh/stdlib/fs_write_mode.xsh` (requested and stored mode)
-- **Problem:** The provider-facing skip reasons no longer embed temp paths, PIDs, or raw error text, but these remaining reasons still include host configuration, tool names, loopback addresses, or filesystem limits. They are stable across the two promotion providers on one host but can still differ across images, filesystems, or hardware even when the skip condition is the same kind of missing capability. They were left unchanged because the fixture brief targeted temp paths, PIDs, and provider-dependent error text.
-- **Recommendation:** Decide whether skip reasons must be canonical per condition; if so replace these interpolations with fixed reason text and keep host details in captured diagnostics, then verify the reasons remain equal across the providers and host fixtures.
+- **Where:** `core/tests/test-gnu-chown.xsh`, `core/tests/test-dhcp-reference.xsh`, `core/tests/test-ping.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-uu-rm.xsh`, `core/tests/support/util_linux.xsh`, `tests/xsh/stdlib/fs_write_mode.xsh`
+- **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root.
+- **Recommendation:** Exercise the fixed reasons under the same missing-capability conditions with each provider, and vary the relevant host details where practical. Verify that the reason stays fixed and the captured stderr still distinguishes the conditions. This is not a Crabc promotion gate.
 - **Fix with:** none
 - **Effort:** S
 
