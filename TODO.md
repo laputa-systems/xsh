@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 545
+Next: 546
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -28,6 +28,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-545 · P1 · `xsht check` rejects an imported const when two entries reach the module by different paths
+
+- **Area:** Checker, modules
+- **Where:** check.const bounded-constant evaluation across module identities; repro in laputa-systems/buildlib#120 first comment; reproduced on 6e765720, 50bcdcc5, c0f6d096, ff38e7a9, a9b1734f
+- **Problem:** With mods/a.xsh `export const T = ["x", "y"]`, mods/b.xsh `use a` + `const ALL = a.T`, and entries mods/e1.xsh and other/e2.xsh both `use b`, `XSH_MODULE_PATH=$PWD xsht check e1.xsh ../other/e2.xsh` fails with err[check.const]: expression is outside the bounded constant data subset at `const ALL = a.T`, while checking either entry alone passes and `xsh` runs it correctly (prints x,y). It blocks buildlib's `make test-xsh XSH_AREA=all` (tool_cache.xsh `const ALL = targets.TRIPLES`) and with it the XSH executor default flip.
+- **Recommendation:** Resolve the imported const through one module identity regardless of the entry's path (canonicalize the module key before const evaluation), and add the 6-file repro as an xsht check test.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
@@ -524,7 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-
 ### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
 
 - **Area:** checker
@@ -533,6 +541,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
 - **Fix with:** make-it-fast
 - **Effort:** M
+
 ### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
 
 - **Area:** Runtime, stdlib JSON
@@ -749,6 +758,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** delete
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-329 · P4 · A main program image's schema content identities are checked only against the same image, not against source
 
 - **Area:** Prepared cache, IR verifier
@@ -757,13 +773,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Confirm whether any main-program comparison reads a stored identity without rederiving it. If one does, rederive it from source on the warm hit as module tails do, and add a forged-store test that changes a main program identity's defaults.
 - **Fix with:** root-cause
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-332 · P4 · An exported callable that captures a loaded module's stream passes `.require` and fails at the call
 
