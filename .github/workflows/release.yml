@@ -35,7 +35,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      publish: ${{ steps.existing.outputs.publish }}
+      publish: ${{ steps.changed.outputs.publish || steps.existing.outputs.publish }}
     steps:
       - name: Require the default branch
         if: github.event_name == 'workflow_dispatch'
@@ -76,6 +76,39 @@ jobs:
           else
             echo publish=true >> "$GITHUB_OUTPUT"
           fi
+      # The comparison needs the commit of the newest release in the history. Trees
+      # and commits are enough: the changed paths are read from tree entries.
+      - name: Fetch history to compare with the last release
+        if: steps.existing.outputs.publish == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+          filter: blob:none
+      # A commit that changes only what dev/ci-changed-paths.txt skips ships the same
+      # bytes as the newest release. The newest release, not the parent, is the base: a
+      # superseded waiting run leaves code between the two. A dispatch, a failed lookup and
+      # anything unclear publish.
+      - name: Skip a commit that changes nothing a release ships
+        if: steps.existing.outputs.publish == 'true'
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! verdict="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_changes.xsh -- \
+            release dev/ci-changed-paths.txt "$GITHUB_REPOSITORY" "$RELEASE_SHA" "$GITHUB_EVENT_NAME")"; then
+            echo "::warning::The prose-only check failed; publishing $RELEASE_TAG"
+            verdict=publish
+          fi
+          case "$verdict" in
+            publish) echo publish=true >> "$GITHUB_OUTPUT" ;;
+            "skip release-"*)
+              echo "::notice title=Release skipped::No release for $RELEASE_SHA: only prose changed since the last release, ${verdict#skip }"
+              echo publish=false >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "Unexpected release verdict: $verdict" >&2; exit 1 ;;
+          esac
 
   package-linux:
     needs: preflight
