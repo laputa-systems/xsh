@@ -29,3 +29,4 @@ A total order over every value would require ordering opaque values and variant
 payloads. The selected domain gives extrema a defined order without adding
 those rules. A total Float order would place NaN among numeric values; rejecting
 NaN avoids introducing that convention solely for extrema.
+
