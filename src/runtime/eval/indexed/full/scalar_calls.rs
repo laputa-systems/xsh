@@ -13,7 +13,7 @@ use super::{
     BinaryOp, ExecutableOwner, FullExecution, FullProgram, FullTag, FxHashMap, IrBlockId,
     LoweredFunctionKey, PreparedInvocationBindings, PreparedInvocationLayouts, Span, verify_schemes,
 };
-use crate::runtime::eval::lowered_ops::{checked_int_binary, lowered_str_value};
+use crate::runtime::eval::lowered_ops::{check_int_bitset_operands, checked_int_binary, lowered_str_value};
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
     ScriptArgumentWord,
@@ -350,7 +350,7 @@ enum IntBoolOp {
     StoreLocal(u8),
     Binary { op: BinaryOp, span: Span },
     Compare(BinaryOp),
-    BitOp(BitOp),
+    BitOp { op: BitOp, span: Span },
     BoolNot,
     JumpIfFalse(u16),
     Jump(u16),
@@ -909,10 +909,13 @@ fn eval_observed_ops<O: ScalarCallObserver>(
                 };
                 stack[sp - 1] = i64::from(result);
             }
-            IntBoolOp::BitOp(op) => {
+            IntBoolOp::BitOp { op, span } => {
                 sp -= 1;
                 let right = stack[sp];
                 let left = stack[sp - 1];
+                if matches!(op, BitOp::Or | BitOp::And) {
+                    check_int_bitset_operands(left, right, span)?;
+                }
                 stack[sp - 1] = match op {
                     BitOp::Or => left | right,
                     BitOp::And => left & right,
@@ -1257,7 +1260,7 @@ impl<'a> BodyCompiler<'a> {
                 let site = u8::try_from(self.call_sites.len()).ok()?;
                 self.call_sites.push(ScalarSite::Method(ScalarMethodSite { receiver: "Int", name, span }));
                 ops.push(IntBoolOp::Enter(site));
-                ops.push(IntBoolOp::BitOp(bit_op));
+                ops.push(IntBoolOp::BitOp { op: bit_op, span });
                 ops.push(IntBoolOp::Exit);
                 Some(ExprKind::Int)
             }
@@ -2617,6 +2620,8 @@ pure generic(value) { value }
 pure invoke(value: Int) -> Int { step(value, 1) }
 pure invoke_err(value: Int) -> Int { explicit(value, 0) }
 pure other(value: Int) -> Int { multi(value) + generic(value) }
+pure bits_or(value: Int, mask: Int) -> Int { value.bit_or(mask) }
+pure bits_and(value: Int, mask: Int) -> Int { value.bit_and(mask) }
 pure forward(value) { generic(value) }
 pure nonint(value: Str) -> Str { generic(value) }
 "#;
@@ -2801,6 +2806,26 @@ pure nonint(value: Str) -> Str { generic(value) }
     }
 
     #[test]
+    fn scalar_bitsets_reject_negative_operands_without_falling_back() {
+        run_with_large_stack(|| {
+            let program = checked_program("scalar-bitsets.xsh", HELPERS);
+            let _symbols = program.symbol_owner().enter();
+            for (name, method, expected) in [("bits_or", "bit_or", 7), ("bits_and", "bit_and", 1)] {
+                let plan = program.scalar_function_plan(function_index(&program, name)).expect("scalar bitset plan");
+                assert!(matches!(plan.evaluate_int_args(&[5, 3]).unwrap(), Some(LoweredValue::Int(n)) if n == expected));
+                assert!(matches!(plan.evaluate_int_args(&[0, 0]).unwrap(), Some(LoweredValue::Int(0))));
+                for args in [[-1, 0], [0, -1]] {
+                    let err = plan.evaluate_int_args(&args).expect_err("negative operand");
+                    assert_eq!(err.kind, "integer-bitset");
+                    assert_eq!(err.message, "bitset methods require non-negative Int operands");
+                    let span = err.span.expect("method span");
+                    assert!(program.sources.span_text(span).unwrap().contains(method));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn scalar_call_matches_forced_frames_with_trace_and_coverage() {
         run_with_large_stack(|| {
             for (statement, expected_error) in [
@@ -2813,6 +2838,14 @@ let unsigned: UInt = 42
 assert generic(unsigned) == unsigned
 let payload: Result[Int, Str] = Err("kept")
 assert generic(payload) == payload"#, None),
+                ("assert bits_or(0, 0) == 0
+assert bits_and(0, 7) == 0
+assert bits_or(5, 3) == 7
+assert bits_and(5, 3) == 1", None),
+                ("let _ = bits_or(-1, 0)", Some("integer-bitset")),
+                ("let _ = bits_or(0, -1)", Some("integer-bitset")),
+                ("let _ = bits_and(-1, 0)", Some("integer-bitset")),
+                ("let _ = bits_and(0, -1)", Some("integer-bitset")),
                 ("let _ = invoke_err(7)", Some("division-by-zero")),
                 ("let _ = invoke_err(-9223372036854775807 - 1)", Some("integer-overflow")),
             ] {

@@ -1889,6 +1889,14 @@ fn edit_distance(left: &str, right: &str) -> usize {
     previous[right.len()]
 }
 
+pub(super) fn check_int_bitset_operands(value: i64, mask: i64, span: Span) -> Result<(), RuntimeError> {
+    if value < 0 || mask < 0 {
+        return Err(RuntimeError::new("integer-bitset", "bitset methods require non-negative Int operands")
+            .with_span(span));
+    }
+    Ok(())
+}
+
 fn lowered_int_method_value(
     value: i64,
     name: &str,
@@ -1911,13 +1919,7 @@ fn lowered_int_method_value(
                 }
                 None => unreachable!("one checked bitset argument"),
             };
-            if value < 0 || mask < 0 {
-                return Err(RuntimeError::new(
-                    "integer-bitset",
-                    "bitset methods require non-negative Int operands",
-                )
-                .with_span(span));
-            }
+            check_int_bitset_operands(value, mask, span)?;
             Ok(LoweredValue::Int(match name {
                 "bit_and" => value & mask,
                 "bit_or" => value | mask,
