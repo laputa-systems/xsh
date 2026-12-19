@@ -8086,25 +8086,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 );
             }
             ExprViewKind::ValueBlock => {
-                let super::ExprView::ValueBlock { mut body, span } =
+                let super::ExprView::ValueBlock { body, span } =
                     super::ExprView::decode(execution, tag, payload)
                         .map_err(|error| indexed_error(error, span))?
                 else {
                     unreachable!("value-block tag has a value-block view")
                 };
-                if self.scalar_fast_path_ready()
-                    && body.len() == 1
-                    && let Some(Ok(stmt_id)) = body.next()
-                    && !execution.transfers_resource(stmt_id.raw())
-                    && let Ok((stag, spayload)) = execution.instruction_id(stmt_id.raw())
-                    && let Ok(StmtView::Value { value }) = StmtView::decode(execution, stag, spayload)
-                {
-                    if self.evaluator.coverage.is_some() && let Some(statement_span) = execution.statement_span(stmt_id.raw()) {
-                        self.evaluator.coverage_hit(execution.sources(), statement_span, None);
-                    }
-                    self.push_expr(index, value.raw(), span, next);
-                    return Ok(());
-                }
                 self.calls[index].work.push(FrameWork::ExpressionBoundary(Box::new(WorkExpressionBoundaryState {
                     policy: ExpressionBoundaryPolicy::Value,
                     next,
