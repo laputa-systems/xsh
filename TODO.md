@@ -524,15 +524,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-433 · P3 · `require_exact` treats an optional field as required
-
-- **Area:** Stdlib, schema
-- **Where:** `require_exact` record schema checking
-- **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". `.require(R)` has the same defect (seen porting niceforge scripts on release 50bcdcc5). A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
-- **Recommendation:** Accept a missing key for a field whose type is optional (binding null), keep rejecting unknown keys, and add a native test for both.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
