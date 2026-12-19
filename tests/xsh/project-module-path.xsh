@@ -249,7 +249,7 @@ test answers_are_not_found_from_the_starting_directory {
 test xsht_check_resolves_imported_consts_in_every_module_root_context { |ctx|
   let outer = test.temp_dir(ctx, name: "const-contexts")?
   let root = fp"{outer}/mods"
-  fp"{root}".mkdir()
+  root.mkdir()
   fp"{outer}/other".mkdir()
   fp"{root}/xsht-config.ini".write("test_roots = .\n")
   fp"{root}/a.xsh".write("##! Constants.\n\n## Names.\nexport const T = [\"x\", \"y\"]\n")
