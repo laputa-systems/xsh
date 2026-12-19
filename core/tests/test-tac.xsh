@@ -197,3 +197,18 @@ test test_tac_attached_non_utf8_separator_options { |ctx|
   assert output.read_bytes()? == b"b--separator=\xe9a--separator=\xe9"
   assert error.read_text()? == ""
 }
+
+test test_tac_regex_byte_table_preserves_all_source_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "tac-byte-table")?
+  let ascending = bytes.from_ints([at for at in range(256)])?
+  let descending = bytes.from_ints([255 - at for at in range(256)])?
+  let first = bytes.concat([b"BEGIN00:", ascending, b"\n"])
+  for size in [4095, 4096, 4097] {
+    let padding = bytes.zero(size - first.len() - descending.len() - b"BEGIN01:\n".len())?
+    let second = bytes.concat([b"BEGIN01:", descending, padding, b"\n"])
+    let got = tac_run(ctx, root, ["-b", "-r", "-s", "BEGIN[0-9][0-9]:"], bytes.concat([first, second]))?
+    assert got.status == 0, got.stderr
+    assert got.stdout == bytes.concat([second, first])
+    assert got.stderr == ""
+  }
+}
