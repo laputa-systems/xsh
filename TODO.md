@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 541
+Next: 542
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -659,6 +659,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-541 · P3 · `lint.redundant-tail-return` turns `return .Variant` into a line the parser joins to the previous one
+
+- **Area:** Lint, parser
+- **Where:** lint.redundant-tail-return; leading-dot continuation in the parser; repro on release 50bcdcc5 (found by the repomod language-inventory lane)
+- **Problem:** In `pure classify(path: Str) -> Role { return .Oracle when path.ends_with(".py")\n  return .App }`, lint warns `tail return can supply its value implicitly`. Removing it as advised leaves `.App` on its own line, which the parser reads as a method chain on the previous line's `path.ends_with(".py")`, so check fails with check.field-access (field access requires a record-like value) and check.missing-return. Following the lint (or `--fix`, if it applies this rule) breaks valid code.
+- **Recommendation:** Suppress the lint when the tail value starts with `.` after a statement line, or make the parser stop a leading-dot continuation after a `return ... when ...` statement. Add the repro as a lint and parser test.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -749,6 +758,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-340 · P4 · The abs-branch-a row lost its statement-driver gain in round 3
 
 - **Area:** Runtime performance
@@ -757,13 +773,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Lane 92 slice 1 found the cause: an `if` expression whose arms are value blocks is not admitted as a driver row, so abs-branch-a still runs its branch on frames (unchanged by slice 1: -0.00%). Admit an if-expression with value-block arms in the next driver slice, then remeasure the row.
 - **Fix with:** make-it-fast
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-342 · P4 · A driver let in a nested block records its slot under the enclosing scope
 
