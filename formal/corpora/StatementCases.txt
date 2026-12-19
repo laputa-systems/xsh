@@ -40,7 +40,7 @@ let value: Result[Int] = try {
   assert false
   2
 }
-log += (value ?? 8)
+log += value ?? 8
 
 fallback	0	5
 var log = 0

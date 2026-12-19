@@ -94,7 +94,7 @@ def cases : List Case := [
     "errdefer { log += 7 }\ndefer { log += log }\nlog += 1\nlet value: Result[Int] = try { assert false, \"question cleanup original error\"; 1 }\nlet held = value?\nlog += 10",
     questionCleanupBody [questionCleanupError, questionCleanupAlways], 3, 9⟩,
   ⟨"captured failure cleans up before recovery",
-    "errdefer { log += 2 }\nlet value: Result[Int] = try {\n  errdefer { log += 7 }\n  defer { log += log }\n  log += 1\n  assert false\n  2\n}\nlog += (value ?? 8)",
+    "errdefer { log += 2 }\nlet value: Result[Int] = try {\n  errdefer { log += 7 }\n  defer { log += log }\n  log += 1\n  assert false\n  2\n}\nlog += value ?? 8",
     captureCleanupBody captureCleanupActions, 0, 17⟩,
   ⟨"fallback", failureSource ++ "let held = value ?? 5\nlog += held",
     [bindFailed, letOf heldName (.binary .resultFallback (ident valueName) (code "5")),
