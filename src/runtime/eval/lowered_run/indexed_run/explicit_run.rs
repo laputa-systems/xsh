@@ -16068,6 +16068,41 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "native-tests")]
+    #[test]
+    fn named_tempdir_cleans_when_cancelled_immediately_after_creation() {
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program(
+                "proc stage(target: Path) [fs, error] {\n  tempdir work at target { assert false }?\n}\n",
+            );
+            program.symbol_owner().with_current(|| {
+                let span = Span::new(source_id, 0, 0);
+                let scratch = tempfile::tempdir().unwrap();
+                let target = scratch.path().join("owned");
+                for force_frames in [false, true] {
+                    let cancellation = crate::runtime::eval::TestCancellation::default();
+                    let mut evaluator = Evaluator::new(Vec::new());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.test_cancellation = Some(cancellation.clone());
+                    evaluator.force_frames = force_frames;
+                    let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                    let value = crate::runtime::value::PathValue::from_text(target.to_str().unwrap()).unwrap();
+                    frames.push_call(LoweredFunctionKey::Name(Name::intern("stage")), CallableKind::Proc,
+                        vec![LoweredValue::Path(value)], span, None).unwrap();
+                    for _ in 0..128 {
+                        if target.is_dir() { break; }
+                        frames.step(0).unwrap();
+                    }
+                    assert!(target.is_dir(), "creation was not reached; force_frames={force_frames}");
+                    cancellation.cancel();
+                    let error = frames.run().unwrap_err();
+                    assert_eq!(error.kind, "canceled", "force_frames={force_frames}");
+                    assert!(!target.exists(), "named temporary directory leaked; force_frames={force_frames}");
+                }
+            });
+        });
+    }
+
     #[test]
     fn call_scope_cleanup_reports_later_host_scope_failure() {
         crate::runtime::eval::run_eval(|| {
