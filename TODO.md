@@ -29,15 +29,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-545 · P1 · `xsht check` rejects an imported const when two entries reach the module by different paths
-
-- **Area:** Checker, modules
-- **Where:** check.const bounded-constant evaluation across module identities; repro in laputa-systems/buildlib#120 first comment; reproduced on 6e765720, 50bcdcc5, c0f6d096, ff38e7a9, a9b1734f
-- **Problem:** With mods/a.xsh `export const T = ["x", "y"]`, mods/b.xsh `use a` + `const ALL = a.T`, and entries mods/e1.xsh and other/e2.xsh both `use b`, `XSH_MODULE_PATH=$PWD xsht check e1.xsh ../other/e2.xsh` fails with err[check.const]: expression is outside the bounded constant data subset at `const ALL = a.T`, while checking either entry alone passes and `xsh` runs it correctly (prints x,y). It blocks buildlib's `make test-xsh XSH_AREA=all` (tool_cache.xsh `const ALL = targets.TRIPLES`) and with it the XSH executor default flip.
-- **Recommendation:** Resolve the imported const through one module identity regardless of the entry's path (canonicalize the module key before const evaluation), and add the 6-file repro as an xsht check test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
@@ -263,15 +254,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Make the try block yield its tail `run.status` value (or reject it in check), and add the repro as a native test covering run.status, run.capture and plain expressions as try tails.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-543 · P2 · A process-group supervisor cannot both keep child stdio and kill the group
-
-- **Area:** Stdlib, process
-- **Where:** ProcessHandle (spawn) has no pid or group id; unix.spawn_process_group ignores the command's stdout:/stderr:; repro on release 50bcdcc5 (found porting niceforge scripts/dev.mjs; Stuff's dev.mjs stayed on Node for a related Darwin gap)
-- **Problem:** A supervisor needs output passthrough, the child's exit status, and a final group KILL for stragglers. `spawn(process.command_argv(..., new_session: true))?` keeps stdio and status, but its ProcessHandle exposes no pid or pgid, and `h.cancel(signal: "TERM", kill_after: 1s)` returns once the leader exits, leaving a TERM-ignoring group member alive (repro: `sh -c "(trap '' TERM; sleep 30) & echo $! > grand.pid; trap 'exit 0' TERM; sleep 30 & wait"` — the grandchild survives cancel). `unix.spawn_process_group` returns the pid but drops `stdout: p"/dev/stdout"`/`stderr:` redirects, so the child's output is lost (repro: `sh -c "echo from-child; exit 4"` prints nothing, only the reap event). `process.spawn` keeps redirects but hands status to a background reaper. No combination gives all three, so dev-server supervisors (niceforge dev.mjs, stuff-worker dev.mjs) stay on Node.
-- **Recommendation:** Expose `pid` and `group_id` on ProcessHandle and make `cancel` finish with a group KILL after `kill_after` even when the leader already exited; or make `unix.spawn_process_group` honor the command's stdio and return a waitable handle. Add native tests with the two repros, on Linux and Darwin.
-- **Fix with:** none
-- **Effort:** M
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -933,15 +915,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Where:** `write_marker` in `dev/leases.xsh`.
 - **Problem:** `Path.write_new` is available for exclusive name creation and refuses an existing entry, including a dangling symlink. The lease marker deliberately stages and syncs its full contents before a no-replace rename, then syncs the directory. It removes the unpublished sibling on ordinary pre-publication errors when cleanup succeeds.
 - **Recommendation:** Abrupt death before rename may leave a staged sibling. Verify whether these siblings need reclamation and, if so, test cleanup without deleting an active writer's stage or weakening atomic publication, no-clobber behavior, or durability. A direct `Path.write_new` would expose the name before its contents are complete and is not a substitute.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-422 · P4 · A held FsLock cannot read or write the file it locks
-
-- **Area:** stdlib, filesystem
-- **Where:** `fs.lock` and `FsLock` (only `path` and `shared` are readable); `mark_cleanup_unresolved` in `dev/leases.xsh`
-- **Problem:** The util-linux lease writes its cleanup fence into the lease file it holds. Python wrote through the locked descriptor (`os.pwrite`, `os.ftruncate`, `os.fsync`), so the text always reached the locked inode. XSH can only write by path, which opens the name again; if the name were replaced after the lock was taken, the fence would go to the new file while the old inode stays locked. The port checks the device and inode after it locks, but cannot close the window before the write.
-- **Recommendation:** Give `FsLock` positional write, truncate and sync methods that act on its descriptor, or let `bytes.write_at` and `Path.truncate` take a held `FsLock`. Then make `mark_cleanup_unresolved` write through the lock.
 - **Fix with:** none
 - **Effort:** S
 

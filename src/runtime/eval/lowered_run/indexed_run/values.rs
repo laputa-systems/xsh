@@ -556,6 +556,7 @@ impl Evaluator {
             },
             LoweredValue::ProcessHandle(handle) => match name {
                 "pid" => Ok(LoweredValue::Int(handle.pid)),
+                "group_id" => Ok(handle.group_id.map_or(LoweredValue::Null, LoweredValue::Int)),
                 "command" => Ok(LoweredValue::Str(handle.command.clone())),
                 "argv" => Ok(LoweredValue::List(
                     handle.argv.iter().cloned().map(LoweredValue::Str).collect(),

@@ -243,6 +243,45 @@ test answers_are_not_found_from_the_starting_directory {
   }
 }
 
+# Entries whose module roots differ load a shared module once per root set.
+# A `const` that reads another module's const through its `use` must resolve
+# in every copy, not only in the first one loaded.
+test xsht_check_resolves_imported_consts_in_every_module_root_context { |ctx|
+  let outer = test.temp_dir(ctx, name: "const-contexts")?
+  let root = fp"{outer}/mods"
+  root.mkdir()
+  fp"{outer}/other".mkdir()
+  fp"{root}/xsht-config.ini".write("test_roots = .\n")
+  fp"{root}/a.xsh".write("##! Constants.\n\n## Names.\nexport const T = [\"x\", \"y\"]\n")
+  fp"{root}/b.xsh".write("""##! Names.
+
+use a
+
+const ALL = a.T
+
+## The names.
+export pure names() -> List[Str] {
+  ALL
+}
+""")
+  let entry = "use b\n\nprint (b.names().join(\",\"))\n"
+  fp"{root}/e1.xsh".write(entry)
+  fp"{outer}/other/e2.xsh".write(entry)
+
+  cd (root) {
+    let single = run.capture --text XSH_MODULE_PATH=$root xsht check e1.xsh
+    assert single.status.exited_with(0), single.stderr
+    let both = run.capture --text XSH_MODULE_PATH=$root xsht check e1.xsh "../other/e2.xsh"
+    assert both.status.exited_with(0), both.stderr
+    assert "check.const" not in both.stderr, both.stderr
+    let reversed = run.capture --text XSH_MODULE_PATH=$root xsht check "../other/e2.xsh" e1.xsh
+    assert reversed.status.exited_with(0), reversed.stderr
+    let ran = run.capture --text XSH_MODULE_PATH=$root xsh "../other/e2.xsh"
+    assert ran.status.exited_with(0), ran.stderr
+    assert ran.stdout == "x,y\n", ran.stdout
+  }
+}
+
 # `xsht test` and `xsht ast` load each file with the roots of the config above
 # that file, not those of the config in the starting directory.
 test xsht_test_and_ast_take_module_roots_per_file { |ctx|

@@ -402,6 +402,6 @@ export proc run_main(root: Path, argv: List[Str]) [fs, process, time, io, error]
     }
   }
   # The lease is held until the outcome is known.
-  let _ = lease.locks.len()
+  let _ = [lease.performance, lease.suite]
   Ok(status)
 }

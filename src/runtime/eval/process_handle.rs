@@ -32,6 +32,7 @@ impl Evaluator {
             id,
             owner: self.resource_owner.clone(),
             pid: i64::from(child.pid),
+            group_id: child.group_id().map(i64::from),
             command,
             argv: Arc::from(argv.into_boxed_slice()),
             detached: child.detached,

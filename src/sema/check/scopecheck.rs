@@ -84,6 +84,7 @@ impl ResolvedBindings {
             assignment_facts: AssignmentFacts::default(),
             scopes: Vec::new(),
             namespace: None,
+            module_namespaces: module_namespaces(program),
             globals: FxHashMap::default(),
             zero_variants: FxHashSet::default(),
             callable: None,
@@ -216,9 +217,10 @@ impl ResolvedBindings {
         program: &ArenaProgram,
     ) {
         let globals = module_globals(&self.declarations);
+        let namespaces = module_namespaces(program);
         let expressions = owner.expression_namespaces.keys().copied();
-        resolve_module_field_expressions(&mut owner.expressions, expressions.clone(), program, &self.declarations, &globals);
-        resolve_module_field_expressions(&mut self.expressions, expressions, program, &self.declarations, &globals);
+        resolve_module_field_expressions(&mut owner.expressions, expressions.clone(), program, &self.declarations, &globals, &namespaces);
+        resolve_module_field_expressions(&mut self.expressions, expressions, program, &self.declarations, &globals, &namespaces);
     }
 
     pub(super) fn immutable_value_source(&self, program: &ArenaProgram, expression: ExprId) -> Option<ExprId> {
@@ -264,12 +266,28 @@ fn module_globals(
         .collect()
 }
 
+/// The declaration namespace of each module whose key differs from its name.
+/// A file reached under different module roots is loaded once per root set:
+/// every copy keeps the file's name as its declaration namespace, while the
+/// key that `use` resolves to (and `BindingKind::Module` holds) is distinct.
+fn module_namespaces(program: &ArenaProgram) -> FxHashMap<Name, Name> {
+    program
+        .modules
+        .iter()
+        .filter_map(|module| {
+            let key = Name::intern(&module.key);
+            (key != module.name).then_some((key, module.name))
+        })
+        .collect()
+}
+
 fn resolve_module_field_expressions(
     resolved: &mut FxHashMap<ExprId, BindingId>,
     expressions: impl Iterator<Item = ExprId>,
     program: &ArenaProgram,
     declarations: &FxHashMap<BindingId, BindingDeclaration>,
     globals: &FxHashMap<(Option<Name>, Name), BindingId>,
+    namespaces: &FxHashMap<Name, Name>,
 ) {
     for expression in expressions {
         let ArenaExprKind::Field { base, name } = program.arena.expr_kind(expression) else {
@@ -285,6 +303,7 @@ fn resolve_module_field_expressions(
         else {
             continue;
         };
+        let namespace = namespaces.get(namespace).unwrap_or(namespace);
         if let Some(&target) = globals.get(&(Some(*namespace), name)) {
             if let Some(existing) = resolved.get(&expression) {
                 assert_eq!(
@@ -329,6 +348,7 @@ struct ScopeChecker<'a> {
     assignment_facts: AssignmentFacts,
     scopes: Vec<FxHashMap<Name, BindingId>>,
     namespace: Option<Name>,
+    module_namespaces: FxHashMap<Name, Name>,
     globals: FxHashMap<(Option<Name>, Name), BindingId>,
     zero_variants: FxHashSet<(Option<Name>, Name)>,
     callable: Option<FunctionDefId>,
@@ -801,7 +821,7 @@ impl ScopeChecker<'_> {
         if let ArenaExprKind::Field { base, name } = node.kind
             && let Some(base) = self.facts.expressions.get(&base)
             && let BindingKind::Module(owner) = self.facts.declarations[base].kind
-            && let Some(&id) = self.globals.get(&(Some(owner), name))
+            && let Some(&id) = self.globals.get(&(Some(self.module_namespaces.get(&owner).copied().unwrap_or(owner)), name))
         {
             self.facts.expressions.insert(expression, id);
         }

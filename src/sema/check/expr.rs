@@ -4220,6 +4220,7 @@ impl Checker {
                 .map(crate::modules::signature::convert_type),
             Type::ProcessHandle => match name {
                 "pid" => Some(Type::Int),
+                "group_id" => Some(Type::Optional(Box::new(Type::Int))),
                 "command" => Some(Type::Str),
                 "argv" => Some(Type::List(Box::new(Type::Str))),
                 "detached" => Some(Type::Bool),
