@@ -628,7 +628,14 @@ impl<'a> Parser<'a> {
                 }
                 let mut elements = Vec::new();
                 let mut rest = None;
+                let mut attempted = 0usize;
                 while !self.at(TokenKindMatch::RBracket) && !self.at(TokenKindMatch::Eof) {
+                    if attempted != 0 && attempted & 255 == 0
+                        && let Some(checkpoint) = self.nested_preparation_checkpoint
+                    {
+                        checkpoint();
+                    }
+                    attempted += 1;
                     if rest.is_some() {
                         self.diagnostic_here(
                             "list rest must occur once, at the end",
