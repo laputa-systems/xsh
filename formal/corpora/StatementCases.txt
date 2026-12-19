@@ -30,6 +30,18 @@ let value: Result[Int] = try { assert false, "question cleanup original error"; 
 let held = value?
 log += 10
 
+captured failure cleans up before recovery	0	17
+var log = 0
+errdefer { log += 2 }
+let value: Result[Int] = try {
+  errdefer { log += 7 }
+  defer { log += log }
+  log += 1
+  assert false
+  2
+}
+log += value ?? 8
+
 fallback	0	5
 var log = 0
 let value: Result[Int] = try { assert false; 1 }
