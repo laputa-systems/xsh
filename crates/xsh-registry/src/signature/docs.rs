@@ -2959,7 +2959,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("ProcessHandle", "cancel") => Some((
             "Requests cancellation of an owned process handle.",
-            "Cancel signals, escalates, and reaps the owned child. It succeeds after a same-evaluator handle was waited for, cancelled, or released by its scope, but fails for a foreign evaluator's handle. An invalid signal remains an error.",
+            "Cancel signals, escalates, and reaps the owned child. It succeeds after a same-evaluator handle was waited for, cancelled, or released by its scope, but fails for a foreign evaluator's handle. An invalid signal remains an error. When the handle leads a process group (group_id is not null) cancel signals the whole group, and returns only once no member is alive: after kill_after it sends SIGKILL to the group if any member remains, also when the leader already exited. A group that exits on the first signal is not held until kill_after. The leader is reaped last, so the group id cannot name another group while it is signalled. A handle started with same_group leads no group and cancel signals its pid alone.",
             &["process", "ownership", "cancellation"],
         )),
         ("NetJob", "wait") => Some((

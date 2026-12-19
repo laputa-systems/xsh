@@ -264,15 +264,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-543 · P2 · A process-group supervisor cannot both keep child stdio and kill the group
-
-- **Area:** Stdlib, process
-- **Where:** ProcessHandle (spawn) has no pid or group id; unix.spawn_process_group ignores the command's stdout:/stderr:; repro on release 50bcdcc5 (found porting niceforge scripts/dev.mjs; Stuff's dev.mjs stayed on Node for a related Darwin gap)
-- **Problem:** A supervisor needs output passthrough, the child's exit status, and a final group KILL for stragglers. `spawn(process.command_argv(..., new_session: true))?` keeps stdio and status, but its ProcessHandle exposes no pid or pgid, and `h.cancel(signal: "TERM", kill_after: 1s)` returns once the leader exits, leaving a TERM-ignoring group member alive (repro: `sh -c "(trap '' TERM; sleep 30) & echo $! > grand.pid; trap 'exit 0' TERM; sleep 30 & wait"` — the grandchild survives cancel). `unix.spawn_process_group` returns the pid but drops `stdout: p"/dev/stdout"`/`stderr:` redirects, so the child's output is lost (repro: `sh -c "echo from-child; exit 4"` prints nothing, only the reap event). `process.spawn` keeps redirects but hands status to a background reaper. No combination gives all three, so dev-server supervisors (niceforge dev.mjs, stuff-worker dev.mjs) stay on Node.
-- **Recommendation:** Expose `pid` and `group_id` on ProcessHandle and make `cancel` finish with a group KILL after `kill_after` even when the leader already exited; or make `unix.spawn_process_group` honor the command's stdio and return a waitable handle. Add native tests with the two repros, on Linux and Darwin.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
