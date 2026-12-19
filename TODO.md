@@ -551,15 +551,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-431 · P3 · Adopt native Float sort for benchmark ratios after bootstrap qualification
-
-- **Area:** Dev tooling, performance
-- **Where:** `dev/performance/core_bench.xsh` (`ascending`, `describe_floats`, `ratio_spread`) and `dev/bootstrap/xsh-runtime.lock`
-- **Problem:** Current XSH sorts Float keys in IEEE 754 total order. The [native witness](https://github.com/laputa-systems/xsh/actions/runs/50370361648/job/155398323759) checks finite values, signed zeros, infinities, signed NaNs and stable equal keys. The developer bootstrap still pins `702157aa` for all three targets, where Float is not a SortKey, so the benchmark retains its insertion sort.
-- **Recommendation:** Wait for the ordinary bootstrap pin to support Float sorting. Then replace insertion sort on the measured nanosecond-ratio path and match normalized before/after reports on the same samples. Integer nanoseconds divided by a positive integer denominator produce finite ratios with no negative zero; preserve semantics for wider inputs to the exported `describe_floats` helper unless separately qualified. Keep Code Mode's `select_rank`: its [Python-facing rank and whole-report witnesses](https://github.com/laputa-systems/xsh/actions/runs/50370361648/job/155398323958) preserve each signed zero at its original numeric tie rank, whereas IEEE total order places negative zero first.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-433 · P3 · `require_exact` treats an optional field as required
 
 - **Area:** Stdlib, schema
