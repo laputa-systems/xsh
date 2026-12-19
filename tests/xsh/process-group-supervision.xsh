@@ -22,7 +22,12 @@ test test_cancel_ends_a_term_ignoring_group_member_after_the_leader_exits { |ctx
   let root = test.temp_dir(ctx, name: "group-straggler")?
   let script = leader_script(root)?
   let out = fp"{root}/out"
-  let handle = spawn process.command_argv("sh", ["sh", script.display(), root.display()], stdout: out, new_session: true)?
+  let handle = spawn process.command_argv(
+    "sh",
+    ["sh", script.display(), root.display()],
+    stdout: out,
+    new_session: true,
+  )?
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
   wait until fp"{root}/leader.ready".exists() and fp"{root}/member.ready".exists() within 10s every 10ms
   let member = fp"{root}/member.pid".read_text()?.trim().parse_int()?
@@ -39,7 +44,11 @@ test test_cancel_ends_a_term_ignoring_group_member_after_the_leader_exits { |ctx
 test test_cancel_does_not_wait_for_kill_after_when_the_group_exits_on_term { |ctx|
   let root = test.temp_dir(ctx, name: "group-prompt")?
   let ready = fp"{root}/ready"
-  let handle = spawn process.command_argv("sh", ["sh", "-c", r"sleep 30 & : > $1; wait", "sh", ready.display()], new_session: true)?
+  let handle = spawn process.command_argv(
+    "sh",
+    ["sh", "-c", r"sleep 30 & : > $1; wait", "sh", ready.display()],
+    new_session: true,
+  )?
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
   wait until ready.exists() within 10s every 10ms
 
@@ -57,7 +66,7 @@ print f"status={status.shell_code()?}"
   assert output.stdout == "from-child\nstatus=4\n", output.stdout
 }
 
-test test_group_id_names_the_group_a_handle_leads { |ctx|
+test test_group_id_names_the_group_a_handle_leads {
   let leader = spawn process.command_argv("sleep", ["sleep", "30"], new_session: true)?
   defer leader.cancel(signal: "KILL", kill_after: 0ms)
   assert leader.group_id == leader.pid
@@ -80,7 +89,13 @@ print "finished"
 """)
   let out = fp"{root}/out"
   let err = fp"{root}/err"
-  let runner = spawn process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, program], stdout: out, stderr: err, new_session: true)?
+  let runner = spawn process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin, program],
+    stdout: out,
+    stderr: err,
+    new_session: true,
+  )?
   defer runner.cancel(signal: "KILL", kill_after: 0ms)
   let finished = process.wait_timeout([runner], 30s)?
   if let done = finished {
@@ -88,5 +103,6 @@ print "finished"
   } else {
     test.fail("the supervisor program did not finish")
   }
+
   assert out.read_text()? == "bystander_alive=true\nfinished\n", out.read_text()?
 }
