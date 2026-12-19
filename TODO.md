@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 543
+Next: 546
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -28,6 +28,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-545 · P1 · `xsht check` rejects an imported const when two entries reach the module by different paths
+
+- **Area:** Checker, modules
+- **Where:** check.const bounded-constant evaluation across module identities; repro in laputa-systems/buildlib#120 first comment; reproduced on 6e765720, 50bcdcc5, c0f6d096, ff38e7a9, a9b1734f
+- **Problem:** With mods/a.xsh `export const T = ["x", "y"]`, mods/b.xsh `use a` + `const ALL = a.T`, and entries mods/e1.xsh and other/e2.xsh both `use b`, `XSH_MODULE_PATH=$PWD xsht check e1.xsh ../other/e2.xsh` fails with err[check.const]: expression is outside the bounded constant data subset at `const ALL = a.T`, while checking either entry alone passes and `xsh` runs it correctly (prints x,y). It blocks buildlib's `make test-xsh XSH_AREA=all` (tool_cache.xsh `const ALL = targets.TRIPLES`) and with it the XSH executor default flip.
+- **Recommendation:** Resolve the imported const through one module identity regardless of the entry's path (canonicalize the module key before const evaluation), and add the 6-file repro as an xsht check test.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
@@ -263,6 +272,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Make the try block yield its tail `run.status` value (or reject it in check), and add the repro as a native test covering run.status, run.capture and plain expressions as try tails.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-543 · P2 · A process-group supervisor cannot both keep child stdio and kill the group
+
+- **Area:** Stdlib, process
+- **Where:** ProcessHandle (spawn) has no pid or group id; unix.spawn_process_group ignores the command's stdout:/stderr:; repro on release 50bcdcc5 (found porting niceforge scripts/dev.mjs; Stuff's dev.mjs stayed on Node for a related Darwin gap)
+- **Problem:** A supervisor needs output passthrough, the child's exit status, and a final group KILL for stragglers. `spawn(process.command_argv(..., new_session: true))?` keeps stdio and status, but its ProcessHandle exposes no pid or pgid, and `h.cancel(signal: "TERM", kill_after: 1s)` returns once the leader exits, leaving a TERM-ignoring group member alive (repro: `sh -c "(trap '' TERM; sleep 30) & echo $! > grand.pid; trap 'exit 0' TERM; sleep 30 & wait"` — the grandchild survives cancel). `unix.spawn_process_group` returns the pid but drops `stdout: p"/dev/stdout"`/`stderr:` redirects, so the child's output is lost (repro: `sh -c "echo from-child; exit 4"` prints nothing, only the reap event). `process.spawn` keeps redirects but hands status to a background reaper. No combination gives all three, so dev-server supervisors (niceforge dev.mjs, stuff-worker dev.mjs) stay on Node.
+- **Recommendation:** Expose `pid` and `group_id` on ProcessHandle and make `cancel` finish with a group KILL after `kill_after` even when the leader already exited; or make `unix.spawn_process_group` honor the command's stdio and return a waitable handle. Add native tests with the two repros, on Linux and Darwin.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -515,7 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-
 ### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
 
 - **Area:** checker
@@ -533,6 +550,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Decide whether a decoded object is a `Map[Any]`. If it is, make assignment and `remove` work on it; if it is not, make `is Map[Any]` false for it and add a `Record` update (`with`/`without`). Add a native test that edits a decoded document.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
+
 ### XSH-433 · P3 · `require_exact` treats an optional field as required
 
 - **Area:** Stdlib, schema
@@ -668,6 +686,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-544 · P3 · Spawned children always get /dev/null stdin
+
+- **Area:** Stdlib, process
+- **Where:** spawn / process.command_argv / unix.spawn_process_group stdin handling; release 50bcdcc5
+- **Problem:** Every spawn form connects the child's stdin to /dev/null, so an interactive supervisor cannot pass its terminal stdin to a child the way Node's stdio: 'inherit' does.
+- **Recommendation:** Add `stdin: .Inherit` (or accept the parent's stdin) to process.command_argv, honored by spawn and spawn_process_group, with a test.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -722,6 +749,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** delete
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-329 · P4 · A main program image's schema content identities are checked only against the same image, not against source
 
 - **Area:** Prepared cache, IR verifier
@@ -748,13 +782,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Store only that a schema is compared by content, and derive its type and defaults when a module contract comparison asks, from facts the verifier already checked rather than from stored text. Measure catalog warm and off against the base.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-338 · P4 · A residual 0.1 to 0.25 percent verifier cost from the first statement-driver slice is code placement
 
