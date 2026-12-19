@@ -244,6 +244,28 @@ const value: Box[Str] = Box(value: n)
   }
 }
 
+test test_forward_generic_constants_finish_their_own_constructor_group { |ctx|
+  let executed = test.expect(ctx, r"""type Box[T] = {value: T}
+type Maybe[T] = {item: T?}
+type Pair[T] = {first: Maybe[T], other: Box[T]}
+const outer = Box(value: inner)
+const pair = Pair(first: Maybe(item: null), other: later)
+const inner = Box(value: 1)
+const later = Box(value: 7)
+print ${outer.value.value}
+print ${pair.first.item ?? pair.other.value}
+""", status: 0)?
+  assert executed.stdout == "1\n7\n", executed.stdout
+
+  # A consumer's annotation must not make its dependency concrete.
+  let empty = test.expect(ctx, r"""type Box[T] = {value: T}
+const outer: Box[List[Int]] = Box(value: inner)
+const inner = []
+""", status: 2)?
+  assert "check.const" in empty.stderr, empty.stderr
+  assert "concrete type" in empty.stderr, empty.stderr
+}
+
 test test_generic_constructor_retains_both_typed_map_parameters { |ctx|
   let executed = test.expect(
     ctx,
