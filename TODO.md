@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 543
+Next: 545
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -264,6 +264,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-543 · P2 · A process-group supervisor cannot both keep child stdio and kill the group
+
+- **Area:** Stdlib, process
+- **Where:** ProcessHandle (spawn) has no pid or group id; unix.spawn_process_group ignores the command's stdout:/stderr:; repro on release 50bcdcc5 (found porting niceforge scripts/dev.mjs; Stuff's dev.mjs stayed on Node for a related Darwin gap)
+- **Problem:** A supervisor needs output passthrough, the child's exit status, and a final group KILL for stragglers. `spawn(process.command_argv(..., new_session: true))?` keeps stdio and status, but its ProcessHandle exposes no pid or pgid, and `h.cancel(signal: "TERM", kill_after: 1s)` returns once the leader exits, leaving a TERM-ignoring group member alive (repro: `sh -c "(trap '' TERM; sleep 30) & echo $! > grand.pid; trap 'exit 0' TERM; sleep 30 & wait"` — the grandchild survives cancel). `unix.spawn_process_group` returns the pid but drops `stdout: p"/dev/stdout"`/`stderr:` redirects, so the child's output is lost (repro: `sh -c "echo from-child; exit 4"` prints nothing, only the reap event). `process.spawn` keeps redirects but hands status to a background reaper. No combination gives all three, so dev-server supervisors (niceforge dev.mjs, stuff-worker dev.mjs) stay on Node.
+- **Recommendation:** Expose `pid` and `group_id` on ProcessHandle and make `cancel` finish with a group KILL after `kill_after` even when the leader already exited; or make `unix.spawn_process_group` honor the command's stdio and return a waitable handle. Add native tests with the two repros, on Linux and Darwin.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -524,7 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
 ### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
 
 - **Area:** Runtime, stdlib JSON
@@ -533,6 +541,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Decide whether a decoded object is a `Map[Any]`. If it is, make assignment and `remove` work on it; if it is not, make `is Map[Any]` false for it and add a `Record` update (`with`/`without`). Add a native test that edits a decoded document.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
+
 ### XSH-431 · P3 · Adopt native Float sort for benchmark ratios after bootstrap qualification
 
 - **Area:** Dev tooling, performance
@@ -677,6 +686,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-544 · P3 · Spawned children always get /dev/null stdin
+
+- **Area:** Stdlib, process
+- **Where:** spawn / process.command_argv / unix.spawn_process_group stdin handling; release 50bcdcc5
+- **Problem:** Every spawn form connects the child's stdin to /dev/null, so an interactive supervisor cannot pass its terminal stdin to a child the way Node's stdio: 'inherit' does.
+- **Recommendation:** Add `stdin: .Inherit` (or accept the parent's stdin) to process.command_argv, honored by spawn and spawn_process_group, with a test.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -740,6 +758,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-332 · P4 · An exported callable that captures a loaded module's stream passes `.require` and fails at the call
 
 - **Area:** Modules
@@ -757,13 +782,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Store only that a schema is compared by content, and derive its type and defaults when a module contract comparison asks, from facts the verifier already checked rather than from stored text. Measure catalog warm and off against the base.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-338 · P4 · A residual 0.1 to 0.25 percent verifier cost from the first statement-driver slice is code placement
 
