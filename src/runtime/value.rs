@@ -1168,6 +1168,7 @@ pub struct ProcessHandleValue {
     pub id: u64,
     pub(crate) owner: Arc<()>,
     pub pid: i64,
+    pub group_id: Option<i64>,
     pub command: Arc<str>,
     pub argv: Arc<[Arc<str>]>,
     pub detached: bool,

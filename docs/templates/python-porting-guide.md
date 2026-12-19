@@ -346,7 +346,7 @@ the pinned test image, the util-linux ones inside private namespaces.
 - **`start_new_session=True` is `new_session: true`.** The child calls
   `setsid`, and its handle still owns it: `process.kill_group(child.pid, ...)`
   reaches its descendants, and cancelling the handle or leaving its scope
-  signals the group. Use `detach: true` for a child that must outlive the
+  signals the group and, after `kill_after`, kills members that outlive the leader. Use `detach: true` for a child that must outlive the
   script. Python's `signal.SIG_DFL` in `preexec_fn` needs no counterpart,
   because an XSH child starts with default signal actions.
 - **Return 128 + N after cleanup.** To exit as a Python signal handler did,
