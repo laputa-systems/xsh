@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 542
+Next: 543
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -250,8 +250,17 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Checker, IR
 - **Where:** indexed IR lowering (`full_ir_verification`); repro on release 50bcdcc5
-- **Problem:** `let status = cd (p"/") { run.status true }?` followed by `print f"{status.exited()}"` fails both `xsht check` and `xsh` with err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: ground method has no registered parameter contract. Valid code cannot run, and ports must keep whole bodies inside the `cd` block to avoid it.
+- **Problem:** `let status = cd (p"/") { run.status true }?` followed by `print f"{status.exited()}"` fails both `xsht check` and `xsh` with err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: ground method has no registered parameter contract. Using the field instead (`fail ... unless status.ok`) gives `condition producer has no checked contract` (seen on 6e765720). Valid code cannot run, and ports must keep whole bodies inside the `cd` block to avoid it.
 - **Recommendation:** Register the parameter contract for Status methods (or the ground method the cd block's result resolves to) in the indexed IR, and add the repro as a native test.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-542 · P2 · A tail `run.status` inside `try { }` checks as Status but is Unit at runtime
+
+- **Area:** Runtime, checker
+- **Where:** try-block tail value lowering for run.status; repro on release 50bcdcc5 and 6e765720 (found porting niceforge smolvm builders)
+- **Problem:** `match try { run.status --timeout=5s sh -c "exit 3" } { Ok(built) => print f"ok={built.ok}"; Err(error) => ... }` passes `xsht check`, but `xsh` fails with `missing-field: ok` at `built.ok`: the try block's value is Unit at runtime, not the Status the checker typed. Checked code fails at runtime; binding the status with `let` first works around it.
+- **Recommendation:** Make the try block yield its tail `run.status` value (or reject it in check), and add the repro as a native test covering run.status, run.capture and plain expressions as try tails.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -524,7 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Decide whether a decoded object is a `Map[Any]`. If it is, make assignment and `remove` work on it; if it is not, make `is Map[Any]` false for it and add a `Record` update (`with`/`without`). Add a native test that edits a decoded document.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
-
 ### XSH-431 · P3 · Adopt native Float sort for benchmark ratios after bootstrap qualification
 
 - **Area:** Dev tooling, performance
@@ -533,6 +541,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Wait for the ordinary bootstrap pin to support Float sorting. Then replace insertion sort on the measured nanosecond-ratio path and match normalized before/after reports on the same samples. Integer nanoseconds divided by a positive integer denominator produce finite ratios with no negative zero; preserve semantics for wider inputs to the exported `describe_floats` helper unless separately qualified. Keep Code Mode's `select_rank`: its [Python-facing rank and whole-report witnesses](https://github.com/laputa-systems/xsh/actions/runs/50370361648/job/155398323958) preserve each signed zero at its original numeric tie rank, whereas IEEE total order places negative zero first.
 - **Fix with:** none
 - **Effort:** S
+
 ### XSH-433 · P3 · `require_exact` treats an optional field as required
 
 - **Area:** Stdlib, schema
@@ -749,6 +758,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-338 · P4 · A residual 0.1 to 0.25 percent verifier cost from the first statement-driver slice is code placement
 
 - **Area:** Runtime performance, checker
@@ -757,13 +773,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Recheck on the release profile (codegen-units=1, LTO) before any work; close if the rows are within noise there. Otherwise bisect the hunks of `5e446a3fb` by function to find which change moves the shared verifier code.
 - **Fix with:** make-it-fast
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-340 · P4 · The abs-branch-a row lost its statement-driver gain in round 3
 
