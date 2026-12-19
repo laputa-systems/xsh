@@ -301,6 +301,19 @@ after
 """
 }
 
+test test_single_value_block_releases_discarded_lock { |ctx|
+  let dir = test.temp_dir(ctx, name: "value-block-lock")?
+  let lock_path = fp"{dir}/lock"
+  let acquired = { fs.lock(lock_path, nonblocking: true) is Ok(_) }
+  assert acquired, "the value block must acquire the lock"
+  {
+    let held = fs.lock(lock_path, nonblocking: true)?
+    assert fs.lock(lock_path, nonblocking: true) is Err(_), "a live lock must exclude a second acquisition"
+  }
+  let reacquired = fs.lock(lock_path, nonblocking: true) is Ok(_)
+  assert reacquired, "a lock must be available after the scope ends"
+}
+
 test test_value_blocks_return_through_loop_and_retry { |ctx|
   let output = test.expect(
     ctx,

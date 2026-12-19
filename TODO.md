@@ -191,15 +191,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-519 · P2 · An already-reaped stream leader with stdout open can let group cleanup hit a recycled process group
-
-- **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `ProcessStream::next`, `ProcessStream::cancel` and `terminate_stream_child`
-- **Problem:** An untimed stream can collect its leader while a descendant still holds stdout open, then the descendant writes the row that triggers an early break. The consumed guard skips the direct PID signal, but cleanup still signals the saved process group. That reaches surviving members, yet if all members have left and the PGID is reused a later group signal can target an unrelated group. Misdelivery is unproven; this precedes XSH-256.
-- **Recommendation:** Keep the leader's wait status until stdout closes or cancellation finishes so its number stays reserved, and never target the producer's new group, which can include the consumer. Add a test where a descendant writes after leader exit and cleanup never signals a recycled group.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-520 · P2 · A stream timeout can wait forever for a regrouped stopped producer
 
 - **Area:** Runtime, process cancellation
@@ -1021,8 +1012,8 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Area:** Tests, provider independence
 - **Where:** `core/tests/test-gnu-chown.xsh`, `core/tests/test-dhcp-reference.xsh`, `core/tests/test-ping.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-uu-rm.xsh`, `core/tests/support/util_linux.xsh`, `tests/xsh/stdlib/fs_write_mode.xsh`
-- **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root.
-- **Recommendation:** Exercise the fixed reasons under the same missing-capability conditions with each provider, and vary the relevant host details where practical. Verify that the reason stays fixed and the captured stderr still distinguishes the conditions.
+- **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root in that full run. A separate x86-64 Linux PATH control with its [matched static pair](https://github.com/joshuarli/crabc/actions/runs/50409147603/artifacts/17277307506) and XSH fixture source at `2c893a79` exercised the missing-tool branch on both providers. All four combinations (missing dnsmasq or tcpdump, Crabc or stock musl) reported the same skip reason and named only the missing tool on captured stderr.
+- **Recommendation:** Exercise the remaining fixed reasons under the same missing-capability conditions with each provider, and vary the relevant host details where practical. Verify that each reason stays fixed and any captured stderr still distinguishes the conditions.
 - **Fix with:** none
 - **Effort:** S
 

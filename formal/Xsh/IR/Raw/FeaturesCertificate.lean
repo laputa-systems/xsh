@@ -1,4 +1,5 @@
-import Xsh.IR.Raw.Certificate
+import Xsh.IR.Raw.Agreement
+import Xsh.IR.Raw.FixtureText
 import Xsh.IR.Raw.ExportedFeatures
 
 /-!
