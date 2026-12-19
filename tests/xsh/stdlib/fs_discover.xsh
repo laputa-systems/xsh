@@ -1,0 +1,52 @@
+test test_fs_discover_returns_matches_in_order_without_entering_them { |ctx|
+  let root = test.temp_dir(ctx, name: "discover-order")?
+  for directory in ["b/target/debug/target", "a/target", "target-old", "c/.git/target"] { fp"{root}/{directory}".mkdir() }
+  fp"{root}/b/HEAD".write("ref")
+  let found = fs.discover(root, ["target", ".git", "HEAD"])?
+  assert [row.path for row in found] == [fp"{root}/a/target", fp"{root}/b/HEAD", fp"{root}/b/target", fp"{root}/c/.git"]
+  assert [row.kind for row in found] == ["dir", "file", "dir", "dir"]
+  assert found |> all .error == null
+}
+
+test test_fs_discover_prefers_names_to_keep_and_keep_to_skip { |ctx|
+  let root = test.temp_dir(ctx, name: "discover-rules")?
+  for directory in [".venv/cache", ".work/cache", "Library/cache", "app/Library/cache", ".cache-a1", ".cache-zz/cache"] {
+    fp"{root}/{directory}".mkdir()
+  }
+  let found = fs.discover(root, ["cache", ".cache-[a-f][0-9]"], skip: [".*", "/Library"], keep: [".work"])?
+  assert [row.path for row in found] == [fp"{root}/.cache-a1", fp"{root}/.work/cache", fp"{root}/app/Library/cache"]
+}
+
+test test_fs_discover_does_not_follow_symbolic_links { |ctx|
+  let root = test.temp_dir(ctx, name: "discover-links")?
+  let outside = test.temp_dir(ctx, name: "discover-outside")?
+  fp"{outside}/wanted".write("x")
+  fp"{root}/link".symlink(to: outside)
+  fp"{root}/wanted".symlink(to: outside)
+  let found = fs.discover(root, ["wanted"])?
+  assert [row.path for row in found] == [fp"{root}/wanted"]
+  assert found[0].kind == "symlink"
+}
+
+test test_fs_discover_reports_an_unreadable_directory_and_continues { |ctx|
+  if unix.id()?.euid == 0 { test.skip("requires an unprivileged user for directory permissions") }
+  let root = test.temp_dir(ctx, name: "discover-unreadable")?
+  let locked = fp"{root}/locked"
+  locked.mkdir()
+  fp"{root}/open/wanted".mkdir()
+  locked.chmod(0o000)
+  defer { locked.chmod(0o700) }
+  let found = fs.discover(root, ["wanted"])?
+  assert [row.path for row in found] == [locked, fp"{root}/open/wanted"]
+  assert found[0].error != null
+  assert found[1].error == null
+}
+
+test test_fs_discover_rejects_a_missing_root_and_a_path_as_a_pattern { |ctx|
+  let root = test.temp_dir(ctx, name: "discover-invalid")?
+  assert fs.discover(fp"{root}/missing", ["wanted"]) is Err(is NotFound)
+  for pattern in ["", "a/b", "/wanted"] {
+    assert fs.discover(root, [pattern]) is Err(_)
+  }
+  assert fs.discover(root, ["wanted"], skip: ["/a/b"]) is Err(_)
+}

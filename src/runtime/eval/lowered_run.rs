@@ -5501,6 +5501,24 @@ impl Evaluator {
                     span,
                 )?
             }
+            callable; RuntimeOp::FsDiscover if (2..=5).contains(&values.len()) => {
+                let operation = "fs.discover";
+                let one_file_system =
+                    lowered_bool_arg_or(values.get(4).cloned(), true, operation, span)?;
+                let patterns = |index: usize| match values.get(index).cloned() {
+                    Some(value) => lowered_str_list_runtime_arg(value, operation, span),
+                    None => Ok(Vec::new()),
+                };
+                let (names, skip, keep) = (patterns(1)?, patterns(2)?, patterns(3)?);
+                let path = lowered_path_arg(values.remove(0), operation, span)?;
+                let search = fs_module::Search { root: self.host_path(&path), names, skip, keep, one_file_system };
+                match fs_module::discover_filesystem(&search, span) {
+                    Ok(found) => lowered_result_ok(lowered_value_from_runtime_any(&found).ok_or_else(|| {
+                        RuntimeError::new("type-error", "fs.discover produced an unsupported value").with_span(span)
+                    })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::FsMetadata if values.len() == 1 => {
                 let path = lowered_path_arg(
                     values.pop().expect("checked value length"),

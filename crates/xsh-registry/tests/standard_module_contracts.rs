@@ -186,6 +186,16 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "report their first recorded read error",
         ],
     ),
+    (
+        "module.fs.discover",
+        &[
+            "returned and not entered",
+            "unless keep matches it too",
+            "applies only directly inside path",
+            "never followed",
+            "returned with its error set",
+        ],
+    ),
     ("module.fs.walk", &["metadata-unavailable", ".gitignore"]),
     ("module.fs.files", &["metadata-unavailable", ".gitignore"]),
     ("module.fs.dirs", &["metadata-unavailable", ".gitignore"]),

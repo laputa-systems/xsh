@@ -462,6 +462,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Names, kinds, allocated and apparent sizes, modification times, link counts, mount-boundary and directory-alias exclusions, read errors, and exact root-relative omitted paths are reported without following symbolic links. An entry record whose done flag is false names one entry; a done record closes the directory whose index it repeats. The scan holds at most one open directory and the sorted names of the directories on the current path, so a large tree is consumed incrementally. exclude defaults to an empty list and one_file_system to true. A directory iteration failure keeps the entries read before it; that directory and its ancestors report their first recorded read error.",
             &["filesystem", "scan", "streaming", "sizes"],
         )),
+        ("fs", "discover") => Some((
+            "Finds entries by name below a directory, in byte order, without looking inside the ones it finds.",
+            "Each pattern matches one whole entry name with the *, ? and [...] of Path.glob; unlike Path.glob, * also matches a leading dot. An entry matching names is returned and not entered, even when skip also matches it. A directory matching skip is not entered unless keep matches it too; a skip pattern that starts with / applies only directly inside path. Hidden and ignored entries are searched, symbolic links are returned but never followed, and one_file_system, true by default, keeps the search on path's filesystem. A directory that cannot be read is returned with its error set, and the search continues; an unreadable path fails the call. Only names and kinds are read, so use fs.stat on a result for anything else.",
+            &["filesystem", "search", "names"],
+        )),
         ("fs", "install" | "install_as") => Some((
             "Installs a file with explicit destination and mode policy.",
             "Use this instead of separately creating parents, copying, chmodding, and touching a destination.",
