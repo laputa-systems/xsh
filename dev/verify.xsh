@@ -1,5 +1,6 @@
 ##! Artifact proofs shared by distribution and release packaging workflows.
 use context
+use libc
 use stage as stages
 
 ## Verifies one final distribution binary at its typed output location.
@@ -59,6 +60,18 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
           stage: "verify-elf-machine",
           target: ctx.target.triple,
           detail: f"wrong ELF machine for {product}",
+        ),
+      )
+    }
+
+    let program_headers = run.capture --text readelf -lW $product
+
+    if ! program_headers.status.ok or "INTERP" in program_headers.stdout {
+      return Err(
+        stages.StageError.Failed(
+          stage: "verify-static",
+          target: ctx.target.triple,
+          detail: f"program interpreter requested by {product}",
         ),
       )
     }
@@ -179,5 +192,37 @@ export proc verify_all(ctx: context.Context, run_help: Bool) [fs, process, env, 
   }
   if run_help {
     verify_shipped_seams(ctx)
+  }
+}
+
+## Proves each Linux distribution product was linked against the Crabc product at
+## `product`: exactly one Crabc link trace beside a byte-identical linker output,
+## naming only Cargo outputs and Crabc files, with Crabc's CRT objects and `libc.a`.
+export proc crabc_links(ctx: context.Context, product: Path) [fs, error, io] -> Result[Unit, Error] {
+  let suffix = ".crabc-link-trace"
+  let build = fp"{ctx.target_dir}/{ctx.target.triple}"
+  var traced: Map[Str] = {}
+  for entry in fs.walk(build)? {
+    continue unless entry.kind == "file" and entry.name.ends_with(suffix)
+    let text = entry.path.display()
+    let output = fp"{text[..text.byte_len() - suffix.byte_len()]}"
+    traced[text] = hash.sha256(output)?.hex() when output.exists()
+  }
+  for name in ["xsh", "xsht", "xshi"] {
+    let shipped = fp"{build}/dist/{name}"
+    let digest = hash.sha256(shipped)?.hex()
+    let matched = [fp"{key}" for {key, value} in traced if value == digest]
+    guard matched.len() == 1 else {
+      return Err(stages.StageError.Failed(stage: "verify-crabc-link", target: ctx.target.triple,
+        detail: f"{shipped} has {matched.len()} matching Crabc link traces"))
+    }
+    let text = matched[0].read_text()?
+    let problems = libc.trace_problems(text, product.display(), ctx.target_dir.display())
+    guard problems.is_empty() else {
+      return Err(stages.StageError.Failed(stage: "verify-crabc-link", target: ctx.target.triple,
+        detail: f"{shipped}: {problems.join("; ")}"))
+    }
+    let libc_members = [line for line in text.lines() if f"{product}/sysroot/usr/lib/libc.a(" in line].len()
+    print f"[verify-crabc-link target={ctx.target.triple}] {name} sha256={digest} libc.a members={libc_members} trace={matched[0]}"
   }
 }

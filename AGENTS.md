@@ -23,6 +23,7 @@ and add any reusable lessons from your port.
 
 - Build: `cargo dev build`; run the narrowest applicable check with `cargo dev gate PATH...`.
 - Cargo steps of the dev tooling compile with Forge when it is installed; dist, coverage and the Release workflow stay on LLVM. See [Codegen backend](docs/DEVELOPMENT.md#codegen-backend).
+- Linux `dist` products link Crabc from `dev/crabc.lock`; `XSH_LIBC=musl` builds the stock musl fallback, and every other build links musl. See [C library](docs/RELENG.md#c-library).
 - Run Linux verification with `cargo dev test linux` through `Dockerfile.test`; see [Testing](docs/TESTING.md) for manual commands and profiles.
 - Native XSH tests own language behavior; Rust tests cover host boundaries the native harness cannot express.
 - Process tests use verification or release binaries; reserve release for final and performance checks.

@@ -3,6 +3,7 @@ use ci_image
 use codegen
 use context
 use gate_source
+use libc
 use stage as stages
 use stage_contract as contract
 use targets
@@ -282,6 +283,7 @@ export pure internal_argv(
   build_only = false,
   source_identity: List[Str] = [],
   forge: ContainerForge? = null,
+  libc_arguments: List[Str] = [],
 ) -> Result[List[Str], Error] {
   let git_mount = if git_common_dir == null { [] } else { ["-v", f"{git_common_dir}:{git_common_dir}:ro"] }
   let lease_mount = if shared_lease_dir == null { [] } else { ["-v", f"{shared_lease_dir}:{shared_lease_dir}"] }
@@ -426,6 +428,7 @@ export pure internal_argv(
     @linker_mounts,
     @linker_environment,
     @forge_arguments,
+    @libc_arguments,
     @target_environment,
     @git_mount,
     @lease_mount,
@@ -433,6 +436,16 @@ export pure internal_argv(
     @container_command(ctx, operation, build_only, forge),
   ]
   if build_only { argv } else { argv.extend(extra) }
+}
+
+## The container arguments that select a distribution build's C library: the
+## provider, and for Crabc the pinned product mounted read-only.
+export proc dist_libc_arguments(ctx: context.Context) [fs, process, env, error, io] -> Result[List[Str], Error] {
+  let provider = libc.dist_provider(ctx.target)?
+  return [] when provider == null
+  return ["-e", f"{libc.variable}=musl"] when provider == .Musl
+  let product = libc.product_root(ctx.root, ctx.target.triple)?
+  ["-v", f"{product}:{libc.container_root}:ro", "-e", f"{libc.variable}=crabc", "-e", f"{libc.product_variable}={libc.container_root}"]
 }
 
 ## The source identity a distribution build was given, as container environment assignments.
@@ -466,6 +479,7 @@ proc internal_command(
   let identity = unix.id()?
   let stress_repeat = if operation == "test-linux" { env.get_or("XSH_OS_STRESS_REPEAT", "")? } else { "" }
   let source_identity = if operation == "dist" { dist_source_identity()? } else { [] }
+  let libc_arguments = if operation == "dist" { dist_libc_arguments(ctx)? } else { [] }
   let available_link_tools = host_link_tools(ctx)?
   let forge = container_forge(ctx, dist: operation == "dist")?
   var common_git = null
@@ -497,6 +511,7 @@ proc internal_command(
     build_only:,
     source_identity:,
     forge:,
+    libc_arguments:,
   )?
   stages.command(
       f"docker-{operation}",

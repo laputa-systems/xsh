@@ -209,6 +209,7 @@ match dist.build_distribution({context_source}, policy, false) {{
       PATH: f"{tools}:{inherited_path}",
       XSH_MODULE_PATH: fp"{repository}/dev",
       XSH_CODEGEN: "llvm",
+      XSH_LIBC: "musl",
       XSH_DEV_BUILD_PRELOAD: "",
       DIST_BUILD_STD_FLAGS: "",
       RUSTFLAGS: "-C debuginfo=1",

@@ -302,32 +302,21 @@ Parked lanes (branches only; each worktree retired):
 
 ## Crabc-linked XSH on Asterinas
 
-**Promotion gate:** XSH’s mimalloc removal has landed, but stock musl stays
-release default until Crabc qualifies with the new Linux shipping allocator.
-Keep the System build as a diagnostic control, not shipping evidence. Run
-sealed Crabc + Forge and same-revision stock musl with the same shipping
-allocator and no target LLVM codegen fallback on native x86-64 and AArch64.
-Require the full Rust and native suites and verify linked test executables
-and release-shaped binaries. A partial corpus or musl-linked harness is not
-that result. Keep fixture skips explicit and the separate guest gate intact.
+**Promotion (2026-12-19):** the owner switched the Linux release C library
+to Crabc, and stock musl stays the fallback (`XSH_LIBC=musl`). [Matched run 50409147603](https://github.com/joshuarli/crabc/actions/runs/50409147603)
+tested XSH `2941d0c8`, Crabc `727c97e7d` and Forge `4aafc513` with the
+shipping allocator and no LLVM fallback on native x86-64 and AArch64. Under
+the owner's skip rulings ([crabc #58](https://github.com/joshuarli/crabc/pull/58)),
+both providers had identical outcomes across 17,780 test IDs and no failures
+([evidence](https://github.com/joshuarli/crabc/blob/main/docs/evidence/xsh-promotion-2941d0c8.md)).
+The release links a Crabc revision with the CRAB-42 fix. RELENG.md lists
+each way the shipped build differs from the qualified one and whether the
+run covers it ([C library](RELENG.md#c-library)).
 
-**Latest matched run (2026-12-16):** still NO-GO. [Run 49725076608](https://github.com/joshuarli/crabc/actions/runs/49725076608)
-tested Crabc `550302eed`, XSH `57c2e10a0` and Forge `4aafc513`. The quota,
-loop, Cargo hygiene and nested fixtures now pass on both providers and
-architectures, and every nested-native inventory has zero failures. All three
-remaining gaps are now closed. The ARM reflink case passed in an accelerated guest on
-sentry (macOS arm64, QEMU 11.1.4 `-accel hvf -cpu host`, the run's pinned
-Alpine guest, init and nonce rule): 3/3 fresh-nonce passes for each
-provider. The `xsh` binaries rebuilt at `57c2e10a0` matched the run's
-recorded sha256. The test executables were rebuilt because the run kept no
-executables, only receipts. The guard refused outside the guest and with a
-mismatched or withheld nonce, which closes XSH-505. Repository lint now
-passes its unchanged 15-second budget on four CPUs ([#491](https://github.com/laputa-systems/xsh/pull/491),
-median 8.8 s, XSH-509). The x86 Crabc sleep case that received signal 9
-instead of 11 once (XSH-512) was the harness's 10-second deadline killing a
-child during a slow piped core dump; the test now limits child core dumps and
-still checks for SIGSEGV. Retain stock musl until a fresh matched run at an XSH
-revision with #491 and the XSH-512 fix passes.
+Open follow-ups:
+
+- Finish the joint guest gate. Run 50409147603 could not provision the x86-64
+  reflink guest, and the ARM reflink case passed only outside a guest.
 
 Follow the [joint guest sequence](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#joint-guest-qualification)
 without changing the normal XSH build or allocator. XSH owns the
