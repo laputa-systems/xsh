@@ -1477,6 +1477,39 @@ mod tests {
     }
 
     #[test]
+    fn preparation_match_arms_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let arms = (0..length).map(|index| format!("{index} => {index}")).collect::<Vec<_>>().join("\n");
+            for malformed in [false, true] {
+                let suffix = if malformed { "\n99999\n" } else { "\n" };
+                let source = format!("let value = match 1 {{\n{arms}{suffix}}}\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), (length + usize::from(malformed) - 1) / 256);
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+            }
+        }
+    }
+
+    #[test]
     fn preparation_call_arguments_check_between_groups() {
         use crate::syntax::arena::{ArenaExprKind, ArenaExprOrRun};
 
