@@ -4,6 +4,14 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Owner direction, 2026-12-19: shared filesystem engine, next after ish merges.**
+One native filesystem engine in XSH serves `xshi`, usr's `sweep` and Laputa. It ranks
+above new language features and is an approved exception to the feature freeze below.
+**Blocked:** do not start until ish's
+[lean fast deletion campaign](https://github.com/joshuarli/ish/blob/master/docs/roadmap.md#campaign-lean-fast-deletion-approved-2026-12-19)
+has merged to ish master. Then pin that ish revision as the donor and begin with FS-0 of the
+[campaign](#campaign-shared-filesystem-engine-approved-2026-12-19).
+
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
 qualification tooling first, then Stuff, Buildlib and usr, while the fleet's
@@ -1779,6 +1787,62 @@ exactly the same language:
 | Interpreted | Immediate execution, development and the reference semantics |
 | Cached native | Repeated execution of stable scripts |
 | Standalone AOT | Deployment, system utilities, services and performance-critical programs |
+
+## Campaign: shared filesystem engine (approved 2026-12-19)
+
+### Goal and state
+
+Not started; blocked on the ish merge named in **Status**. Make one Rust filesystem engine own
+traversal, metadata observation and deletion, with `xshi`, `fdu`, `fs.scan`, `fs.walk`,
+`Path.remove()` and usr's `sweep` as thin consumers. Policy, orchestration and terminal UI stay
+in XSH. Consolidate the existing implementations instead of adding another.
+
+| Component | At approval | Direction |
+|---|---|---|
+| `fs.scan` | sequential native traversal, one record per entry | parallel, batched, compact native index |
+| `fs.walk` | general streaming traversal | the same traversal machinery |
+| `Path.remove()` | sequential descriptor-relative deletion | the shared deletion engine |
+| `core/lib/fdu_scan.xsh` | builds a tree in XSH from records | consume the native index |
+| `core/lib/fdu_delete.xsh` | deletion planning in XSH | the shared deletion engine |
+| `crates/xshi/src/interactive/rmrf.rs` | separate scan and retirement | the shared engine |
+
+The donor is ish: its compact tree arena, bulk metadata enumeration (`getattrlistbulk` on macOS,
+`getdents64` with selective metadata on Linux), parallel scanner and deletion paths.
+
+### Slices
+
+FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
+
+| ID | Priority | Work | Prerequisites | Acceptance |
+|---|---|---|---|---|
+| FS-0 | P0 | Pin the donor revision and profile `sweep` by phase on the owner's Mac. | ish merge | Recorded wall and CPU share for discovery, validation, `lsof`, Git and deletion |
+| FS-1 | P0 | Port the traversal and deletion mechanisms. | FS-0 | Scanner and deletion match or beat the pinned ish on the same fixtures |
+| FS-2 | P0 | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged |
+| FS-3 | P1 | Refresh `xshi` parity from `c30a151` to the pinned ish, porting missing behavior and tests. | ish merge; may run beside FS-1 | Live differential parity and qualified native builds |
+| FS-4 | P1 | Move `fdu`, `rmrf`, `fs.scan`, `fs.walk` and suitable removal callers. | FS-1 | Superseded implementations are deleted |
+
+The predicate covers owner, mount, modification and change times, rejected names and entry kinds.
+Its API is open. Consumers may stream, test or index, but share one traversal engine.
+
+### Targets
+
+Goals to verify, not established results. Measure on native Apple Silicon and Linux musl, then
+qualify on Asterinas.
+
+| Workload | Target |
+|---|---|
+| Metadata traversal | match or beat the pinned ish scanner |
+| Pruned discovery | match or beat `fd` |
+| Stale-tree validation | at least 3× faster than `sweep` at FS-0 |
+| Recursive deletion | beat native `rm -rf` on representative development trees |
+| `sweep` end to end | at least 2× faster on representative home-directory fixtures |
+| `xshi` `fdu` | match the pinned ish in behavior and throughput |
+
+### Boundaries
+
+Filesystem work alone may not fix `sweep`: it runs a full `lsof` per deletion batch and several
+Git subprocesses per repository, so FS-0 decides the order inside FS-2. The owner prefers `xshi` to
+become the successor to ish; retiring ish needs a separate decision.
 
 ## Later
 
