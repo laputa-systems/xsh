@@ -3,6 +3,10 @@ type ExactnessLeaf = {name: Str, state: ExactnessState}
 type ExactnessTree = {child: ExactnessLeaf, rows: List[ExactnessLeaf?], opaque: Any}
 type ExactnessDefault = {name: Str, count: UInt = 4}
 type ExactnessNullable = {name: Str, missing: Str?}
+type ExactnessOptionalChild = {child: ExactnessNullable}
+type ExactnessOtherBranch = {name: Str, value: Int}
+type ExactnessCounts = {blanks: Int, blobs: Map[Int], code: Int, comments: Int, note: Str?}
+type ExactnessNestedCounts = {child: ExactnessCounts}
 nominal type ExactnessNamed = {name: Str}
 type ExactnessShape = {name: Str}
 type ExactnessFirst = {state: ExactnessState, wanted: Int}
@@ -57,6 +61,62 @@ test record_unknown_fields_never_fill_defaults {
   let checked = supplied.require_stripped(ExactnessDefault)?
   assert checked.count == 9
   assert ExactnessDefault(name: "ok").count == 4
+}
+
+test record_require_completes_absent_nullable_fields {
+  let missing = json.decode(r"""{"name":"ok"}""")?
+  let preserve = missing.require(ExactnessNullable)?
+  let exact = missing.require_exact(ExactnessNullable)?
+  assert preserve.missing == null and exact.missing == null
+  assert json.encode(exact)? == r"""{"missing":null,"name":"ok"}"""
+  assert json.encode(missing)? == r"""{"name":"ok"}"""
+  assert missing.require_stripped(ExactnessNullable) is Err(_)
+
+  let explicit_null = json.decode(r"""{"name":"ok","missing":null}""")?
+  assert explicit_null.require_stripped(ExactnessNullable)?.missing == null
+  let explicit_value = json.decode(r"""{"name":"ok","missing":"present"}""")?
+  assert explicit_value.require_exact(ExactnessNullable)?.missing == "present"
+  let wrong_value = json.decode(r"""{"name":"ok","missing":1}""")?
+  test.error_kind(wrong_value.require_exact(ExactnessNullable), "schema")
+  let only_extra = json.decode(r"""{"name":"ok","future":1}""")?
+  assert only_extra.require(ExactnessNullable)?.missing == null
+  test.error_kind(only_extra.require_exact(ExactnessNullable), "schema")
+  let missing_required = json.decode("{}")?
+  test.error_kind(missing_required.require(ExactnessNullable), "schema")
+
+  let nested = json.decode(r"""{"child":{"name":"ok"}}""")?
+  assert nested.require(ExactnessOptionalChild)?.child.missing == null
+  let rows = json.decode(r"""[{"name":"ok"},{"name":"second","missing":"present"}]""")?
+  let list = rows.require_exact(List[ExactnessNullable])?
+  assert list[0].missing == null and list[1].missing == "present"
+
+  let constructed: Any = {name: "ok"}
+  assert constructed.require_exact(ExactnessNullable)?.missing == null
+}
+
+test record_require_union_uses_first_branch_with_nullable_completion {
+  let missing = json.decode(r"""{"name":"ok","value":2}""")?
+  let explicit = json.decode(r"""{"name":"ok","value":2,"missing":null}""")?
+  let first = missing.require(Union[ExactnessNullable, ExactnessOtherBranch])?
+  let with_null = explicit.require(Union[ExactnessNullable, ExactnessOtherBranch])?
+  assert json.encode(first)? == r"""{"missing":null,"name":"ok","value":2}"""
+  assert json.encode(first)? == json.encode(with_null)?
+}
+
+test record_require_completes_nested_compact_counts {
+  let empty: Map[Int] = {}
+  let populated: Map[Int] = {kept: 4}
+  let counts: Any = {blanks: 1, blobs: empty, code: 2, comments: 3}
+  let counts_blob: Any = {blanks: 1, blobs: populated, code: 2, comments: 3}
+  let nested: Any = {child: counts}
+  let preserved = nested.require(ExactnessNestedCounts)?
+  assert preserved.child.note == null and preserved.child.code == 2
+  let nested_blob: Any = {child: counts_blob}
+  let preserved_blob = nested_blob.require(ExactnessNestedCounts)?
+  assert preserved_blob.child.note == null and preserved_blob.child.blobs.get("kept")? == 4
+  let exact = nested_blob.require_exact(ExactnessNestedCounts)?
+  assert exact.child.note == null and exact.child.blanks == 1 and exact.child.comments == 3
+  assert nested_blob.require_stripped(ExactnessNestedCounts) is Err(_)
 }
 
 test record_unknown_fields_keep_nominal_and_width_contracts {

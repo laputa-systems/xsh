@@ -166,6 +166,66 @@ def recordBody (policy : FieldPolicy) (path : List PathStep) (names : List Strin
     | some name => .error ⟨path, .unexpectedField name⟩
     | none => keep fields
 
+def absentOptional (row : RecordType Declaration)
+    (fields : List (Field Declaration Identity Source)) (name : String) :
+      Option (Value Declaration Identity Source) :=
+  match fields.lookup name, rowLookup row name with
+  | none, some (.optional _) => some (.scalar .null)
+  | _, _ => none
+
+def optionalFields (row : RecordType Declaration)
+    (fields : List (Field Declaration Identity Source)) :
+      List String → List (Field Declaration Identity Source)
+  | [] => []
+  | name :: rest =>
+    match absentOptional row fields name with
+    | some value => (name, value) :: optionalFields row fields rest
+    | none => optionalFields row fields rest
+
+/-- Preserve supplied fields in place and append only absent nullable slots, in schema
+order. The stripped policy deliberately does not run this completion. -/
+def completeRow (row : RecordType Declaration)
+    (fields : List (Field Declaration Identity Source)) : List (Field Declaration Identity Source) :=
+  fields ++ optionalFields row fields (rowNames row)
+
+omit [DecidableEq Declaration] in
+theorem lookup_optionalFields (row : RecordType Declaration)
+    (fields : List (Field Declaration Identity Source)) (name : String) :
+    ∀ names, (optionalFields row fields names).lookup name =
+      if name ∈ names then absentOptional row fields name else none
+  | [] => by simp [optionalFields]
+  | first :: rest => by
+    by_cases same : name = first
+    · subst first
+      cases h : absentOptional row fields name <;>
+        simp [optionalFields, h, lookup_optionalFields row fields name rest]
+    · have different : (name == first) = false := by simpa using same
+      cases h : absentOptional row fields first <;>
+        simp [optionalFields, h, List.lookup, same, different, lookup_optionalFields row fields name rest]
+
+omit [DecidableEq Declaration] in
+theorem lookup_completeRow (row : RecordType Declaration)
+    (fields : List (Field Declaration Identity Source)) {name : String} {type : ValueType Declaration}
+    (slot : rowLookup row name = some type) :
+      (completeRow row fields).lookup name = (fields.lookup name).or (absentOptional row fields name) := by
+  simp [completeRow, List.lookup_append, lookup_optionalFields, rowLookup_mem_names slot]
+
+def OptionalCompletion (row : RecordType Declaration)
+    (original fields : List (Field Declaration Identity Source)) : Prop :=
+  ∀ name type, rowLookup row name = some type →
+    fields.lookup name = original.lookup name ∨
+      (original.lookup name = none ∧ fields.lookup name = some (.scalar .null) ∧
+        ∃ element, type = .optional element)
+
+omit [DecidableEq Declaration] in
+theorem completion_completeRow (row : RecordType Declaration)
+    (fields : List (Field Declaration Identity Source)) : OptionalCompletion row fields (completeRow row fields) := by
+  intro name type slot
+  rw [lookup_completeRow row fields slot]
+  cases present : fields.lookup name with
+  | some found => exact Or.inl rfl
+  | none => cases type <;> simp [absentOptional, present, slot]
+
 def wire (declaration : Declaration) (mapping : List (String × String)) (path : List PathStep)
     (candidate : Value Declaration Identity Source) : Outcome Declaration Identity Source :=
   match candidate.eraseNominal with
@@ -254,13 +314,13 @@ mutual
     | .record row, candidate =>
       match fieldsOf boundary candidate with
       | some fields =>
-        (recordBody policy path (rowNames row) (convertRow boundary policy path row) (projectRow boundary policy path row)
+        (recordBody policy path (rowNames row) (fun fields => convertRow boundary policy path row (completeRow row fields)) (projectRow boundary policy path row)
           fields).map (publish policy candidate)
       | none => .error ⟨path, .mismatch⟩
     | .nominal declaration row, candidate =>
       match fieldsOf boundary candidate with
       | some fields =>
-        (recordBody policy path (rowNames row) (convertRow boundary policy path row) (projectRow boundary policy path row)
+        (recordBody policy path (rowNames row) (fun fields => convertRow boundary policy path row (completeRow row fields)) (projectRow boundary policy path row)
           fields).map fun converted => .nominal declaration (.record converted)
       | none => .error ⟨path, .mismatch⟩
     | .optional element, candidate =>
@@ -393,13 +453,15 @@ mutual
     | .record row, candidate, result =>
       (∃ fields results, fieldsOf boundary candidate = some fields ∧ result = publish policy candidate results ∧
         RecordSpec policy (rowNames row)
-          (fun fields results => RowDeclared boundary policy row fields results ∧ Frame (rowNames row) [] fields results)
+          (fun fields results => RowDeclared boundary policy row (completeRow row fields) results ∧
+            Frame (rowNames row) [] (completeRow row fields) results)
           (RowProject boundary policy row) fields results)
     | .nominal declaration row, candidate, result =>
       (∃ fields results, fieldsOf boundary candidate = some fields ∧
         result = .nominal declaration (.record results) ∧
         RecordSpec policy (rowNames row)
-          (fun fields results => RowDeclared boundary policy row fields results ∧ Frame (rowNames row) [] fields results)
+          (fun fields results => RowDeclared boundary policy row (completeRow row fields) results ∧
+            Frame (rowNames row) [] (completeRow row fields) results)
           (RowProject boundary policy row) fields results)
     | .optional element, candidate, result =>
       (Membership.primitive .null candidate ∧ result = candidate) ∨
@@ -1211,10 +1273,10 @@ mutual
             rfl
     | .record row, wellFormed, path, candidate, result => by
       simp only [WellFormed] at wellFormed
-      have keepSound := fun fields results (ok : convertRow boundary policy path row fields = .ok results) =>
-        (convertRow_exact boundary wires policy row wellFormed path fields results).mp ok
+      have keepSound := fun fields results (ok : convertRow boundary policy path row (completeRow row fields) = .ok results) =>
+        (convertRow_exact boundary wires policy row wellFormed path (completeRow row fields) results).mp ok
       have keepComplete := fun fields results related =>
-        (convertRow_exact boundary wires policy row wellFormed path fields results).mpr related
+        (convertRow_exact boundary wires policy row wellFormed path (completeRow row fields) results).mpr related
       have projectSound := fun fields results (ok : projectRow boundary policy path row fields = .ok results) =>
         (projectRow_exact boundary wires policy row wellFormed path fields results).mp ok
       have projectComplete := fun fields results related =>
@@ -1224,7 +1286,8 @@ mutual
       · intro converted
         split at converted
         · rename_i fields fielded
-          cases body : recordBody policy path (rowNames row) (convertRow boundary policy path row)
+          cases body : recordBody policy path (rowNames row)
+              (fun fields => convertRow boundary policy path row (completeRow row fields))
               (projectRow boundary policy path row) fields with
           | error failure => simp [body, Except.map] at converted
           | ok results =>
@@ -1237,10 +1300,10 @@ mutual
         rfl
     | .nominal declaration row, wellFormed, path, candidate, result => by
       simp only [WellFormed] at wellFormed
-      have keepSound := fun fields results (ok : convertRow boundary policy path row fields = .ok results) =>
-        (convertRow_exact boundary wires policy row wellFormed path fields results).mp ok
+      have keepSound := fun fields results (ok : convertRow boundary policy path row (completeRow row fields) = .ok results) =>
+        (convertRow_exact boundary wires policy row wellFormed path (completeRow row fields) results).mp ok
       have keepComplete := fun fields results related =>
-        (convertRow_exact boundary wires policy row wellFormed path fields results).mpr related
+        (convertRow_exact boundary wires policy row wellFormed path (completeRow row fields) results).mpr related
       have projectSound := fun fields results (ok : projectRow boundary policy path row fields = .ok results) =>
         (projectRow_exact boundary wires policy row wellFormed path fields results).mp ok
       have projectComplete := fun fields results related =>
@@ -1250,7 +1313,8 @@ mutual
       · intro converted
         split at converted
         · rename_i fields fielded
-          cases body : recordBody policy path (rowNames row) (convertRow boundary policy path row)
+          cases body : recordBody policy path (rowNames row)
+              (fun fields => convertRow boundary policy path row (completeRow row fields))
               (projectRow boundary policy path row) fields with
           | error failure => simp [body, Except.map] at converted
           | ok results =>
@@ -1551,8 +1615,8 @@ mutual
       obtain ⟨fields, results, _, rfl, specified⟩ := converted
       simp only [Membership.value, recordFields_publish]
       cases policy with
-      | keep => exact rowDeclared_member boundary .keep row wellFormed fields results specified.1
-      | exact => exact rowDeclared_member boundary .exact row wellFormed fields results specified.2.1
+      | keep => exact rowDeclared_member boundary .keep row wellFormed (completeRow row fields) results specified.1
+      | exact => exact rowDeclared_member boundary .exact row wellFormed (completeRow row fields) results specified.2.1
       | stripped => exact rowProject_member boundary .stripped row wellFormed fields results specified
     | .nominal declaration row, wellFormed, candidate, result, converted => by
       simp only [WellFormed] at wellFormed
@@ -1560,8 +1624,8 @@ mutual
       obtain ⟨fields, results, _, rfl, specified⟩ := converted
       simp only [Membership.value, Membership.recordFields, Value.eraseNominal, true_and]
       cases policy with
-      | keep => exact rowDeclared_member boundary .keep row wellFormed fields results specified.1
-      | exact => exact rowDeclared_member boundary .exact row wellFormed fields results specified.2.1
+      | keep => exact rowDeclared_member boundary .keep row wellFormed (completeRow row fields) results specified.1
+      | exact => exact rowDeclared_member boundary .exact row wellFormed (completeRow row fields) results specified.2.1
       | stripped => exact rowProject_member boundary .stripped row wellFormed fields results specified
     | .optional element, wellFormed, candidate, result, converted => by
       simp only [WellFormed] at wellFormed
@@ -2051,7 +2115,8 @@ mutual
           simp only [stripOptional, Local, declaredNames]
           exact ⟨exact', fields, fielded, present, absent⟩
         · exact record_located (fun _ => by simp [stripOptional, childSlot]) (by simp [stripOptional, declaredNames])
-            fielded (convertRow_located boundary wires policy row wellFormed path fields failure keepFailed)
+            fielded (convertRow_located boundary wires policy row wellFormed path fields _ failure
+              (completion_completeRow row fields) keepFailed)
         · exact record_located (fun _ => by simp [stripOptional, childSlot]) (by simp [stripOptional, declaredNames])
             fielded (projectRow_located boundary wires policy row wellFormed path fields failure projectFailed)
       · rename_i unfielded
@@ -2073,7 +2138,8 @@ mutual
           simp only [stripOptional, Local, declaredNames]
           exact ⟨exact', fields, fielded, present, absent⟩
         · exact record_located (fun _ => by simp [stripOptional, childSlot]) (by simp [stripOptional, declaredNames])
-            fielded (convertRow_located boundary wires policy row wellFormed path fields failure keepFailed)
+            fielded (convertRow_located boundary wires policy row wellFormed path fields _ failure
+              (completion_completeRow row fields) keepFailed)
         · exact record_located (fun _ => by simp [stripOptional, childSlot]) (by simp [stripOptional, declaredNames])
             fielded (projectRow_located boundary wires policy row wellFormed path fields failure projectFailed)
       · rename_i unfielded
@@ -2208,36 +2274,50 @@ mutual
 
   theorem convertRow_located (boundary : Boundary Declaration Identity Source) (wires : WireWellFormed boundary.enums)
       (policy : FieldPolicy) :
-      ∀ (row : RecordType Declaration), RowWellFormed row → ∀ (path : List PathStep) fields failure,
+      ∀ (row : RecordType Declaration), RowWellFormed row → ∀ (path : List PathStep) original fields failure,
+        OptionalCompletion row original fields →
         convertRow boundary policy path row fields = .error failure →
-          (∃ name ∈ rowNames row, fields.lookup name = none ∧ failure = ⟨path, .missingField name⟩) ∨
-            (∃ name type found, rowLookup row name = some type ∧ fields.lookup name = some found ∧
+          (∃ name ∈ rowNames row, original.lookup name = none ∧ failure = ⟨path, .missingField name⟩) ∨
+            (∃ name type found, rowLookup row name = some type ∧ original.lookup name = some found ∧
               Located boundary policy type found (path ++ [.field name]) failure)
-    | .variable id, _, _, _, _, _ => nomatch id
-    | .rowEmpty, _, _, _, _, failed => by simp [convertRow] at failed
-    | .rowField name type rest, wellFormed, path, fields, failure, failed => by
+    | .variable id, _, _, _, _, _, _, _ => nomatch id
+    | .rowEmpty, _, _, _, _, _, _, failed => by simp [convertRow] at failed
+    | .rowField name type rest, wellFormed, path, original, fields, failure, completed, failed => by
       simp only [RowWellFormed] at wellFormed
       obtain ⟨fresh, typeFormed, restFormed⟩ := wellFormed
+      have current := completed name type (by simp [rowLookup])
       simp only [convertRow] at failed
       split at failed
       · rename_i absent
         simp only [Except.error.injEq] at failed
-        exact Or.inl ⟨name, by simp [rowNames], absent, failed.symm⟩
+        rcases current with same | ⟨_, present, _⟩
+        · exact Or.inl ⟨name, by simp [rowNames], same ▸ absent, failed.symm⟩
+        · simp [absent] at present
       · rename_i found present
         split at failed
         · rename_i fieldFailure fieldFailed
           simp only [Except.error.injEq] at failed
           subst failed
-          exact Or.inr ⟨name, type, found, by simp [rowLookup], present,
-            convert_located boundary wires policy type typeFormed _ found _ fieldFailed⟩
+          rcases current with same | ⟨_, nullField, element, typeIsOptional⟩
+          · exact Or.inr ⟨name, type, found, by simp [rowLookup], same ▸ present,
+              convert_located boundary wires policy type typeFormed _ found _ fieldFailed⟩
+          · subst type
+            rw [present] at nullField
+            cases nullField
+            have nullChecked : Membership.check boundary.world boundary.contracts (.primitive .null)
+                (.scalar .null) = true :=
+              (Membership.check_iff _ _ _ _).mpr (by simp [Membership.value, Membership.primitive, Value.eraseNominal])
+            simp [convert, nullChecked] at fieldFailed
         · rename_i replacement replaced
-          rcases convertRow_located boundary wires policy rest restFormed path _ failure failed with
+          have tail : OptionalCompletion rest original (replaceField name replacement fields) := by
+            intro other otherType slot
+            have different : other ≠ name := fun same => fresh (same ▸ rowLookup_mem_names slot)
+            rw [lookup_replaceField_other name other replacement different]
+            exact completed other otherType (by simp [rowLookup, Ne.symm different, slot])
+          rcases convertRow_located boundary wires policy rest restFormed path original _ failure tail failed with
             ⟨other, listed, absent, same⟩ | ⟨other, otherType, otherFound, slot, otherPresent, located⟩
-          · have different : other ≠ name := fun same' => fresh (same' ▸ listed)
-            rw [lookup_replaceField_other name other replacement different] at absent
-            exact Or.inl ⟨other, by simp [rowNames, listed], absent, same⟩
+          · exact Or.inl ⟨other, by simp [rowNames, listed], absent, same⟩
           · have different : other ≠ name := fun same' => fresh (same' ▸ rowLookup_mem_names slot)
-            rw [lookup_replaceField_other name other replacement different] at otherPresent
             exact Or.inr ⟨other, otherType, otherFound, by simp [rowLookup, Ne.symm different, slot], otherPresent,
               located⟩
 
@@ -2652,13 +2732,25 @@ def entry : WitnessValue := .filesystemEntry ⟨()⟩
 
 def duplicated : WitnessType := .record (.rowField "level" (.tagged level) (.rowField "level" (.primitive .string) .rowEmpty))
 
-macro "evaluate" : tactic => `(tactic| simp [convert, convertRow, projectRow, recordBody, fieldsOf, listItems,
+macro "evaluate" : tactic => `(tactic| simp [convert, convertRow, projectRow, recordBody, fieldsOf, listItems, completeRow, optionalFields, absentOptional, rowLookup,
   Value.eraseNominal, publish, rewrap, peel, wrap, replaceField, List.lookup, wire, WireEnums.variantOf, enums,
   levelWire, level, boundary, unconverted, WireEnums.empty, settings, warnSettings, fatalSettings, text, warn, one, raw,
   config, stringMap, table, Except.map, checkMember, Membership.check_iff, Membership.value, Membership.primitive,
   convertItems, convertEntries, recordEntry, undeclared, rowNames, setKeys, keyOf, keyAdmits_iff, Membership.key,
   MapKey.scalar, convertMembers, moduleViolations, exportViolations, entryViolations, unexpectedExports,
   Membership.exportNames, Membership.isCallable, Membership.recordFields, Membership.row, decide_eq_true_eq, contract, plugin, anyContract, withCallable, duplicated, unionSlot, textFirst, enumFirst, repeated, distinctNames])
+
+theorem optional_record_field_completion :
+    let row : RecordType Nat :=
+      .rowField "name" (.primitive .string) (.rowField "extra" (.optional (.primitive .integer)) .rowEmpty)
+    let source : WitnessValue := .record [("name", text "worker")]
+    let completed : WitnessValue := .record [("name", text "worker"), ("extra", .scalar .null)]
+    convert boundary .keep [] (.record row) source = .ok completed ∧
+      convert boundary .exact [] (.record row) source = .ok completed ∧
+      convert boundary .stripped [] (.record row) source = .error ⟨[], .missingField "extra"⟩ ∧
+      convert boundary .stripped [] (.record row) completed = .ok completed ∧
+      convert boundary .exact [] (.record row) raw = .error ⟨[], .unexpectedField "future"⟩ := by
+  evaluate
 
 theorem wire_string_converts :
     convert boundary .keep [] settings warnSettings = .ok (.record [("level", warn)]) := by
@@ -2763,7 +2855,7 @@ theorem entry_converts_under_every_policy :
       convert entryBoundary .stripped [] settings entry = .ok (.record [("level", warn)]) := by
   refine ⟨?_, ?_, ?_⟩ <;>
     simp [convert, entry, fieldsOf, Value.eraseNominal, entryBoundary, entryWorld, settings, recordBody,
-      convertRow, projectRow, undeclared, rowNames, replaceField, List.lookup, wire, WireEnums.variantOf, enums,
+      convertRow, projectRow, undeclared, rowNames, completeRow, optionalFields, absentOptional, rowLookup, replaceField, List.lookup, wire, WireEnums.variantOf, enums,
       levelWire, level, Except.map, publish, warn]
 
 theorem unexpected_field_message_names_the_field :

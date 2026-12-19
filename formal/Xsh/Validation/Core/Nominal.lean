@@ -394,6 +394,35 @@ theorem publish_bound {allowed : Declaration → Prop} {policy : FieldPolicy}
   · exact bound_record.mpr fieldsBound
 
 omit [DecidableEq Declaration] in
+theorem optionalFields_bound {allowed : Declaration → Prop} (row : RecordType Declaration)
+    (fields : List (Field Declaration Identity Source)) :
+    ∀ (names : List String) field, field ∈ optionalFields row fields names → Bound allowed field.2
+  | [], _, present => by simp [optionalFields] at present
+  | name :: rest, field, present => by
+    cases found : absentOptional row fields name with
+    | none => exact optionalFields_bound row fields rest field (by simpa [optionalFields, found] using present)
+    | some value =>
+      simp only [optionalFields, found, List.mem_cons] at present
+      rcases present with rfl | tail
+      · unfold absentOptional at found
+        split at found
+        · cases found
+          simp [Bound, nominals]
+        · simp at found
+      · exact optionalFields_bound row fields rest field tail
+
+omit [DecidableEq Declaration] in
+theorem completeRow_bound {allowed : Declaration → Prop} {row : RecordType Declaration}
+    {fields : List (Field Declaration Identity Source)}
+    (original : ∀ field ∈ fields, Bound allowed field.2) :
+    ∀ field ∈ completeRow row fields, Bound allowed field.2 := by
+  intro field present
+  simp only [completeRow, List.mem_append] at present
+  rcases present with present | added
+  · exact original field present
+  · exact optionalFields_bound row fields _ field added
+
+omit [DecidableEq Declaration] in
 theorem recordBody_bound {allowed : Declaration → Prop} {policy : FieldPolicy} {path : List PathStep}
     {names : List String}
     {keep project : List (String × Value Declaration Identity Source) →
@@ -511,14 +540,15 @@ mutual
       split at required
       · rename_i fields fielded
         have fieldsBound := fieldsOf_bound entries bound fielded
-        cases body : recordBody policy path (rowNames row) (convertRow boundary policy path row)
+        cases body : recordBody policy path (rowNames row) (fun fields => convertRow boundary policy path row (completeRow row fields))
             (projectRow boundary policy path row) fields with
         | error failure => simp [body, Except.map] at required
         | ok results =>
           simp only [body, Except.map, Except.ok.injEq] at required
           subst required
           exact publish_bound bound (recordBody_bound
-            (convertRow_bound boundary policy allowed entries row typeBound path)
+            (fun _ _ fieldsBound => convertRow_bound boundary policy allowed entries row typeBound path _ _
+              (completeRow_bound fieldsBound))
             (projectRow_bound boundary policy allowed entries row typeBound path) fieldsBound body)
       · simp at required
     | .nominal declaration row, typeBound, path, candidate, converted, bound, required => by
@@ -527,7 +557,7 @@ mutual
       split at required
       · rename_i fields fielded
         have fieldsBound := fieldsOf_bound entries bound fielded
-        cases body : recordBody policy path (rowNames row) (convertRow boundary policy path row)
+        cases body : recordBody policy path (rowNames row) (fun fields => convertRow boundary policy path row (completeRow row fields))
             (projectRow boundary policy path row) fields with
         | error failure => simp [body, Except.map] at required
         | ok results =>
@@ -538,7 +568,8 @@ mutual
           rcases present with same | inner
           · exact same ▸ typeBound.1
           · exact bound_record.mpr (recordBody_bound
-              (convertRow_bound boundary policy allowed entries row typeBound.2 path)
+              (fun _ _ fieldsBound => convertRow_bound boundary policy allowed entries row typeBound.2 path _ _
+                (completeRow_bound fieldsBound))
               (projectRow_bound boundary policy allowed entries row typeBound.2 path) fieldsBound body) found
               (by simpa [nominals] using inner)
       · simp at required
