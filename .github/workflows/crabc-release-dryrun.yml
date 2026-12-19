@@ -1,0 +1,151 @@
+name: Crabc release dry run
+
+on:
+  push:
+    branches: [dryrun/crabc-release-default]
+
+permissions: {}
+
+env:
+  CARGO_INCREMENTAL: 0
+  XSH_CODEGEN: llvm
+  XSH_LIBC: crabc
+  CRABC_RUN: "50436398386"
+
+jobs:
+  package-linux:
+    name: Package ${{ matrix.target }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-26.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      CFLAGS_x86_64_unknown_linux_musl: --target=x86_64-unknown-linux-musl
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol
+      CFLAGS_aarch64_unknown_linux_musl: --target=aarch64-unknown-linux-musl
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol
+      XSH_SOURCE_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          lfs: true
+
+      - name: Download the Crabc product from its release-workflow run
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: crabc-static-${{ matrix.target }}
+          path: ${{ runner.temp }}/crabc-download
+          repository: joshuarli/crabc
+          run-id: ${{ env.CRABC_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Require the archive dev/crabc.lock pins
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          archive="$RUNNER_TEMP/crabc-download/crabc-static-$TARGET.tar.xz"
+          read -r _ _ size digest revision <<EOF
+          $(awk -v t="$TARGET" '$1 == t' dev/crabc.lock)
+          EOF
+          test "$(stat -c %s "$archive")" = "$size"
+          echo "$digest  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/crabc"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/crabc"
+          echo "XSH_CRABC=$RUNNER_TEMP/crabc/crabc-static-$TARGET" >> "$GITHUB_ENV"
+          echo "Crabc $revision $digest"
+
+      - name: Install pinned Rust toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal --component rust-src --component llvm-tools
+          rustup default "$toolchain"
+          rustup toolchain list | awk '{print $1}' | while read -r installed; do
+            case "$installed" in
+              "$toolchain"|"$toolchain"-*) ;;
+              *) rustup toolchain uninstall "$installed" || true ;;
+            esac
+          done
+          rustup toolchain list
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build optimized binary
+        run: cargo dev dist --target ${{ matrix.target }} --docker always --ci
+
+      - name: Test Linux target
+        run: cargo dev release test-runner linux --target ${{ matrix.target }}
+
+      - name: Smoke-test product binaries
+        run: cargo dev release smoke --target ${{ matrix.target }}
+
+      - name: Package product binaries
+        run: cargo dev release package --target ${{ matrix.target }}
+
+      - name: Show the products and their link receipts
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          for product in dist/*-"$TARGET"; do
+            case "$product" in *.sha256) continue ;; esac
+            echo "== $product"
+            readelf -hW "$product" | awk '/Type:/'
+            if readelf -lW "$product" | awk '/INTERP/ { found = 1 } END { exit !found }'; then exit 1; fi
+            if readelf -dW "$product" | awk '/NEEDED/ { found = 1 } END { exit !found }'; then exit 1; fi
+            readelf -p .comment "$product"
+            sha256sum "$product"
+          done
+          ls target/"$TARGET"/dist
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: xsh-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  validate:
+    name: Validate the Linux artifact set
+    needs: package-linux
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+
+      - name: Download Linux package artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          pattern: xsh-*-linux-musl
+          merge-multiple: true
+
+      - name: Validate the Linux artifact set
+        run: cargo dev release validate --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+
+      - name: Package Linux .tar.xz archives
+        run: cargo dev release archive --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+
+      - name: Verify platform archive checksums
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
