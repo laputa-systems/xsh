@@ -1,3 +1,5 @@
+cargo-features = ["profile-rustflags"]
+
 [package]
 name = "xsh"
 version.workspace = true
@@ -219,6 +221,52 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[profile.selective]
+inherits = "release"
+lto = false
+
+[profile.selective.package.xsh]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package.xsht]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld"]
+
+[profile.selective.package.xshi]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld"]
+
+[profile.selective.package."xsh-allocator"]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package.memchr]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package."rustc-hash"]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package.smallvec]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package.indexmap]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package.hashbrown]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package.bstr]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package."regex-lite"]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package."laputa-deser-core"]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package."laputa-deser-json"]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
+
+[profile.selective.package."laputa-deser-value"]
+rustflags = ["-Zunstable-options", "-Clink-self-contained=+linker", "-Clinker-features=+lld", "-Clinker-plugin-lto"]
 
 [patch.crates-io]
 graviola = { path = "crates/oxish-client/vendor/graviola" }
