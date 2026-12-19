@@ -244,7 +244,14 @@ impl<'a> Parser<'a> {
         arena.begin_match_expr_arms();
         let mut else_arm = None;
         self.in_nested_group(|parser| {
+            let mut attempted = 0usize;
             while !parser.at(TokenKindMatch::RBrace) && !parser.at(TokenKindMatch::Eof) {
+                if attempted != 0 && attempted & 255 == 0
+                    && let Some(checkpoint) = parser.nested_preparation_checkpoint
+                {
+                    checkpoint();
+                }
+                attempted += 1;
                 if parser
                     .parse_match_expr_arm_arena_only(arena, &mut else_arm)
                     .is_none()
