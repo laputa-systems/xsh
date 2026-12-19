@@ -1133,7 +1133,7 @@ agree and differ, and exits 1 when any differs. Writing the corpus takes about
 2 minutes and checking it about 20 seconds for 12,692 sources, 124,490
 diagnostics and 1,157,964 labels; the file is about 225 MB.
 
-CI runs both checks on every change: the Linux build jobs write
+CI runs both checks on every change the path filter below does not skip: the Linux build jobs write
 the two corpora, and the `lean-corpora` job builds the two checkers and runs
 them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
 tests are committed under `formal/corpora` and checked by the formal job (see
@@ -1149,6 +1149,26 @@ A push to master whose tree a passing pull request run of the same workflow
 already tested, with that run's head the pushed commit or one of its parents,
 runs neither Test nor Lint again: `dev/ci_reuse.xsh` finds the run from the
 `test-tree-TREE` or `lint-tree-TREE` artifact it uploaded, and the gates name it.
+
+A change whose paths no build, test or Lean check reads skips the Test
+workflow's build, test shards and Lean jobs. `dev/ci_changes.xsh` maps the
+changed paths to job groups with the one table `dev/ci-changed-paths.txt`: the
+first rule that matches a path decides it, a path no rule names runs every
+group, and the table names only tickets, the roadmap and dated records
+(RFCs, reviews, measurements, design studies) as skippable. Those are prose that
+only the prose guard reads, and the Lint workflow, which is never filtered, runs
+that guard. Many other documents are inputs (`docs/SPEC.md`, the doc snippets and
+templates, the tour), so they run everything, and so do workflows, the table
+and the scripts. A pull request is diffed against the base its merge commit
+joined. A push to master is diffed against the tip it replaced only when that tip
+is its parent and the Test run of that tip passed; otherwise, and for a tag, a
+dispatch or a failed lookup, every job runs, so a filtered push cannot turn a red
+master green. The `test-gate` checks (`Test on Ubuntu (rust)` and
+`Test on Ubuntu (native)`) always report: `dev/ci_changes.xsh -- aggregate` passes
+a skipped job only when the filter asked for the skip, and fails a failed,
+cancelled or unexpectedly skipped one. A pull request run the filter skipped
+uploads no `test-tree-TREE` artifact, so a later push never reuses it. Prove a
+change to the table with `xsht test dev/tests/test-ci-changes.xsh`.
 
 ## Host trace corpus
 
