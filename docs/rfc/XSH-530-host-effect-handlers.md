@@ -12,6 +12,10 @@ after which the block continues, or ends the block with an error. It never
 captures a continuation. An effect that a handler fully covers leaves the
 block's inferred set, the same way `error` leaves a capturing `try`.
 
+These handlers are the first stage of general algebraic effects, built in
+stages after stabilization ([Stages](#stages-toward-algebraic-effects)). Each
+later stage needs its own consumer evidence.
+
 This RFC is design only while the stabilization freeze holds. It exists now
 so that the [native compilation](../roadmap.md#campaign-native-compilation)
 IR can lower handlers from its first design and not as a later retrofit.
@@ -118,6 +122,43 @@ handle process {
 A standard library of handler values (a fixed clock, an in-memory `fs`,
 record and replay) follows the core mechanism. It is not part of the core.
 
+### Stages toward algebraic effects
+
+Stage 1 is this RFC. Each later stage reuses its mechanism and starts only
+when consumers show a need:
+
+1. **Handlers for the built-in host effects**, with clauses that return or
+   abort.
+2. **User-defined effects on the same mechanism.** A declaration such as
+   `effect Pkg { install(name: Str) -> Result[Unit] }` adds operations that
+   handlers implement and the checker accounts for like built-in ones. The
+   compiled form is still a scoped lookup, so the cost stays close to stage
+   1. This stage lets Laputa, Buildlib and fleet tools swap out domain
+   boundaries in tests without passing parameters through every signature.
+3. **One-shot resumable continuations**, only for a use that streams,
+   `spawn` and stages cannot cover. The interpreter can capture one cheaply,
+   but native code needs segmented stacks or a state-machine transform, and
+   cleanup and `defer` have to be specified for a continuation that is
+   dropped without being resumed. Multi-shot continuations are out of scope.
+
+Stage 1 must not close off the later stages:
+
+- Its syntax and typing must extend to user-defined effects without a
+  second form.
+- Its Lean rules are stated over effect labels in general, with the seven
+  built-in effects as instances, not over a fixed list.
+- The native compilation IR must not rule out capturing a one-shot
+  continuation later, even though stage 1 never captures one.
+
+Two costs grow with the stages. User-defined effects need effect
+polymorphism for higher-order functions: a callback's effects must flow to
+the function that takes it. XSH has effect variables and unary callback
+specialization ([`ProducerCallback.lean`](../../formal/Xsh/Effects/ProducerCallback.lean));
+generalizing them is the hardest type-system work here. And richer effect
+types risk more static rejections, which are already the largest cause of
+XSH's first-shot loss to TypeScript in `bench/codemode`. Effects stay
+inferred by default, and handlers are opt-in.
+
 ### A consumer gate decides whether to build it
 
 Before an implementation is proposed, rewrite three consumers on paper and
@@ -131,11 +172,12 @@ If the rewrites do not remove real machinery, reject this RFC.
 
 ## Alternatives considered
 
-- **General algebraic effects (Koka, Effekt).** User-defined effects and
-  resumable continuations are more expressive. Most of the fleet's value is
-  in the built-in effects, streams and stages already cover the uses for
-  continuations, and continuations that own descriptors or processes make
-  cleanup much harder. Not now; revisit if consumers show a need.
+- **Full algebraic effects in one step (Koka, Effekt).** Designing
+  user-defined effects and resumable continuations together front-loads the
+  hardest work: effect polymorphism and native continuation capture. The
+  built-in effects carry most of the fleet's value, so the
+  [stages](#stages-toward-algebraic-effects) build the same end state
+  incrementally, each gated on consumers.
 - **Keep faking by hand.** Fake servers, PATH shims and `dry_run` flags work,
   but every consumer builds its own, and the checker sees none of them.
 - **Pass dependencies as parameters.** A clock or file-system record passed
@@ -159,8 +201,13 @@ If the rewrites do not remove real machinery, reject this RFC.
 - The operation signature of `run`, covering argv, environment, working
   directory, standard streams and status.
 - The cost to the evaluator's fast paths when a handler is in scope.
+- How far effect polymorphism must generalize before user-defined effects
+  are usable with standard-library higher-order functions.
+- How to measure the agent-authoring cost of each stage in
+  `bench/codemode` before it ships.
 
 ## Decision
 
-None yet. On 2026-12-19 the owner approved filing this design. They have not
-approved an implementation.
+None yet. On 2026-12-19 the owner approved filing this design and the staged
+path toward algebraic effects after stabilization. They have not approved an
+implementation of any stage.
