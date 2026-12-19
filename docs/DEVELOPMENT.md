@@ -105,7 +105,8 @@ names the backend unless the environment already does.
 
 CI installs the `forge` release pinned in `.github/tools.lock.json` with
 [buildlib](https://github.com/laputa-systems/buildlib), keeps the Forge store
-between runs with buildlib's `forge-restore` and `forge-save` actions, and sets
+between runs with buildlib's `forge-restore` and `forge-save` actions (only master
+runs save it and the Lean build; pull requests restore master's), and sets
 the Forge options in `.github/forge.env`. That file sets
 `FORGE_NO_LLVM_FALLBACK=1`, so a crate Forge cannot compile fails the build
 instead of falling back to LLVM. To use the same release locally, install it

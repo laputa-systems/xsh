@@ -207,7 +207,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # Only master saves the large build caches. Every pull request can restore
+      # master's, while one a pull request saves serves only that pull request and
+      # counts against the repository's 10 GB cache limit, where its gigabytes
+      # evicted master's and left later pull requests to build cold.
       - uses: laputa-systems/buildlib/forge-save@v0.15.0
+        if: github.ref == 'refs/heads/master'
         with:
           key: ${{ steps.forge.outputs.key }}
           cache-hit: ${{ steps.forge.outputs.cache-hit }}
@@ -421,7 +426,7 @@ jobs:
         run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
       - uses: laputa-systems/buildlib/forge-save@v0.15.0
-        if: matrix.part == 'rust'
+        if: matrix.part == 'rust' && github.ref == 'refs/heads/master'
         with:
           key: ${{ steps.forge.outputs.key }}
           cache-hit: ${{ steps.forge.outputs.cache-hit }}
@@ -509,8 +514,9 @@ jobs:
       # Lake rebuilds a module only when its traced inputs change, so a restored
       # build from an earlier formal/ tree costs only the changed modules.
       - name: Restore the Lean build
+        id: lean
         if: steps.pass.outputs.cache-hit != 'true'
-        uses: actions/cache@v6.1.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             .work/formal-build
@@ -551,6 +557,15 @@ jobs:
         run: |
           lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
           .work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
+
+      # Only master saves the Lean build; see the build job's Forge cache.
+      - if: github.ref == 'refs/heads/master' && steps.pass.outputs.cache-hit != 'true' && steps.lean.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            .work/formal-build
+            .work/lake-cache
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
 
       # The checker's native tests (formal/tests/scripts) run in the Formal gate of the native suite.
       - name: Check the formal coverage inventory

@@ -88,8 +88,9 @@ jobs:
         if: steps.reuse.outputs.run == ''
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
 
+      # Only master saves the Forge lint cache; see the Test workflow's build job.
       - name: Bound the Forge lint cache before saving
-        if: steps.reuse.outputs.run == '' && steps.forge.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/master' && steps.reuse.outputs.run == '' && steps.forge.outputs.cache-hit != 'true'
         run: |
           test "$FORGE_STORE" = "$RUNNER_TEMP/forge-store"
           test ! -L "$FORGE_STORE"
@@ -101,7 +102,7 @@ jobs:
           echo "Forge store apparent bytes after pruning:"
           du -sb -- "$FORGE_STORE"
 
-      - if: steps.reuse.outputs.run == ''
+      - if: github.ref == 'refs/heads/master' && steps.reuse.outputs.run == ''
         uses: laputa-systems/buildlib/forge-save@v0.15.0
         with:
           key: ${{ steps.forge.outputs.key }}
