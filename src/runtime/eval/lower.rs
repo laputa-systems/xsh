@@ -3247,7 +3247,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         }
         let ground_tail_purpose = if scheme_body_facts.is_none() && callable_kind == CallableKind::Proc && def.return_ty_defaulted
             && self.declarations.function_return_types.get(&body_span).is_some_and(|ty| matches!(ty, Type::Result(value, _) if **value != Type::Unit) && !ty.contains_inference())
-        { control::TailBlockPurpose::ProcCompletion } else { control::TailBlockPurpose::CheckedPosition };
+        { control::TailBlockPurpose::ProcCompletion }
+        else if callable_kind == CallableKind::Pure && !def.return_ty_defaulted
+            && self.canonical_checked_type_annotation(def.return_ty).is_some_and(|ty| matches!(ty, Type::Module(_)))
+        { control::TailBlockPurpose::CheckedModuleReturn(def.return_ty) }
+        else { control::TailBlockPurpose::CheckedPosition };
         let (mut body, scheme_body_types, scheme_tail_types) =
             if let Some(facts) = scheme_body_facts.as_ref() {
                 self.lower_scheme_body(def.body, &mut slots, def.name, facts, scheme_default_types, scheme_default_visited)

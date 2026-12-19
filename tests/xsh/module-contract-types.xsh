@@ -596,3 +596,53 @@ test test_contract_meets_another_where_its_text_guarantees_it { |ctx|
     }
   }
 }
+
+
+test test_annotated_module_return_checks_the_selected_if_branch { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-module-return-join")?
+  fp"{root}/settings.xsh".write("##! Settings.\n## Plain settings.\nexport type Bare = {name: Str, level: Int}\n")
+  let first = """##! First tuner.
+use settings
+## First adjustment.
+export pure tune(s: settings.Bare) -> settings.Bare { {name: s.name, level: s.level + 1} }
+"""
+  let second = """##! Second tuner.
+use settings
+## Second adjustment.
+export pure tune(s: settings.Bare) -> settings.Bare { {name: s.name, level: s.level + 2} }
+"""
+  fp"{root}/first.xsh".write(first)
+  fp"{root}/second.xsh".write(second)
+  let declaration = """use settings
+use first
+use second
+type C = module { export pure tune(s: settings.Bare) -> settings.Bare }
+let bound: C = first
+pure level(m: C) -> Int { m.tune({name: "ok", level: 0}).level }
+"""
+  let direct = """
+pure pick(b: Bool) -> C { if b { bound } else { second } }
+print level(pick(true))
+print level(pick(false))
+"""
+  let binding = """
+pure pick(b: Bool) -> C { if b { bound } else { let selected: C = second; selected } }
+print level(pick(true))
+print level(pick(false))
+"""
+  let joined = """
+pure need(m: C) -> Int { 1 }
+let b = false
+print need(if b { bound } else { second })
+"""
+  let wrong = """
+pure pick(b: Bool) -> C { if b { bound } else { 42 } }
+print level(pick(false))
+"""
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  assert test.expect(ctx, declaration + direct, status: 0, env:)?.stdout == "1\n2\n"
+  assert test.expect(ctx, declaration + binding, status: 0, env:)?.stdout == "1\n2\n"
+  assert test.expect(ctx, declaration + joined, status: 0, env:)?.stdout == "1\n"
+  test.expect(ctx, declaration + wrong, status: 2, stderr: ["check.type-mismatch"], env:)?
+  Ok()
+}
