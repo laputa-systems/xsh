@@ -71,6 +71,26 @@ test test_selection_unions_matching_filters { |ctx|
   assert missing.stderr == "xsht: no native tests matched exact filter: tests/b.xsh::missing\n"
 }
 
+test test_selection_loads_only_the_explicit_file_for_listing_and_execution { |ctx|
+  let root = project(ctx, {
+    "chosen.xsh": "test alpha { |_| }\ntest omega { |_| }\n",
+    "other.xsh": "test excluded { |_| assert false }\n",
+    "invalid.xsh": "pure",
+  })?
+  let file = "tests/chosen.xsh"
+  let ids = ["tests/chosen.xsh::alpha", "tests/chosen.xsh::omega"]
+  let listed = invoke(ctx, root, ["--list-json", "--progress", file])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert json.decode(listed.stdout)?.require(List[Str])? == ids
+  assert "xsht: native test files to load: 1\n" in listed.stderr, listed.stderr
+  assert "xsht: native test files to check: 1\n" in listed.stderr, listed.stderr
+
+  let executed = invoke(ctx, root, ["--progress", "--events-jsonl", "file-events.jsonl", file])?
+  assert executed.status.exited_with(0), executed.stderr
+  assert executed.stderr == listed.stderr, executed.stderr
+  let _ = reconcile_events(fp"{root}/file-events.jsonl".read_text()?, [{id: id, outcome: "passed"} for id in ids], 0)?
+}
+
 test test_selection_validates_same_exact_inventory_for_listing_and_execution { |ctx|
   let root = project(ctx, {
     "a.xsh": "test alpha { |_| }\ntest excluded { |_| assert false }\n",
