@@ -1,5 +1,6 @@
 //! `fs.discover`: a pruned search for entries by name.
 
+use crate::modules::unix::daemon::captured_signal_pending;
 use crate::runtime::eval::{component_has_glob_meta, glob_component_matches};
 use crate::runtime::process::cancellation_requested_signal;
 use crate::runtime::value::{PathValue, RecordMap, RecordShape, RuntimeError, Value};
@@ -80,7 +81,7 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
     let summary = discover(
         &search.root,
         options,
-        || cancellation_requested_signal().is_some(),
+        || cancellation_requested_signal().is_some() || captured_signal_pending(),
         |candidate| {
             if names.matches(candidate.name) {
                 Verdict::Report
@@ -96,13 +97,14 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
         },
         |entry| found.lock().unwrap_or_else(PoisonError::into_inner).push(entry),
     )
-    .map_err(|error| match cancellation_requested_signal() {
-        Some(signal) if error.kind() == io::ErrorKind::Interrupted => {
-            RuntimeError::new("canceled", format!("fs.discover interrupted by signal {signal}"))
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::Interrupted {
+            RuntimeError::new("canceled", "fs.discover interrupted by a signal")
+        } else {
+            RuntimeError::host("fs-discover", &error)
         }
-        _ => RuntimeError::host("fs-discover", &error),
-    }
-    .with_span(span))?;
+        .with_span(span)
+    })?;
     let mut rows = found
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner)

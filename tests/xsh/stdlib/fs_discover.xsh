@@ -50,3 +50,22 @@ test test_fs_discover_rejects_a_missing_root_and_a_path_as_a_pattern { |ctx|
   }
   assert fs.discover(root, ["wanted"], skip: ["/a/b"]) is Err(_)
 }
+
+test test_fs_discover_stops_for_a_captured_signal_and_leaves_it_pending { |ctx|
+  let root = test.temp_dir(ctx, name: "discover-signal")?
+  fp"{root}/a/b".mkdir()
+  test.expect(
+    ctx,
+    f"""unix.signal_setup(["TERM"])?
+let pid = process.current_pid()?
+run kill -TERM $pid
+let stopped = fs.discover(p"{root}", ["b"])
+let failed = stopped is Err(_)
+let left = unix.take_signals()?.join(",")
+print $failed
+print $left
+""",
+    status: 0,
+    stdout: ["true", "TERM"],
+  )?
+}
