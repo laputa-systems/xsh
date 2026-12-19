@@ -43,6 +43,14 @@ test test_within_preserves_eager_range_order_and_endpoints {
   assert ranges == Ok([[1, 2, 3], [4, 3, 2], []])
 }
 
+test test_within_preserves_eager_text_line_breaks {
+  let lines = within 30s {
+    "é\r\n\nω\r" |> text.lines
+  }
+
+  assert lines == Ok(["é", "", "ω"])
+}
+
 test test_within_stops_a_sleep_and_reports_timeout {
   let started = time.now()
   let result = within 50ms {
