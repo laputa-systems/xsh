@@ -139,7 +139,9 @@ else
         [ -f "$XSH_BOOTSTRAP_ASSET" ] || fail 'preseeded XSH asset is not a regular file'
         cp "$XSH_BOOTSTRAP_ASSET" "$candidate"
     else
-        curl --fail --location --max-time 120 --proto '=https' --proto-redir '=https' \
+        # Start retries only within 30 seconds; each transfer still has its own cap.
+        curl -sS --fail --location --connect-timeout 10 --retry 3 --retry-connrefused \
+            --retry-max-time 30 --max-time 120 --proto '=https' --proto-redir '=https' \
             --max-filesize "$size" --output "$candidate" "$url" &
         fetching=$!
         wait "$fetching"
