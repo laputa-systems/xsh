@@ -912,7 +912,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** Tests, provider independence
 - **Where:** `core/tests/test-gnu-chown.xsh`, `core/tests/test-dhcp-reference.xsh`, `core/tests/test-ping.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-uu-rm.xsh`, `core/tests/support/util_linux.xsh`, `tests/xsh/stdlib/fs_write_mode.xsh`
 - **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root.
-- **Recommendation:** Exercise the fixed reasons under the same missing-capability conditions with each provider, and vary the relevant host details where practical. Verify that the reason stays fixed and the captured stderr still distinguishes the conditions. This is not a Crabc promotion gate.
+- **Recommendation:** Exercise the fixed reasons under the same missing-capability conditions with each provider, and vary the relevant host details where practical. Verify that the reason stays fixed and the captured stderr still distinguishes the conditions.
 - **Fix with:** none
 - **Effort:** S
 
