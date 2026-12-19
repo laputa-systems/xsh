@@ -9,6 +9,7 @@
 ##!                              COUNT messages of about SIZE bytes; blocking
 ##!                              sends give up after 5 s
 ##!   datagram                   standard input as one datagram
+##!   rights COUNT FDS           datagrams carrying disposable descriptors
 
 const EAGAIN = 11
 
@@ -33,11 +34,27 @@ proc connect(socket: Path, nonblocking: Bool) [net, process, error] -> Result[In
   Ok(fd)
 }
 
-proc send(fd: Int, data: Bytes, counts: Counts) [net, process] -> Counts {
-  match linux.sendto(fd, data) {
+proc send(fd: Int, data: Bytes, counts: Counts, rights: List[Int] = []) [net, process] -> Counts {
+  match linux.sendto(fd, data, rights:) {
     Ok(_) => {...counts, sent: counts.sent + 1}
     Err(failure) => if failure.errno == EAGAIN { {...counts, again: counts.again + 1} } else { {...counts, other: counts.other + 1} }
   }
+}
+
+proc send_rights(fd: Int, index: Int, count: Int, counts: Counts) [net, process, error] -> Result[Counts, Error] {
+  guard count >= 0 and count <= 253 else {
+    return Err(error.failure("a rights datagram needs between 0 and 253 descriptors"))
+  }
+  var handles = []
+  defer {
+    for handle in handles {
+      let _ = unix.close_fd(handle)
+    }
+  }
+  for _ in range(count) {
+    handles = [@handles, unix.open_fd(p"/dev/null")?]
+  }
+  Ok(send(fd, bytes.from_text(f"<13>rights: carrier {index}"), counts, rights: handles))
 }
 
 proc send_scenario(scenario: Str, socket: Path, options: List[Str]) [fs, io, net, process, error] {
@@ -55,6 +72,11 @@ proc send_scenario(scenario: Str, socket: Path, options: List[Str]) [fs, io, net
     let filler = bytes.from_ints([120 for _ in range(if size > 40 { size - 40 } else { 0 })])?
     for index in range(options[0] as Int) {
       counts = send(fd, bytes.concat([bytes.from_text(f"<13>flood[{pid}]: {index} "), filler]), counts)
+    }
+  } else if scenario == "rights" {
+    let descriptors = options[1] as Int
+    for index in range(options[0] as Int) {
+      counts = send_rights(fd, index, descriptors, counts)?
     }
   } else if scenario == "datagram" {
     counts = send(fd, io.stdin_bytes()?, counts)
