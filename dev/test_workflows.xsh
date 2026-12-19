@@ -47,12 +47,12 @@ export enum Product { Xsh, Xsht, Xshi }
 ## compiles, and `BuildXsh` everything else, so the `xsh` library builds once
 ## for the products and every other test executable. `Rust` and `Native` run
 ## their tests from those builds.
-export enum TestPart { All, BuildLib, BuildXsh, Rust, Native }
+export enum TestPart { All, BuildLib, BuildXsh, Rust, Native, NativePrebuilt }
 
 ## An unknown `XSH_CI_TEST_PART` value.
 export error TestPartError = Unsupported(part: Str)
 
-## Parses a test part name: `all`, `build-lib`, `build-xsh`, `rust` or `native`.
+## Parses a test part name. Only CI consumers with a product receipt use `native-prebuilt`.
 export pure test_part(name: Str) -> Result[TestPart, Error] {
   match name {
     "all" => Ok(All)
@@ -60,6 +60,7 @@ export pure test_part(name: Str) -> Result[TestPart, Error] {
     "build-xsh" => Ok(BuildXsh)
     "rust" => Ok(Rust)
     "native" => Ok(Native)
+    "native-prebuilt" => Ok(NativePrebuilt)
     else => Err(TestPartError.Unsupported(part: name))
   }
 }
@@ -464,6 +465,37 @@ proc list_native(ctx: context.Context, profile: TestProfile) [fs, process, env, 
   json.decode(listing)?.require()?
 }
 
+## The same-run build's identity, native inventory and fixed executable digests.
+export type NativeProductReceipt = {commit: Str, tree: Str, target: Str, profile: Str, inventory: Str, products: Map[Str]}
+
+## Describes exactly the native products in the shared target. Xsh also builds
+## its test helper because its Cargo invocation selects all package binaries.
+export proc native_product_receipt(ctx: context.Context, profile: TestProfile) [fs, process, error] -> Result[NativeProductReceipt, Error] {
+  let root = ctx.root.display()
+  let commit = run.text git -C $root rev-parse HEAD
+  let tree = run.text git -C $root rev-parse "HEAD^{tree}"
+  let inventory = hash.sha256(plan_directory(ctx) / "native-ids.json")?.hex()
+  let directory = product_path(ctx, profile, Xsh).parent()
+  var products: Map[Str] = {}
+  for name in [@[product_name(product) for product in all_products()], "xsh-test-helper"] {
+    let file = directory / name
+    guard fs.stat(file, follow_symlinks: false)?.kind == "file" and file.executable() else {
+      return Err(stages.StageError.Failed(stage: "test-products", target: ctx.target.triple, detail: f"missing executable {name}"))
+    }
+    products[name] = hash.sha256(file)?.hex()
+  }
+  NativeProductReceipt(commit: commit.trim(), tree: tree.trim(), target: ctx.target.triple, profile: profile_name(profile), inventory:, products:)
+}
+
+## A CI consumer must not rebuild, or silently accept a partial or stale handoff.
+export proc check_native_products(ctx: context.Context, profile: TestProfile) [fs, process, error] {
+  let saved = json.read(plan_directory(ctx) / "native-products.json")?.require_exact(NativeProductReceipt)?
+  let actual = native_product_receipt(ctx, profile)?
+  guard saved == actual else {
+    return Err(stages.StageError.Failed(stage: "test-products", target: ctx.target.triple, detail: "shared native products do not match the build plan"))
+  }
+}
+
 # Writes the units that the test parts divide, so that the jobs check their
 # slices against the same list.
 proc write_plan(
@@ -476,6 +508,7 @@ proc write_plan(
   let units = [spec.stage for spec in rust_plan(ctx, profile, privileged)? if spec.stage != products_stage]
   json.write(directory / "rust-units.json", units)
   json.write(directory / "native-ids.json", list_native(ctx, profile)?)
+  json.write(directory / "native-products.json", native_product_receipt(ctx, profile)?)
 }
 
 # Runs this job's Rust units, each with its own libtest records, and records
@@ -560,6 +593,7 @@ export proc full(
         run_rust_shard(ctx, profile, privileged, shard, records)
       }
       Native => run_commands(product_builds(ctx, profile, all_products())?)
+      NativePrebuilt => check_native_products(ctx, profile)
       All => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
         for spec in rust_plan(ctx, profile, privileged)? {
@@ -568,9 +602,9 @@ export proc full(
       }
     }
   }
-  return when part != All and part != Native
+  return when part != All and part != Native and part != NativePrebuilt
   let selection = native_selection(ctx, profile, shard)?
-  if part == Native {
+  if part == Native or part == NativePrebuilt {
     json.write(fp"{records}/shard.json", {suite: "native", index: shard.index, count: shard.count})
   }
   native(ctx, profile, [@selection, "--events-jsonl", fp"{records}/native-events.jsonl".display()])
