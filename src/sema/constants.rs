@@ -3408,7 +3408,14 @@ impl ConstantPreparation<'_> {
                 .annotation_expectation(&self.program.arena, ty, namespace)
                 .ok()
         });
+        // A referenced declaration must infer its own constructors before its
+        // value is checked. Only syntactically nested constructors share the
+        // caller's group (e.g. an empty field anchored by a later argument).
+        let caller_depth = std::mem::take(&mut self.constructor_group_depth);
+        let caller_pending = std::mem::take(&mut self.pending_constructors);
         let result = self.expression_with_schema(expr, namespace, expected.as_ref(), schema, depth + 1);
+        self.pending_constructors = caller_pending;
+        self.constructor_group_depth = caller_depth;
         self.active.remove(&id);
         let value = result?;
         if expected
