@@ -98,7 +98,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          for product in dist/*-"$TARGET"; do
+          for product in dist/*-linux-musl; do
             case "$product" in *.sha256) continue ;; esac
             echo "== $product"
             readelf -hW "$product" | awk '/Type:/'
