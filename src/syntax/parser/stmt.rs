@@ -2379,7 +2379,14 @@ impl<'a> Parser<'a> {
             self.nested(arena, |_, _| Some(()));
         }
         self.in_nested_group(|parser| {
+            let mut attempted = 0usize;
             while !parser.at(TokenKindMatch::RBrace) && !parser.at(TokenKindMatch::Eof) {
+                if attempted != 0 && attempted & 255 == 0
+                    && let Some(checkpoint) = parser.nested_preparation_checkpoint
+                {
+                    checkpoint();
+                }
+                attempted += 1;
                 if parser.parse_statement_arena_only(arena).is_none() {
                     parser.recover_statement();
                 }
