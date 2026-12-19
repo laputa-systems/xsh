@@ -14,21 +14,50 @@ proc ping6(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran
   Ok({status: status.shell_code()?, stdout: out.read_text()?, stderr: err.read_text()?})
 }
 
-# Skips the test unless this user can send ICMPv6 echo over a datagram socket
-# on ::1.
-proc need_ipv6_echo() [process, net, error] {
-  let c = linux.net_constants()
-  if let Ok(fd) = linux.socket(c.AF_INET6, c.SOCK_DGRAM, c.IPPROTO_ICMPV6) {
-    unix.close_fd(fd)
-  } else {
+# Linux EPERM/EACCES and EPROTONOSUPPORT/EAFNOSUPPORT make the echo socket unavailable.
+pure echo_socket_unavailable(errno: Int?) -> Bool {
+  errno == 1 or errno == 13 or errno == 93 or errno == 97
+}
+
+# Linux EADDRNOTAVAIL means the loopback address is not configured.
+pure echo_address_unavailable(errno: Int?) -> Bool {
+  errno == 99
+}
+
+proc need_ipv6_echo() [process, env, net, error] {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("ICMPv6 datagram sockets are not available")
+    return
   }
+  let c = linux.net_constants()
+  let fd = linux.socket(c.AF_INET6, c.SOCK_DGRAM, c.IPPROTO_ICMPV6) ?? { |failure|
+    assert echo_socket_unavailable(failure.errno), failure.message
+    test.skip("ICMPv6 datagram sockets are not available")
+    return
+  }
+  unix.close_fd(fd)
   let probe = linux.socket(c.AF_INET6, c.SOCK_DGRAM)?
   defer unix.close_fd(probe)
-  if let Err(_) = linux.bind(probe, {family: "inet6", address: "::1", port: 0}) {
+  if let Err(failure) = linux.bind(probe, {family: "inet6", address: "::1", port: 0}) {
+    assert echo_address_unavailable(failure.errno), failure.message
     test.skip("::1 is not configured here")
   }
   Ok()
+}
+
+test test_ping6_only_skips_known_echo_prerequisite_errors {
+  for errno in [1, 13, 93, 97] {
+    assert echo_socket_unavailable(errno)
+    assert ! echo_address_unavailable(errno)
+  }
+  assert echo_address_unavailable(99)
+  assert ! echo_socket_unavailable(99)
+  assert ! echo_socket_unavailable(null)
+  assert ! echo_address_unavailable(null)
+  for errno in [9, 24, 98] {
+    assert ! echo_socket_unavailable(errno)
+    assert ! echo_address_unavailable(errno)
+  }
 }
 
 test test_ping6_reports_replies_and_statistics_over_loopback { |ctx|
