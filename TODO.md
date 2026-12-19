@@ -29,15 +29,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-545 · P1 · `xsht check` rejects an imported const when two entries reach the module by different paths
-
-- **Area:** Checker, modules
-- **Where:** check.const bounded-constant evaluation across module identities; repro in laputa-systems/buildlib#120 first comment; reproduced on 6e765720, 50bcdcc5, c0f6d096, ff38e7a9, a9b1734f
-- **Problem:** With mods/a.xsh `export const T = ["x", "y"]`, mods/b.xsh `use a` + `const ALL = a.T`, and entries mods/e1.xsh and other/e2.xsh both `use b`, `XSH_MODULE_PATH=$PWD xsht check e1.xsh ../other/e2.xsh` fails with err[check.const]: expression is outside the bounded constant data subset at `const ALL = a.T`, while checking either entry alone passes and `xsh` runs it correctly (prints x,y). It blocks buildlib's `make test-xsh XSH_AREA=all` (tool_cache.xsh `const ALL = targets.TRIPLES`) and with it the XSH executor default flip.
-- **Recommendation:** Resolve the imported const through one module identity regardless of the entry's path (canonicalize the module key before const evaluation), and add the 6-file repro as an xsht check test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
