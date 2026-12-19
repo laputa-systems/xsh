@@ -2,16 +2,17 @@
 
 use crate::scan::fsutil::{open_child_directory, open_directory};
 use crate::scan::names::{Listing, for_each_name};
-use rustix::fs::{AtFlags, FileType};
+use rustix::fs::{AtFlags, Dev, FileType};
+use rustix::io::Errno;
 use std::collections::VecDeque;
 use std::ffi::{CStr, OsString};
-use std::io;
+use std::{fmt, io};
 use std::num::NonZeroUsize;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 
 /// What to do with one entry.
@@ -31,6 +32,16 @@ pub struct Candidate<'a> {
     pub kind: FileType,
 }
 
+impl fmt::Debug for Candidate<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Candidate")
+            .field("name", &String::from_utf8_lossy(self.name))
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Candidate<'_> {
     /// Whether the entry is directly inside the root.
     pub fn is_top_level(&self) -> bool {
@@ -45,7 +56,8 @@ pub struct Found {
     pub kind: FileType,
 }
 
-/// A directory that could not be read, with its path relative to the root.
+/// A directory that could not be read, or an entry whose kind could not be, with its path relative to
+/// the root.
 #[derive(Debug)]
 pub struct Unread {
     pub path: PathBuf,
@@ -62,6 +74,7 @@ pub struct Summary {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
+    /// Each worker holds up to 34 open directories.
     pub workers: NonZeroUsize,
     pub one_file_system: bool,
 }
@@ -95,13 +108,14 @@ struct Shared {
     tasks: Vec<Task>,
     idle: usize,
     summary: Summary,
+    worker_panicked: bool,
 }
 
 struct Walk<J, R, C> {
     judge: J,
     report: R,
     options: Options,
-    device: u64,
+    device: Dev,
     cancelled: C,
     shared: Mutex<Shared>,
     wake: Condvar,
@@ -111,8 +125,9 @@ struct Walk<J, R, C> {
 
 /// Lists everything below `root` that `judge` enters and calls `report` for each match.
 ///
-/// Symbolic links are never followed below the root. `report` runs on the worker threads, in no
-/// particular order. With `one_file_system`, directories on another device are not entered.
+/// Symbolic links are never followed below the root. `judge` and `report` run on several threads, in
+/// no particular order. With `one_file_system`, directories on another device are not entered; a bind
+/// mount of the root's own filesystem is.
 ///
 /// # Errors
 ///
@@ -132,7 +147,7 @@ pub fn discover(
         options,
         device,
         cancelled,
-        shared: Mutex::new(Shared { tasks: Vec::new(), idle: 0, summary: Summary::default() }),
+        shared: Mutex::new(Shared { tasks: Vec::new(), idle: 0, summary: Summary::default(), worker_panicked: false }),
         wake: Condvar::new(),
         waiting: AtomicUsize::new(0),
         top,
@@ -149,7 +164,7 @@ pub fn discover(
     if (walk.cancelled)() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    Ok(walk.shared.into_inner().unwrap_or_else(PoisonError::into_inner).summary)
+    Ok(walk.shared.into_inner().expect("a worker's panic already ended the search").summary)
 }
 
 /// Four workers then stay well inside macOS's default limit of 256 descriptors.
@@ -208,10 +223,11 @@ where
     C: Fn() -> bool + Sync,
 {
     fn lock(&self) -> MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared.lock().expect("no code that can panic runs under this lock")
     }
 
     fn work(&self) {
+        let _release = ReleaseOthersOnPanic(self);
         let mut worker = Worker::new();
         while let Some(task) = worker.tasks.pop().or_else(|| self.next_task(&mut worker.tasks)) {
             if (self.cancelled)() {
@@ -237,6 +253,10 @@ where
         let mut shared = self.lock();
         shared.idle += 1;
         loop {
+            if shared.worker_panicked {
+                self.wake.notify_all();
+                return None;
+            }
             if !shared.tasks.is_empty() {
                 shared.idle -= 1;
                 let first = shared.tasks.len().saturating_sub(TAKEN_TOGETHER);
@@ -248,7 +268,7 @@ where
                 return None;
             }
             self.waiting.fetch_add(1, Ordering::Relaxed);
-            shared = self.wake.wait(shared).unwrap_or_else(PoisonError::into_inner);
+            shared = self.wake.wait(shared).expect("no code that can panic runs under this lock");
             self.waiting.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -286,7 +306,12 @@ where
             let kind = if kind == FileType::Unknown {
                 match rustix::fs::statat(descriptor, name, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(stat) => FileType::from_raw_mode(stat.st_mode),
-                    Err(_) => return,
+                    Err(Errno::NOENT) => return,
+                    Err(error) => {
+                        let path = directory.path_to(name.to_bytes());
+                        summary.unread.push(Unread { path, error: error.into() });
+                        return;
+                    }
                 }
             } else {
                 kind
@@ -302,7 +327,20 @@ where
     }
 }
 
-#[allow(clippy::cast_sign_loss, clippy::unnecessary_cast)]
-fn device_of(descriptor: &OwnedFd) -> io::Result<u64> {
-    Ok(rustix::fs::fstat(descriptor)?.st_dev as u64)
+fn device_of(descriptor: &OwnedFd) -> io::Result<Dev> {
+    Ok(rustix::fs::fstat(descriptor)?.st_dev)
+}
+
+/// A worker that panics never becomes idle, so the others would wait for it forever.
+struct ReleaseOthersOnPanic<'a, J, R, C>(&'a Walk<J, R, C>);
+
+impl<J, R, C> Drop for ReleaseOthersOnPanic<'_, J, R, C> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            if let Ok(mut shared) = self.0.shared.lock() {
+                shared.worker_panicked = true;
+            }
+            self.0.wake.notify_all();
+        }
+    }
 }

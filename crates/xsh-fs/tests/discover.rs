@@ -152,6 +152,26 @@ fn an_unreadable_directory_is_listed_and_the_rest_is_searched() {
 }
 
 #[test]
+fn a_panic_in_one_worker_ends_the_search() {
+    let temp = tempfile::tempdir().unwrap();
+    for directory in 0..50 {
+        fs::create_dir_all(temp.path().join(format!("{directory}/inner"))).unwrap();
+    }
+    let (finished, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let panicked = AtomicBool::new(false);
+        let search = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(temp.path(), 4, |candidate| {
+                assert!(candidate.is_top_level() || panicked.swap(true, Ordering::Relaxed), "one worker fails");
+                Verdict::Enter
+            })
+        }));
+        finished.send(search.is_err()).unwrap();
+    });
+    assert!(outcome.recv_timeout(std::time::Duration::from_secs(60)).expect("the search ended"));
+}
+
+#[test]
 fn a_missing_root_fails_and_a_cancelled_search_is_interrupted() {
     let temp = tempfile::tempdir().unwrap();
     for directory in 0..50 {

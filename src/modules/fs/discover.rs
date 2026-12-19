@@ -10,7 +10,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use xsh_fs::discover::{Found, Options, Verdict, discover};
 
 static FOUND_SHAPE: LazyLock<RecordShape> =
@@ -95,7 +95,7 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
                 Verdict::Enter
             }
         },
-        |entry| found.lock().unwrap_or_else(PoisonError::into_inner).push(entry),
+        |entry| found.lock().expect("pushing a match does not panic").push(entry),
     )
     .map_err(|error| {
         if error.kind() == io::ErrorKind::Interrupted {
@@ -107,7 +107,7 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
     })?;
     let mut rows = found
         .into_inner()
-        .unwrap_or_else(PoisonError::into_inner)
+        .expect("pushing a match does not panic")
         .into_iter()
         .map(|Found { path, kind }| (path, kind_name(kind), None))
         .chain(summary.unread.into_iter().map(|unread| (unread.path, "dir", Some(unread.error.to_string()))))
