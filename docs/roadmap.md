@@ -7,10 +7,10 @@ This is the single plan for this repository: all current and future work, and th
 **Owner direction, 2026-12-19: shared filesystem engine, next after ish merges.**
 One native filesystem engine in XSH serves `xshi`, usr's `sweep` and Laputa. It ranks
 above new language features and is an approved exception to the feature freeze below.
-**Blocked:** do not start until ish's
+**Ready, not started.** ish's
 [lean fast deletion campaign](https://github.com/joshuarli/ish/blob/master/docs/roadmap.md#campaign-lean-fast-deletion-approved-2026-12-19)
-has merged to ish master. Then pin that ish revision as the donor and begin with FS-0 of the
-[campaign](#campaign-shared-filesystem-engine-approved-2026-12-19).
+merged on 2026-12-19. The donor is ish `9a1c3db257a4a8d61a365105efff226e6fcee041`. Begin with
+FS-0 of the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19) when the owner starts it.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
@@ -1792,7 +1792,7 @@ exactly the same language:
 
 ### Goal and state
 
-Not started; blocked on the ish merge named in **Status**. Make one Rust filesystem engine own
+Not started; the donor revision is pinned in **Status**. Make one Rust filesystem engine own
 traversal, metadata observation and deletion, with `xshi`, `fdu`, `fs.scan`, `fs.walk`,
 `Path.remove()` and usr's `sweep` as thin consumers. Policy, orchestration and terminal UI stay
 in XSH. Consolidate the existing implementations instead of adding another.
@@ -1815,10 +1815,10 @@ FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
 
 | ID | Priority | Work | Prerequisites | Acceptance |
 |---|---|---|---|---|
-| FS-0 | P0 | Pin the donor revision and profile `sweep` by phase on the owner's Mac. | ish merge | Recorded wall and CPU share for discovery, validation, `lsof`, Git and deletion |
+| FS-0 | P0 | Profile `sweep` by phase on the owner's Mac. | none | Recorded wall and CPU share for discovery, validation, `lsof`, Git and deletion |
 | FS-1 | P0 | Port the traversal and deletion mechanisms. | FS-0 | Scanner and deletion match or beat the pinned ish on the same fixtures |
 | FS-2 | P0 | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged |
-| FS-3 | P1 | Refresh `xshi` parity from `c30a151` to the pinned ish, porting missing behavior and tests. | ish merge; may run beside FS-1 | Live differential parity and qualified native builds |
+| FS-3 | P1 | Refresh `xshi` parity from `c30a151` to the pinned ish, porting missing behavior and tests. | none; may run beside FS-1 | Live differential parity and qualified native builds |
 | FS-4 | P1 | Move `fdu`, `rmrf`, `fs.scan`, `fs.walk` and suitable removal callers. | FS-1 | Superseded implementations are deleted |
 
 The predicate covers owner, mount, modification and change times, rejected names and entry kinds.
@@ -1839,6 +1839,11 @@ qualify on Asterinas.
 | `xshi` `fdu` | match the pinned ish in behavior and throughput |
 
 ### Boundaries
+
+The donor's measurements show that parent `fsync` costs nothing measurable on APFS but makes fast
+deletion 1.6–18× slower than `rm` on ext4, against 0.51–0.73× without it. Settle the Linux
+durability contract with the owner before FS-1 sets its deletion target. See the
+[donor evidence](https://github.com/joshuarli/ish/blob/master/docs/fdu-apfs-handoff.md#lean-fast-deletion-2026-12-19).
 
 Filesystem work alone may not fix `sweep`: it runs a full `lsof` per deletion batch and several
 Git subprocesses per repository, so FS-0 decides the order inside FS-2. The owner prefers `xshi` to
