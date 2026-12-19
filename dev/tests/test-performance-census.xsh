@@ -71,6 +71,20 @@ test test_discovery_classification_duplicates_and_summary { |ctx|
   assert failed == [f"{root.resolve()?} | example | parse-failed: 1"]
 }
 
+test test_census_retains_bytewise_utf8_replacement { |ctx|
+  let root = fixture_repo(ctx)?
+  let stub = fp"{test.temp_dir(ctx, name: "census-stub")?}/xsht"
+  stub.write(STUB_XSHT, mode: 0o755)
+  let source = b"let plugin = module.load(\xc3\xa9\xff\xe2\x82)\n"
+  assert bytes.write_at(fp"{root}/examples/lossy.xsh", 0, source, create: true)? == source.len()
+  run git -C $root add examples/lossy.xsh
+
+  let report = census.census([root], xsht: stub)?
+  let file = record(report, "examples/lossy.xsh")
+  assert file.status == "parsed"
+  assert file.dynamic_imports == ["module.load(é\u{fffd}\u{fffd}\u{fffd})"]
+}
+
 test test_real_parser_accepts_and_rejects { |ctx|
   let dir = test.temp_dir(ctx, name: "census-parse")?
   fp"{dir}/good.xsh".write("print \"ok\"\n")
