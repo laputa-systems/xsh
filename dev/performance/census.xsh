@@ -121,8 +121,9 @@ proc is_file(file: Path) [fs, error] -> Result[Bool, Error] {
   Ok(file.exists()? and file.is_file()?)
 }
 
-# Python's `bytes.decode("utf-8", errors="replace")`: each byte that does not
-# start a valid sequence becomes U+FFFD.
+# Keep the census's historical bytewise replacement: each byte that does not
+# start a valid sequence becomes U+FFFD. Native decode_lossy() instead groups
+# the valid prefix of an interrupted multibyte sequence into one replacement.
 pure lossy_text(data: Bytes) -> Str {
   if let Ok(text) = data.utf8() { return text }
   var text = ""

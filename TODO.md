@@ -862,12 +862,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-471 · P4 · Missing Str and Bytes helpers made the Python ports carry workarounds: lossy decode, trim_end, ord, float precision
+### XSH-471 · P4 · Keep Python-port text compatibility only where native semantics differ
 
 - **Area:** stdlib · text
-- **Where:** Str, Bytes and f-string format specs
-- **Problem:** The dev/performance ports hit four gaps. `Bytes` has no lossy UTF-8 decode (`b"a\xffb".decode_lossy()` is unknown), `Str` has no `trim_end`, there is no `ord` (code point of a character), and `f"{x:.4f}"` is rejected (`expected :>N, :<N, or :0N`), so floats are formatted with `.format(precision: 4)`. Each is a small private helper in corpus/pycompat.xsh, corpus/inventory_support.xsh or core_bench.xsh.
-- **Recommendation:** Add the four to the stdlib or document the canonical spelling in `xsht api`. Acceptance: each has an api entry and a test, and the private helpers go.
+- **Where:** `dev/performance/census.xsh` and Python compatibility in the Code Mode harness
+- **Problem:** XSH now documents and tests `Bytes.decode_lossy()`, `Str.trim_end()`, `Str.ord()`, and `Float.format(precision: …)`. The census still replaces invalid bytes one by one; native lossy decoding instead emits one replacement for a valid prefix of an interrupted multibyte sequence. The Code Mode compatibility trim includes Python's U+001C–U+001F whitespace, which native `trim_end()` does not remove.
+- **Recommendation:** Preserve both observable behaviors unless the owning consumer explicitly changes its output contract. Use the native methods where their behavior already matches.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
