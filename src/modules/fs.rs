@@ -3108,6 +3108,23 @@ pub(crate) fn lock_identity(file: &std::fs::File, span: Span) -> Result<Value, R
     ])))
 }
 
+pub(crate) fn rewrite_locked_file(
+    file: &std::fs::File, shared: bool, data: &[u8], span: Span,
+) -> Result<(), RuntimeError> {
+    use std::os::unix::fs::FileExt;
+    let host_error = |error: std::io::Error| RuntimeError::host("fs-lock", &error).with_span(span);
+    if shared || !file.metadata().map_err(host_error)?.is_file() {
+        return Err(RuntimeError::new(
+            "fs-lock",
+            "rewrite requires an exclusive regular-file lock",
+        )
+        .with_span(span));
+    }
+    file.write_all_at(data, 0).map_err(host_error)?;
+    file.set_len(data.len() as u64).map_err(host_error)?;
+    file.sync_all().map_err(host_error)
+}
+
 pub(crate) fn unlock_file(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
     rfs::flock(file, FlockOperation::Unlock)
         .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))

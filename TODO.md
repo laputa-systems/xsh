@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 533
+Next: 541
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -236,6 +236,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** architect
 - **Effort:** L
 - **Design:** docs/rfc/XSH-530-host-effect-handlers.md
+
+### XSH-533 · P2 · An `on SIGTERM` hook reads a top-level `var` as of its definition, not its current value
+
+- **Area:** Runtime, signals
+- **Where:** signal hook capture of module vars (`on SIGNAL [...]` blocks); found porting niceforge scripts on release 50bcdcc5 and 6e765720
+- **Problem:** With `var flag = false`, then `on SIGTERM [process, time, error] { print f"hook sees {flag}"; exit 7 }`, then `flag = true` and `time.sleep(5s)?`, a SIGTERM during the sleep prints `hook sees false` and exits 7. The hook reads a snapshot taken when it was defined, so cleanup hooks that consult state the main body updates (a child PID, a "deploy started" flag) act on stale values without any error.
+- **Recommendation:** Make hooks read module vars through the same cell main writes, or reject capturing a mutable top-level var in a hook at check time. Add a native test for the repro above.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-534 · P2 · A method call on a `Status` returned from a `cd` block aborts `xsht check` with compact.indexed-build
+
+- **Area:** Checker, IR
+- **Where:** indexed IR lowering (`full_ir_verification`); repro on release 50bcdcc5
+- **Problem:** `let status = cd (p"/") { run.status true }?` followed by `print f"{status.exited()}"` fails both `xsht check` and `xsh` with err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: ground method has no registered parameter contract. Valid code cannot run, and ports must keep whole bodies inside the `cd` block to avoid it.
+- **Recommendation:** Register the parameter contract for Status methods (or the ground method the cd block's result resolves to) in the indexed IR, and add the repro as a native test.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -507,20 +525,11 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-431 · P3 · Adopt native Float sort for benchmark ratios after bootstrap qualification
-
-- **Area:** Dev tooling, performance
-- **Where:** `dev/performance/core_bench.xsh` (`ascending`, `describe_floats`, `ratio_spread`) and `dev/bootstrap/xsh-runtime.lock`
-- **Problem:** Current XSH sorts Float keys in IEEE 754 total order. The [native witness](https://github.com/laputa-systems/xsh/actions/runs/50370361648/job/155398323759) checks finite values, signed zeros, infinities, signed NaNs and stable equal keys. The developer bootstrap still pins `702157aa` for all three targets, where Float is not a SortKey, so the benchmark retains its insertion sort.
-- **Recommendation:** Wait for the ordinary bootstrap pin to support Float sorting. Then replace insertion sort on the measured nanosecond-ratio path and match normalized before/after reports on the same samples. Integer nanoseconds divided by a positive integer denominator produce finite ratios with no negative zero; preserve semantics for wider inputs to the exported `describe_floats` helper unless separately qualified. Keep Code Mode's `select_rank`: its [Python-facing rank and whole-report witnesses](https://github.com/laputa-systems/xsh/actions/runs/50370361648/job/155398323958) preserve each signed zero at its original numeric tie rank, whereas IEEE total order places negative zero first.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-433 · P3 · `require_exact` treats an optional field as required
 
 - **Area:** Stdlib, schema
 - **Where:** `require_exact` record schema checking
-- **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
+- **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". `.require(R)` has the same defect (seen porting niceforge scripts on release 50bcdcc5). A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
 - **Recommendation:** Accept a missing key for a field whose type is optional (binding null), keep rejecting unknown keys, and add a native test for both.
 - **Fix with:** root-cause
 - **Effort:** S
@@ -533,6 +542,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
 - **Fix with:** test-audit
 - **Effort:** S
+
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -611,6 +621,33 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** src/lint (the prefer-inferred-variant rule); repro: module `boot` exports `enum Boot { Direct, Firmware(FirmwareFiles) }` and `pure pick(boot: Boot)`; a caller with `use boot` writes `boot.pick(boot.Firmware(firmware))`
 - **Problem:** In a module that does `use boot`, `xsht lint` warns lint.prefer-inferred-variant on `boot.pick(boot.Firmware(firmware))` (qualifier the expected type makes redundant). Applying the suggestion, `boot.pick(Firmware(firmware))`, fails `xsht check` with err[check.unresolved-call]: unresolved pure function call `Firmware`. Reproduced on pinned xsh 70790e88 and release-c0f6d096. Consumers (found in laputa LAP-124) must ignore or suppress a warning whose fix does not compile.
 - **Recommendation:** Make the rule fire only where check resolves the unqualified variant from the expected type (a constructor call argument whose parameter type is an imported enum is not one today), or make check resolve it there; add a lint test pairing the warning with a check of the rewritten source.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-535 · P3 · `lint.unused-local` flags a parameter used only as a `< input` redirect
+
+- **Area:** Lint
+- **Where:** lint.unused-local read tracking for redirect operands; repro on release 50bcdcc5
+- **Problem:** In `proc feed(input: Path) -> Result[Int] { run cat < input\n Ok(0) }`, `xsht lint` warns `unused local variable input`, although the redirect reads it and the script runs. Scripts must suppress or restructure correct code.
+- **Recommendation:** Count a bare redirect operand as a read of the binding, with a lint test.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-536 · P3 · No cryptographic random source
+
+- **Area:** Stdlib
+- **Where:** `random.bytes` (documented as non-cryptographic); niceforge scripts/dogfood-ci.mjs uses crypto.randomBytes for tokens
+- **Problem:** XSH has no CSPRNG, so scripts that mint tokens, nonces or secret file names (niceforge's dogfood-ci.mjs) cannot be ported without shelling out to another tool.
+- **Recommendation:** Add `random.secure_bytes(n)` backed by getrandom(2) on Linux and getentropy on macOS, failing rather than falling back.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
+
+- **Area:** Stdlib, process
+- **Where:** process.run/process.spawn umask option; niceforge scripts/dogfood-ci.mjs runs children under umask 077 on macOS
+- **Problem:** The `umask:` option is rejected on macOS, so a portable script cannot start a child with a private umask; it blocks a faithful macOS port of niceforge's dogfood-ci.mjs.
+- **Recommendation:** Support `umask:` on Darwin in the child setup path (posix_spawn has no umask attribute, so set it in the pre-exec path the Linux backend uses), with a test on both platforms.
 - **Fix with:** none
 - **Effort:** S
 
@@ -713,6 +750,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-342 · P4 · A driver let in a nested block records its slot under the enclosing scope
 
 - **Area:** Runtime, evaluator, resources
@@ -757,13 +801,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add one forged store per case beside the existing test.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-364 · P4 · A hooked signal after the outcome runs its hook only after the current wait in a defer
 
@@ -942,6 +979,33 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Where:** `core/tests/test-gnu-chown.xsh`, `core/tests/test-dhcp-reference.xsh`, `core/tests/test-ping.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-uu-rm.xsh`, `core/tests/support/util_linux.xsh`, `tests/xsh/stdlib/fs_write_mode.xsh`
 - **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root.
 - **Recommendation:** Exercise the fixed reasons under the same missing-capability conditions with each provider, and vary the relevant host details where practical. Verify that the reason stays fixed and the captured stderr still distinguishes the conditions.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-538 · P4 · `fs.lock` creates a missing lock file with the process umask and takes no mode
+
+- **Area:** Stdlib, fs
+- **Where:** `fs.lock` (src/modules/fs.rs); niceforge scripts/test-controller-pilot.xsh works around it with write_new then chmod
+- **Problem:** A script that needs a 0600 lock file must create it with `write_new`, `chmod` it, then lock it, which leaves a window where the file has the umask's mode.
+- **Recommendation:** Add `mode:` to `fs.lock`, applied with O_CREAT so the file is created private.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-539 · P4 · `xsht test` exposes `ctx.xsh_bin` only when CARGO_BIN_EXE_xsh is set
+
+- **Area:** xsht
+- **Where:** xsht test context `ctx.xsh_bin`; niceforge tests/xsh run under a released xsht
+- **Problem:** Consumers running a released xsht outside Cargo cannot get the interpreter path from `ctx.xsh_bin`, so their tests find xsh through their own launcher instead.
+- **Recommendation:** Default `ctx.xsh_bin` to the xsh shipped beside the running xsht (or current_exe's sibling), keeping the environment override.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-540 · P4 · `FsRoot.mkdir(mode:)` clears an inherited setgid bit
+
+- **Area:** Stdlib, fs
+- **Where:** `FsRoot.mkdir` mode handling; usr tools/worktree-prepare `private_dir` works around it
+- **Problem:** mkdir(2) under a setgid directory keeps the setgid bit on the new directory; XSH's `mkdir(mode:)` drops it (apparently by applying the mode with chmod afterwards), so group-shared trees lose group inheritance.
+- **Recommendation:** Pass the mode to mkdir(2) and let the umask apply, or preserve S_ISGID when chmodding a directory created under a setgid parent; test under a setgid parent.
 - **Fix with:** none
 - **Effort:** S
 

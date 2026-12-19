@@ -2479,7 +2479,8 @@
         "ShlexSplit",
         "FsWatch",
         "PathResolveLenient",
-        "FsWriteNew"
+        "FsWriteNew",
+        "FsRewriteLocked"
       ]
     },
     "types.callable_contract": {
