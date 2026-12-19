@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 532
+Next: 533
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -605,6 +605,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
+### XSH-532 · P3 · lint.prefer-inferred-variant suggests an unqualified imported variant that check rejects
+
+- **Area:** Lint
+- **Where:** src/lint (the prefer-inferred-variant rule); repro: module `boot` exports `enum Boot { Direct, Firmware(FirmwareFiles) }` and `pure pick(boot: Boot)`; a caller with `use boot` writes `boot.pick(boot.Firmware(firmware))`
+- **Problem:** In a module that does `use boot`, `xsht lint` warns lint.prefer-inferred-variant on `boot.pick(boot.Firmware(firmware))` (qualifier the expected type makes redundant). Applying the suggestion, `boot.pick(Firmware(firmware))`, fails `xsht check` with err[check.unresolved-call]: unresolved pure function call `Firmware`. Reproduced on pinned xsh 70790e88 and release-c0f6d096. Consumers (found in laputa LAP-124) must ignore or suppress a warning whose fix does not compile.
+- **Recommendation:** Make the rule fire only where check resolves the unqualified variant from the expected type (a constructor call argument whose parameter type is an imported enum is not one today), or make check resolve it there; add a lint test pairing the warning with a check of the rewritten source.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -749,6 +758,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-364 · P4 · A hooked signal after the outcome runs its hook only after the current wait in a defer
 
 - **Area:** signals, hooks
@@ -757,13 +773,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** If hook latency in cleanup matters, run a not-yet-started hook from the wait without forwarding the signal to the defer's children.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-368 · P4 · Shared module fact rows: later-import-wins and collect-yield removal have no reachable input
 
