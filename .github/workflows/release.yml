@@ -21,6 +21,8 @@ env:
   CARGO_INCREMENTAL: 0
   # Releases ship LLVM-built binaries. Forge builds everything else.
   XSH_CODEGEN: llvm
+  # Linux releases link Crabc; XSH_LIBC=musl builds the stock musl fallback.
+  XSH_LIBC: crabc
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
   RELEASE_TAG: release-${{ github.event.workflow_run.head_sha || github.sha }}
 

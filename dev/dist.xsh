@@ -2,6 +2,7 @@
 use cargo_steps
 use context
 use docker
+use libc
 use stage as stages
 use targets
 use verify
@@ -76,6 +77,18 @@ export proc native_dist(
     inherited_cflags,
     ctx.darwin_deployment_target,
   )?
+  let crabc_product = if libc.dist_provider(ctx.target)? == libc.Crabc {
+    libc.product_root(ctx.root, ctx.target.triple)?
+  } else {
+    null
+  }
+  let selected_environment = if let product = crabc_product {
+    let host_linker = env.get_or(libc.linker_variable(ctx.target)?, "")?.trim()
+    libc.crabc_environment(ctx.target, environment, product.display(), ctx.root.display(),
+      if host_linker == "" { "cc" } else { host_linker })?
+  } else {
+    environment
+  }
   let build_std = cargo_words(env.get_or(build_std_variable, "-Z build-std=std")?)?
   let product_argv = [
     "cargo",
@@ -105,7 +118,7 @@ export proc native_dist(
       "cargo",
       product_argv,
       ctx.root,
-      environment,
+      selected_environment,
     ),
   )
   let test_tool_argv = [
@@ -132,11 +145,14 @@ export proc native_dist(
       "cargo",
       test_tool_argv,
       ctx.root,
-      environment,
+      selected_environment,
     ),
   )
   normalize(ctx)
   verify.verify_all(ctx, targets.native_execution(ctx.target, ctx.host_os, ctx.host_arch))
+  if let product = crabc_product {
+    verify.crabc_links(ctx, product)
+  }
 }
 
 ## Selects native or Docker distribution execution from the public policy value.

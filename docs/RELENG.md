@@ -20,8 +20,9 @@ rebuilds the standard library (`-Z build-std=std`) with
 aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
 `xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
-or fixture environment overrides. Linux products link statically against musl: with the
-host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
+or fixture environment overrides. Linux products link statically against Crabc, or
+against stock musl with `XSH_LIBC=musl` ([C library](#c-library)). The musl link uses the
+host's mold on x86_64 Linux hosts, and `rust-lld` (the image default) elsewhere.
 Every Linux product link passes `--build-id=sha1` (`build_id_link_argument` in
 `dev/targets.xsh`), so each product carries a content-derived
 `NT_GNU_BUILD_ID` note that names its build to the prepared-program cache, and
@@ -181,6 +182,65 @@ source in the previous image this added 28,888 bytes to `xsh`, 29,016 to
 musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 7.2% was accepted on 2026-11-07 as fixed libc cost in a 45 KB binary.
 
+## C library
+
+Linux `dist` products link [Crabc](https://github.com/joshuarli/crabc)'s sealed
+static product. `XSH_LIBC=musl` builds the stock musl products instead, and
+they stay the fallback. Every other build links musl: tests, CI, `cargo dev install`
+and the Release workflow's `test-runner` step, which builds and runs the
+suite from source rather than running the shipped bytes. `dev/libc.xsh` owns
+the selection.
+
+`dev/crabc.lock` pins one archive per Linux target: its release URL, size,
+SHA-256 and the Crabc commit. The release workflow in Crabc builds the
+archives reproducibly, so a later release with unchanged runtime sources has
+the same digests. A dist build installs the pinned archive into
+`$XDG_CACHE_HOME/laputa-tools/crabc/SHA256` on first use and mounts it
+read-only into the dist container. `XSH_CRABC` names an extracted archive
+directory to link instead, such as a local Crabc build. To take a new Crabc
+release, replace both lines with its URLs, sizes and digests.
+
+`dev/crabc-linker.sh` links each product as a static PIE with mold. It gives
+mold Crabc's `rcrt1.o`, `crti.o`, `libc.a`, `libcrabc-builtins.a`, `crtn.o`
+and unwinder in place of Rust's self-contained musl objects and
+`compiler_builtins`, in the order Crabc's own linker uses. It writes mold's
+`--trace` output beside the linker output. `dev/crabc-cc.sh` compiles the C
+dependencies (SQLite, zstd and the others) with the image's clang against
+Crabc's headers. The Crabc build adds `--cfg=rustix_use_libc`, so Rustix calls
+Crabc instead of making raw system calls, and `-C link-self-contained=no`.
+AArch64 also passes `-static-pie`. Build scripts and proc macros still link
+with the image's linker, because the host and target triples are the same.
+
+After the build, `dev/verify.xsh` requires one trace per product. The trace
+belongs to a linker output byte-identical to the product, names only Cargo
+outputs and Crabc files, and includes Crabc's CRT objects and `libc.a`. The
+check prints each product's SHA-256 and its count of `libc.a` members, so the
+build log is the link receipt. Every Linux product, on either C library, also
+fails verification with a program interpreter or a `DT_NEEDED` entry.
+
+### Qualified and shipped configurations
+
+Crabc's [matched promotion run 50409147603](https://github.com/joshuarli/crabc/actions/runs/50409147603)
+([evidence](https://github.com/joshuarli/crabc/blob/main/docs/evidence/xsh-promotion-2941d0c8.md))
+ran the full Rust and native suites on Crabc and stock musl on native x86-64
+and AArch64. It found 17,780 identical outcomes per architecture, no failure,
+and no skip outside the owner's classified skip classes. The shipped build
+differs from that run as follows.
+
+| Setting | Qualified | Shipped | Covered by the matched run |
+|---|---|---|---|
+| Crabc | `727c97e7d` | products of `9c2f10b23`, which adds the CRAB-42 fix (`MI_DEFAULT_ARENA_EAGER_COMMIT=0`) | no; Crabc's allocator data-limit test covers the fix |
+| Codegen | Forge `4aafc513`, no LLVM fallback | rustc's LLVM backend, as the musl release | no |
+| Link | Crabc's `owned_rust_link.py` with the Crabc image's mold | `dev/crabc-linker.sh` with mold from `PATH` (the image's mold 3.0.0 in the workflow; local Docker builds mount the host's mold): the same inputs, order and flags | inputs yes; linker build no |
+| C dependencies | the Crabc image's GCC with Crabc headers | the XSH image's clang 23 with Crabc headers | no |
+| XSH features | one build with `native-tests` in `xsh` and `xsht` | shipped `xsh` and `xshi` without `native-tests`, `xsht` built alone | `xsht` yes; `xsh` without test seams no |
+| Rustix backend, panic, location detail, `build-std`, allocator, Rust nightly | libc backend, `immediate-abort`, none, `std`, `xsh-allocator`, 2026-11-09 | the same | yes |
+| Target CPU | `x86-64-v3`; `neoverse-n2` without SVE | the same, as the musl release | yes |
+
+The joint guest gate is incomplete: run 50409147603 could not provision the
+x86-64 reflink guest, and the ARM reflink case ran outside a guest. The owner
+switched the default on 2026-12-19 with that gate open.
+
 ## Post-cutover Linux x86-64 size baseline
 
 [Hosted build and evidence](https://github.com/laputa-systems/xsh/actions/runs/49474669573/job/152303223813)
@@ -304,7 +364,7 @@ XSH is the fleet's integration point, so a release should not wait on a busy
 queue. When the workflow cannot start or finish promptly, any maintainer may
 build and publish the same release from their own hosts. Run the workflow's
 steps for each target, with the workflow's environment: `XSH_CODEGEN=llvm`,
-`CARGO_INCREMENTAL=0`, `XSH_SOURCE_REVISION=<sha>`, and
+`XSH_LIBC=crabc`, `CARGO_INCREMENTAL=0`, `XSH_SOURCE_REVISION=<sha>`, and
 `RELEASE_TAG=release-<sha>` for packaging.
 
 ```sh
