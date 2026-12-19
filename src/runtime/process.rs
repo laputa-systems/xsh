@@ -1316,6 +1316,13 @@ impl ManagedChild {
     pub fn process_group(&self) -> ProcessGroup {
         self.group
     }
+
+    /// The id of the process group this child leads. A child that shares the
+    /// caller's group, or was placed in another one, leads none.
+    pub fn group_id(&self) -> Option<u32> {
+        let leads = !self.group.pid_only && u32::try_from(self.group.pgid) == Ok(self.pid);
+        leads.then_some(self.pid)
+    }
 }
 
 pub fn run_inherit(invocation: &ProcessInvocation) -> Result<ProcessEnd, RunError> {
@@ -3335,15 +3342,32 @@ pub(crate) fn await_child_exit<'fd>(exit_fds: impl Iterator<Item = &'fd OwnedFd>
     }
 }
 
+/// How long a group is given to empty after SIGKILL before cancel reports it.
+const GROUP_KILL_LIMIT: Duration = Duration::from_secs(5);
+
+/// Cancels one child. A child that leads its own group ends the whole group:
+/// see `cancel_group_leader`. Any other child is signalled alone.
 #[allow(dead_code)]
 pub fn cancel_managed(
-    mut child: ManagedChild,
+    child: ManagedChild,
     signal: i32,
     kill_after: Duration,
 ) -> Result<Option<ProcessStatus>, RunError> {
     let group = child.process_group();
     group.signal(signal);
     let started = Instant::now();
+    if child.group_id().is_some() && !child.consumed {
+        return cancel_group_leader(child, group, started, kill_after);
+    }
+    cancel_child_only(child, group, started, kill_after)
+}
+
+fn cancel_child_only(
+    mut child: ManagedChild,
+    group: ProcessGroup,
+    started: Instant,
+    kill_after: Duration,
+) -> Result<Option<ProcessStatus>, RunError> {
     let mut killed = false;
     loop {
         match poll_managed(&mut child)? {
@@ -3362,6 +3386,157 @@ pub fn cancel_managed(
         }
         std::thread::sleep(WAIT_POLL);
     }
+}
+
+enum LeaderState {
+    Running,
+    ExitedUnreaped,
+    NotOurs,
+}
+
+/// Looks at the leader without reaping it, so its pid stays allocated.
+fn peek_leader(child: &ManagedChild) -> Result<LeaderState, RunError> {
+    let Some(pid) = i32::try_from(child.pid).ok().and_then(rprocess::Pid::from_raw) else {
+        return Err(RunError::new("wait", "child pid is out of range"));
+    };
+    loop {
+        match rprocess::waitid(
+            rprocess::WaitId::Pid(pid),
+            rprocess::WaitIdOptions::NOHANG
+                | rprocess::WaitIdOptions::EXITED
+                | rprocess::WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(_)) => return Ok(LeaderState::ExitedUnreaped),
+            Ok(None) => return Ok(LeaderState::Running),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::CHILD) => return Ok(LeaderState::NotOurs),
+            Err(error) => return Err(map_wait_error(io::Error::from(error))),
+        }
+    }
+}
+
+/// Ends the group the child leads. The leader stays an unreaped zombie until
+/// the last group signal is sent: POSIX does not reuse a process id before the
+/// process is reaped, nor, while a group with that id exists, before the group
+/// ends. The id therefore still names this group for every signal below.
+fn cancel_group_leader(
+    mut child: ManagedChild,
+    group: ProcessGroup,
+    started: Instant,
+    kill_after: Duration,
+) -> Result<Option<ProcessStatus>, RunError> {
+    let mut killed_at: Option<Instant> = None;
+    loop {
+        let leader_exited = match peek_leader(&child)? {
+            LeaderState::Running => false,
+            LeaderState::ExitedUnreaped => true,
+            LeaderState::NotOurs => return cancel_child_only(child, group, started, kill_after),
+        };
+        if leader_exited && !group_has_live_member(group.id()) {
+            break;
+        }
+        if killed_at.is_none() && started.elapsed() >= kill_after {
+            group.kill();
+            killed_at = Some(Instant::now());
+        } else if killed_at.is_some() && leader_exited {
+            group.kill();
+        }
+        if killed_at.is_some_and(|at| at.elapsed() >= GROUP_KILL_LIMIT) {
+            return Err(RunError::new(
+                "cancel",
+                "process group still has live members after SIGKILL",
+            ));
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+    match waitpid_blocking_until_exit(&mut child)? {
+        ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => {
+            child.consumed = true;
+            Ok(Some(status))
+        }
+        ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning => Ok(None),
+    }
+}
+
+/// Whether any process other than a zombie is still in the group. A zombie
+/// leader keeps the group id, and `kill(-pgid, 0)` succeeds for it, so the
+/// members are read from the process table. An unreadable table counts as
+/// alive, which waits for `kill_after` and then sends SIGKILL.
+#[cfg(target_os = "linux")]
+fn group_has_live_member(pgid: libc::pid_t) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.as_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read(Path::new("/proc").join(&name).join("stat")) else {
+            continue;
+        };
+        let Some(close) = stat.iter().rposition(|&byte| byte == b')') else {
+            return true;
+        };
+        let mut fields = stat[close + 1..]
+            .split(u8::is_ascii_whitespace)
+            .filter(|field| !field.is_empty());
+        let state = fields.next();
+        let _parent = fields.next();
+        let member = fields
+            .next()
+            .and_then(|field| std::str::from_utf8(field).ok())
+            .and_then(|field| field.parse::<libc::pid_t>().ok());
+        if member == Some(pgid) && !matches!(state, Some(b"Z" | b"X")) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn group_has_live_member(pgid: libc::pid_t) -> bool {
+    use std::ffi::c_void;
+    const PROC_PGRP_ONLY: u32 = 2;
+    const SZOMB: u32 = 5;
+    let Ok(group) = u32::try_from(pgid) else {
+        return true;
+    };
+    // SAFETY: a null buffer of size zero asks proc_listpids only for the byte count.
+    let needed = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, std::ptr::null_mut(), 0) };
+    let Ok(needed) = usize::try_from(needed) else {
+        return true;
+    };
+    let mut pids = vec![0i32; needed / size_of::<i32>() + 16];
+    let capacity = i32::try_from(pids.len() * size_of::<i32>()).unwrap_or(i32::MAX);
+    // SAFETY: `pids` owns at least `capacity` writable bytes.
+    let returned = unsafe {
+        libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast::<c_void>(), capacity)
+    };
+    let Ok(returned) = usize::try_from(returned) else {
+        return true;
+    };
+    pids.iter().take(returned / size_of::<i32>()).filter(|pid| **pid > 0).any(|&pid| {
+        // SAFETY: proc_bsdinfo is a plain C struct for which all-zero bytes are valid.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: `info` is a writable proc_bsdinfo of `size` bytes.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast::<c_void>(),
+                size,
+            )
+        };
+        read == size && info.pbi_status != SZOMB && info.pbi_pgid == group
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn group_has_live_member(_pgid: libc::pid_t) -> bool {
+    true
 }
 
 pub fn release_to_reaper(mut child: ManagedChild) {
@@ -5858,6 +6033,7 @@ mod tests {
         assert_eq!(child.cwd, cwd);
         assert!(child.env_overlay.is_empty());
         assert!(!child.detached);
+        assert_eq!(child.group_id(), Some(child.pid));
 
         let status = cancel_managed(child, libc::SIGTERM, Duration::from_millis(10))
             .expect("cancel managed child")

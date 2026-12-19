@@ -5536,7 +5536,8 @@ server.cancel(signal: "TERM", kill_after: 2s)
   ProcessError]`. After an error it keeps draining the remaining handles,
   then returns the first error without partial statuses.
 - `handle.cancel(signal: "TERM", kill_after: 2s)` signals the child's process
-  group, sends `SIGKILL` after `kill_after` if needed, reaps it, and returns
+  group, sends `SIGKILL` to the group after `kill_after` while any member is
+  alive (also once the leader has exited), reaps the leader last, and returns
   `Result[Unit, ProcessError]`. Cancelling is idempotent: on a handle whose
   child has already exited, or that a `wait`, an earlier `cancel`, or its
   owning scope (11.8) has already consumed, it does nothing and returns
@@ -5545,7 +5546,8 @@ server.cancel(signal: "TERM", kill_after: 2s)
 - Nonzero exits and signal deaths are `Status` data. Setup failures, timeouts,
   cancellation, and invalid handles are `ProcessError`. A trailing `?` applies
   to the whole `spawn`, `wait`, or `cancel` expression.
-- A handle exposes `pid`, `command`, `argv`, and `detached`, which stay
+- A handle exposes `pid`, `group_id` (the group the child leads, `null` with
+  `same_group`), `command`, `argv`, and `detached`, which stay
   readable after the child is gone. `command` is the target and `argv` the
   vector the child received, `argv[0]` first. The first `wait` or `cancel` consumes the
   child; a later `wait` through any alias fails with `ProcessError.Unknown`,
