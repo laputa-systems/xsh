@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 531
+Next: 532
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -596,6 +596,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
+### XSH-531 · P3 · `par-map` collects its whole input before downstream stages see results
+
+- **Area:** Streams
+- **Where:** docs/SPEC.md 13.5 (Configuration and parallelism: the eager stage and the work-list exception)
+- **Problem:** Unproven. Except for a queue piped straight into one `par-map` consumed by a `for` loop, `par-map` is an eager stage: it maps every item before the next stage receives any result. A fan-out pipeline therefore holds all results in memory and cannot overlap downstream work or stop early. No fleet consumer has yet been shown to pay for this.
+- **Recommendation:** First find a Buildlib or repomod pipeline that pays for the eager stage and measure the cost. If one does, make `par-map` stream results to the next stage with a bounded in-flight window for backpressure, keep its result order and error rules, and prove parity with the eager stage on the existing `par-map` tests.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -749,6 +758,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-368 · P4 · Shared module fact rows: later-import-wins and collect-yield removal have no reachable input
 
 - **Area:** Checker, tests
@@ -757,13 +773,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Decide whether imports can ever overlap (for example one module checked under two args domains in one load). If not, simplify publish_rows to plain insertion and drop the removal; if so, add the input that reaches it.
 - **Fix with:** none
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-371 · P4 · A list built by `map` at a module contract type is refused as `expected List[Module], found List[Module]`
 
