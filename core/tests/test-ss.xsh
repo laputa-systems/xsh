@@ -296,8 +296,13 @@ test test_ss_extended_and_timer_text { |ctx|
   let ran = ss(ctx, ["-tneH", f"sport = :{scene.a} and dport = :{scene.ca}"])?
   assert ran.status == 0, ran.stderr
   assert rx"^ESTAB 100    0      127\.0\.0\.1:[0-9]{5} 127\.0\.0\.1:[0-9]{5} uid:[0-9]+ ino:[0-9]+ sk:[0-9a-f]+ cgroup:\S+ <->\n$".matches(ran.stdout) or rx"^ESTAB 100    0      127\.0\.0\.1:[0-9]{5} 127\.0\.0\.1:[0-9]{5} ino:[0-9]+ sk:[0-9a-f]+ cgroup:\S+ <->\n$".matches(ran.stdout), ran.stdout
-  let six = ss(ctx, ["-tlneH", f"sport = :{scene.b}"])?
-  assert six.stdout.lines().len() == 1
+  let six = ss(ctx, ["-6tlneH", f"src [::1]:{scene.b}"])?
+  assert six.status == 0, six.stderr
+  let six_lines = six.stdout.lines()
+  assert six_lines.len() == 1, six.stdout
+  let fields = six_lines[0].fields()
+  assert fields.len() >= 5, six.stdout
+  assert fields[0] == "LISTEN" and fields[3] == f"[::1]:{scene.b}" and fields[4] == "[::]:*", six.stdout
   assert has(six.stdout, " v6only:1 <->"), six.stdout
 
   # A half-closed connection shows its shutdown directions and, with -o, the
