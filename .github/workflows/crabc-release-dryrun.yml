@@ -11,6 +11,7 @@ env:
   XSH_CODEGEN: llvm
   XSH_LIBC: crabc
   CRABC_RUN: "50436398386"
+  RELEASE_TAG: dryrun-${{ github.sha }}
 
 jobs:
   package-linux:
