@@ -420,9 +420,50 @@ impl PreparedSchema {
                         continue;
                     }
                     let field_path = SchemaPath::Field(path, *field);
-                    let selected = super::lowered_run::lowered_record_field_value(&value, *field)
-                        .ok_or_else(|| failure(format!("missing required field {field}")))?;
+                    let selected =
+                        match super::lowered_run::lowered_record_field_value(&value, *field) {
+                            Some(selected) => selected,
+                            None if !lexical
+                                && policy != UnknownFields::Strip
+                                && matches!(&**schema, Self::Optional(_)) =>
+                            {
+                                match &mut value {
+                                    LoweredValue::Record(values) => {
+                                        Arc::make_mut(values).insert(
+                                            Arc::from(field.as_str().as_str()),
+                                            LoweredValue::Null,
+                                        );
+                                    }
+                                    LoweredValue::RecordVec(values) => {
+                                        Arc::make_mut(values).push((*field, LoweredValue::Null));
+                                    }
+                                    LoweredValue::Stats {
+                                        blanks,
+                                        code,
+                                        comments,
+                                    } => {
+                                        let mut values = super::lowered_inline_stats_to_record_vec(
+                                            *blanks, *code, *comments,
+                                        );
+                                        values.push((*field, LoweredValue::Null));
+                                        value = LoweredValue::RecordVec(Arc::new(values));
+                                    }
+                                    LoweredValue::StatsBlob(stats) => {
+                                        let mut values = stats.to_record_vec();
+                                        values.push((*field, LoweredValue::Null));
+                                        value = LoweredValue::RecordVec(Arc::new(values));
+                                    }
+                                    _ => unreachable!("record representations were checked"),
+                                }
+                                continue;
+                            }
+                            None => return Err(failure(format!("missing required field {field}"))),
+                        };
                     let was_map = matches!(selected, LoweredValue::Map(_));
+                    let was_compact_record = matches!(
+                        selected,
+                        LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)
+                    );
                     let storage = match &selected {
                         LoweredValue::Module(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_) => Some(selected.clone()),
                         _ => None,
@@ -438,6 +479,7 @@ impl PreparedSchema {
                         projected.push((*field, converted));
                     } else if lexical || policy != UnknownFields::Preserve || schema.rebuilds_value() || changed_storage
                         || was_map && matches!(converted, LoweredValue::Record(_))
+                        || was_compact_record && matches!(converted, LoweredValue::RecordVec(_))
                     {
                         *super::lowered_ops::lowered_record_field_mut(&mut value, *field, span)? =
                             converted;
