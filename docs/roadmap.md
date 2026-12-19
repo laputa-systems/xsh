@@ -315,9 +315,6 @@ run covers it ([C library](RELENG.md#c-library)).
 
 Open follow-ups:
 
-- Publish the Crabc release of the sealed static product ([crabc #59](https://github.com/joshuarli/crabc/pull/59))
-  and point `dev/crabc.lock` at its assets. Until then the lock names the
-  expected release, and Crabc release builds fail at download.
 - Finish the joint guest gate. Run 50409147603 could not provision the x86-64
   reflink guest, and the ARM reflink case passed only outside a guest.
 

@@ -229,7 +229,7 @@ differs from that run as follows.
 
 | Setting | Qualified | Shipped | Covered by the matched run |
 |---|---|---|---|
-| Crabc | `727c97e7d` | products of `9c2f10b23`, which adds the CRAB-42 fix (`MI_DEFAULT_ARENA_EAGER_COMMIT=0`) | no; Crabc's allocator data-limit test covers the fix |
+| Crabc | `727c97e7d` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba), which adds the CRAB-42 fix (`MI_DEFAULT_ARENA_EAGER_COMMIT=0`) | no; Crabc's allocator data-limit test covers the fix |
 | Codegen | Forge `4aafc513`, no LLVM fallback | rustc's LLVM backend, as the musl release | no |
 | Link | Crabc's `owned_rust_link.py` with the Crabc image's mold | `dev/crabc-linker.sh` with mold from `PATH` (the image's mold 3.0.0 in the workflow; local Docker builds mount the host's mold): the same inputs, order and flags | inputs yes; linker build no |
 | C dependencies | the Crabc image's GCC with Crabc headers | the XSH image's clang 23 with Crabc headers | no |
