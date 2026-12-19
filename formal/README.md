@@ -1,6 +1,6 @@
 # XSH formal project
 
-This maintenance project uses Lean 4.35.0, pinned in [`lean-toolchain`](lean-toolchain).
+This maintenance project uses Lean 4.37.1, pinned in [`lean-toolchain`](lean-toolchain) and in the [Buildlib source lock](lean-sources.lock.json) for CI.
 Cargo builds and XSH products do not depend on Lean. [`Xsh.lean`](Xsh.lean)
 imports mathematical models of selected XSH behavior. A `SPEC_PROVED` theorem
 proves a property of its Lean definitions; it does not establish correspondence

@@ -1,0 +1,42 @@
+name: Setup pinned Lean
+description: Install the Lean release selected by the formal Buildlib source lock
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        repository: laputa-systems/buildlib
+        ref: 243d39374362d115aaa50bf101ef53d3fcf93fe7
+        path: .work/lean-buildlib
+        persist-credentials: false
+        sparse-checkout: src/buildlib/xsh
+
+    - name: Install the Lean archive through Buildlib
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/ARM64) bootstrap=aarch64-unknown-linux-musl; target=aarch64-unknown-linux-gnu ;;
+          Linux/X64) bootstrap=x86_64-unknown-linux-musl; target=x86_64-unknown-linux-gnu ;;
+          *) echo "::error::unsupported Lean host: $RUNNER_OS/$RUNNER_ARCH"; exit 1 ;;
+        esac
+        work="$(mktemp -d "$RUNNER_TEMP/lean.XXXXXXXX")"
+        lean_bin="$(XSH_MODULE_PATH="$GITHUB_WORKSPACE/.work/lean-buildlib/src/buildlib/xsh" \
+          dev/bootstrap/xsh-run "$bootstrap" dev/bootstrap/xsh-runtime.lock "$GITHUB_ACTION_PATH/install.xsh" -- \
+          formal/lean-sources.lock.json formal/lean-toolchain "$target" "$work")"
+        for tool in lean lake; do
+          path="$lean_bin/$tool"
+          test -f "$path"
+          test ! -L "$path"
+          test -x "$path"
+        done
+        pin="$(cat formal/lean-toolchain)"
+        version="${pin#leanprover/lean4:v}"
+        identity="$("$lean_bin/lean" --version)"
+        case "$identity" in
+          "Lean (version $version, $target, "*) ;;
+          *) echo "::error::unexpected Lean version or target: $identity"; exit 1 ;;
+        esac
+        printf '%s\n' "$identity"
+        "$lean_bin/lake" --version
+        printf '%s\n' "$lean_bin" >>"$GITHUB_PATH"
