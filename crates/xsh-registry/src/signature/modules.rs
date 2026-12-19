@@ -2134,6 +2134,15 @@ fn fs_module() -> ModuleSig {
             ),
         ),
         (
+            "rewrite_locked",
+            sig(
+                vec![param("lock", fs_lock_type()), param("data", Type::Bytes)],
+                result(Type::Unit),
+                false,
+                RuntimeOp::FsRewriteLocked,
+            ),
+        ),
+        (
             "lock_identity",
             sig(
                 vec![param("lock", fs_lock_type())],
