@@ -19,7 +19,7 @@ classify() {
     *) echo unadmitted ;;
   esac
 }
-output= unwind= pie= next=
+output='' unwind='' pie='' next=''
 for argument do
   if [ -n "$next" ]; then
     [ "$next" = -o ] && output=$argument
@@ -41,7 +41,7 @@ set -- "$@" -static -pie --no-dynamic-linker --no-undefined --eh-frame-hdr --gc-
   -z text -z noexecstack -z relro -z now -e _start --trace -o "$output"
 for category in option start object archive native; do
   [ "$category" = start ] && { set -- "$@" "$lib/rcrt1.o" "$lib/crti.o"; continue; }
-  remaining=$original next=
+  remaining=$original next=''
   for argument do
     [ "$remaining" -gt 0 ] || break
     remaining=$((remaining - 1))

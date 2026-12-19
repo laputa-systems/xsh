@@ -18,8 +18,7 @@ use targets
 export error LibcError =
   UnknownProvider(value: Str) |
   InvalidLock(detail: Str) |
-  MissingProduct(detail: Str) |
-  UnlinkedProduct(detail: Str)
+  MissingProduct(detail: Str)
 
 ## The C library a Linux distribution product links.
 export enum Provider { Crabc, Musl }
