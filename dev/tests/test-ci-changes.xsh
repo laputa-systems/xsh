@@ -3,6 +3,9 @@ use ci_changes as changes
 const REPO = "o/r"
 const WORKFLOW = ".github/workflows/ci.yml"
 const OTHER_WORKFLOW = ".github/workflows/lint.yml"
+const T1 = "2026-12-19T01:00:00Z"
+const T2 = "2026-12-19T02:00:00Z"
+const T3 = "2026-12-19T03:00:00Z"
 const BEFORE = "1111111111111111111111111111111111111111"
 type Capture = {status: Status, stdout: Str, stderr: Str}
 ## A push that a fake run lookup answers for, and what the run lookup returned for the tip it replaced.
@@ -392,10 +395,193 @@ test test_a_source_push_runs_everything_with_or_without_a_passing_tip { |ctx|
   let _ = expect_ci(ctx, "a source push onto a passing tip", source, true, "push", before: source.base, rows: passing, tip: source.base)?
 }
 
+## A linear master: the base commit, then one commit per step. `shas` lists them oldest first.
+type History = {root: Path, shas: List[Str]}
+
+proc linear(ctx: TestContext, steps: List[Map[Str]]) -> Result[History] {
+  let root = base_repository(ctx)?
+  var shas = [git(root, "rev-parse", "HEAD")?]
+  for files in steps {
+    commit_files(root, files)
+    shas += [git(root, "rev-parse", "HEAD")?]
+  }
+
+  {root: root, shas: shas}
+}
+
+pure prose(n: Int) -> Map[Str] {
+  {"TODO.md": f"tickets {n}\n"}
+}
+
+pure code(n: Int) -> Map[Str] {
+  {"src/lib.rs": f"// change {n}\n"}
+}
+
+pure tagged(tag: Str, at: Str?, draft = false) -> changes.ReleaseRow {
+  {tagName: tag, isDraft: draft, publishedAt: at}
+}
+
+pure released(commit: Str, at: Str?, draft = false) -> changes.ReleaseRow {
+  tagged(f"release-{commit}", at, draft)
+}
+
+## Runs the release mode at `sha` in the history's checkout against a fake gh that
+## lists `rows` as the published releases, or fails when `fail_lookup` is set.
+proc release(ctx: TestContext, at: History, sha: Str, rows: List[changes.ReleaseRow], event = "workflow_run", fail_lookup = false) -> Result[Capture] {
+  let fake = test.temp_dir(ctx, name: "ci-changes-releases")?
+  fp"{fake}/releases.json".write(json.encode(rows)?)
+  fp"{fake}/gh".write(r"""#!/bin/sh
+dir=$(dirname "$0")
+[ -z "$FAKE_FAIL" ] || { echo "fixture API failure" >&2; exit 69; }
+case "$*" in
+  "release list --repo o/r --limit 100 --json tagName,isDraft,publishedAt") cat "$dir/releases.json" ;;
+  *) echo "unexpected gh request: $*" >&2; exit 70 ;;
+esac
+""", mode: 0o755)
+  let path = e"PATH"?
+  let script = fp"{fs.cwd()?}/dev/ci_changes.xsh"
+  let table = fp"{fs.cwd()?}/dev/ci-changed-paths.txt"
+  cd (at.root) {
+    env ({PATH: f"{fake}:{path}", FAKE_FAIL: if fail_lookup { "yes" } else { "" }}) {
+      let result = run.capture --text $ctx.xsh_bin $script -- release $table $REPO $sha $event
+      {status: result.status, stdout: result.stdout, stderr: result.stderr}
+    }?
+  }?
+}
+
+proc expect_skip(ctx: TestContext, label: Str, at: History, sha: Str, rows: List[changes.ReleaseRow], tag: Str) -> Result[Capture] {
+  let got = release(ctx, at, sha, rows)?
+  assert got.status.ok and got.stdout == f"skip {tag}\n" and got.stderr == "", f"{label}: want skip {tag}, got {got.stdout} {got.stderr}"
+  got
+}
+
+proc expect_publish(ctx: TestContext, label: Str, at: History, sha: Str, rows: List[changes.ReleaseRow], event = "workflow_run", fail_lookup = false) -> Result[Capture] {
+  let got = release(ctx, at, sha, rows, event:, fail_lookup:)?
+  assert got.status.ok and got.stdout == "publish\n", f"{label}: want publish, got {got.stdout} {got.stderr}"
+  assert got.stderr.starts_with("ci_changes: publishing: "), f"{label}: the reason is not given: {got.stderr}"
+  got
+}
+
+test test_prose_since_the_last_release_is_not_published_again { |ctx|
+  let at = linear(ctx, [code(1), prose(2), {"docs/roadmap.md": "plan 3\n"}, {"docs/rfc/a.md": "rfc\n"}])?
+  let last = at.shas[1]
+  let rows = [released(last, T1)]
+  let _ = expect_skip(ctx, "prose after the release", at, at.shas[4], rows, f"release-{last}")?
+  let _ = expect_skip(ctx, "the release commit itself", at, last, rows, f"release-{last}")?
+}
+
+test test_a_code_change_behind_a_prose_commit_is_still_published { |ctx|
+  # The commit before the newest is code that no release covers: the release run for
+  # it was superseded while this one waited, so the parent diff would be prose only.
+  let at = linear(ctx, [code(1), prose(2), code(3), prose(4)])?
+  let rows = [released(at.shas[1], T1)]
+  let got = expect_publish(ctx, "code between the release and a prose commit", at, at.shas[4], rows)?
+  assert "src/lib.rs" in got.stderr and f"release-{at.shas[1]}" in got.stderr, got.stderr
+  let _ = expect_publish(ctx, "a code commit", at, at.shas[3], rows)?
+}
+
+test test_a_file_moved_out_of_a_covered_path_is_published { |ctx|
+  let at = linear(ctx, [code(1)])?
+  let rows = [released(at.shas[1], T1)]
+  let _ = git(at.root, "mv", "src/lib.rs", "docs/roadmap-lib.md")?
+  let _ = git(at.root, "commit", "-q", "-m", "move")?
+  let sha = git(at.root, "rev-parse", "HEAD")?
+  let _ = expect_publish(ctx, "a source file moved into the docs", at, sha, rows)?
+}
+
+test test_a_release_that_is_not_an_ancestor_is_published { |ctx|
+  let at = linear(ctx, [prose(1)])?
+  let _ = git(at.root, "switch", "-q", "-c", "side", at.shas[0])?
+  commit_files(at.root, {"docs/design/side.md": "side\n"})
+  let side = git(at.root, "rev-parse", "HEAD")?
+  let _ = git(at.root, "switch", "-q", "master")?
+  let got = expect_publish(ctx, "a release on another line of history", at, at.shas[1], [released(side, T1)])?
+  assert "is not an ancestor" in got.stderr, got.stderr
+  let unknown = "3333333333333333333333333333333333333333"
+  let missing = expect_publish(ctx, "a release commit the checkout does not have", at, at.shas[1], [released(unknown, T1)])?
+  assert "cannot compare" in missing.stderr, missing.stderr
+}
+
+test test_a_failed_lookup_is_published_and_says_why { |ctx|
+  let at = linear(ctx, [prose(1)])?
+  let rows = [released(at.shas[0], T1)]
+  let _ = expect_skip(ctx, "the same prose change when the lookup works", at, at.shas[1], rows, f"release-{at.shas[0]}")?
+  let got = expect_publish(ctx, "a failed release lookup", at, at.shas[1], rows, fail_lookup: true)?
+  assert "fixture API failure" in got.stderr, got.stderr
+  let unreadable = test.temp_dir(ctx, name: "ci-changes-garbage")?
+  fp"{unreadable}/gh".write("#!/bin/sh\necho 'not json'\n", mode: 0o755)
+  let path = e"PATH"?
+  let script = fp"{fs.cwd()?}/dev/ci_changes.xsh"
+  let table = fp"{fs.cwd()?}/dev/ci-changed-paths.txt"
+  let sha = at.shas[1]
+  cd (at.root) {
+    env ({PATH: f"{unreadable}:{path}"}) {
+      let garbled = run.capture --text $ctx.xsh_bin $script -- release $table $REPO $sha workflow_run
+      assert garbled.status.ok and garbled.stdout == "publish\n", garbled.stderr
+    }
+  }?
+}
+
+test test_a_manual_dispatch_always_publishes { |ctx|
+  let at = linear(ctx, [prose(1)])?
+  let rows = [released(at.shas[0], T1)]
+  let _ = expect_publish(ctx, "a dispatch of a prose-only change", at, at.shas[1], rows, event: "workflow_dispatch")?
+  let _ = expect_publish(ctx, "a dispatch whose lookup would fail", at, at.shas[1], rows, event: "workflow_dispatch", fail_lookup: true)?
+}
+
+test test_no_published_release_is_published_not_skipped { |ctx|
+  let at = linear(ctx, [prose(1)])?
+  let cases: List[List[changes.ReleaseRow]] = [
+    [],
+    [released(at.shas[0], null, draft: true)],
+    [tagged("v1.0.0", T1)],
+    [tagged(f"release-{at.shas[0].byte_slice(0, 12)}", T1)],
+  ]
+  for rows in cases {
+    let got = expect_publish(ctx, "no usable release", at, at.shas[1], rows)?
+    assert "no published release" in got.stderr, got.stderr
+  }
+}
+
+test test_the_newest_publication_is_the_one_compared_with { |ctx|
+  let at = linear(ctx, [code(1), prose(2), code(3), prose(4)])?
+  let old = released(at.shas[1], T1)
+  let newer = released(at.shas[3], T2)
+  let _ = expect_skip(ctx, "the newest release listed last", at, at.shas[4], [old, newer], f"release-{at.shas[3]}")?
+  let _ = expect_skip(ctx, "the newest release listed first", at, at.shas[4], [newer, old], f"release-{at.shas[3]}")?
+  let draft = released(at.shas[4], null, draft: true)
+  let _ = expect_skip(ctx, "a draft of the commit itself is not a release", at, at.shas[4], [old, newer, draft], f"release-{at.shas[3]}")?
+  let _ = expect_publish(ctx, "only the older release published", at, at.shas[4], [old])?
+}
+
+test test_the_decision_names_the_paths_that_keep_a_release_alive {
+  let table = real_table()?
+  let skipped = changes.decide(table, "release-a", ["TODO.md", "docs/rfc/x.md"])
+  assert skipped == changes.Skip("release-a")
+  assert changes.decide(table, "release-a", []) == changes.Skip("release-a")
+  let kept = changes.decide(table, "release-a", ["TODO.md", "src/lib.rs", "docs/roadmap.md", "new.thing"])
+  assert kept == changes.Publish(.Changed("release-a", ["src/lib.rs", "new.thing"]))
+}
+
+test test_the_newest_release_is_a_published_release_sha_tag {
+  let sha = "0123456789abcdef0123456789abcdef01234567"
+  let other = "89abcdef0123456789abcdef0123456789abcdef"
+  assert changes.newest_release([]) == null
+  assert changes.newest_release([released(sha, T1)]) == f"release-{sha}"
+  assert changes.newest_release([released(sha, T1), released(other, T2)]) == f"release-{other}"
+  assert changes.newest_release([released(other, T2), released(sha, T1)]) == f"release-{other}"
+  assert changes.newest_release([released(other, T3, draft: true), released(sha, T1)]) == f"release-{sha}"
+  assert changes.newest_release([released(sha, null)]) == null
+  for tag in ["v1", "release-", f"release-{sha}0", f"release-{sha.byte_slice(1)}", f"release-{sha.upper()}", f"nightly-{sha}", f"xrelease-{sha}"] {
+    assert changes.newest_release([tagged(tag, T3), released(sha, T1)]) == f"release-{sha}", tag
+  }
+  assert changes.release_commit(f"release-{sha}") == sha
+}
+
 test test_the_command_line_is_checked { |ctx|
   let script = fp"{fs.cwd()?}/dev/ci_changes.xsh"
   let table = fp"{fs.cwd()?}/dev/ci-changed-paths.txt"
-  for arguments in [[], ["paths"], ["ci", "table", "o/r"], ["aggregate"], ["other"]] {
+  for arguments in [[], ["paths"], ["ci", "table", "o/r"], ["release", "table", "o/r", "sha"], ["release", "table", "o/r", "sha", "push", "extra"], ["aggregate"], ["other"]] {
     let result = run.capture --text $ctx.xsh_bin $script -- @arguments
     assert ! result.status.ok and result.stdout == "", f"{arguments.join(" ")}: {result.stderr}"
   }

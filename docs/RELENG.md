@@ -350,7 +350,14 @@ Git LFS on the guest before enabling LFS checkout.
 
 `.github/workflows/release.yml` checks when Test or Lint finishes on a push to
 master. Publication requires the latest exact-commit push run of both workflows
-to pass. A commit that already has its release is skipped. The prerelease
+to pass. A commit that already has its release is skipped. So is a commit whose
+changes since the newest published release touch only paths that
+`dev/ci-changed-paths.txt` skips (tickets, the roadmap and dated records): its
+shipped bytes cannot differ, and the run reports a `Release skipped` notice
+naming that release. The comparison is with the newest release rather than the
+parent, because the workflow drops superseded waiting runs. A dispatch, no prior
+release, a release that is not an ancestor, a failed lookup and any other path
+publish. The prerelease
 publishes as soon as the Linux assets are built, using `cargo dev release
 validate|archive --targets` for the Linux triples. The Darwin assets, their archive and the full `SHA256SUMS` are
 added when the macOS build finishes, after a check that the Linux

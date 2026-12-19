@@ -1,5 +1,7 @@
 # The one table that maps a change's paths to the CI job groups it must run
-# (dev/ci_changes.xsh reads it; .github/workflows/ci.yml gates its jobs on it).
+# (dev/ci_changes.xsh reads it; .github/workflows/ci.yml gates its jobs on it, and
+# .github/workflows/release.yml publishes only when a change since the newest release touches a
+# group, because a release builds a subset of what the test group builds).
 #
 # @groups names the job groups. Each other line is PATTERN GROUPS:
 #   PATTERN  a glob over the repository-relative path; * matches any run of characters, / included

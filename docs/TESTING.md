@@ -1167,8 +1167,14 @@ master green. The `test-gate` checks (`Test on Ubuntu (rust)` and
 `Test on Ubuntu (native)`) always report: `dev/ci_changes.xsh -- aggregate` passes
 a skipped job only when the filter asked for the skip, and fails a failed,
 cancelled or unexpectedly skipped one. A pull request run the filter skipped
-uploads no `test-tree-TREE` artifact, so a later push never reuses it. Prove a
-change to the table with `xsht test dev/tests/test-ci-changes.xsh`.
+uploads no `test-tree-TREE` artifact, so a later push never reuses it.
+
+The Release workflow reads the same table with `dev/ci_changes.xsh -- release`: it
+diffs the commit against the newest published release, and when no changed path
+maps to a group it skips the build and the publication with a `Release skipped`
+notice. The workflow's [release publication](RELENG.md#with-the-workflow) lists
+the cases that publish anyway. Prove a change to the table or to either use
+with `xsht test dev/tests/test-ci-changes.xsh`.
 
 ## Host trace corpus
 

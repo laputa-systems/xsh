@@ -2,6 +2,7 @@
 ##!
 ##!     xsh dev/ci_changes.xsh -- paths TABLE PATH...
 ##!     xsh dev/ci_changes.xsh -- ci TABLE REPOSITORY WORKFLOW
+##!     xsh dev/ci_changes.xsh -- release TABLE REPOSITORY SHA EVENT
 ##!     [SKIPPED_OK=true] xsh dev/ci_changes.xsh -- aggregate JOB=RESULT...
 ##!
 ##! TABLE is the one checked-in table (dev/ci-changed-paths.txt). Each mapping mode
@@ -19,6 +20,16 @@
 ##! path no rule names all turn every group on: a filter that cannot tell what
 ##! changed runs everything. The lookup needs `gh` and GH_TOKEN with actions: read.
 ##!
+##! `release` decides whether the Release workflow publishes SHA. It prints `publish`,
+##! or `skip TAG` when no path changed since the newest published release TAG maps
+##! to any group, so the products would be the same. It compares with that release's
+##! commit rather than SHA's parent, because the release workflow drops superseded
+##! waiting runs and a parent comparison could leave a code change unreleased behind a
+##! prose commit. A manual dispatch, no published release, a release commit that is
+##! not an ancestor of SHA, a failed lookup or diff and any path no rule skips all
+##! print `publish`, with the reason on stderr. The commits must be in the checkout's
+##! history, and the lookup needs `gh` and GH_TOKEN.
+##!
 ##! `aggregate` reduces the `needs.JOB.result` of each job a required check waits for
 ##! to one verdict. A job passes when it succeeded, or when it was skipped and the
 ##! caller says the path filter skipped it (SKIPPED_OK=true, set from the filter's own
@@ -26,6 +37,8 @@
 ##! and a list with no jobs all fail the check.
 
 use ci_reuse
+
+const RELEASE_TAG = rx"^release-([0-9a-f]{40})$"
 
 ## A workflow run as GitHub lists it.
 export type RunRow = {path: Str, status: Str, conclusion: Str?, run_number: Int, run_attempt: Int}
@@ -53,7 +66,7 @@ export error TableError =
   UndeclaredGroup(line: Int, group: Str)
 
 ## The event that started the run, as far as the filter tells them apart.
-export enum Event { PullRequestEvent, PushEvent, OtherEvent(Str) }
+export enum Event { PullRequestEvent, PushEvent, DispatchEvent, OtherEvent(Str) }
 
 ## Where a pushed ref points.
 export enum RefKind { Branch, Elsewhere(Str) }
@@ -90,8 +103,29 @@ export type Job = {name: Str, result: JobResult}
 ## An aggregate entry that is not `JOB=RESULT`.
 export error JobError = Malformed(entry: Str)
 
+## A release as `gh release list` reports it; a draft has no publication time.
+export type ReleaseRow = {tagName: Str, isDraft: Bool, publishedAt: Str?}
+
+## Why a release is published rather than skipped.
+export enum Publishing {
+  Manual,
+  NoPriorRelease,
+  NotDescended(Str),
+  Unknown(Str),
+  Changed(Str, List[Str]),
+}
+
+## Whether the Release workflow publishes, or skips because only the paths the table
+## skips changed since the named release.
+export enum Decision { Publish(Publishing), Skip(Str) }
+
 ## The command line.
-export enum Action { Paths(Str, List[Str]), Ci(Str, Str, Str), Aggregate(List[Str]) }
+export enum Action {
+  Paths(Str, List[Str]),
+  Ci(Str, Str, Str),
+  Release(Str, Str, Str, Event),
+  Aggregate(List[Str]),
+}
 
 ## Whether `path` matches `pattern`, where each `*` stands for any run of characters,
 ## `/` included.
@@ -190,6 +224,7 @@ export pure event_of(name: Str) -> Event {
   match name {
     "pull_request" => PullRequestEvent
     "push" => PushEvent
+    "workflow_dispatch" => DispatchEvent
     else => OtherEvent(name)
   }
 }
@@ -205,6 +240,7 @@ export pure ref_kind(ref: Str) -> RefKind {
 export pure plan(event: Event, ref: RefKind, before: Str, merged: Bool, parent: Str?) -> Plan {
   match event {
     PullRequestEvent => if merged { BaseOfMerge } else { RunAll(NotAMergeCommit) }
+    DispatchEvent => RunAll(NoBase("workflow_dispatch"))
     OtherEvent(name) => RunAll(NoBase(name))
     PushEvent => match ref {
       Elsewhere(name) => RunAll(NotABranchUpdate(name))
@@ -236,6 +272,35 @@ export pure newest_passed(runs: List[Run], workflow: Str) -> Bool {
 
   guard let latest = newest else { return false }
   latest.outcome == .Passed
+}
+
+## The tag of the newest published release: the latest publication time among the
+## non-draft `release-SHA` tags.
+export pure newest_release(rows: List[ReleaseRow]) -> Str? {
+  var newest: ReleaseRow? = null
+  for row in rows {
+    continue when row.isDraft or ! RELEASE_TAG.matches(row.tagName)
+    guard let published = row.publishedAt else { continue }
+    if let current = newest {
+      continue when published <= (current.publishedAt ?? "")
+    }
+
+    newest = row
+  }
+
+  guard let found = newest else { return null }
+  found.tagName
+}
+
+## The commit a `release-SHA` tag names.
+export pure release_commit(tag: Str) -> Str {
+  RELEASE_TAG.captures(tag)[1]
+}
+
+## Skip when none of the paths changed since the release maps to a group.
+export pure decide(table: Table, tag: Str, paths: List[Str]) -> Decision {
+  let hit = [path for path in paths if ! groups_of(table, path).is_empty()]
+  if hit.is_empty() { Skip(tag) } else { Publish(Changed(tag, hit)) }
 }
 
 ## Reads GitHub's result of a job.
@@ -283,15 +348,27 @@ export pure describe(reason: Reason) -> Str {
   }
 }
 
+## Describes why a release is published.
+export pure describe_publishing(reason: Publishing) -> Str {
+  match reason {
+    Manual => "a manual dispatch always publishes"
+    NoPriorRelease => "there is no published release to compare with"
+    NotDescended(tag) => f"{tag} is not an ancestor of this commit"
+    Unknown(message) => f"cannot compare with the last release: {message}"
+    Changed(tag, paths) => f"{paths.len()} path(s) changed since {tag}, first {paths[0]}"
+  }
+}
+
 ## Reads the command line.
 export pure command(arguments: List[Str]) -> Result[Action, Error] {
-  guard ! arguments.is_empty() else { fail "expected paths, ci or aggregate" }
+  guard ! arguments.is_empty() else { fail "expected paths, ci, release or aggregate" }
   let rest = arguments[1..]
   match arguments[0] {
     "paths" if ! rest.is_empty() => Paths(rest[0], rest[1..])
     "ci" if rest.len() == 3 => Ci(rest[0], rest[1], rest[2])
+    "release" if rest.len() == 4 => Release(rest[0], rest[1], rest[2], event_of(rest[3]))
     "aggregate" if ! rest.is_empty() => Aggregate(rest)
-    else => fail "expected paths TABLE PATH..., ci TABLE REPOSITORY WORKFLOW or aggregate JOB=RESULT..."
+    else => fail "expected paths TABLE PATH..., ci TABLE REPOSITORY WORKFLOW, release TABLE REPOSITORY SHA EVENT or aggregate JOB=RESULT..."
   }
 }
 
@@ -338,6 +415,30 @@ proc basis(repository: Str, workflow: Str) [process, env, error] -> Basis {
   }
 }
 
+# The tag of the newest published release, if there is one.
+proc newest_published(repository: Str) [process, error] -> Result[Str?, Error] {
+  let response = run.capture --text gh release list --repo $repository --limit 100 --json tagName,isDraft,publishedAt
+  guard response.status.ok else { fail f"cannot list releases: {response.stderr.trim()}" }
+  newest_release(json.decode(response.stdout)?.require()?)
+}
+
+proc compare_with_release(table: Table, repository: Str, sha: Str) [process, error] -> Result[Decision, Error] {
+  guard let tag = newest_published(repository)? else { return Ok(Publish(NoPriorRelease)) }
+  let base = release_commit(tag)
+  let ancestry = run.capture --text git merge-base --is-ancestor $base $sha
+  return Ok(Publish(NotDescended(tag))) when ancestry.status.exited_with(1)
+  guard ancestry.status.ok else { fail f"cannot relate {base} to {sha}: {ancestry.stderr.trim()}" }
+  Ok(decide(table, tag, changed(base, sha)?))
+}
+
+proc release_decision(table: Table, repository: Str, sha: Str, event: Event) [process, error] -> Decision {
+  return Publish(Manual) when event == DispatchEvent
+  match compare_with_release(table, repository, sha) {
+    Ok(decision) => decision
+    Err(failure) => Publish(Unknown(failure.message))
+  }
+}
+
 proc print_lines(lines: List[Str]) [io] {
   for line in lines {
     print $line
@@ -370,6 +471,13 @@ proc main(...arguments: List[Str]) [fs, process, env, error, io] {
   match command(arguments)? {
     Paths(path, paths) => print_lines(report(load(path)?, paths))
     Ci(path, repository, workflow) => mapping(load(path)?, basis(repository, workflow))
+    Release(path, repository, sha, event) => match release_decision(load(path)?, repository, sha, event) {
+      Skip(tag) => print f"skip {tag}"
+      Publish(reason) => {
+        eprint f"ci_changes: publishing: {describe_publishing(reason)}"
+        print "publish"
+      }
+    }
     Aggregate(entries) => {
       let jobs = [parse_job(entry)? for entry in entries]
       let found = problems(jobs, (env.get("SKIPPED_OK") ?? "") == "true")
