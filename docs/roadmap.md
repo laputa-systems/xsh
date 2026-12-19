@@ -11,7 +11,7 @@ above new language features and is an approved exception to the feature freeze b
 [lean fast deletion campaign](https://github.com/joshuarli/ish/blob/master/docs/roadmap.md#campaign-lean-fast-deletion-approved-2026-12-19)
 merged on 2026-12-19. The donor is ish `9a1c3db257a4a8d61a365105efff226e6fcee041`. Next:
 FS-1 of the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19). [FS-0](#fs-0-profile) shows
-that `sweep` needs its Git phase fixed as well as a faster engine.
+that `sweep` spent most of its time on Git checks; usr has since fixed those.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
@@ -1848,10 +1848,10 @@ measured.
 
 What follows for FS-2:
 
-1. A faster engine alone cannot make `sweep` twice as fast here. Reduce the Git checks first: resolve
-   a repository with fewer processes and reuse what nested checks already learned. 427 of the 549
-   `.git` markers sit under `.work`.
-2. Discovery is the filesystem work that matters. Eight `fd` threads were no faster than four and
+1. A faster engine alone could not make `sweep` twice as fast here, so the Git checks came first. usr
+   `567de64a` shares them between repositories. A preview fell from 28–40 s to about 12 s with
+   identical output over three paired runs. The time for a full run with `git gc` is still unmeasured.
+2. Discovery is now about three quarters of a preview and the filesystem work that matters. Eight `fd` threads were no faster than four and
    used 1.5 times the CPU, so the gain has to come from cheaper enumeration.
 3. The native tree predicate and deletion matter after a long gap between sweeps, not on a routine
    run.
