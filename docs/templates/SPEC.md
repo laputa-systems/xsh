@@ -1704,12 +1704,15 @@ path. Stripping occurs before the resulting value's refinement is
 tested once. A failed alternative or whole validation publishes no partial
 result and does not mutate its source.
 
-No policy fills missing fields, including nullable fields and fields with
-constructor defaults. All three operations retain the existing container
-admission and schema-directed wire conversion rules. Choosing a field policy
-does not change which containers a slot admits. JSON encoding writes the
-resulting runtime fields: preserved unknown fields are encoded, stripped
-fields are absent, and encoding never reapplies constructor defaults.
+`require` and `require_exact` bind an absent `T?` record field to `null`.
+`require_stripped` still requires the field to be supplied, even if its value
+is `null`. All three reject absent nonnullable fields and do not apply
+constructor defaults. These rules are checked by the
+[Lean validation model](../formal/Xsh/Validation/Core/Require.lean) and
+[native record tests](../tests/xsh/record-exactness.xsh). Container admission
+and schema-directed wire conversion do not change with the field policy.
+JSON encoding writes the resulting runtime fields, including completed nulls
+and preserved unknown fields, and does not reapply defaults.
 
 ```xsh
 type Config = {name: Str}
