@@ -88,6 +88,19 @@ jobs:
         if: steps.reuse.outputs.run == ''
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
 
+      - name: Bound the Forge lint cache before saving
+        if: steps.reuse.outputs.run == '' && steps.forge.outputs.cache-hit != 'true'
+        run: |
+          test "$FORGE_STORE" = "$RUNNER_TEMP/forge-store"
+          test ! -L "$FORGE_STORE"
+          test -d "$FORGE_STORE"
+          sudo chown -R "$(id -u):$(id -g)" "$FORGE_STORE"
+          echo "Forge store apparent bytes before pruning:"
+          du -sb -- "$FORGE_STORE"
+          forge store gc --max-size 2G
+          echo "Forge store apparent bytes after pruning:"
+          du -sb -- "$FORGE_STORE"
+
       - if: steps.reuse.outputs.run == ''
         uses: laputa-systems/buildlib/forge-save@v0.15.0
         with:
