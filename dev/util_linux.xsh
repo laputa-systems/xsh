@@ -259,8 +259,22 @@ export proc container(
   name: Str? = null,
 ) [fs, process, time, error, io] -> Result[Bytes, Error] {
   guard rt.lease != null else { fail "container execution requires the original native lease" }
+  run_container(rt, script, mounts, capabilities, timeout_ms, name)
+}
+
+# The private TERM probe uses the same cleanup, but its parent owns the lease
+# and performs authoritative cleanup and fencing when the probe returns.
+proc run_container(
+  rt: Runtime,
+  script: Str,
+  mounts: List[Str],
+  capabilities: List[Str],
+  timeout_ms: Int,
+  name: Str?,
+  scratch_path: Path? = null,
+) [fs, process, time, error, io] -> Result[Bytes, Error] {
   let owned = name ?? container_name()?
-  let scratch = fp"{rt.root}/.work/tmp/tmp{random.bytes(8)?.sha256().hex()[0..8]}"
+  let scratch = scratch_path ?? fp"{rt.root}/.work/tmp/tmp{random.bytes(8)?.sha256().hex()[0..8]}"
   scratch.mkdir()
   scratch.chmod(0o755)
   let argv = container_argv(rt, owned, scratch, script, mounts, capabilities)
@@ -888,15 +902,18 @@ export pure cancelled_line(signal: Int) -> Str {
   f"cancelled by signal {signal}\n"
 }
 
-## The child half of the TERM control: runs a container that writes `ready`
-## into `probe` and then waits for ever. The parent holds the native lease, so
-## the child names the lease file without locking it.
-export proc term_probe(rt: Runtime, probe: Path, name: Str) [fs, process, env, time, error, io] {
-  let _ = container(
+# The child half of the TERM control: runs a container that writes `ready`
+# into `probe` and then waits for ever. The parent holds the native lease, so
+# the child names the lease file without locking it.
+proc term_probe(rt: Runtime, probe: Path, name: Str) [fs, process, env, time, error, io] {
+  let _ = run_container(
     rt,
     "printf ready >/probe/ready; cat /probe/release",
-    mounts: [f"type=bind,source={probe},target=/probe"],
-    name:,
+    [f"type=bind,source={probe},target=/probe"],
+    [],
+    30000,
+    name,
+    scratch_path: fp"{probe.parent()}/container-scratch",
   )?
 }
 
@@ -919,17 +936,22 @@ export proc term_control(rt: Runtime) [fs, process, env, time, error, io] {
     TERM_PROBE,
     probe.display(),
     name,
-    lease.native.display(),
   ]
   let plan = process.command_argv(exe, argv, cwd: rt.root, stdout:, stderr:)
   let worker = spawn plan?
   let observed = observe_term(rt, worker, probe, name, stdout, stderr)
   let _ = worker.cancel(signal: "KILL", kill_after: 0ms)
   let removal = run.capture --bytes --timeout=10s $rt.docker rm --force $name
-  let _ = work.remove()
   if removal.status.shell_code()? != 0 and ! (b"No such container" in removal.stderr) {
-    leases.mark_cleanup_unresolved(lease, f"TERM-control container={name} cause={bytes_repr(removal.stderr)}")
+    leases.mark_cleanup_unresolved(lease, f"TERM-control container={name} scratch={work} cause={bytes_repr(removal.stderr)}")
     fail f"TERM control cleanup unresolved: {name}"
+  }
+  match work.remove() {
+    Ok(_) => {}
+    Err(failure) => {
+      leases.mark_cleanup_unresolved(lease, f"TERM-control container={name} scratch={work} cause={failure.message}")
+      return Err(failure)
+    }
   }
 
   observed?
@@ -1043,8 +1065,8 @@ export pure parse_request(argv: List[Str]) -> Result[Request, UsageError] {
   }
   let mode = argv[0]
   if mode == TERM_PROBE {
-    guard argv.len() == 4 else {
-      fail .Invalid(mode: "", message: "the TERM probe takes a probe directory, a name and a lease file")
+    guard argv.len() == 3 else {
+      fail .Invalid(mode: "", message: "the TERM probe takes a probe directory and a name")
     }
     return Ok(probe_request(mode, argv[1..]))
   }
@@ -1179,8 +1201,7 @@ proc dispatch(request: Request) [fs, process, env, time, error, io] -> Result[Un
   let root = fp"{top.trim()}"
   let image = pinned_image(root)?
   if request.mode == TERM_PROBE {
-    let lease = leases.NativeLease(fp"{request.probe[2]}", [])
-    let rt = Runtime(root:, image:, docker: "docker", lease:, poll_ms: 100)
+    let rt = Runtime(root:, image:, docker: "docker", lease: null, poll_ms: 100)
     return term_probe(rt, fp"{request.probe[0]}", request.probe[1])
   }
 

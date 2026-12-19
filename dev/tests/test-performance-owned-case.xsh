@@ -46,15 +46,15 @@ test test_a_passing_case_holds_the_native_lease_and_takes_no_cargo_lease { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("needs Linux: lease ownership reads Linux process ownership from /proc"); return }
   let body = r"""proc operation(lease: leases.NativeLease) [fs, process, time, env, io, error] -> Result[Str, Error] {
   let busy = leases.native_lease(root_of(lease)) is Err(_)
-  Ok(f"busy={busy} locks={lease.locks.len()}")
+  Ok(f"busy={busy} shared={lease.performance.shared} suite_shared={lease.suite.shared}")
 }
 print f"status {owned_case.execute("core-pipeline", operation, root)?}"
 """
-  let root = expect_case(ctx, "passing", body, ["core-pipeline passed; busy=true locks=2", "status 0"])?
+  let root = expect_case(ctx, "passing", body, ["core-pipeline passed; busy=true shared=true suite_shared=false", "status 0"])?
   let infra = fp"{root}/.work/consolidation/infra"
   assert fp"{infra}/final-performance.lock".exists()? and fp"{infra}/native-suite.lock".exists()?
   let held = leases.native_lease(root)?
-  assert held.locks.len() == 2
+  assert held.performance.shared and ! held.suite.shared
 }
 
 test test_a_busy_lease_is_incomplete { |ctx|
@@ -62,9 +62,9 @@ test test_a_busy_lease_is_incomplete { |ctx|
 proc operation(lease: leases.NativeLease) [fs, process, time, env, io, error] -> Result[Str, Error] {
   fail "the operation ran without the lease"
 }
-print f"status {owned_case.execute("core-wc", operation, root)?} {held.locks.len()}"
+print f"status {owned_case.execute("core-wc", operation, root)?} {held.performance.shared} {held.suite.shared}"
 """
-  let _ = expect_case(ctx, "busy", body, ["core-wc incomplete: ", "status 2 2"])?
+  let _ = expect_case(ctx, "busy", body, ["core-wc incomplete: ", "status 2 true false"])?
 }
 
 test test_failures_and_unresolved_cleanup_keep_their_verdicts { |ctx|
