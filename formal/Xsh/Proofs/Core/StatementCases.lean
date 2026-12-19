@@ -42,6 +42,17 @@ private def questionCleanupBody (actions : List Statement) : List Statement :=
         .expression (code "1")]),
     letOf heldName (.tryExpr (ident valueName)), bumpBy "10"]
 
+private def captureCleanupActions : List Statement :=
+  [.defer .error (.valueBlock [bumpBy "7"]),
+   .defer .exit (.valueBlock [.assign (.name logVar) .add (ident logVar)])]
+
+private def captureCleanupBody (actions : List Statement) : List Statement :=
+  [.defer .error (.valueBlock [bumpBy "2"]),
+   .binding .letBinding (.name valueName) (some (.result (.named intName)))
+     (.capture (actions ++ [bumpBy "1", .assert (.literal (.bool false)) none,
+       .expression (code "2")])),
+   .assign (.name logVar) .add (.binary .resultFallback (ident valueName) (code "8"))]
+
 -- The witness machine spells vName as "value" and kName as "key".
 private def differenceSource := "pure difference(value: Int, key: Int = 7) -> Int { value - key }\n"
 private def differenceName := name 274 (by decide)
@@ -82,6 +93,9 @@ def cases : List Case := [
   ⟨"question failure unwinds script",
     "errdefer { log += 7 }\ndefer { log += log }\nlog += 1\nlet value: Result[Int] = try { assert false, \"question cleanup original error\"; 1 }\nlet held = value?\nlog += 10",
     questionCleanupBody [questionCleanupError, questionCleanupAlways], 3, 9⟩,
+  ⟨"captured failure cleans up before recovery",
+    "errdefer { log += 2 }\nlet value: Result[Int] = try {\n  errdefer { log += 7 }\n  defer { log += log }\n  log += 1\n  assert false\n  2\n}\nlog += (value ?? 8)",
+    captureCleanupBody captureCleanupActions, 0, 17⟩,
   ⟨"fallback", failureSource ++ "let held = value ?? 5\nlog += held",
     [bindFailed, letOf heldName (.binary .resultFallback (ident valueName) (code "5")),
      .assign (.name logVar) .add (ident heldName)], 0, 5⟩,
@@ -144,6 +158,13 @@ in FIFO order, an observation distinguished by the exact counter. -/
 theorem fifo_question_cleanup_is_detectable :
     scriptEnd (varOf logVar "0" ::
       questionCleanupBody [questionCleanupAlways, questionCleanupError]) = (some 3, some 16) := by
+  decide +kernel
+
+/-- Replaying inner actions in registration order changes the counter that the
+    caller observes after successful recovery. -/
+theorem fifo_capture_cleanup_is_detectable :
+    scriptEnd (varOf logVar "0" ::
+      captureCleanupBody captureCleanupActions.reverse) = (some 0, some 24) := by
   decide +kernel
 
 end Xsh.Proofs.Core.StatementCases

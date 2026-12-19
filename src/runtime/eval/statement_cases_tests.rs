@@ -49,12 +49,15 @@ fn production_matches_lean_statement_cases() {
         } else if label == "optional fallback raises" {
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(stderr.contains("optional fallback tail marker"), "{stderr}");
-        } else if label == "present optional skips failing tail" {
+        } else if matches!(
+            label,
+            "present optional skips failing tail" | "captured failure cleans up before recovery"
+        ) {
             assert!(output.stderr.is_empty(), "{:?}", output.stderr);
         }
         count += 1;
     }
-    assert_eq!(count, 18);
+    assert_eq!(count, 19);
 }
 
 #[test]
