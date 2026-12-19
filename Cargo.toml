@@ -12,6 +12,7 @@ exclude = ["crates/xsh-codec"]
 members = [
     "crates/xsh-allocator",
     "crates/xsh-archive",
+    "crates/xsh-fs",
     "crates/xsh-fuzz",
     "crates/xsh-net",
     "crates/graviola-cpu",
@@ -123,6 +124,7 @@ unicode-width = "=0.2.2"
 xsh-net = { path = "crates/xsh-net", optional = true }
 oxish-client = { path = "crates/oxish-client", optional = true }
 xsh-archive = { path = "crates/xsh-archive" }
+xsh-fs = { path = "crates/xsh-fs" }
 xsh-registry = { path = "crates/xsh-registry" }
 xsh-root = { path = "crates/xsh-root" }
 
