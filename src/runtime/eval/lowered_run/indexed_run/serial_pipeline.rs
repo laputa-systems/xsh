@@ -147,6 +147,38 @@ mod deadline_tests {
     use super::*;
 
     #[test]
+    fn materialized_bytes_chunks_polls_before_first_and_between_chunks() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let input: Vec<u8> = (0..2051).map(|i| i as u8).collect();
+        for stop_at in [1, 2] {
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = indexed_bytes_chunks_with_poll(&input, 2, || {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let error = result.err().expect("deadline must stop chunk collection");
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+        }
+        let mut polls = 0;
+        let actual = indexed_bytes_chunks_with_poll(&input, 2, || { polls += 1; Ok(()) }).unwrap();
+        assert_eq!(polls, 2);
+        assert_eq!(actual.len(), input.len().div_ceil(2));
+        for (actual, expected) in actual.iter().zip(input.chunks(2)) {
+            assert_eq!(lowered_bytes_value(actual), Some(expected));
+        }
+        assert!(indexed_bytes_chunks_with_poll(&[], 2, || panic!("no empty-input poll")).unwrap().is_empty());
+    }
+
+    #[test]
     fn materialized_json_lines_polls_before_first_row_and_across_blank_rows() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         let mut evaluator = Evaluator::new(Vec::new());
@@ -805,6 +837,21 @@ fn indexed_zip_items(
         ]))));
     }
     Ok(pairs)
+}
+
+fn indexed_bytes_chunks_with_poll(
+    bytes: &[u8],
+    size: usize,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<Vec<LoweredValue>, RuntimeError> {
+    let mut chunks = Vec::new();
+    for (index, chunk) in bytes.chunks(size).enumerate() {
+        if index & 1023 == 0 {
+            poll()?;
+        }
+        chunks.push(LoweredValue::Bytes(Arc::from(chunk)));
+    }
+    Ok(chunks)
 }
 
 fn indexed_batch_rows(
@@ -2232,9 +2279,13 @@ impl IndexedMaterializedStage {
                         .with_span(span));
                 }
                 let bytes = lowered_bytes_value(&input)
-                    .expect("bytes.chunks input type checked before its argument")
-                    .to_vec();
-                let chunks = bytes_module::chunks(bytes, *size, span)?;
+                    .expect("bytes.chunks input type checked before its argument");
+                if !evaluator.within_deadlines.is_empty() {
+                    return indexed_bytes_chunks_with_poll(bytes, *size as usize, || {
+                        evaluator.check_within_deadline(span)
+                    }).map(LoweredValue::List);
+                }
+                let chunks = bytes_module::chunks(bytes.to_vec(), *size, span)?;
                 let mut lowered = Vec::with_capacity(chunks.len());
                 for chunk in chunks {
                     let Some(chunk) = lowered_value_from_runtime_any(&chunk) else {
