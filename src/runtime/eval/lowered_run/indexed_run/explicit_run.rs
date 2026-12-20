@@ -10144,12 +10144,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 next,
             } => match value {
                 FrameValue::Value(LoweredValue::Int(index_value)) => {
-                    let value = super::lowered_str_byte_at_value(
-                        &self.calls[index].slots.mirrored_values()[slot],
-                        index_value,
-                        -1,
-                        span,
-                    )?;
+                    let value = {
+                        let slots = self.calls[index].slots.mirrored_values_mut();
+                        let receiver = self.evaluator.indexed_slot_view(slots, slot, span, false)?;
+                        super::lowered_str_byte_at_value(&receiver, index_value, -1, span)?
+                    };
                     if value == -1 {
                         if let Some(default) = default {
                             self.push_expr(
@@ -15955,6 +15954,87 @@ mod tests {
                         ControlFlow::Continue(LoweredValue::Bool(false))), "forced={forced}");
                     assert!(matches!(mirrors[int_slot], LoweredValue::Int(0)));
                     assert!(matches!(mirrors[bool_slot], LoweredValue::Bool(false)));
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn typed_byte_continuation_reads_current_root_before_lazy_default() {
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program(
+                "pure probe(text: Str, divisor: Int) -> Int { let byte = text.byte_at(2 / divisor) ?? 91; return byte }\n",
+            );
+            program.symbol_owner().with_current(|| {
+                let span = Span::at(source_id, 0);
+                let execution = program.function_view(
+                    LoweredFunctionKey::Name(Name::intern("probe")), CallableKind::Pure,
+                ).unwrap().unwrap().execution().unwrap();
+                let expression =
+                    function_instruction(&program, &execution, FullTag::IntStrByteAtSlot);
+                assert!(execution.is_in_place(expression));
+                let (tag, payload) = execution.instruction_id(expression).unwrap();
+                let IntView::StrByteAtSlot { slot: text_slot, default: Some(_), .. } =
+                    IntView::decode(&execution, tag, payload).unwrap()
+                else { panic!("typed byte receiver and literal fallback expected") };
+                let operand = function_instruction(&program, &execution, FullTag::IntSlot);
+                let (tag, payload) = execution.instruction_id(operand).unwrap();
+                let IntView::Slot(divisor_slot) = IntView::decode(&execution, tag, payload).unwrap()
+                else { panic!("typed divisor slot expected") };
+                let identity = RuntimeBindingIdentity {
+                    namespace: program.binding_namespace(),
+                    name: "text".into(),
+                    source: "typed-byte-probe".into(),
+                    start: 0,
+                    len: 1,
+                    owner: None,
+                };
+                for forced in [false, true] {
+                    let mut evaluator = Evaluator::new(Vec::new());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = forced;
+                    let store = Arc::make_mut(&mut evaluator.binding_values);
+                    store.insert(identity.clone(), Binding {
+                        value: LoweredValue::Str("é".into()), revision: 0, mutable: true,
+                    });
+                    let index = store.get_index_of(&identity).unwrap();
+                    let mut mirrors = vec![LoweredValue::Unit; text_slot.max(divisor_slot) + 1];
+                    mirrors[text_slot] = LoweredValue::Str("x".into());
+                    let mut bindings = Vec::new();
+                    bindings.resize_with(mirrors.len(), || None);
+                    bindings[text_slot] = Some(RootBinding {
+                        identity: identity.clone(),
+                        kind: LoweredType::Str,
+                        index,
+                        keys_revision: evaluator.binding_keys_revision,
+                        write_revision: 0,
+                    });
+                    evaluator.indexed_root_slots = Some(IndexedRootSlots {
+                        address: mirrors.as_ptr() as usize,
+                        scope_revision: evaluator.scope_write_revision,
+                        bindings,
+                        faults: Vec::new(),
+                    });
+                    let evaluate = |evaluator: &mut Evaluator, slots: &mut [LoweredValue]| {
+                        evaluator.eval_indexed_expr(&execution, expression, slots, span)
+                    };
+                    for (divisor, expected) in [(1, 91), (2, 169), (3, 195), (-1, 91)] {
+                        mirrors[divisor_slot] = LoweredValue::Int(divisor);
+                        assert!(matches!(evaluate(&mut evaluator, &mut mirrors),
+                            Ok(ControlFlow::Continue(LoweredValue::Int(value))) if value == expected),
+                            "forced={forced}, divisor={divisor}");
+                    }
+                    assert!(matches!(&mirrors[text_slot], LoweredValue::Str(text) if text.as_ref() == "x"));
+
+                    // A key-epoch-only change isolates operand order from the
+                    // eager scope-refresh preflight used for ordinary writes.
+                    Arc::make_mut(&mut evaluator.binding_values).swap_remove(&identity).unwrap();
+                    evaluator.binding_keys_revision += 1;
+                    mirrors[divisor_slot] = LoweredValue::Int(0);
+                    assert_eq!(evaluate(&mut evaluator, &mut mirrors).unwrap_err().kind,
+                        "division-by-zero", "forced={forced}");
                 }
             });
         });
