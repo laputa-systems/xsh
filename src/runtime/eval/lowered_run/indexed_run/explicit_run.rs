@@ -16523,11 +16523,11 @@ proc parent() {
             evaluator.transfer_owned_host_resources_in_stream(&stream, root_scope);
 
             assert_eq!(
-                evaluator.host_capabilities[0].as_ref().unwrap().owner_scope,
+                evaluator.host_capabilities[&0].owner_scope,
                 root_scope
             );
             assert_eq!(
-                evaluator.host_capabilities[1].as_ref().unwrap().owner_scope,
+                evaluator.host_capabilities[&1].owner_scope,
                 root_scope
             );
             evaluator.exit_owned_host_scope(child_scope).unwrap();
@@ -16635,16 +16635,13 @@ proc parent() {
 
             for root_id in [stage_root_id, continuation_root_id] {
                 assert_eq!(
-                    evaluator.host_capabilities[root_id as usize - 1]
-                        .as_ref()
-                        .unwrap()
-                        .owner_scope,
+                    evaluator.host_capabilities[&(root_id as usize - 1)].owner_scope,
                     root_scope
                 );
             }
             evaluator.exit_owned_host_scope(child_scope).unwrap();
-            assert!(evaluator.host_capabilities[stage_root_id as usize - 1].is_some());
-            assert!(evaluator.host_capabilities[continuation_root_id as usize - 1].is_some());
+            assert!(evaluator.host_capabilities.contains_key(&(stage_root_id as usize - 1)));
+            assert!(evaluator.host_capabilities.contains_key(&(continuation_root_id as usize - 1)));
         });
     }
 

@@ -377,6 +377,7 @@ impl Analyzer<'_> {
             Type::TcpListener => ManagedResource::TcpListener,
             Type::TcpConnection => ManagedResource::TcpConnection,
             Type::UdpSocket => ManagedResource::UdpSocket,
+            Type::HttpStream => ManagedResource::HttpStream,
             _ => return None,
         };
         if resource == ManagedResource::Stream {

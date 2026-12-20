@@ -1163,7 +1163,7 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
         return kind == callable.kind();
     }
     if let LoweredValue::NetSocket(socket) = value {
-        return kind == LoweredType::Any || kind == socket_lowered_type(socket.endpoint);
+        return kind == LoweredType::Any || kind == socket_lowered_type(&socket.endpoint);
     }
     matches!(
         (kind, value),
@@ -1211,14 +1211,15 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
 
 impl NetEndpoint {
     /// The readable fields of a socket value.
-    pub(super) fn field(self, name: &str) -> Option<LoweredValue> {
+    pub(super) fn field(&self, name: &str) -> Option<LoweredValue> {
         let (address, part) = match self {
-            Self::TcpListener { local } | Self::UdpSocket { local } => (local, name),
+            Self::TcpListener { local, .. } | Self::UdpSocket { local } => (local, name),
             Self::TcpConnection { local, peer } => match name.split_once('_')? {
                 ("local", part) => (local, part),
                 ("peer", part) => (peer, part),
                 _ => return None,
             },
+            Self::HttpStream { head } => return head.get(name).and_then(lowered_value_from_runtime_any),
         };
         match part {
             "host" => Some(LoweredValue::Str(address.ip().to_string().into())),
@@ -1228,11 +1229,12 @@ impl NetEndpoint {
     }
 }
 
-fn socket_lowered_type(endpoint: NetEndpoint) -> LoweredType {
+fn socket_lowered_type(endpoint: &NetEndpoint) -> LoweredType {
     match endpoint {
         NetEndpoint::TcpListener { .. } => LoweredType::TcpListener,
         NetEndpoint::TcpConnection { .. } => LoweredType::TcpConnection,
         NetEndpoint::UdpSocket { .. } => LoweredType::UdpSocket,
+        NetEndpoint::HttpStream { .. } => LoweredType::HttpStream,
     }
 }
 
@@ -1261,6 +1263,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::TcpListener => "TcpListener",
         LoweredType::TcpConnection => "TcpConnection",
         LoweredType::UdpSocket => "UdpSocket",
+        LoweredType::HttpStream => "HttpStream",
         LoweredType::Stream => "Stream",
         LoweredType::Function(kind) => kind.value_type_name(),
         LoweredType::SchemeCallable => "callable",
@@ -1313,7 +1316,7 @@ pub(super) fn lowered_value_from_runtime(value: &Value, kind: LoweredType) -> Op
         (LoweredType::FsLock, Value::FsLock(value)) => Some(LoweredValue::FsLock(value.clone())),
         (LoweredType::SshSession, Value::SshSession(value)) => Some(LoweredValue::SshSession(*value)),
         (LoweredType::SqliteDb, Value::SqliteDb(value)) => Some(LoweredValue::SqliteDb(value.clone())),
-        (kind, Value::NetSocket(value)) if kind == socket_lowered_type(value.endpoint) => Some(LoweredValue::NetSocket(value.clone())),
+        (kind, Value::NetSocket(value)) if kind == socket_lowered_type(&value.endpoint) => Some(LoweredValue::NetSocket(value.clone())),
         (LoweredType::Stream, Value::Stream(value)) => Some(LoweredValue::Stream(value.clone())),
         (LoweredType::Function(kind), Value::Callable(value)) if kind == value.kind() => Some(LoweredValue::Callable(value.clone())),
         (LoweredType::SchemeCallable, Value::Callable(value)) if value.instance().is_some_and(|instance| matches!(instance.state, super::PreparedCallableState::SchemeValue(_))) => Some(LoweredValue::Callable(value.clone())),
@@ -1471,7 +1474,7 @@ pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) 
         (_, LoweredValue::ResultOk(value)) if kind != LoweredType::Result => lowered_binding_for_kind(value, kind),
         (_, LoweredValue::Error(error)) => lowered_value_from_runtime(error, kind),
         (_, LoweredValue::Null) => Some(LoweredValue::Null),
-        (_, LoweredValue::NetSocket(socket)) if kind == socket_lowered_type(socket.endpoint) => Some(value.clone()),
+        (_, LoweredValue::NetSocket(socket)) if kind == socket_lowered_type(&socket.endpoint) => Some(value.clone()),
         (LoweredType::Unit, LoweredValue::Unit)
         | (LoweredType::Int, LoweredValue::Int(_))
         | (LoweredType::Float, LoweredValue::Float(_))
@@ -1665,7 +1668,7 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
         Domain::Str | Domain::Bytes | Domain::Int | Domain::Float | Domain::Path | Domain::RelPath | Domain::Digest | Domain::FsTree
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
             | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::SqliteDb
-            | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket
+            | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket | Domain::HttpStream
     )
 }
 

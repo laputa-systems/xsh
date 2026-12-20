@@ -1085,19 +1085,39 @@ fn compression_module() -> ModuleSig {
 }
 
 fn crypto_module() -> ModuleSig {
-    module_sig(vec![(
-        "ed25519_verify",
-        sig(
-            vec![
-                param("message", Type::Bytes),
-                param("public_key", Type::Bytes),
-                param("signature", Type::Bytes),
-            ],
-            result(Type::Bool),
-            true,
-            RuntimeOp::CryptoEd25519Verify,
+    module_sig(vec![
+        (
+            "ed25519_verify",
+            sig(
+                vec![
+                    param("message", Type::Bytes),
+                    param("public_key", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoEd25519Verify,
+            ),
         ),
-    )])
+        (
+            "hmac_sha256",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Digest),
+                true,
+                RuntimeOp::CryptoHmacSha256,
+            ),
+        ),
+        (
+            "hmac_sha256_verify",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes), param("tag", Type::Bytes)],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoHmacSha256Verify,
+            ),
+        ),
+    ])
 }
 
 fn shlex_module() -> ModuleSig {
@@ -1192,6 +1212,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "parse_request_head",
+            sig(
+                vec![param("bytes", Type::Bytes)],
+                net_result(Type::Optional(Box::new(crate::records::net_request_head_type()))),
+                true,
+                RuntimeOp::NetParseRequestHead,
+            ),
+        ),
+        (
             "request",
             sig(
                 vec![param("request", Type::Record(BTreeMap::new()))],
@@ -1207,6 +1236,15 @@ fn net_module() -> ModuleSig {
                 result(Type::NetJob),
                 false,
                 RuntimeOp::NetStart,
+            ),
+        ),
+        (
+            "open",
+            sig(
+                vec![param("request", Type::Record(BTreeMap::new()))],
+                net_result(Type::HttpStream),
+                false,
+                RuntimeOp::NetOpen,
             ),
         ),
         (
@@ -1410,7 +1448,10 @@ fn ssh_module() -> ModuleSig {
 }
 
 fn random_module() -> ModuleSig {
-    module_sig(vec![("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes))])
+    module_sig(vec![
+        ("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes)),
+        ("secure_bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomSecureBytes)),
+    ])
 }
 
 fn env_module() -> ModuleSig {

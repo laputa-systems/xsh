@@ -665,6 +665,7 @@ pub enum MethodReceiver {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
 }
 
 #[derive(Clone, Debug)]

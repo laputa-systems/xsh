@@ -50,7 +50,7 @@ impl Evaluator {
                         .and_then(|index| usize::try_from(index).ok())
                 })
             {
-                Some(index) if index < self.host_capabilities.len() => {
+                Some(index) => {
                     match self.take_host_capability(index) {
                         Some(super::super::HostCapability::Root(handle)) => match *handle {
                             super::super::FsRootHandle::Dir(_) => lowered_result_ok(LoweredValue::Unit),
@@ -72,9 +72,6 @@ impl Evaluator {
                         Some(super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
                     }
                 }
-                Some(_) => lowered_result_err_value(
-                    RuntimeError::new("fs-root", "root handle is not active").with_span(span),
-                ),
                 None => lowered_result_err_value(
                     RuntimeError::new("fs-root", "root handle is not active").with_span(span),
                 ),
@@ -625,7 +622,6 @@ impl Evaluator {
             let Some(index) = lock.id
                 .checked_sub(1)
                 .and_then(|index| usize::try_from(index).ok())
-                .filter(|index| *index < self.host_capabilities.len())
             else {
                 return Ok(ControlFlow::Continue(lowered_result_err_value(
                     RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
@@ -636,7 +632,7 @@ impl Evaluator {
                     return Err(RuntimeError::new("type-error", "expected Bytes").with_span(span));
                 };
                 let data = lowered_bytes_arg(data, "fs.rewrite_locked", span)?;
-                let result = match self.host_capabilities[index].as_ref().map(|entry| &entry.value) {
+                let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
                     Some(super::super::HostCapability::Lock(file)) => {
                         fs_module::rewrite_locked_file(file, lock.shared, data, span)
                     }
@@ -645,7 +641,7 @@ impl Evaluator {
                 return Ok(ControlFlow::Continue(lowered_unit_result(result)));
             }
             if op == RuntimeOp::FsLockIdentity {
-                let result = match self.host_capabilities[index].as_ref().map(|entry| &entry.value) {
+                let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
                     Some(super::super::HostCapability::Lock(file)) => fs_module::lock_identity(file, span),
                     _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
                 };
