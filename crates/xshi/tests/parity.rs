@@ -45,6 +45,8 @@ mod fdu;
 #[path = "parity/fs.rs"]
 mod fs;
 #[path = "parity/history.rs"] mod history;
+#[path = "parity/pickers.rs"]
+mod pickers;
 #[path = "parity/scenarios.rs"]
 mod scenarios;
 

@@ -288,6 +288,7 @@ fn is_whole_line_builtin(name: &str) -> bool {
             | "denv"
             | "exit"
             | "fg"
+            | "pk"
             | "rmrf"
             | "xshi-dump"
             | "z"
@@ -757,7 +758,7 @@ fn handle_submitted_line(
 fn is_intercepted_line(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or("");
     match first {
-        "alias" | "history" | "denv" | "fg" | "z" | "w" | "which" | "type" | "cd" | "rmrf" | "fdu" => {
+        "alias" | "history" | "denv" | "fg" | "z" | "w" | "which" | "type" | "cd" | "rmrf" | "fdu" | "pk" => {
             is_simple_word_line(line)
         }
         _ => false,
@@ -2775,12 +2776,20 @@ fn external_invocation(
     };
     let mut env = session.env.clone();
     env.extend(env_overlay.clone());
+    let worker = super::worker::flag(target.as_bytes());
+    let executable = match worker {
+        Some(_) => std::env::current_exe()
+            .map_err(|error| ExpansionError::usage(format!("cannot find the xshi executable: {error}")))?
+            .into_os_string()
+            .into_vec(),
+        None => target.as_bytes().to_vec(),
+    };
     Ok(ProcessInvocation {
-        target: target.as_bytes().to_vec(),
+        target: executable,
         argv0: target.as_bytes().to_vec(),
-        argv: argv
-            .iter()
-            .skip(1)
+        argv: worker
+            .into_iter()
+            .chain(argv.iter().skip(1).map(String::as_str))
             .map(|arg| arg.as_bytes().to_vec())
             .collect(),
         cwd: session.cwd.clone(),

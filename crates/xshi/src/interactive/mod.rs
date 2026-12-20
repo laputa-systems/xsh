@@ -18,6 +18,7 @@ mod input;
 mod line;
 mod listing;
 mod path;
+mod pk;
 #[cfg(test)]
 mod ported_tests;
 mod prompt;
@@ -31,9 +32,11 @@ mod signal;
 mod sync_command;
 mod sys;
 mod term;
+mod worker;
 mod z;
 
 pub use app::{
     CliOutput, OneCommandOptions, RunOptions, check_source, run, run_one_command,
     run_one_command_with_options, run_with_options,
 };
+pub use worker::run as run_worker;
