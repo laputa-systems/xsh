@@ -4,7 +4,7 @@ use super::path;
 use std::path::{Path, PathBuf};
 
 const FDU_HELP: &str =
-    "Usage: {name} [--apparent] [-x PATH | --exclude PATH]... [--summary] [--read-only] [PATH]\nBrowse disk usage in a terminal.";
+    "Usage: {name} [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes. Concurrent replacements may be deleted.";
 
 const ALIAS_HELP: &str =
     "Usage: {name} [NAME [COMMAND...]]\nDefine an alias, or list aliases when NAME is omitted.";
@@ -58,6 +58,7 @@ enum Help {
     Copy,
     Move,
     Sync,
+    Fuzzy,
 }
 
 impl Help {
@@ -67,6 +68,7 @@ impl Help {
             Self::Copy => super::fs_command::help(super::fs_command::FileOperation::Copy),
             Self::Move => super::fs_command::help(super::fs_command::FileOperation::Move),
             Self::Sync => super::sync_command::help(),
+            Self::Fuzzy => fz::cli::worker_help().replace("in ish", "in xshi"),
         }
     }
 }
@@ -100,6 +102,14 @@ const SHELL_BUILTINS: &[Builtin] = &[
     Builtin {
         name: "fdu",
         help: Help::Text(FDU_HELP),
+    },
+    Builtin {
+        name: "fz",
+        help: Help::Fuzzy,
+    },
+    Builtin {
+        name: "pk",
+        help: Help::Text(super::pk::HELP),
     },
     Builtin {
         name: "denv",
@@ -318,6 +328,7 @@ pub(super) fn is_refused_builtin(name: &str) -> bool {
             | "wait"
             | "trap"
             | "umask"
+            | "ulimit"
             | "getopts"
     )
 }

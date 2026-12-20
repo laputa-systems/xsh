@@ -1125,13 +1125,7 @@ fn rename_object(
                 }
             })?;
         }
-        Action::Transfer => rfs::renameat_with(
-            &source.parent,
-            &source.name,
-            &destination.parent,
-            &destination.name,
-            RenameFlags::NOREPLACE,
-        )?,
+        Action::Transfer => rename_absent(source, destination)?,
         Action::Merge | Action::Skip | Action::SameEntry => {
             return Err(io::Error::other("invalid rename action").into());
         }
@@ -1157,6 +1151,28 @@ fn rename_object(
             })?;
     }
     Ok(OperandState::Moved)
+}
+
+/// Renames onto a name that must not exist. Where the file system cannot
+/// refuse an existing name itself, the name is checked just before the rename.
+fn rename_absent(source: &Root, destination: &Root) -> io::Result<()> {
+    let renamed = rfs::renameat_with(
+        &source.parent,
+        &source.name,
+        &destination.parent,
+        &destination.name,
+        RenameFlags::NOREPLACE,
+    );
+    match renamed {
+        Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL) => {}
+        result => return result.map_err(Into::into),
+    }
+    match observe_entry(destination.parent.as_fd(), &destination.name) {
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination appeared before unflagged rename")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    rfs::renameat(&source.parent, &source.name, &destination.parent, &destination.name).map_err(Into::into)
 }
 
 /// Exchanges a moved leaf with the existing destination it replaces, then

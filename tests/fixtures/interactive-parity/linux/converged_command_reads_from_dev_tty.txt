@@ -5,4 +5,5 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/sh
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'IFS= read -r x </dev/tty; printf TTY:%s "$x"'
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

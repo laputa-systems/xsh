@@ -5,6 +5,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 history
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame substitution cursor=7,20
 |testuser@<HOST> ~ $ history reset | /bin/cat
@@ -17,6 +19,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 history
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -36,6 +40,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 history
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

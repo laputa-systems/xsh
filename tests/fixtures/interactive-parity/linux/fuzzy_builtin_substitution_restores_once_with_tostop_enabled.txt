@@ -1,0 +1,5 @@
+== frame restored cursor=0,0
+|testuser@<HOST> ~ $ echo restored
+|restored
+== effect selected
+|<beta>

@@ -2,6 +2,8 @@
 |testuser@<HOST> ~ $ echo first
 |  echo second
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 == frame after_enter cursor=5,20
 |testuser@<HOST> ~ $ echo first
 |  echo second
@@ -10,4 +12,6 @@
 |
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

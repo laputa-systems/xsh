@@ -3,6 +3,7 @@
 //! terminal from prompt to submitted line.
 
 use super::alias::AliasMap;
+use super::arg_complete::{self, ArgumentCandidates};
 use super::builtin;
 use super::complete::{self, CompletionState, Completions};
 use super::history::FuzzyMatch;
@@ -35,6 +36,7 @@ pub(super) struct Ui {
     /// Layout captured for `xshi-dump` and Ctrl+P.
     pub(super) layout_dump: String,
     pub(super) path_cache: super::path::PathCache,
+    highlight_buffer: Vec<super::highlight::Span>,
     /// A command line was submitted and its completion marker is still due.
     pub(super) osc133_pending_d: bool,
 }
@@ -54,6 +56,7 @@ impl Ui {
             session_log: String::new(),
             layout_dump: String::new(),
             path_cache: super::path::PathCache::new(),
+            highlight_buffer: Vec::with_capacity(32),
             osc133_pending_d: false,
         }
     }
@@ -324,7 +327,7 @@ fn write_osc7(session: &Session) {
     let _ = std::io::Write::write_all(&mut std::io::stdout(), osc.as_bytes());
 }
 
-pub(super) fn read_line(session: &mut Session, ui: &mut Ui) -> ReadResult {
+pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputReader) -> ReadResult {
     let _raw = match term::RawMode::enable() {
         Ok(raw) => raw,
         Err(error) => {
@@ -334,7 +337,6 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui) -> ReadResult {
     };
 
     let mut tw = TermWriter::new();
-    let mut reader = InputReader::new(ui.signal_fd);
     let mut line = LineBuffer::new();
     let mut mode = Mode::Normal;
     let mut history_idx: Option<usize> = None;
@@ -355,6 +357,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui) -> ReadResult {
         ui.prompt_needs_line_start = false;
     }
     term::write_osc133_a();
+    term::write_osc7501_idle();
 
     let pwd = env_str(session, b"PWD").to_owned();
     let denv_dirty = session.denv_dirty();
@@ -534,6 +537,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui) -> ReadResult {
                                 }
                                 if parsed_line_accepts(&submitted, &session.aliases) {
                                     term::write_osc133_c();
+                                    term::write_osc7501_working();
                                 }
                                 if submitted_line_clears_screen(&submitted) {
                                     ui.prompt_needs_line_start = true;
@@ -887,21 +891,15 @@ fn render_prompt_region(
     prompt_display_len: usize,
     region: render::RenderedRegion,
 ) -> render::RenderedRegion {
-    let cmd_color = if !line.has_newlines() {
-        let first = line.text().split_whitespace().next().unwrap_or("");
-        if first.is_empty() {
-            None
-        } else if builtin::is_builtin(first)
-            || session.aliases.get(first).is_some()
-            || first.contains('/')
-        {
-            Some(true)
+    super::highlight::highlight_into(line.text(), &mut ui.highlight_buffer, |name| {
+        if builtin::is_builtin(name) || session.aliases.get(name).is_some() || name.contains('/') {
+            true
+        } else if builtin::is_refused_builtin(name) {
+            false
         } else {
-            Some(ui.path_cache.contains(first, path_env(session)))
+            ui.path_cache.contains(name, path_env(session))
         }
-    } else {
-        None
-    };
+    });
 
     let text = line.text();
     let suggestion = if text.len() >= 3 && !line.has_newlines() && line.cursor() == text.len() {
@@ -915,7 +913,7 @@ fn render_prompt_region(
     };
 
     let opts = render::RenderOpts {
-        cmd_color,
+        highlights: &ui.highlight_buffer,
         suggestion,
     };
     render::render_line(
@@ -1788,6 +1786,22 @@ pub(super) fn start_completion(
         comp.sort_entries();
         comp.dedup_sorted();
         return completion_state(comp, term_cols, String::new(), false);
+    }
+
+    if word_start > 0
+        && let Some(words) = arg_complete::command_words(&before_cursor[..word_start], &session.aliases)
+    {
+        let outcome = arg_complete::complete_arguments(&words, &partial, &session.cwd, &mut comp);
+        if outcome == ArgumentCandidates::WithPaths {
+            complete::complete_path_into(&partial, false, &mut comp);
+        }
+        if outcome != ArgumentCandidates::Paths && !comp.is_empty() {
+            comp.sort_entries();
+            comp.dedup_sorted();
+            filter_existing_args(&mut comp, &existing, "");
+            return completion_state(comp, term_cols, String::new(), in_quote);
+        }
+        comp.clear();
     }
 
     // `cd` completes only directories.

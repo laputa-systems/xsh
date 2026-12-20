@@ -9,6 +9,7 @@ use super::{
 };
 use ptytest::{CommandSpec, ProtocolProfile, PtyTest, Scenario, Size, TestEnv};
 use std::path::Path;
+use std::time::Duration;
 
 const CTRL_UNDERSCORE: &[u8] = b"\x1f";
 const ALT_R: &[u8] = b"\x1br";
@@ -137,6 +138,18 @@ fn osc133_markers(sh: &Live) -> Vec<String> {
     markers
 }
 
+/// Every OSC 133 and OSC 7501 report in order, with the shell's own name normalized.
+fn record_osc_reports(sh: &mut Live, name: &str) {
+    let app = format!("app={}", sh.kind.label());
+    let reports: Vec<String> = String::from_utf8_lossy(sh.term.raw_output())
+        .split("\x1b]")
+        .filter_map(|rest| rest.split_once('\x07').map(|(report, _)| report))
+        .filter(|report| report.starts_with("133;") || report.starts_with("7501;"))
+        .map(|report| report.replace(&app, "app=<SHELL>"))
+        .collect();
+    sh.effects.push((name.to_owned(), reports.join("\n")));
+}
+
 fn record_osc133(sh: &mut Live, name: &str) {
     let markers = osc133_markers(sh);
     sh.effects.push((name.to_owned(), markers.join("\n")));
@@ -179,7 +192,8 @@ fn spawn_violation_free(kind: ShellKind, binary: &Path, fixture: &Fixture) -> Li
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("XSHI_PROFILE_PATH", "/dev/null")
         .env("XSHI_HOSTNAME", PINNED_HOST)
-        .env("ISH_TEST_SUPPRESS_OSC133", "1");
+        .env("ISH_TEST_SUPPRESS_OSC133", "1")
+        .env("ISH_TEST_SUPPRESS_OSC7501", "1");
     for arg in &launch.args {
         command = command.arg(arg);
     }
@@ -193,7 +207,8 @@ fn spawn_violation_free(kind: ShellKind, binary: &Path, fixture: &Fixture) -> Li
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("XSHI_PROFILE_PATH", "/dev/null")
         .env("XSHI_HOSTNAME", PINNED_HOST)
-        .env("ISH_TEST_SUPPRESS_OSC133", "1");
+        .env("ISH_TEST_SUPPRESS_OSC133", "1")
+        .env("ISH_TEST_SUPPRESS_OSC7501", "1");
     for (name, value) in &launch.env {
         environment = environment.env(name, value);
     }
@@ -432,6 +447,47 @@ osc_parity!(
         sh.line("copy-scrollback");
         let payload = osc52_payload(sh);
         sh.effects.push(("payload".to_owned(), payload));
+    }
+);
+
+osc_parity!(
+    osc7501_reports_idle_at_prompts_and_working_while_a_command_runs,
+    Fixture::new()
+        .env("ISH_TEST_SUPPRESS_OSC133", "0")
+        .env("ISH_TEST_SUPPRESS_OSC7501", "0"),
+    |sh: &mut Live| {
+        sh.line("true");
+        sh.text("echo nope");
+        sh.keys_to_prompt(key::CTRL_C);
+        sh.line("source /etc/profile");
+        sh.line("echo hi >out.txt");
+        sh.effect_file("out_file", "out.txt");
+        record_osc_reports(sh, "reports");
+    }
+);
+
+osc_parity!(
+    terminal_replies_never_reach_the_next_prompt_line,
+    Fixture::new().executable(
+        "bin/modes",
+        "#!/bin/sh\nprintf '\\033[?1004h\\033[?1000h\\033[?1006h'\necho child-done\n",
+    ),
+    |sh: &mut Live| {
+        sh.line("./bin/modes");
+        for (reply, settle) in [
+            (&b"\x1b[?1;2c\x1b[I\x1b[<0;12;8M\x1b[<0;12;8m\x1b[O"[..], 0),
+            (b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1bP>|terminal 1.0\x1b\\", 0),
+            (b"\x1b[?6", 120),
+            (b"4;1c\x1b]11;rgb:0000/", 120),
+            (b"0000/0000\x1b\\", 0),
+        ] {
+            sh.send_raw(reply);
+            std::thread::sleep(Duration::from_millis(settle));
+        }
+        sh.text("echo ok");
+        sh.frame("typed");
+        sh.keys_to_prompt(key::ENTER);
+        sh.frame("after_enter");
     }
 );
 

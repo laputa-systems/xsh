@@ -13,11 +13,13 @@ use crate::tree::{
     fold_entry_batch,
 };
 pub use exclusions::ScanExclusions;
+pub use newest::newest_mtime_in_subtree;
 
 pub(crate) mod fsutil;
 mod exclusions;
 mod indexed;
 pub(crate) mod names;
+mod newest;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

@@ -3,8 +3,10 @@
 |testuser@<HOST> ~ $ echo "$(echo hello_subst)"
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo hello_subst)"
 @1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo hello_subst)"
 == frame after_enter cursor=4,20
 |testuser@<HOST> ~ $ alias grt echo "$(echo hello_subst)"
 |testuser@<HOST> ~ $ echo "$(echo hello_subst)"
@@ -13,6 +15,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo hello_subst)"
 @1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo hello_subst)"
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
