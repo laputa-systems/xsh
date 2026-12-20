@@ -1511,6 +1511,14 @@ fn env_module() -> ModuleSig {
     ])
 }
 
+fn fs_found_type() -> Type {
+    Type::Record(BTreeMap::from([
+        ("error".to_owned(), Type::Optional(Box::new(Type::Str))),
+        ("kind".to_owned(), Type::Str),
+        ("path".to_owned(), Type::Path),
+    ]))
+}
+
 fn fs_scan_entry_type() -> Type {
     Type::Record(BTreeMap::from([
         ("allocated".to_owned(), Type::Int),
@@ -1611,6 +1619,21 @@ fn fs_module() -> ModuleSig {
                 result(Type::Stream(Box::new(fs_scan_entry_type()))),
                 false,
                 RuntimeOp::FsScan,
+            ),
+        ),
+        (
+            "discover",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    param("names", Type::List(Box::new(Type::Str))),
+                    default_param("skip", Type::List(Box::new(Type::Str))),
+                    default_param("keep", Type::List(Box::new(Type::Str))),
+                    default_param("one_file_system", Type::Bool),
+                ],
+                result(Type::List(Box::new(fs_found_type()))),
+                false,
+                RuntimeOp::FsDiscover,
             ),
         ),
         (
