@@ -143,7 +143,17 @@ pub fn discover(
     judge: impl Fn(&Candidate<'_>) -> Verdict + Sync,
     report: impl Fn(Found) + Sync,
 ) -> io::Result<Summary> {
-    let top = open_directory(root)?;
+    discover_in(open_directory(root)?, options, cancelled, judge, report)
+}
+
+/// As `discover`, below the directory open as `top`.
+pub(crate) fn discover_in(
+    top: OwnedFd,
+    options: Options,
+    cancelled: impl Fn() -> bool + Sync,
+    judge: impl Fn(&Candidate<'_>) -> Verdict + Sync,
+    report: impl Fn(Found) + Sync,
+) -> io::Result<Summary> {
     let device = device_of(&top)?;
     let walk = Walk {
         judge,

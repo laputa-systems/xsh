@@ -1,7 +1,8 @@
 //! Whether a whole tree is old and ordinary enough to delete, decided without recording any of it.
 
-use crate::discover::{Options, Verdict, discover};
-use rustix::fs::{AtFlags, CWD, Dev, FileType, Stat};
+use crate::discover::{Options, Verdict, discover_in};
+use crate::scan::fsutil::open_directory_no_follow;
+use rustix::fs::{Dev, FileType, Stat};
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -50,16 +51,14 @@ pub fn is_stale(
     cancelled: impl Fn() -> bool + Sync,
     rejected: impl Fn(&[u8]) -> bool + Sync,
 ) -> io::Result<bool> {
-    let top = rustix::fs::statat(CWD, root, AtFlags::SYMLINK_NOFOLLOW)?;
-    if !FileType::from_raw_mode(top.st_mode).is_dir() {
-        return Err(io::ErrorKind::NotADirectory.into());
-    }
+    let root = open_directory_no_follow(root)?;
+    let top = rustix::fs::fstat(&root)?;
     if !requirements.allow(&top, top.st_dev) {
         return Ok(false);
     }
     let failed = AtomicBool::new(false);
     let unread = Mutex::new(None);
-    let walked = discover(
+    let walked = discover_in(
         root,
         Options { workers, one_file_system: true },
         || failed.load(Ordering::Relaxed) || cancelled(),
@@ -69,7 +68,9 @@ pub fn is_stale(
             }
             let allowed = !rejected(candidate.name)
                 && match candidate.stat() {
-                    Ok(stat) => requirements.allow(&stat, top.st_dev),
+                    Ok(stat) => {
+                        FileType::from_raw_mode(stat.st_mode) == candidate.kind && requirements.allow(&stat, top.st_dev)
+                    }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                     Err(error) => {
                         unread.lock().expect("storing an error does not panic").get_or_insert(error);
