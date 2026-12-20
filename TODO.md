@@ -524,15 +524,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-433 · P3 · `require_exact` treats an optional field as required
-
-- **Area:** Stdlib, schema
-- **Where:** `require_exact` record schema checking
-- **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". `.require(R)` has the same defect (seen porting niceforge scripts on release 50bcdcc5). A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
-- **Recommendation:** Accept a missing key for a field whose type is optional (binding null), keep rejecting unknown keys, and add a native test for both.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
@@ -943,15 +934,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** XSH now documents and tests `Bytes.decode_lossy()`, `Str.trim_end()`, `Str.ord()`, and `Float.format(precision: …)`. The census still replaces invalid bytes one by one; native lossy decoding instead emits one replacement for a valid prefix of an interrupted multibyte sequence. The Code Mode compatibility trim includes Python's U+001C–U+001F whitespace, which native `trim_end()` does not remove.
 - **Recommendation:** Preserve both observable behaviors unless the owning consumer explicitly changes its output contract. Use the native methods where their behavior already matches.
 - **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
-### XSH-474 · P4 · dev/performance retains Python only as an independent core benchmark comparator
-
-- **Area:** dev tooling · performance harnesses
-- **Where:** `dev/performance/core_reference.py` and `dev/performance/core_bench.xsh`
-- **Problem:** `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against. Python is the subject of the measurement, not glue; the harness also uses `python3 -I` to record the interpreter version. The other Python file was a byte-checked excerpt of Laputa's former `bench/scenario.py` used by the matrix mutant tests. XSH PR #589 ported that fixture to `oracle_mutants/service_oracle.xsh`; `matrix.xsh` now checks it against Laputa's native `bench/scenario_lib.xsh`.
-- **Recommendation:** Keep the independent Python reference workload and version probe for as long as the comparator set includes Python. Revisit both together if that comparator is retired.
-- **Fix with:** dead-code-archaeology
 - **Effort:** S
 
 ### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
