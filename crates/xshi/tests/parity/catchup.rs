@@ -934,3 +934,70 @@ parity!(
         sh.effects.push(("child_gone".to_owned(), gone_else_killed(child).to_string()));
     }
 );
+
+parity!(
+    ulimit_is_refused_at_the_prompt,
+    Fixture::new(),
+    |sh: &mut Live| {
+        sh.line("ulimit -n");
+        sh.frame("refused");
+        sh.line("command -V ulimit");
+        sh.frame("lookup");
+    }
+);
+
+#[test]
+fn combined_output_operators_are_an_addition() {
+    super::run_xshi_only(&Fixture::new(), |sh| {
+        sh.line("sh -c 'echo out; echo err >&2' |& cat > piped");
+        sh.line("sh -c 'echo out; echo err >&2' &> both");
+        sh.line("sh -c 'echo more >&2' &>> both");
+        assert_eq!(read_home(sh, "piped"), b"out\nerr\n");
+        assert_eq!(read_home(sh, "both"), b"out\nerr\nmore\n");
+    });
+}
+
+parity!(
+    unquoted_expansions_split_on_ifs,
+    Fixture::new().executable("bin/count", "#!/bin/sh\necho $#\n"),
+    |sh: &mut Live| {
+        sh.line("export EMPTY=");
+        sh.line("export WORDS='a b'");
+        for (label, line) in [
+            ("default", "./bin/count $EMPTY $WORDS \"$EMPTY\""),
+            ("set_null", "IFS="),
+            ("null", "./bin/count $EMPTY $WORDS \"$EMPTY\""),
+            ("null_joined", "./bin/count x$EMPTY $EMPTY$EMPTY"),
+            ("set_comma", "IFS=,"),
+            ("comma", "./bin/count $WORDS"),
+            ("set_mixed", "IFS=' ,'"),
+            ("mixed", "set LIST ' a , b,,c, '"),
+            ("mixed_fields", "./bin/count $LIST"),
+            ("printed", "printf '<%s>' $LIST"),
+            ("unset", "unset IFS"),
+            ("after_unset", "./bin/count $EMPTY $WORDS"),
+        ] {
+            sh.line(line);
+            sh.frame(label);
+        }
+    }
+);
+
+parity!(
+    moves_and_copies_enter_a_final_symlink_to_a_directory,
+    Fixture::new()
+        .dir("real")
+        .file("moved", "moved\n")
+        .file("copied", "copied\n")
+        .symlink("link", "real"),
+    |sh: &mut Live| {
+        sh.line("mv moved link");
+        sh.frame("move");
+        sh.line("cp copied link");
+        sh.frame("copy");
+        sh.line("ls real; ls -d link");
+        sh.frame("after");
+        sh.effect_file("moved", "real/moved");
+        sh.effect_file("copied", "real/copied");
+    }
+);

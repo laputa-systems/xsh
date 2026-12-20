@@ -1821,7 +1821,7 @@ FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
 | FS-0 | done | Profile `sweep` by phase on the owner's Mac. | none | [Recorded below](#fs-0-profile) |
 | FS-1 | done | Port the scanner, pruned discovery and the deletion mechanism into `crates/xsh-fs`. | FS-0 | [Recorded below](#fs-1-deletion) |
 | FS-2 | P0 | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged |
-| FS-3 | P1 | Refresh `xshi` parity from `c30a151` to the pinned ish, porting missing behavior and tests. | none; may run beside FS-1 | Live differential parity and qualified native builds |
+| FS-3 | done | Refresh `xshi` parity from `c30a151` to `90ba1f58d3fd`. Every Linux scenario matches a live ish; [the record](rfc/xshi-ish-catchup.md#resumption-on-2026-12-20) lists what differs. | none | `cargo test -p xshi --features laputa-asterinas --test parity` with `XSHI_PARITY_ISH_BIN` |
 | FS-4 | P1 | Scan and delete planning [moved](#fs-4-fdu). Left: hold a large tree outside XSH values. | FS-1 | `fdu` on a whole home directory uses memory close to the pinned ish |
 
 Consumers may stream, test or index, but share one traversal engine.

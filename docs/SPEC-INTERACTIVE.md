@@ -26,14 +26,18 @@ replayed against the real `xshi` binary by
 differs from `ish` is either a bug or one of the deviations below; every
 deviation is covered by an `xshi`-only test.
 
-Two differences remain; both leave `ish`-shaped input otherwise unchanged:
+These differences remain:
 
-- `-c COMMAND` is evaluated by `xshi` itself rather than run through
-  `/bin/sh -c`. On Laputa, `/bin/sh` is `xshi`, so delegating would re-enter
-  this shell instead of the system shell; evaluating in process is the
-  platform-forced deviation.
-- XSH source at the prompt (§5) is an addition; `ish`-shaped input is
-  unaffected by it.
+- `-c COMMAND` accepts the interactive language (§6) and XSH source. `ish -c`
+  accepts full shell syntax, so control flow, functions, `${NAME:-WORD}`
+  operators, and `ulimit` work there and are refused here.
+- XSH source at the prompt (§5) and the operators `|&`, `&>`, and `&>>` are
+  additions; `ish` refuses that input.
+- `cp`, `mv`, `rsync`, and `rmrf` need Linux.
+- `mv` and replacement on a file system that can neither exchange nor stage
+  names atomically are refused. `ish` asks whether to accept the loss.
+- `fdu` always deletes with XSH's engine, which keeps no journal, and says so
+  while it asks for confirmation. It has no `--guarded-delete`.
 
 Messages name the shell (`xshi:`), session state lives under the `xshi` names
 (`~/.config/xshi`, `~/.local/share/xshi`, `~/.cache/xshi/dump-<hex>`), and the
@@ -300,7 +304,8 @@ points, is kept. Every prompt is preceded by
 an OSC 7 working-directory report and OSC 133 prompt/command markers: `A` before
 the prompt is drawn, `B` once it is on screen, `C` when a command starts, and
 `D;STATUS` when it finishes. Cancelled input closes its prompt with `D;130` and
-no `C`; refused input reports its status with `D` and no `C`. `PTY` suites set
+no `C`; refused input reports its status with `D` and no `C`. OSC 7501 reports
+`state=idle` at each prompt and `state=working` while a command runs. `PTY` suites set
 `ISH_TEST_SUPPRESS_OSC133=1` to suppress the markers, as `ish` does.
 
 Keys:
@@ -325,6 +330,11 @@ Consecutive typed characters form one undo step; every other edit records its
 own. Cursor motion starts a new typing step, and undo restores the cursor
 position recorded with the text. Bytes typed ahead of the next prompt stay
 readable: a write containing several command lines runs them in order.
+
+Words are colored as they are typed: a command that resolves is green, one that
+does not and syntax the prompt refuses are red, quoted text is yellow, and
+operators are cyan. Coloring evaluates nothing, so a command word containing an
+expansion stays plain.
 
 Text is UTF-8 throughout: cursor motion and deletion work on characters, widths
 account for wide characters, combining marks, variation selectors, and emoji
@@ -364,6 +374,8 @@ Tab classifies the word at the cursor:
 | `$NAME` (also inside double quotes) | variable names, exported or not |
 | first word, or after `\|`, `&&`, `;` | builtins, aliases, PATH executables, directories |
 | after `cd` | directories only |
+| operands of Git commands that take a revision | branches, tags, and remotes, then files |
+| a word starting with `-` after a builtin | that builtin's options |
 | `ssh scp rsync sftp mosh` | hosts from `~/.ssh/config` and `known_hosts`, then files; `host:path` lists remote paths |
 | anything else | files and directories |
 
@@ -394,7 +406,7 @@ output cap; any failure yields no candidates.
 Answered by the shell itself: `cd` (`cd -`, `~`), `exit`, `fg`, `export`,
 `set`, `unset`, `alias`, `history`, `z`, `denv`,
 `l`, `ll`, `c`, `w`/`which`/`type`, `copy-scrollback`, `xshi-dump`, `cp`, `mv`,
-`rsync`, `rmrf`, `command`, and `:`.
+`rsync`, `rmrf`, `fdu`, `fz`, `pk`, `command`, and `:`.
 `echo` (`-n`, `-e`, `-E`), `printf`, `test`, `[`, `pwd`, `true`, and `false`
 are internal so they work in pipelines and without PATH entries.
 `w`, `which`, and `type` print `NAME: builtin` followed by the builtin's
@@ -414,7 +426,8 @@ variable name is refused (`set -e` reports `set: expected a variable name`).
   Relative `cd` and `z` targets are recorded in history as absolute paths,
   shell-quoted when the path contains spaces, quotes, or control characters.
 - `l [path…]` hides dotfiles; `ll [path…]` shows them. Entries are
-  `name size age`: directories and symlinks omit the size, ages are relative,
+  `name size age`: directories and symlinks omit the size, ages are relative, a
+  directory's age is that of its newest entry,
   symlink targets are shown, and names carry type colors that fade with age.
 - `c` clears the screen and starts the next prompt on a fresh row.
 - `copy-scrollback` copies the session's typed lines to the clipboard with
@@ -437,6 +450,20 @@ variable name is refused (`set -e` reports `set: expected a variable name`).
   command substitution they are refused before their redirections open, with
   `NAME requires the original shell process and cannot run in a forked context`
   and status `2`. `rmrf` must be the only command on its line.
+- `fz [options]` is the [fz](https://github.com/laputa-systems/fz) fuzzy
+  selector. It reads candidates from standard input, draws on the controlling
+  terminal, and writes the selection to standard output, so it works in
+  pipelines, redirections, and substitutions. It takes precedence over an `fz`
+  on `PATH`; an explicit path still runs that file. `fz --help` lists the
+  options.
+- `pk [-9] [-p PORT] [QUERY...]` lists your processes, or the owners of a
+  listening TCP port, in a multi-selector and sends the accepted ones `TERM`,
+  or `KILL` with `-9`. The shell and its ancestors are never listed. Each
+  process is bound to its identity when listed and checked again before the
+  signal; one that changed is skipped and the status is `1`. Cancelling
+  signals nothing. `pk` must be the only command on its line.
+- `fz` and `pk` run as child processes of the `xshi` binary itself, under the
+  job control of §12.
 
 ## 12. Jobs And Signals
 
@@ -462,11 +489,10 @@ rest of the list is dropped, as it is dropped by the reference shell.
 Background commands (`&`) and `bg` are refused or absent as described in §6 and
 §11.
 
-Before each prompt a single-command job is polled without blocking and its
-completion is reported. A suspended pipeline is not examined until `fg`, as in
-the reference shell: a pipeline continued or killed from outside stays in the
-slot, and `fg` prints `xshi: resuming: CMD` and waits for it as usual, so a
-pipeline killed by `SIGKILL` gives `137` without a completion notice. A second
+A suspended job is not examined until `fg`, as in the reference shell. A job
+that has ended by then leaves the slot silently and gives `fg` its status, so
+one killed by `SIGKILL` gives `137`. One that was continued from outside is
+resumed and waited for as usual. A second
 Ctrl-Z while the slot is occupied reports
 `xshi: a job is already suspended; resume it with fg before suspending another`
 and keeps the new command running in the foreground instead of replacing the
@@ -491,9 +517,11 @@ Each file requires trust: `denv allow` records the canonical path and the
 SHA-256 of the file's content under `~/.local/share/xshi/denv/allow`, so any
 edit revokes it, and `denv deny` removes it and marks the environment dirty.
 A candidate `.envrc` that fails, or that calls the retired `source_env`,
-`source_env_if_exists`, `source_up`, `source_up_if_exists`, `dotenv`, or
-`dotenv_if_exists` helpers, is rejected whole: none of its variables apply and
-`__DENV_DIRTY=1` shows the red prompt marker. The state is exported as
+`source_env_if_exists`, `source_up`, `source_up_if_exists`, or `dotenv`
+helpers, is rejected whole: none of its variables apply and `__DENV_DIRTY=1`
+shows the red prompt marker. A shell `.envrc` may call `dotenv_if_exists`, with
+no argument, `.env`, or `./.env`, to use the approved `.env` assignments early;
+it succeeds without the file, and any other path rejects the candidate. The state is exported as
 `__DENV_*` variables, and a shell that exits normally removes the active record
 it wrote beside `allow/`.
 

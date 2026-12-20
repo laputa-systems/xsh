@@ -776,7 +776,7 @@ parity!(
         .config("alias ll l\nset FROM_CONFIG configured\n")
         .arg("--no-config"),
     |sh: &mut Live| {
-        sh.line("ll");
+        sh.line("which ll");
         sh.frame("alias_not_defined");
         sh.line("echo [$FROM_CONFIG]");
         sh.frame("variable_not_set");
