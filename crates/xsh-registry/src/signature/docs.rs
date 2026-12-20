@@ -488,6 +488,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The command's stdin, stdout, and stderr redirections apply; a stream it does not redirect is connected to /dev/null. A redirection that cannot be opened is an error and the command does not start. The record's command is the target and its argv is the vector the child received, argv[0] first. The returned pid record does not carry lexical ownership. The child is released to the background reaper; use the spawn language form when a scope must own a ProcessHandle. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
             &["process", "ownership", "handle"],
         )),
+        ("process", "spawn_duplex") => Some((
+            "Starts an owned local command with a live stdin pipe and two separate output pipes.",
+            "The positive lifetime is an absolute deadline measured from launch and checked by pipe operations and ordinary wait, not by a background timer. Scope cleanup or cancellation reaps the direct child even if the script makes no further pipe calls. Redirections, detaching, and command timeouts are not accepted. Read any wanted output before ordinary wait, which half-closes stdin and discards unread output. Wait-any, wait-ready and wait-timeout do not accept a duplex handle.",
+            &["process", "ownership", "stdio"],
+        )),
         ("process", "wait") => Some((
             "Waits for one or more owned process handles.",
             "Waiting consumes the handle lifecycle and returns status data instead of treating nonzero exits as runtime errors.",
@@ -2997,6 +3002,21 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Replaces regex matches in text.",
             "Replacement syntax follows the regex method contract and returns a new string. The replacement takes the required label with:; passing it by position is rejected with check.named-arg.",
             &["regex", "replace"],
+        )),
+        ("ProcessHandle", "write_stdin") => Some((
+            "Writes up to 65536 bytes to a live duplex child's stdin and returns the number written.",
+            "Short writes are successful; retry the remaining suffix. A zero-length input returns zero and does not close stdin. A closed pipe is an error and the two output pipes may still be read. An optional shorter timeout limits this operation without consuming the handle; zero polls once. The child lifetime still applies.",
+            &["process", "stdio", "bytes", "ownership"],
+        )),
+        ("ProcessHandle", "read_stdout" | "read_stderr") => Some((
+            "Reads between one byte and max_bytes from one owned duplex output pipe, or returns null at EOF.",
+            "max_bytes must be between 1 and 65536. A short read is not EOF. An optional shorter timeout limits this operation without consuming the handle; zero polls once. A timeout or pipe error is not EOF. The child lifetime still applies.",
+            &["process", "stdio", "bytes", "ownership"],
+        )),
+        ("ProcessHandle", "close_stdin") => Some((
+            "Half-closes stdin on a live duplex child without closing either output pipe.",
+            "Repeated calls on the same live duplex handle succeed. Read any final output and wait to reap the child.",
+            &["process", "stdio", "ownership"],
         )),
         ("ProcessHandle", "cancel") => Some((
             "Requests cancellation of an owned process handle.",

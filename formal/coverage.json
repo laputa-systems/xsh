@@ -2496,7 +2496,12 @@
         "FsWatch",
         "PathResolveLenient",
         "FsWriteNew",
-        "FsRewriteLocked"
+        "FsRewriteLocked",
+        "ProcessSpawnDuplex",
+        "ProcessHandleWriteStdin",
+        "ProcessHandleReadStdout",
+        "ProcessHandleReadStderr",
+        "ProcessHandleCloseStdin"
       ]
     },
     "types.callable_contract": {

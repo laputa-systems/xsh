@@ -1221,16 +1221,46 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
         },
         MethodReceiverSig {
             receiver: MethodReceiver::ProcessHandle,
-            methods: method_map(vec![method(
-                "cancel",
-                vec![
-                    default_param("signal", Type::Str),
-                    default_param("kill_after", Type::Duration),
-                ],
-                Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
-                Effectful,
-                RuntimeOp::ProcessHandleCancel,
-            )]),
+            methods: method_map(vec![
+                method(
+                    "cancel",
+                    vec![
+                        default_param("signal", Type::Str),
+                        default_param("kill_after", Type::Duration),
+                    ],
+                    Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleCancel,
+                ),
+                method(
+                    "write_stdin",
+                    vec![param("bytes", Type::Bytes), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Int), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleWriteStdin,
+                ),
+                method(
+                    "read_stdout",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleReadStdout,
+                ),
+                method(
+                    "read_stderr",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleReadStderr,
+                ),
+                method(
+                    "close_stdin",
+                    Vec::new(),
+                    Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleCloseStdin,
+                ),
+            ]),
         },
         MethodReceiverSig {
             receiver: MethodReceiver::FsRoot,

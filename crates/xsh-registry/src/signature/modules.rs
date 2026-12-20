@@ -4105,6 +4105,15 @@ fn process_module() -> ModuleSig {
             ),
         ),
         (
+            "spawn_duplex",
+            sig(
+                vec![param("command", Type::Command), param("lifetime", Type::Duration)],
+                Type::Result(Box::new(Type::ProcessHandle), Box::new(Type::ProcessError)),
+                false,
+                RuntimeOp::ProcessSpawnDuplex,
+            ),
+        ),
+        (
             "wait_any",
             sig(
                 vec![param("handles", Type::List(Box::new(Type::ProcessHandle)))],

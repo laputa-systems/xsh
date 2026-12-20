@@ -796,4 +796,9 @@ pub enum RuntimeOp {
     PathResolveLenient,
     FsWriteNew,
     FsRewriteLocked,
+    ProcessSpawnDuplex,
+    ProcessHandleWriteStdin,
+    ProcessHandleReadStdout,
+    ProcessHandleReadStderr,
+    ProcessHandleCloseStdin,
 }
