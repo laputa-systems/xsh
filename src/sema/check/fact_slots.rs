@@ -449,7 +449,8 @@ mod tests {
             let module = |origin| Type::Module(ModuleType::exact(Default::default()).with_origin(origin).into());
             let first = ModuleOrigin::Static(Name::intern("first"));
             let second = ModuleOrigin::Static(Name::intern("second"));
-            let origins = [ModuleOrigin::Unknown, first, second];
+            let contract = ModuleOrigin::Contract(crate::syntax::arena::TypeDefId::from_index(0));
+            let origins = [ModuleOrigin::Unknown, first.clone(), second.clone(), contract];
             let mut table = TypeTable::default();
             let mut plain = None;
             let mut ids = Vec::new();
@@ -469,6 +470,17 @@ mod tests {
                 assert_eq!(table.intern(nested), nested_id);
                 ids.extend([id, nested_id]);
             }
+
+            // A bucket collision and even the set of origins are not enough
+            // to pool facts. Compare origins at the same positions.
+            let positioned = |left, right| Type::List(Box::new(Type::Record(
+                [(Name::intern("left"), module(left)), (Name::intern("right"), module(right))]
+                    .into_iter().collect::<std::collections::BTreeMap<_, _>>().into(),
+            )));
+            let first_left = positioned(first.clone(), second.clone());
+            let second_left = positioned(second, first);
+            assert_eq!(first_left, second_left);
+            assert_ne!(table.intern(first_left), table.intern(second_left));
         });
     }
 
