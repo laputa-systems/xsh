@@ -392,7 +392,6 @@ mod tests {
         std::fs::remove_dir_all(&directory).expect("clean scratch");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn operand_mapping_is_invariant_under_a_trailing_slash() {
         let directory = scratch("mapping");
@@ -420,7 +419,6 @@ mod tests {
         std::fs::remove_dir_all(&directory).expect("clean scratch");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn modes_and_modification_times_are_preserved() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};

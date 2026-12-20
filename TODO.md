@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 548
+Next: 550
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -255,13 +255,31 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-547 · P3 · A method called on a list comprehension can fail to lower
+### XSH-549 · P3 · A method called on a list comprehension can fail to lower
 
 - **Area:** Runtime, lowering
 - **Where:** `src/runtime/eval/indexed/full.rs` ("checked method has no exact receiver type")
 - **Problem:** `let items = [k for k in range(3)].to_queue()` passes `xsht check` and then stops at run time with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: checked method has no exact receiver type`. The same comprehension works when it is bound to a name first, and `[k for k in range(3)].len()` works as written.
 - **Recommendation:** Record the element type the checker found for a comprehension receiver, so that a generic method such as `to_queue` lowers from it. Test each generic list method on a comprehension receiver.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
+
+- **Area:** Allocator, platform policy
+- **Where:** crates/xsh-allocator/os/windows.rs (486 lines); os/mod.rs; os/unix.rs and os/tls.rs FreeBSD and Android branches; arena.rs Windows branches
+- **Problem:** The 2026-12-20 allocator audit found 19 `target_os` branches for Windows, FreeBSD and Android plus a whole Windows backend, inherited from the Bun donor. Under the [platform policy](docs/ARCHITECTURE.md#platform-policy) those platforms are unclassified: no code paths. Nothing ships them; they only add review and build surface.
+- **Recommendation:** Delete the Windows backend and the FreeBSD and Android branches, keep Linux and the thin Darwin path, and note the removal in PROVENANCE.md.
+- **Fix with:** delete
+- **Effort:** S
+
+### XSH-548 · P3 · Allocator page-geometry tests run only on x86-64 Linux
+
+- **Area:** Allocator, tests
+- **Where:** crates/xsh-allocator/arena.rs purge and record-page tests; crates/xsh-allocator/tests/allocator.rs (`cfg(all(target_os = "linux", target_arch = "x86_64"))`)
+- **Problem:** Page size is read at run time (AT_PAGESZ, sysconf), as the platform policy requires, but the tests that exercise purge and page records are gated to x86-64, so 16 KiB and 64 KiB arm64 Linux kernels are unproven. arm64 Linux is Tier 1.
+- **Recommendation:** Make the gate `target_os = "linux"` and run them in the hosted arm64 Linux job; add one 16 KiB or 64 KiB page kernel run when a host with one is available.
+- **Fix with:** none
 - **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
@@ -658,6 +676,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Build the static built-in table once (a lazily initialized table) and keep reading `/etc/mime.types` per lookup so the host-overlay semantics stay; borrow the matched entry instead of cloning it, and iterate `lookup_path` suffixes over slices. Make `shlex.join` write into one buffer and borrow safe words. Acceptance: same outputs on the stdlib-port workloads and the mime/shlex tests, fewer allocations and retired instructions on `mime_batch`, `quote_batch` and `cli_repeated_parse` measured as in the evidence document.
 - **Fix with:** make-it-fast
 - **Effort:** S
+
+### XSH-549 · P4 · The allocator's Darwin branch is unshipped and unqualified
+
+- **Area:** Allocator, macOS
+- **Where:** crates/xsh-allocator/os/tls.rs (`#[thread_local]` first use); thread.rs exit destructor; os/unix.rs `__ulock_wait`/`__ulock_wake` declared `safe`, `purge` using MADV_FREE instead of MADV_FREE_REUSABLE when `purge_decommits` is off
+- **Problem:** macOS products use the system allocator (docs/RELENG.md#allocator), so the Darwin code has never run in a product. The audit found re-entrant TLS first use, a TLS write from the exit destructor and private SPI marked `safe` as unproven. Tier 2 correctness defects are still defects if the branch is ever enabled.
+- **Recommendation:** Before selecting xsh-allocator on macOS, run `cargo test -p xsh-allocator` on macOS arm64 and fix or remove each item; until then keep the system allocator there. Waits for the owner's Mac.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 

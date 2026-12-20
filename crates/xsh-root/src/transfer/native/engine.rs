@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use rustix::process::Resource;
 
 use crate::transfer::{
-    EngineOptions, MAX_DESCRIPTORS, MAX_JOBS, MIN_DESCRIPTORS, RECORD_MEMORY_BYTES,
+    EngineOptions, MAX_DESCRIPTORS, MAX_JOBS, MIN_DESCRIPTORS,
     RESERVED_DESCRIPTORS, WORKER_DESCRIPTORS, WORKER_MEMORY_BYTES,
 };
 
@@ -17,6 +17,13 @@ fn descriptor_budget() -> usize {
         .min(MAX_DESCRIPTORS)
 }
 
+/// macOS accepts an address-space limit without enforcing it.
+#[cfg(target_os = "macos")]
+fn address_space_available() -> io::Result<Option<u64>> {
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
 fn address_space_available() -> io::Result<Option<u64>> {
     let Some(limit) = rustix::process::getrlimit(Resource::As).current else {
         return Ok(None);
@@ -34,7 +41,7 @@ fn address_space_available() -> io::Result<Option<u64>> {
     Ok(Some(
         limit
             .saturating_sub(used)
-            .saturating_sub(RECORD_MEMORY_BYTES as u64),
+            .saturating_sub(crate::transfer::RECORD_MEMORY_BYTES as u64),
     ))
 }
 

@@ -23,6 +23,7 @@ and add any reusable lessons from your port.
 
 - Build: `cargo dev build`; run the narrowest applicable check with `cargo dev gate PATH...`.
 - Cargo steps of the dev tooling compile with Forge when it is installed; dist, coverage and the Release workflow stay on LLVM. See [Codegen backend](docs/DEVELOPMENT.md#codegen-backend).
+- Linux amd64/arm64 is Tier 1, Asterinas a strategic Tier 1 target and macOS arm64 Tier 2; Tier 2 never constrains Tier 1 design or performance, macOS benchmarks are never authoritative, and glibc is out of scope. See [Platform policy](docs/ARCHITECTURE.md#platform-policy).
 - Linux `dist` products link Crabc from `dev/crabc.lock`; `XSH_LIBC=musl` builds the stock musl fallback, and every other build links musl. See [C library](docs/RELENG.md#c-library).
 - Run Linux verification with `cargo dev test linux` through `Dockerfile.test`; see [Testing](docs/TESTING.md) for manual commands and profiles.
 - Native XSH tests own language behavior; Rust tests cover host boundaries the native harness cannot express.
@@ -45,6 +46,7 @@ and add any reusable lessons from your port.
 | which documents may hold prose, and which are on their way out | `dev/prose.xsh` |
 | native SSH and remote execution | [SSH](docs/ssh.md) |
 | API signatures, commands, grammar and lints | `xsht api`, `xsht help COMMAND`, [grammar](formal/Xsh/Syntax/Grammar/Productions.lean), `xsht lint --list` |
+| platform tiers, C library standing, Tier 2 limits | [Platform policy](docs/ARCHITECTURE.md#platform-policy) |
 | architecture, invariants, contribution and content tiers | [Architecture](docs/ARCHITECTURE.md) |
 | design principles and syntax rationale | [Design](docs/DESIGN.md) |
 | builds, test gates, profiles, platforms, generated docs | [Testing](docs/TESTING.md) |
