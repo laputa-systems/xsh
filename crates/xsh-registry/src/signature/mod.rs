@@ -514,6 +514,8 @@ pub enum ImplBinding {
     /// An embedded XSH implementation function.
     Script(ScriptImpl),
     Schema(CodecSchemaIntrinsic),
+    /// The only operand is a type, and lowering replaces the call with a constant.
+    TypeConstant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -550,7 +552,7 @@ impl ModuleFnSig {
     /// The embedded implementation this entry routes to, if any.
     pub fn script_impl(&self) -> Option<ScriptImpl> {
         match self.binding {
-            ImplBinding::Native | ImplBinding::Schema(_) => None,
+            ImplBinding::Native | ImplBinding::Schema(_) | ImplBinding::TypeConstant => None,
             ImplBinding::Script(script) => Some(script),
         }
     }

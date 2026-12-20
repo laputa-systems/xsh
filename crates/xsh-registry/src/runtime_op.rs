@@ -801,4 +801,5 @@ pub enum RuntimeOp {
     ProcessHandleReadStdout,
     ProcessHandleReadStderr,
     ProcessHandleCloseStdin,
+    JsonSchema,
 }

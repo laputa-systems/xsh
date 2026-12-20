@@ -879,6 +879,7 @@ fn module_signature(module: &str, function: &str, signature: &ModuleFnSig) -> St
     });
     let params = match signature.binding {
         xsh::api::ImplBinding::Schema(_) => format!("{params}, T"),
+        xsh::api::ImplBinding::TypeConstant => "T".to_string(),
         _ => params,
     };
     format!(

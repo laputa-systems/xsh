@@ -791,6 +791,7 @@ impl<'a> Linter<'a> {
             | ArenaExprKind::Index { .. }
             | ArenaExprKind::Slice { .. }
             | ArenaExprKind::EnvString(_)
+            | ArenaExprKind::JsonSchema(_)
             | ArenaExprKind::EnvPathList
             | ArenaExprKind::Pipeline { .. }
             | ArenaExprKind::StructuredPipeline { .. }

@@ -582,7 +582,7 @@ impl ModuleFnSig {
     /// The embedded implementation this entry routes to, if any.
     pub fn script_impl(&self) -> Option<ScriptImpl> {
         match self.binding {
-            ImplBinding::Native | ImplBinding::Schema(_) => None,
+            ImplBinding::Native | ImplBinding::Schema(_) | ImplBinding::TypeConstant => None,
             ImplBinding::Script(script) => Some(script),
         }
     }

@@ -2067,6 +2067,7 @@ compact_expr_kind_catalog! {
     ArenaExprKind::Wait(_) => (33, "wait");
     ArenaExprKind::Try(_) => (35, "try");
     ArenaExprKind::CodecSchema { .. } => (52, "codec-schema");
+    ArenaExprKind::JsonSchema(_) => (53, "json-schema");
     ArenaExprKind::Require { .. } => (36, "require");
     ArenaExprKind::Loop { .. } => (37, "loop");
     ArenaExprKind::Retry { .. } => (38, "retry");
@@ -5044,6 +5045,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some(value)
     }
 
+    fn lower_json_schema(&self, schema: TypeExprId) -> Option<BuildExprId> {
+        let ty = checked_type_annotation(self.declarations, self.current_namespace, schema)?;
+        let document = crate::sema::json_schema::json_schema(ty, &self.declarations.wire_enums).ok()?;
+        self.lower_prepared_constant(lower_prepared_literal(&document, None)?, Some(&crate::sema::json_schema::document_type()))
+    }
+
     fn lower_requirement_check(&mut self, expression: ExprId, schema: Option<TypeExprId>, unknown_fields: crate::syntax::arena::UnknownFields) -> Option<LoweredTypeCheck> {
         let (ty, name) = match schema {
             Some(schema) => {
@@ -5486,6 +5493,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let input = self.lower_scheme_expression(input, slots, current_function, facts, visited, lowered_types, body)?;
                 push_build_row!(self, expr, BuildExprRow::CodecSchema { op: kind.op(), format, input, check, span })
             }
+            ArenaExprKind::JsonSchema(schema) => self.lower_json_schema(schema)?,
             ArenaExprKind::Require { value, schema, unknown_fields } => {
                 let check = self.lower_requirement_check(expression, schema, unknown_fields)?;
                 let value = self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?;
@@ -8544,7 +8552,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::Try(value) | ArenaExprKind::Match { value, .. } | ArenaExprKind::PatternTest { value, .. } => Some(value),
             ArenaExprKind::Pipeline { input, .. } | ArenaExprKind::StructuredPipeline { input, .. } => Some(input),
             ArenaExprKind::Binary { op: BinaryOp::ResultFallback, left, .. } => Some(left),
-            ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::Ident(..) | ArenaExprKind::Item | ArenaExprKind::List(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::Record(..) | ArenaExprKind::If { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::NullSafeField { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::Capture(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. } | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(..) | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
+            ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::Ident(..) | ArenaExprKind::Item | ArenaExprKind::List(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::Record(..) | ArenaExprKind::If { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::NullSafeField { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::Capture(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. } | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(..) | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
         };
         let Some(source) = source else { return Some(()) };
         // A `?` on a plain value lowers to its operand, which records its own inputs.
@@ -9307,6 +9315,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let input = self.lower_expr(input, slots, current_function, item_slot)?;
                 Some(push_build_row!(self, expr, BuildExprRow::CodecSchema { op: kind.op(), format, input, check, span }))
             }
+            ArenaExprKind::JsonSchema(schema) => self.lower_json_schema(schema),
             ArenaExprKind::Require { value, schema, unknown_fields } => {
                 let check = self.lower_requirement_check(id, schema, unknown_fields)?;
                 Some(push_build_row!(self, expr, BuildExprRow::Require {
@@ -10662,6 +10671,7 @@ mod compact_expr_kind_tests {
             (33, "wait"),
             (35, "try"),
             (52, "codec-schema"),
+            (53, "json-schema"),
             (36, "require"),
             (37, "loop"),
             (38, "retry"),
@@ -10677,7 +10687,7 @@ mod compact_expr_kind_tests {
             (51, "resource_scope"),
         ];
 
-        assert_eq!(COMPACT_EXPR_KIND_COUNT, 53);
+        assert_eq!(COMPACT_EXPR_KIND_COUNT, 54);
         assert_eq!(COMPACT_EXPR_KIND_CATALOG, EXPECTED);
     }
 }

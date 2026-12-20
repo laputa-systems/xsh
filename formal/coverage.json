@@ -586,6 +586,7 @@
         "Try(tokens:[\"ExprId\"])",
         "Capture(tokens:[\"BlockId\"])",
         "CodecSchema{kind:tokens:[\"xsh_registry\",\"::\",\"signature\",\"::\",\"CodecSchemaIntrinsic\"],format:tokens:[\"ExprId\"],input:tokens:[\"ExprId\"],schema:tokens:[\"TypeExprId\"]}",
+        "JsonSchema(tokens:[\"TypeExprId\"])",
         "Require{value:tokens:[\"ExprId\"],schema:tokens:[\"Option\",\"<\",\"TypeExprId\",\">\"],unknown_fields:tokens:[\"UnknownFields\"]}",
         "Convert{value:tokens:[\"ExprId\"],target:tokens:[\"TypeExprId\"]}",
         "Collect{block:tokens:[\"BlockId\"]}",
@@ -672,6 +673,7 @@
         "Try",
         "Capture",
         "CodecSchema",
+        "JsonSchema",
         "Require",
         "RequireExact",
         "RequireStripped",
@@ -2501,7 +2503,8 @@
         "ProcessHandleWriteStdin",
         "ProcessHandleReadStdout",
         "ProcessHandleReadStderr",
-        "ProcessHandleCloseStdin"
+        "ProcessHandleCloseStdin",
+        "JsonSchema"
       ]
     },
     "types.callable_contract": {

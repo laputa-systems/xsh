@@ -2622,7 +2622,7 @@ impl Checker {
             );
             (choice.sig(), true, matches!(choice, super::args::ModuleOverloadChoice::Retained(_)))
         };
-        if matches!(sig.binding, crate::modules::signature::ImplBinding::Schema(_)) {
+        if matches!(sig.binding, crate::modules::signature::ImplBinding::Schema(_) | crate::modules::signature::ImplBinding::TypeConstant) {
             self.error(span, "this intrinsic requires an explicit trailing schema operand", DiagnosticCode::CheckRequireTarget);
             return Type::Invalid;
         }
