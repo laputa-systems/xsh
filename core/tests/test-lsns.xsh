@@ -185,14 +185,25 @@ test test_lsns_lists_where_a_namespace_file_is_bound { |ctx|
   first.write("")
   second.write("")
   let lsns_script = fp"{ctx.core_dir}/lsns.xsh"
-  let script = test.temp_file(ctx, name: "bind.xsh", contents: bytes.from_text(f"""linux.mount(b"/proc/self/ns/net", fp"{first}", options: ["bind"])?
-linux.mount(b"/proc/self/ns/net", fp"{second}", options: ["bind"])?
+  let script = test.temp_file(ctx, name: "bind.xsh", contents: bytes.from_text(f"""proc bind(target: Path) -> Result[Unit] {{
+  if let Err(failure) = linux.mount(b"/proc/self/ns/net", target, options: ["bind"]) {{
+    if failure.errno == 1 {{
+      print "lsns bind mount refused"
+      exit 90
+    }}
+    return Err(failure)
+  }}
+  Ok()
+}}
+bind(fp"{first}")?
+bind(fp"{second}")?
 let plan = process.command_argv(fp"{ctx.xsh_bin}", ["xsh", "{lsns_script}", "-r", "-t", "net", "-o", "NS,NSFS"])
 let status = process.run(plan)?
 exit status.shell_code()?
 """))?
   let ran = run_unshare(ctx, ["-r", "-m", "-n", ctx.xsh_bin.display(), script.display()])?
-  if ran.status != 0 and ran.stderr.find("Operation not permitted") != null {
+  # Only the child bind operation emits this receipt; an unrelated failure must fail the test.
+  if ran.status == 90 and ran.stdout == "lsns bind mount refused\n" {
     test.skip("bind mounts are refused here")
     return
   }
