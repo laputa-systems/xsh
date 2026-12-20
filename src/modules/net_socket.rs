@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -21,39 +21,71 @@ pub(crate) enum NetSocket {
 
 /// A listening socket that several evaluators can accept on. The evaluator that
 /// opened it owns it; the others hold weak references.
+///
+/// Only one evaluator at a time waits on the socket. Were all of them to, every
+/// connection would wake them all to contend for it.
 #[derive(Debug)]
 pub struct SharedListener {
     listener: RwLock<Option<TcpListener>>,
     closing: AtomicBool,
+    taken: Mutex<bool>,
+    turn: Condvar,
+}
+
+/// The right to wait on a shared listener, passed on when dropped.
+struct Turn<'a>(&'a SharedListener);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.taken.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.turn.notify_one();
+    }
 }
 
 impl SharedListener {
     pub(crate) fn new(listener: TcpListener) -> Arc<Self> {
-        Arc::new(Self { listener: RwLock::new(Some(listener)), closing: AtomicBool::new(false) })
+        Arc::new(Self {
+            listener: RwLock::new(Some(listener)),
+            closing: AtomicBool::new(false),
+            taken: Mutex::new(false),
+            turn: Condvar::new(),
+        })
     }
 
     pub(crate) fn is_open(&self) -> bool {
         !self.closing.load(Ordering::Acquire)
     }
 
-    /// Takes a waiting connection, or waits for one for at most `slice`.
+    fn take_turn(&self, slice: Duration) -> Option<Turn<'_>> {
+        let taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut taken, _) = self.turn.wait_timeout_while(taken, slice, |taken| *taken).unwrap_or_else(PoisonError::into_inner);
+        if *taken {
+            return None;
+        }
+        *taken = true;
+        Some(Turn(self))
+    }
+
+    /// Takes a waiting connection, or waits for one for about `slice`.
     pub(crate) fn accept(&self, slice: Duration) -> io::Result<Option<(TcpStream, SocketAddr)>> {
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the socket is closed");
         if !self.is_open() {
             return Err(closed());
         }
-        let listener = self.listener.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(_turn) = self.take_turn(slice) else {
+            return Ok(None);
+        };
+        let listener = self.listener.read().unwrap_or_else(PoisonError::into_inner);
         let listener = listener.as_ref().ok_or_else(closed)?;
+        if !wait_ready(listener, Readiness::Read, slice)? {
+            return Ok(None);
+        }
         match listener.accept() {
             Ok((stream, peer)) => {
                 stream.set_nonblocking(true)?;
                 Ok(Some((stream, peer)))
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_ready(listener, Readiness::Read, slice)?;
-                Ok(None)
-            }
-            Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => Ok(None),
+            Err(error) if retries(&error) || error.kind() == io::ErrorKind::ConnectionAborted => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -69,7 +101,7 @@ impl SharedListener {
         if self.closing.swap(true, Ordering::AcqRel) {
             return false;
         }
-        let listener = self.listener.write().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let listener = self.listener.write().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(listener) = listener {
             let _ = rustix::net::shutdown(&listener, rustix::net::Shutdown::Both);
         }
@@ -296,10 +328,24 @@ pub(crate) fn wait_ready(socket: impl AsFd, readiness: Readiness, limit: Duratio
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_one_evaluator_waits_on_a_shared_listener() {
+        let listener = listen(&resolve("127.0.0.1", 0).unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let shared = SharedListener::new(listener);
+        let turn = shared.take_turn(Duration::ZERO).unwrap();
+        let _client = TcpStream::connect(address).unwrap();
+
+        assert!(shared.accept(Duration::from_millis(1)).unwrap().is_none());
+        drop(turn);
+        assert!(shared.accept(Duration::from_secs(5)).unwrap().is_some());
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_dropped_listener_refuses_connections_while_a_copy_of_it_is_open() {
         let listener = listen(&resolve("127.0.0.1", 0).unwrap()).unwrap();
