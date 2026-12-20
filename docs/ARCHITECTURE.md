@@ -62,7 +62,9 @@ allocators included; glibc work; Tier 3 work before a concrete platform exists.
 
 The allocator is the first subsystem held to this boundary: one shared core, a
 Linux backend free to use `mmap`, `mremap`, `madvise`, rseq, huge pages and
-address-space reservation, and a thin Darwin backend. The same rule governs
+address-space reservation, and a thin Darwin backend. The 2026-12-20 audit
+found the core and the Linux backend compliant, page size read at run time,
+and no glibc code; the remaining gaps are XSH-547, XSH-548 and XSH-549. The same rule governs
 threading, async I/O, process spawning, filesystem traversal, JIT and AOT
 compilation, executable loading and sandboxing.
 
