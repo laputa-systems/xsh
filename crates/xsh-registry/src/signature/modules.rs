@@ -3350,6 +3350,7 @@ fn unix_module() -> ModuleSig {
         ("connect_stream", sig(vec![param("path", Type::Path), param("timeout", Type::Duration)], result(Type::Int), false, RuntimeOp::UnixConnectStream)),
         ("read_fd", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int)], result(Type::Bytes), false, RuntimeOp::UnixReadFd)),
         ("write_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteFd)),
+        ("write_all_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Unit), false, RuntimeOp::UnixWriteAllFd)),
         ("seek_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), default_param("whence", Type::Str)], result(Type::Int), false, RuntimeOp::UnixSeekFd)),
         ("fadvise", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("length", Type::Int), param("advice", Type::Str)], result(Type::Unit), false, RuntimeOp::UnixFadvise)),
 

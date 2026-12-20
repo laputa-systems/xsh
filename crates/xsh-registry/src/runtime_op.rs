@@ -130,6 +130,7 @@ pub enum RuntimeOp {
     UnixConnectStream,
     UnixReadFd,
     UnixWriteFd,
+    UnixWriteAllFd,
     UnixSeekFd,
     UnixFadvise,
     UnixCpuFeatures,

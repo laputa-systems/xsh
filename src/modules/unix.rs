@@ -1625,6 +1625,13 @@ pub(crate) fn write_fd(fd: i64, data: &[u8], span: Span) -> Result<Value, Runtim
     }
 }
 
+pub(crate) fn write_all_fd(fd: i64, data: &[u8], span: Span) -> Result<Value, RuntimeError> {
+    match write_all_fd_native(fd, data, span) {
+        Ok(()) => Ok(Value::ok(Value::Unit)),
+        Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
+    }
+}
+
 /// Tells the kernel how a byte range of a descriptor will be used. A length of
 /// zero means to the end of the file. The call reports the error number
 /// posix_fadvise returns, which is ESPIPE for a pipe, and the same for any
@@ -1812,6 +1819,36 @@ fn write_fd_native(fd: i64, data: &[u8], span: Span) -> Result<usize, RuntimeErr
             }
         }
     }
+}
+
+/// The writer whose turn it is for each descriptor number.
+static WRITERS: std::sync::Mutex<std::collections::BTreeMap<i64, std::sync::Arc<std::sync::Mutex<()>>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn write_all_fd_native(fd: i64, mut data: &[u8], span: Span) -> Result<(), RuntimeError> {
+    let kind = "unix-write-all-fd";
+    let raw = raw_fd_arg(fd, kind, span)?;
+    let turn = std::sync::Arc::clone(
+        WRITERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(fd).or_default(),
+    );
+    let _turn = turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    while !data.is_empty() {
+        match write_fd_native(fd, data, span) {
+            Ok(0) => return Err(RuntimeError::new(kind, "the descriptor accepted no bytes").with_span(span)),
+            Ok(written) => data = &data[written..],
+            Err(error) if error.errno() == Some(i64::from(libc::EAGAIN)) => {
+                // SAFETY: the number is only addressed by value.
+                let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
+                let mut ready = [rustix::event::PollFd::from_borrowed_fd(borrowed, rustix::event::PollFlags::OUT)];
+                match rustix::event::poll(&mut ready, None) {
+                    Ok(_) | Err(rio::Errno::INTR) => {}
+                    Err(error) => return Err(RuntimeError::host(kind, &io::Error::from(error)).with_span(span)),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn seek_fd_native(fd: i64, offset: i64, whence: &str, span: Span) -> Result<i64, RuntimeError> {

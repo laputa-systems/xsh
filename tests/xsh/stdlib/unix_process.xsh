@@ -388,6 +388,65 @@ unix.close_fd(100)?
   )?
 }
 
+test test_unix_write_all_fd_writes_everything_and_reports_errors { |ctx|
+  let file = test.temp_file(ctx, contents: b"")?
+  test.expect(
+    ctx,
+    r"""
+let fd = unix.open_fd(Path(args[0]), write: true)?
+unix.write_all_fd(fd, b"whole")?
+unix.write_all_fd(fd, b"")?
+unix.close_fd(fd)?
+assert Path(args[0]).read_text()? == "whole"
+test.error_kind(unix.write_all_fd(-1, b"x"), "unix-write-all-fd")
+assert unix.write_all_fd(2147483647, b"x") is Err(is HostIo)
+""",
+    status: 0,
+    args: [file],
+  )?
+}
+
+# A record larger than a pipe holds, through a nonblocking descriptor: each
+# write stops short, and other workers' records wait their turn.
+test test_unix_write_all_fd_keeps_the_records_of_workers_whole { |ctx|
+  let pipe = test.temp_dir(ctx, name: "write-all")? / "pipe"
+  fs.mkfifo(pipe, 0o600)?
+  let reader = unix.open_fd(pipe, nonblock: true)?
+  let writer = unix.open_fd(pipe, write: true, nonblock: true)?
+  let size = 300000
+  let seen = [0, 1, 2, 3] |> par-map(jobs: 4) { |n|
+    if n > 0 {
+      unix.write_all_fd(writer, bytes.from_text(f"{n}".repeat(size)?))?
+      ""
+    } else {
+      read_records(reader, 3 * size)?
+    }
+  }
+  unix.close_fd(reader)?
+  unix.close_fd(writer)?
+  let text = seen[0]
+  var found: List[Str] = []
+  for at in [0, size, 2 * size] {
+    let record = text[at..at + size]
+    assert record == record[0..1].repeat(size)?, "records interleaved"
+    found += [record[0..1]]
+  }
+  assert (found |> sort()) == ["1", "2", "3"]
+}
+
+proc read_records(fd: Int, length: Int) -> Result[Str] {
+  var have = 0
+  let parts = collect {
+    while have < length {
+      let _ = unix.poll_fd(fd, ["readable"], 1000)?
+      let chunk = unix.read_fd(fd, 65536)?
+      yield chunk
+      have += chunk.len()
+    }
+  }
+  bytes.concat(parts).utf8()
+}
+
 test test_unix_write_fd_writes_one_chunk_and_reports_errors { |ctx|
   let file = test.temp_file(ctx, contents: b"")?
   test.expect(

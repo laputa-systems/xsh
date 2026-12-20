@@ -7400,6 +7400,11 @@ impl Evaluator {
                 let data = lowered_bytes_arg(values.get(1).ok_or_else(|| RuntimeError::new("type-error", "unix.write_fd expected Bytes").with_span(span))?, "unix.write_fd", span)?;
                 lowered_runtime_result(unix_module::write_fd(fd, data, span), span)?
             }
+            callable; RuntimeOp::UnixWriteAllFd => {
+                let fd = lowered_int_arg(values.first().cloned(), "unix.write_all_fd", span)?;
+                let data = lowered_bytes_arg(values.get(1).ok_or_else(|| RuntimeError::new("type-error", "unix.write_all_fd expected Bytes").with_span(span))?, "unix.write_all_fd", span)?;
+                lowered_runtime_result(unix_module::write_all_fd(fd, data, span), span)?
+            }
             callable; RuntimeOp::UnixSeekFd => {
                 let fd = lowered_int_arg(values.first().cloned(), "unix.seek_fd", span)?;
                 let offset = lowered_int_arg(values.get(1).cloned(), "unix.seek_fd", span)?;
