@@ -172,3 +172,22 @@ assert value == 7
 assert result? == 9
 """, status: 0)?
 }
+
+test test_tag_payload_may_hold_open_data { |ctx|
+  let output = test.expect(ctx, r"""type Reply = {body: Map[Any]}
+enum Frame { Refused(Reply), Raw(Any), Empty }
+pure refuse(size: Int) -> Frame {
+  let body: Map[Any] = {size: size}
+  Refused(Reply(body:))
+}
+pure describe(frame: Frame) -> Str {
+  match frame {
+    Refused(reply) => f"refused {reply.body.len()}"
+    Raw(value) => if value is Str { value } else { "raw" }
+    Empty => "empty"
+  }
+}
+for frame in [refuse(1), Raw("text"), Raw(1), Empty] { print ${describe(frame)} }
+""", status: 0)?
+  assert output.stdout == "refused 1\ntext\nraw\nempty\n"
+}

@@ -7213,7 +7213,7 @@ impl<'a> ProducerProof<'a> {
                 let fields = (&mut fields).collect::<Result<Vec<_>, _>>()?;
                 if fields.len() != layout.fields.len() { return Err(IrVerifyError::new("ground tag producer disagrees with its declared payload count")); }
                 let types = layout.fields.iter().map(|field| field.type_id).collect::<Vec<_>>();
-                for (field, ty) in fields.iter().zip(types) { let ty = self.ground_type(ty)?; self.expression(owner, field.raw() as usize, ty, false); }
+                for (field, ty) in fields.iter().zip(types) { let ty = self.contract_type(ty)?; self.expression(owner, field.raw() as usize, ty, false); }
                 Ok(())
             }
             schema::ExprView::Error(super::super::ErrorExprView::Structured { family_identity, variant, mut fields, .. }) => {
