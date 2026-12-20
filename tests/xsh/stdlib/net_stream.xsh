@@ -16,8 +16,8 @@ proc read_to_end(response: HttpStream) [net, error] -> Result[Bytes] {
   var body = b""
   while true {
     let part = response.read(4096, timeout: 5s)?
-    if part == null { return Ok(body) }
-    body = bytes.concat([body, part ?? b""])
+    return Ok(body) when part == null
+    body = bytes.concat([body, part])
   }
   fail "unreachable"
 }
@@ -121,7 +121,7 @@ test test_stream_cut_short_is_an_error_after_its_bytes {
 
 test test_stream_backpressure_keeps_every_byte_of_a_large_body {
   let listener = net.listen("127.0.0.1", 0)?
-  let size = 3 * 1024 * 1024
+  let size: Int = 3145728
   let body = bytes.from_text("0123456789abcdef").repeat(size / 16)?
   let received = exchange(listener, bytes.concat([head, bytes.from_text(f"Content-Length: {size}\r\n\r\n"), body]))?
   assert received.len() == size
