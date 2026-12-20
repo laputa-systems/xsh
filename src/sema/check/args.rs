@@ -229,10 +229,22 @@ impl Checker {
             if let Ok(expanded) = expand_named_arguments(arena, args, |_| None)
                 && let Ok(binding) = bind_static_arguments(&callable_parameter_types(&contract.params), &expanded)
             {
+                // A generic helper that returns a list of its scalar input
+                // can check that input at the declared module contract.
+                // The list itself remains invariant once it is built.
+                let module_item_input = match (expected, &contract.return_ty) {
+                    (Type::List(wanted), Type::List(returned))
+                        if matches!(wanted.as_ref(), Type::Module(module)
+                            if matches!(module.origin, crate::sema::types::ModuleOrigin::Contract(_)))
+                            && matches!(returned.as_ref(), Type::Inference(_)) => Some(returned.as_ref()),
+                    _ => None,
+                };
                 let inputs = expanded.iter().zip(binding.argument_slots).filter_map(|(argument, slot)| {
                     let ArgumentValueSource::Expression(expression) = argument.value else { return None; };
-                    matches!(arena.arena.expr_kind(expression), crate::syntax::arena::ArenaExprKind::List(_))
-                        .then(|| contract.params[slot].ty.clone())
+                    let parameter = &contract.params[slot];
+                    (matches!(arena.arena.expr_kind(expression), crate::syntax::arena::ArenaExprKind::List(_))
+                        || !parameter.rest && module_item_input == Some(&parameter.ty))
+                        .then(|| parameter.ty.clone())
                 }).collect::<Vec<_>>();
                 if !inputs.is_empty() {
                     let (_, instance) = contract.instantiation.as_ref().expect("guard requires a selected instance");

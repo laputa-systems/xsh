@@ -188,6 +188,7 @@ test test_exact_shard_plan_reuses_measured_runs_and_conserves_membership [error]
   assert test_plan.plan([cases[2], cases[1], cases[0]], 2)? == plan
   assert test_plan.plan([cases[0], cases[0]], 1) is Err(results.ResultError.Invalid {..})
   assert test_plan.plan(cases, 0) is Err(results.ResultError.Invalid {..})
+  assert test_plan.plan([test_plan.TestCase(ids[0], -1)], 1) is Err(results.ResultError.Invalid {..})
 }
 
 test test_duration_balancing_uses_longest_jobs_first [error] {
@@ -234,6 +235,9 @@ test test_real_xsht_consumes_exact_shards_and_refuses_missing_ids [fs, process, 
   fp"{root}/tests".mkdir()
   fp"{root}/tests/test-plan-fixture.xsh".write("""
     test alpha { assert 1 == 1 }
+    """)
+  let escaped = fp"{root}/tests/test-plan\nwith\rline-breaks.xsh"
+  escaped.write("""
     test beta { assert 2 == 2 }
     test gamma { assert 3 == 3 }
     """)
@@ -243,7 +247,11 @@ test test_real_xsht_consumes_exact_shards_and_refuses_missing_ids [fs, process, 
   assert fixture_command(root, runner, ["test", "--list-json"], inventory_file)? == 0, fp"{root}/diagnostics".read_text()?
   assert fixture_command(root, runner, ["test", "--events-jsonl", history.display()], output)? == 0, fp"{root}/diagnostics".read_text()?
   let inventory = results.ids_of(results.case_file(inventory_file)?)?
-  assert inventory.len() == 3
+  assert inventory == [
+    "tests/test-plan\nwith\rline-breaks.xsh::beta",
+    "tests/test-plan\nwith\rline-breaks.xsh::gamma",
+    "tests/test-plan-fixture.xsh::alpha",
+  ]
 
   # Keep one previously executed test, then normalize its duration to zero
   # so the other eligible cases exercise unknown estimates reproducibly.
