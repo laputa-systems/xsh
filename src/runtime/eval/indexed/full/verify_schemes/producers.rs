@@ -8108,7 +8108,8 @@ impl<'a> ProducerProof<'a> {
         if !matches!((self.store.tags[source], expected),
             (FullTag::ExprList | FullTag::ExprListBuild, Type::List(_)) | (FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprModuleCall, Type::Map(_, _)) | (FullTag::ExprRecord, Type::Record(_)) | (FullTag::ExprValueBlock, Type::List(_)) | (FullTag::ExprPreparedConstant, Type::List(_) | Type::Map(_, _) | Type::Record(_)))
         { return Err(IrVerifyError::new("contextual aggregate argument has an incompatible consumer contract")); }
-        if matches!(expected, Type::Map(_, _)) && (self.store.tags[source] == FullTag::ExprMapLiteral || decoder.is_empty_map_literal_expression(source)?) {
+        if self.store.tags[source] == FullTag::ExprPreparedConstant
+            || matches!(expected, Type::Map(_, _)) && (self.store.tags[source] == FullTag::ExprMapLiteral || decoder.is_empty_map_literal_expression(source)?) {
             ensure_closed_type(expected)?;
         } else { ensure_producer_context_type(self.store.tags[source], expected)?; }
         let binding = self.binding(decoder.owner, argument, slot)?;

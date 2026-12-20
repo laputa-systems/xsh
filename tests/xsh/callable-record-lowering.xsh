@@ -28,3 +28,11 @@ print ${empty.handlers.len()} ${empty.by_name.len()}
 print ${filled.handlers.len()} ${filled.by_name.len()}
 """, ["2 0", "3 1"])?
 }
+
+test test_open_constant_fields_inside_list_records { |ctx|
+  expect_lines(ctx, r"""type Plain = {name: Str, more: Map[Any], rest: List[Any]}
+let first = Plain(name: "a", more: {size: 1}, rest: [])
+let plain = [first, Plain(name: "b", more: {size: 1, kind: "x"}, rest: [1, "y"])]
+print ${plain.len()} ${plain[1].more.len()} ${plain[1].rest.len()}
+""", ["2 2 2"])?
+}
