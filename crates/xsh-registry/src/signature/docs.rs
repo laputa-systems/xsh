@@ -3014,12 +3014,12 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("TcpListener", "accept") => Some((
             "Waits for the next connection and returns it as an owned TcpConnection.",
-            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait.",
-            &["net", "tcp", "server"],
+            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait. par-map workers may accept on one listener at the same time; each connection goes to one worker, which owns it, and a connection cannot be used from another worker. Closing the listener ends every waiting accept with NetError.Io.",
+            &["net", "tcp", "server", "parallel"],
         )),
         ("TcpListener", "close") => Some((
             "Closes the listening socket.",
-            "Connections already accepted stay open. A second close fails with NetError.Io.",
+            "Connections already accepted stay open. A par-map worker may close a listener its caller opened, which closes it for every worker. A second close fails with NetError.Io.",
             &["net", "tcp", "ownership", "cleanup"],
         )),
         ("TcpConnection", "recv") => Some((

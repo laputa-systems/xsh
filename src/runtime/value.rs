@@ -1219,15 +1219,15 @@ pub struct NetSocketValue {
     pub(crate) endpoint: NetEndpoint,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum NetEndpoint {
-    TcpListener { local: std::net::SocketAddr },
+    TcpListener { local: std::net::SocketAddr, listener: std::sync::Weak<crate::modules::net_socket::SharedListener> },
     TcpConnection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
     UdpSocket { local: std::net::SocketAddr },
 }
 
 impl NetEndpoint {
-    pub(crate) fn type_name(self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Self::TcpListener { .. } => "TcpListener",
             Self::TcpConnection { .. } => "TcpConnection",
@@ -1235,7 +1235,7 @@ impl NetEndpoint {
         }
     }
 
-    pub(crate) fn value_type(self) -> crate::sema::types::Type {
+    pub(crate) fn value_type(&self) -> crate::sema::types::Type {
         match self {
             Self::TcpListener { .. } => crate::sema::types::Type::TcpListener,
             Self::TcpConnection { .. } => crate::sema::types::Type::TcpConnection,

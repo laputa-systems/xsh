@@ -8,7 +8,7 @@ use super::{
     lowered_result_ok, lowered_str_arg_owned,
 };
 use crate::modules::net::{SocketFailure, socket_error};
-use crate::modules::net_socket::{self, Connection, NetSocket, Readiness, Step};
+use crate::modules::net_socket::{self, Connection, NetSocket, Readiness, SharedListener, Step};
 use crate::runtime::value::{NetEndpoint, NetSocketValue};
 use crate::symbol::Name;
 
@@ -49,6 +49,17 @@ fn closed(operation: &str, span: Span) -> LoweredValue {
     failed(operation, SocketFailure::Closed, "the socket is closed", span)
 }
 
+/// The listener a value names, whichever evaluator opened it.
+fn shared_listener(value: Option<&LoweredValue>) -> Option<Arc<SharedListener>> {
+    match value {
+        Some(LoweredValue::NetSocket(handle)) => match &handle.endpoint {
+            NetEndpoint::TcpListener { listener, .. } => listener.upgrade().filter(|listener| listener.is_open()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Evaluator {
     pub(super) fn eval_lowered_net_socket(
         &mut self, op: RuntimeOp, mut values: NativeArgumentValues, span: Span,
@@ -66,10 +77,16 @@ impl Evaluator {
             RuntimeOp::NetUdpSendTo => self.net_udp_send_to(&values, span)?,
             RuntimeOp::NetUdpRecvFrom => self.net_udp_recv_from(&values, span)?,
             RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => {
-                match self.socket_index(values.first()).and_then(|index| self.take_host_capability(index)) {
-                    Some(_) => lowered_result_ok(LoweredValue::Unit),
-                    None if op == RuntimeOp::NetSocketCloseIfOpen => lowered_result_ok(LoweredValue::Unit),
-                    None => closed("close", span),
+                let listener = shared_listener(values.first()).map(|listener| listener.close());
+                let owned = self.socket_index(values.first()).and_then(|index| self.take_host_capability(index));
+                let ended = match owned {
+                    Some(super::super::HostCapability::Socket(NetSocket::TcpListener(_))) | None => listener == Some(true),
+                    Some(_) => true,
+                };
+                if ended || op == RuntimeOp::NetSocketCloseIfOpen {
+                    lowered_result_ok(LoweredValue::Unit)
+                } else {
+                    closed("close", span)
                 }
             }
             _ => unreachable!("socket operation expected"),
@@ -88,7 +105,9 @@ impl Evaluator {
             .and_then(|listener| Ok((listener.local_addr()?, listener)));
         Ok(match bound {
             Ok((local, listener)) => {
-                self.own_socket(NetSocket::TcpListener(listener), NetEndpoint::TcpListener { local })
+                let listener = SharedListener::new(listener);
+                let endpoint = NetEndpoint::TcpListener { local, listener: Arc::downgrade(&listener) };
+                self.own_socket(NetSocket::TcpListener(listener), endpoint)
             }
             Err(error) => failed("net.listen", SocketFailure::Io, error, span),
         })
@@ -130,28 +149,13 @@ impl Evaluator {
     }
 
     fn net_tcp_accept(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
-        let Some(index) = self.socket_index(values.first()) else {
+        let Some(listener) = shared_listener(values.first()) else {
             return Ok(closed("accept", span));
         };
         let deadline = deadline(values.get(1), "accept", span)?;
-        let accepted = self.wait_socket(deadline, span, |evaluator, slice| {
-            let NetSocket::TcpListener(listener) = evaluator.socket(index)? else {
-                return Err(ErrorKind::NotConnected.into());
-            };
-            match listener.accept() {
-                Ok((stream, peer)) => {
-                    stream.set_nonblocking(true)?;
-                    Ok(Some((stream, peer)))
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    net_socket::wait_ready(listener, Readiness::Read, slice)?;
-                    Ok(None)
-                }
-                Err(error) if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted) => Ok(None),
-                Err(error) => Err(error),
-            }
-        })?;
+        let accepted = self.wait_socket(deadline, span, |_, slice| listener.accept(slice))?;
         Ok(match accepted {
+            Waited::Failed(_) if !listener.is_open() => closed("accept", span),
             Waited::Ready((stream, peer)) => self.own_connection(stream, peer, "accept", span),
             Waited::TimedOut => failed("accept", SocketFailure::Timeout, "no connection arrived in time", span),
             Waited::Failed(error) => failed("accept", SocketFailure::Io, error, span),
