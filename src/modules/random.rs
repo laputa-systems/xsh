@@ -28,18 +28,10 @@ fn zeroed(count: i64, kind: &str, span: Span) -> Result<Vec<u8>, RuntimeError> {
 
 #[cfg(target_os = "linux")]
 fn fill_from_kernel(mut bytes: &mut [u8]) -> IoResult<()> {
+    use rustix::rand::{GetRandomFlags, getrandom};
     while !bytes.is_empty() {
-        // SAFETY: the kernel writes at most `bytes.len()` bytes to the slice.
-        let count = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
-        match usize::try_from(count) {
-            Ok(count) => bytes = &mut bytes[count..],
-            Err(_) => {
-                let error = Error::last_os_error();
-                if error.kind() != std::io::ErrorKind::Interrupted {
-                    return Err(error);
-                }
-            }
-        }
+        let count = rustix::io::retry_on_intr(|| getrandom(&mut *bytes, GetRandomFlags::empty()))?;
+        bytes = &mut bytes[count..];
     }
     Ok(())
 }
