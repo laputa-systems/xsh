@@ -2119,7 +2119,8 @@ fn note_checked_type_fact_mismatch(
 }
 
 fn concrete_checked_fact(ty: &Type) -> bool {
-    compact_checked_type_is_concrete(ty)
+    (compact_checked_type_is_concrete(ty)
+        || ty.contains_typed_callable() && !ty.contains_inference() && !ty.contains_recovery())
         && !matches!(
             ty.result_ok(),
             Some(Type::Any | Type::Unknown | Type::Invalid)

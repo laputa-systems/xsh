@@ -36,3 +36,24 @@ let plain = [first, Plain(name: "b", more: {size: 1, kind: "x"}, rest: [1, "y"])
 print ${plain.len()} ${plain[1].more.len()} ${plain[1].rest.len()}
 """, ["2 2 2"])?
 }
+
+test test_top_level_callable_record_with_open_data_keeps_its_type { |ctx|
+  expect_lines(ctx, r"""type Open = {name: Str, handler: Handler, more: Map[Any]}
+type Host = {tools: List[Open]}
+proc call(host: Host, name: Str) [io, error] -> Result[Str, Error] {
+  for tool in host.tools {
+    if tool.name == name {
+      let handler = tool.handler
+      return handler(Call(name:))
+    }
+  }
+  Ok("none")
+}
+let tool = Open(name: "a", handler: echo, more: {size: 1})
+let host = Host(tools: [tool, Open(name: "b", handler: echo, more: {})])
+print ${tool.name} ${host.tools.len()}
+print (call(host, "a")?)
+let called = ["a", "b", "c"] |> par-map(jobs: 2) { |name| call(host, name)? } |> collect
+print ${called.join(",")}
+""", ["a 2", "a", "a,b,none"])?
+}
