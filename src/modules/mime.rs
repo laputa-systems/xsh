@@ -240,6 +240,23 @@ mod tests {
     }
 
     #[test]
+    fn builtin_rows_keep_media_types_and_ordered_extensions() {
+        let table = builtin_table();
+        for (key, mime, extensions) in [
+            ("tar.gz", "application/tar+gzip", &["tar.gz", "tgz"][..]),
+            ("tgz", "application/tar+gzip", &["tar.gz", "tgz"]),
+            ("gz", "application/gzip", &["gz"]),
+            ("txt", "text/plain", &["txt", "text", "log"]),
+            ("jpeg", "image/jpeg", &["jpg", "jpeg"]),
+        ] {
+            let entry = table.get(key).unwrap_or_else(|| panic!("missing builtin MIME row for {key}"));
+            assert_eq!(entry.mime, mime, "{key}");
+            let actual = entry.exts.iter().map(String::as_str).collect::<Vec<_>>();
+            assert_eq!(actual.as_slice(), extensions, "{key}");
+        }
+    }
+
+    #[test]
     fn host_mime_types_override_builtins_by_extension() {
         let mut table = builtin_table();
         apply_mime_types(&mut table, "text/vnd.demo txt demo\n");
