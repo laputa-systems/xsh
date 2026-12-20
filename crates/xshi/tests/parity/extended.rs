@@ -328,6 +328,35 @@ parity!(
     }
 );
 
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+parity!(
+    completion_offers_git_refs_remotes_and_builtin_options,
+    Fixture::new()
+        .file("repo/.git/HEAD", "ref: refs/heads/main\n")
+        .file("repo/.git/config", "[remote \"origin\"]\n\turl = x\n")
+        .file("repo/.git/refs/heads/main", COMMIT)
+        .file("repo/.git/refs/heads/feature/login", COMMIT)
+        .file("repo/.git/refs/tags/fixed", COMMIT)
+        .file("repo/feather.txt", ""),
+    |sh: &mut Live| {
+        sh.line("cd repo");
+        for (label, partial) in [
+            ("branch", "git switch fe"),
+            ("remote", "git push or"),
+            ("refs_and_paths", "git checkout fe"),
+            ("option", "cp --rep"),
+            ("all_refs", "git merge "),
+        ] {
+            sh.text(partial);
+            sh.keys(key::TAB);
+            sh.frame(label);
+            sh.keys(key::ESC);
+            sh.keys_to_prompt(key::CTRL_C);
+        }
+    }
+);
+
 parity!(
     completion_after_cd_offers_only_directories,
     Fixture::new()

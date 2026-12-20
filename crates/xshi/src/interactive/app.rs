@@ -8,6 +8,7 @@ use super::builtin;
 use super::config::{load_config, load_config_path, load_profile};
 use super::denv::{self, DenvCommand};
 use super::history::History;
+use super::input::InputReader;
 use super::repl::{self, ReadResult, Ui};
 use super::session::{
     InteractiveJob, InteractiveJobProcess, Session, set_env_bytes, stdio_is_tty,
@@ -191,13 +192,14 @@ pub fn run_with_options(options: RunOptions) -> i32 {
         -1
     };
     let mut ui = Ui::new(signal_fd);
+    let mut reader = InputReader::new(signal_fd);
     let mut line = String::new();
 
     loop {
         session.history.sync();
         reap_interactive_job(&mut session, &mut stderr);
         let command = if options.require_tty {
-            match repl::read_line(&mut session, &mut ui) {
+            match repl::read_line(&mut session, &mut ui, &mut reader) {
                 ReadResult::Line(command) => command,
                 ReadResult::Empty => continue,
                 ReadResult::Exit => {
@@ -294,6 +296,14 @@ fn is_whole_line_builtin(name: &str) -> bool {
             | "which"
             | "type"
     )
+}
+
+/// The text of one shell word, or `None` when it contains an expansion.
+pub(super) fn static_word(source: &str) -> Option<String> {
+    match lex_shell(source).ok()?.as_slice() {
+        [ShellToken::Word(word)] => static_word_text(word),
+        _ => None,
+    }
 }
 
 fn static_word_text(word: &ShellWord) -> Option<String> {

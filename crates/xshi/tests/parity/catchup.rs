@@ -3,7 +3,7 @@
 //! the script is adapted to the driver's prompt/Oscilloscope synchronization.
 
 use super::scenarios::parity;
-use super::{Fixture, Live, key, run_scenario};
+use super::{Fixture, Live, key, paste, run_scenario};
 
 const READY_SLEEP: &str = "#!/bin/sh\necho ready\nsleep 60\n";
 
@@ -369,6 +369,20 @@ parity!(
         sh.send_raw(b"echo first > first | cat\recho second > second\recho $((12345+67890))\r");
         sh.wait_screen_contains("80235");
         sh.frame_rows_containing("typeahead_output", "80235");
+        sh.effect_file("first", "first");
+        sh.effect_file("second", "second");
+    }
+);
+
+parity!(
+    commands_sent_with_a_paste_in_one_write_all_run,
+    Fixture::new(),
+    |sh: &mut Live| {
+        let mut input = paste("echo pasted > first");
+        input.extend_from_slice(b"\recho second > second\recho $((12345+67890))\r");
+        sh.send_raw(&input);
+        sh.wait_screen_contains("80235");
+        sh.frame_rows_containing("output", "80235");
         sh.effect_file("first", "first");
         sh.effect_file("second", "second");
     }

@@ -168,6 +168,31 @@ fn write_osc133(kind: &str, status: Option<i32>) {
     let _ = stdout.flush();
 }
 
+pub fn write_osc7501_idle() {
+    write_osc7501("idle");
+}
+
+pub fn write_osc7501_working() {
+    write_osc7501("working");
+}
+
+fn write_osc7501(state: &str) {
+    use std::io::IsTerminal as _;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| {
+        std::env::var_os("ISH_TEST_SUPPRESS_OSC7501").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+    }) {
+        return;
+    }
+    let mut stdout = io::stdout().lock();
+    if !stdout.is_terminal() {
+        return;
+    }
+    let _ = write!(stdout, "\x1b]7501;state={state}:app=xshi\x07");
+    let _ = stdout.flush();
+}
+
 /// Save original termios without entering raw mode (for child process restoration).
 pub fn save_termios() -> io::Result<Termios> {
     let stdin = unsafe { BorrowedFd::borrow_raw(STDIN_FD) };

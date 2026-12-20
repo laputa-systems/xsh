@@ -2,6 +2,7 @@
 
 mod alias;
 mod app;
+mod arg_complete;
 #[doc(hidden)]
 #[cfg(feature = "benchmark")]
 pub mod bench;
@@ -11,6 +12,7 @@ mod config;
 mod denv;
 mod foreground;
 mod fs_command;
+mod highlight;
 mod history;
 mod input;
 mod line;
@@ -22,6 +24,7 @@ mod prompt;
 mod render;
 mod repl;
 mod rmrf;
+mod scan;
 mod session;
 mod shell;
 mod signal;
