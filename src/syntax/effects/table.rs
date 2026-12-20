@@ -35,7 +35,7 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
     },
     ModuleCallRow {
         modules: &["net"],
-        functions: Functions::Named(&["validate_root_bundle"]),
+        functions: Functions::Named(&["validate_root_bundle", "parse_request_head"]),
         linux_only: false,
         effects: &[],
     },
@@ -173,7 +173,7 @@ pub(super) const METHOD_ROWS: [MethodRow; 5] = [
         effects: &[Effect::Process],
     },
     MethodRow {
-        receivers: &[MethodReceiver::NetJob, MethodReceiver::TcpListener, MethodReceiver::TcpConnection, MethodReceiver::UdpSocket],
+        receivers: &[MethodReceiver::NetJob, MethodReceiver::TcpListener, MethodReceiver::TcpConnection, MethodReceiver::UdpSocket, MethodReceiver::HttpStream],
         impure_only: false,
         effects: &[Effect::Net],
     },

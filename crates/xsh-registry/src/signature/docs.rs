@@ -19,6 +19,7 @@ pub fn associated_module_functions(
         MethodReceiver::TcpListener => &[("net", "listen")],
         MethodReceiver::TcpConnection => &[("net", "connect")],
         MethodReceiver::UdpSocket => &[("net", "udp_bind")],
+        MethodReceiver::HttpStream => &[("net", "open")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -54,6 +55,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
         MethodReceiver::UdpSocket => "UdpSocket",
+        MethodReceiver::HttpStream => "HttpStream",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -118,8 +120,8 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "compression" => ("Bounded compression of files or standard streams.", "Null paths select standard input and output; named destinations are created exclusively unless overwrite is true."),
         "crypto" => (
-            "Ed25519 signature verification.",
-            "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures.",
+            "Ed25519 signature verification and HMAC-SHA256.",
+            "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures. HMAC tags cover raw message bytes.",
         ),
         "locale" => ("Locale numeric and month metadata.", "Reads an explicit locale without changing process or thread locale. Bytes retain their encoding. musl uses a committed GNU libc metadata projection with exact supported names and aliases; other targets query installed native locales. Unavailable names return errors. This does not provide collation or character classes."),
         "numeric" => ("Native C long double text conversion.", "Uses an isolated C locale and the target C long double precision and range; values never pass through XSH Float."),
@@ -133,7 +135,7 @@ fn module_docs(module: &str) -> ApiDocs {
             "ELF file-format inspection and dynamic dependency metadata.",
             "",
         ),
-        "random" => ("Non-cryptographic pseudorandom bytes.", ""),
+        "random" => ("Cryptographic and non-cryptographic random bytes.", "Use random.secure_bytes for keys, tokens and other secrets, and random.bytes for test data."),
         "env" => (
             "Environment variable and PATH manipulation.",
             "Environment changes are explicit values or lexical overlays.",
@@ -548,6 +550,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Uses the PureEd25519 variant and passes message bytes unchanged, without text decoding or prehashing. public_key must be 32 bytes and signature must be 64 bytes. A valid signature returns Ok(true); a well-sized invalid signature returns Ok(false). Malformed lengths, invalid public-key encodings, and provider failures return Err with kinds crypto-ed25519-public-key-length, crypto-ed25519-signature-length, crypto-ed25519-public-key, and crypto-ed25519-provider respectively. Missing CPU features return crypto-ed25519-hardware, naming the feature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them. The operation has no host effects.",
             &["crypto", "ed25519", "verification", "signature"],
         )),
+        ("crypto", "hmac_sha256") => Some((
+            "Calculates the HMAC-SHA256 tag of a message as a Digest.",
+            "The tag is the RFC 2104 HMAC over the bytes unchanged. A key of any length is accepted; 32 random bytes suit most uses. Check a received tag with crypto.hmac_sha256_verify, because comparing digests with == takes time that depends on where they differ. Missing CPU features return crypto-hmac-hardware, naming the feature.",
+            &["crypto", "hmac", "sha256", "signature"],
+        )),
+        ("crypto", "hmac_sha256_verify") => Some((
+            "Checks a received HMAC-SHA256 tag in constant time.",
+            "Returns Ok(true) only when tag is the whole 32-byte tag of message under key. A different, truncated or longer tag returns Ok(false); the time taken does not reveal where a 32-byte tag differs. Missing CPU features return crypto-hmac-hardware, naming the feature.",
+            &["crypto", "hmac", "sha256", "verification", "constant-time"],
+        )),
         ("sqlite", "open") => Some((
             "Opens a file database in the current working-directory scope.",
             "mode defaults to .Create; .ReadWrite requires an existing database and .ReadOnly cannot write or create. busy_timeout defaults to 5s and accepts zero through 2147483647ms. Paths retain native bytes and are not SQLite URIs. Foreign keys are enabled. The owning scope closes the connection and rolls back unfinished work. Busy timeout bounds lock waiting only.",
@@ -608,6 +620,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Pure: reads no files, makes no connection and changes no trust settings. Every PEM certificate must decode and be accepted by the TLS root store. Empty bundles, raw DER, malformed certificates, nested or unknown PEM markers and non-certificate PEM sections fail with NetError.TrustStore. UTF-8 explanatory text without control characters is allowed outside PEM sections. Every certificate section is validated. Validation checks bundle structure, not certificate dates, revocation, hostname or trustworthiness.",
             &["net", "tls", "certificate", "trust", "validation"],
         )),
+        ("net", "parse_request_head") => Some((
+            "Parses the head of an HTTP/1.1 request from the bytes a server has received.",
+            "Pure. Returns null while the head is incomplete, so a server receives more bytes and passes the whole buffer again. A complete head has method, target and version (HTTP/1.1 or HTTP/1.0) as sent, headers in the order received with repeats kept and the space around each value removed, and consumed, the length of the head with its blank line: the body starts at bytes[consumed..]. Body framing, Host and every other header stay the caller's to interpret. NetError.MalformedHead is a head no further bytes can repair, such as a folded header line, space before a colon, a control byte, or a byte outside ASCII in the target or a header value. NetError.HeadTooLarge is a head over 64 KiB or 128 headers; check the buffer's length to enforce a lower limit.",
+            &["net", "http", "server", "parse", "headers"],
+        )),
         ("net", "request") => Some((
             "Performs one structured HTTP request; timeouts must be positive.",
             "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin. With fail_status: true a final response whose status is outside 2xx fails with NetError.Status before its body is read, so max_body_bytes cannot replace the status error with a body-limit failure. A body larger than max_body_bytes (default 10 MiB) fails with NetError.Other unless truncate_body: true is set: the body is then cut at the limit, the connection is closed rather than read to its end, and the response keeps its status and headers and reports truncated: true (false on every other response). truncate_body belongs to net.request, net.request_many and net.start; net.download and net.upload do not take it. A supplied User-Agent header replaces the default whatever the case of its name. A response's url is the URL the request was submitted with, effective_url the URL it came from after redirects, and redirect_count how many redirects were followed. A body of exactly max_body_bytes bytes is not truncated.",
@@ -617,6 +634,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Starts an owned HTTP request and returns its NetJob handle.",
             "The handle is evaluator-owned and must be consumed with wait or cancel; transport work never executes XSH code.",
             &["net", "http", "ownership", "job"],
+        )),
+        ("net", "open") => Some((
+            "Sends an HTTP request and returns once the response head arrives, leaving the body to be read.",
+            "Takes the request record of net.request and follows redirects the same way; the returned HttpStream carries status, reason, headers, url, effective_url and redirect_count. timeout bounds the whole exchange, the body included, so leave it out for a response with no set end; headers_timeout and body_idle_timeout bound the wait for the head and for each part of the body. max_body_bytes applies only when given, and a longer body then fails with NetError.Other after the bytes before the limit; truncate_body is refused. The request uses HTTP/1.1. An evaluator holds at most 16 open responses, and another net.open then fails with NetError.Other; each par-map worker has its own. The scope that receives the response closes it, as does response.close().",
+            &["net", "http", "stream", "ownership"],
         )),
         ("net", "download_at") => Some((
             "Streams an atomic download to a relative file in an open FsRoot.",
@@ -793,6 +815,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Returns `count` non-cryptographic pseudorandom bytes. Not suitable for keys, tokens or other secrets.",
             "A negative count returns an error; zero returns empty bytes. Requires the env effect.",
             &["random", "bytes"],
+        )),
+        ("random", "secure_bytes") => Some((
+            "Returns `count` bytes from the operating system's cryptographic random source.",
+            "Suitable for keys, tokens, nonces and secret file names. Uses getrandom(2) on Linux, which waits until the kernel source is seeded, and getentropy on macOS. Fails rather than using a weaker source. A negative count returns an error; zero returns empty bytes. Requires the env effect.",
+            &["random", "bytes", "secure", "token", "key"],
         )),
         ("env", "get") => Some((
             "Reads one environment variable as text.",
@@ -3018,6 +3045,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "max_bytes must be between 1 and 65536. A short read is not EOF. An optional shorter timeout limits this operation without consuming the handle; zero polls once. A timeout or pipe error is not EOF. The child lifetime still applies.",
             &["process", "stdio", "bytes", "ownership"],
         )),
+        ("ProcessHandle", "read_stdout_line") => Some((
+            "Reads one LF-terminated line from an owned duplex stdout pipe without its LF, or returns null at EOF.",
+            "max_bytes bounds the line without its LF and must be positive. A longer line fails with ProcessError.CaptureLimit, and output that ends inside a line with ProcessError.Io. Bytes read past the line stay with the handle, and no failure loses any: the next read_stdout_line or read_stdout starts with them. A CR before the LF is part of the line. An optional shorter timeout limits this operation without consuming the handle; zero takes only what has arrived. The child lifetime still applies.",
+            &["process", "stdio", "bytes", "line", "ownership"],
+        )),
         ("ProcessHandle", "close_stdin") => Some((
             "Half-closes stdin on a live duplex child without closing either output pipe.",
             "Repeated calls on the same live duplex handle succeed. Read any final output and wait to reap the child.",
@@ -3048,14 +3080,24 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "A second close fails with NetError.Io.",
             &["net", "udp", "ownership", "cleanup"],
         )),
+        ("HttpStream", "read") => Some((
+            "Reads the next bytes of the response body, or null at its end.",
+            "Waits until some bytes arrive and returns at most max_bytes of them without waiting for more; chunked framing is removed. max_bytes must be positive; one call returns at most 1 MiB. timeout bounds this wait only: it fails with NetError.Timeout, loses no bytes, and the response can be read again. A body the server cut short, or that a limit of the request ended, fails with a NetError after the bytes that arrived before it.",
+            &["net", "http", "stream", "read"],
+        )),
+        ("HttpStream", "close") => Some((
+            "Abandons the response and closes its connection.",
+            "A connection with an unread body is closed, not returned to the pool. A second close fails with NetError.Io.",
+            &["net", "http", "stream", "cleanup"],
+        )),
         ("TcpListener", "accept") => Some((
             "Waits for the next connection and returns it as an owned TcpConnection.",
-            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait.",
-            &["net", "tcp", "server"],
+            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait. par-map workers may accept on one listener at the same time; each connection goes to one worker, which owns it, and a connection cannot be used from another worker. Closing the listener ends every waiting accept with NetError.Io.",
+            &["net", "tcp", "server", "parallel"],
         )),
         ("TcpListener", "close") => Some((
             "Closes the listening socket.",
-            "Connections already accepted stay open. A second close fails with NetError.Io.",
+            "Connections already accepted stay open. A par-map worker may close a listener its caller opened, which closes it for every worker. A second close fails with NetError.Io.",
             &["net", "tcp", "ownership", "cleanup"],
         )),
         ("TcpConnection", "recv") => Some((

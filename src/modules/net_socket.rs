@@ -6,13 +6,75 @@ use rustix::net::{AddressFamily, SocketType, ipproto};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 #[derive(Debug)]
 pub(crate) enum NetSocket {
-    TcpListener(TcpListener),
+    TcpListener(Arc<SharedListener>),
     TcpConnection(Connection),
     Udp(UdpSocket),
+    #[cfg(feature = "net")]
+    HttpStream(xsh_net::ResponseStream),
+}
+
+/// A listening socket that several evaluators can accept on. The evaluator that
+/// opened it owns it; the others hold weak references.
+#[derive(Debug)]
+pub struct SharedListener {
+    listener: RwLock<Option<TcpListener>>,
+    closing: AtomicBool,
+}
+
+impl SharedListener {
+    pub(crate) fn new(listener: TcpListener) -> Arc<Self> {
+        Arc::new(Self { listener: RwLock::new(Some(listener)), closing: AtomicBool::new(false) })
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        !self.closing.load(Ordering::Acquire)
+    }
+
+    /// Takes a waiting connection, or waits for one for at most `slice`.
+    pub(crate) fn accept(&self, slice: Duration) -> io::Result<Option<(TcpStream, SocketAddr)>> {
+        let closed = || io::Error::new(io::ErrorKind::NotConnected, "the socket is closed");
+        if !self.is_open() {
+            return Err(closed());
+        }
+        let listener = self.listener.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let listener = listener.as_ref().ok_or_else(closed)?;
+        match listener.accept() {
+            Ok((stream, peer)) => {
+                stream.set_nonblocking(true)?;
+                Ok(Some((stream, peer)))
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                wait_ready(listener, Readiness::Read, slice)?;
+                Ok(None)
+            }
+            Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Stops listening once every `accept` in progress has ended its slice.
+    /// Returns false when the listener was already closed.
+    ///
+    /// Shutting down ends the listening even while a child being spawned still
+    /// holds a copy of the descriptor. Linux needs the explicit shutdown;
+    /// macOS rejects it on a listening socket, so there the port keeps accepting
+    /// until that child reaches `exec`.
+    pub(crate) fn close(&self) -> bool {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let listener = self.listener.write().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(listener) = listener {
+            let _ = rustix::net::shutdown(&listener, rustix::net::Shutdown::Both);
+        }
+        true
+    }
 }
 
 /// A connected TCP stream, plain or carrying a TLS session.
@@ -93,14 +155,10 @@ fn retries(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
 }
 
-/// Dropping a listener stops it listening even while a child being spawned
-/// still holds a copy of the descriptor. Linux needs the explicit shutdown;
-/// macOS rejects it on a listening socket, so there the port keeps accepting
-/// until that child reaches `exec`.
 impl Drop for NetSocket {
     fn drop(&mut self) {
         if let Self::TcpListener(listener) = self {
-            let _ = rustix::net::shutdown(listener, rustix::net::Shutdown::Both);
+            listener.close();
         }
     }
 }
@@ -247,7 +305,7 @@ mod tests {
         let listener = listen(&resolve("127.0.0.1", 0).unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
         let copy = listener.try_clone().unwrap();
-        drop(NetSocket::TcpListener(listener));
+        drop(NetSocket::TcpListener(SharedListener::new(listener)));
 
         let refused = TcpStream::connect(address).map(drop).map_err(|error| error.kind());
         drop(copy);

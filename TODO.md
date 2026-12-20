@@ -623,15 +623,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-536 · P3 · No cryptographic random source
-
-- **Area:** Stdlib
-- **Where:** `random.bytes` (documented as non-cryptographic); niceforge scripts/dogfood-ci.mjs uses crypto.randomBytes for tokens
-- **Problem:** XSH has no CSPRNG, so scripts that mint tokens, nonces or secret file names (niceforge's dogfood-ci.mjs) cannot be ported without shelling out to another tool.
-- **Recommendation:** Add `random.secure_bytes(n)` backed by getrandom(2) on Linux and getentropy on macOS, failing rather than falling back.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process
@@ -951,15 +942,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Where:** `dev/performance/consolidation_harness.xsh` (`max_rss_bytes`, `resource_scope`); `Status.usage()`; `bench/consolidation/README.md`
 - **Problem:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified. Progress: #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
 - **Recommendation:** Demonstrate an equivalent child peak using a high-RSS launcher, a small child, and a child that touches a large allocation. Compare against the existing dedicated Linux samples before removing the wrapper. Keep the original CPU and output/effect checks; neither raw wait RSS nor aggregate tree memory is a substitute.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
-### XSH-491 · P4 · A TCP listener leaves HTTP fixture scripts to parse requests by hand
-
-- **Area:** stdlib net
-- **Where:** `xsht api module:net`, `tests/xsh/stdlib/net_sockets.xsh`
-- **Problem:** net.listen accepts TCP connections and net.request is a client. Porting a node:http createServer fixture needs request framing and response writing even for a loopback test.
-- **Recommendation:** Identify the minimal HTTP fixture operations shared by existing loopback tests and expose a bounded helper. Test fragmented requests and oversized headers with a local client.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 

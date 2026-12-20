@@ -177,6 +177,25 @@ pub(crate) fn validate_root_bundle(_pem: &[u8], span: Span) -> Result<(), Runtim
 }
 
 #[cfg(feature = "net")]
+pub(crate) fn parse_request_head(bytes: &[u8], span: Span) -> Result<Value, RuntimeError> {
+    let Some(head) = xsh_net::parse_request_head(bytes).map_err(|error| runtime_error(error, span))? else {
+        return Ok(Value::Null);
+    };
+    Ok(Value::Record(RecordMap::from([
+        (Arc::from("method"), Value::Str(head.method.into())),
+        (Arc::from("target"), Value::Str(head.target.into())),
+        (Arc::from("version"), Value::Str(head.version.into())),
+        (Arc::from("headers"), headers_value(head.headers)),
+        (Arc::from("consumed"), Value::Int(head.consumed as i64)),
+    ])))
+}
+
+#[cfg(not(feature = "net"))]
+pub(crate) fn parse_request_head(_bytes: &[u8], span: Span) -> Result<Value, RuntimeError> {
+    Err(net_disabled(span))
+}
+
+#[cfg(feature = "net")]
 pub(crate) fn make_agent(
     key: &NetAgentKey,
     runtime: &NetRuntimeOwner,
@@ -235,6 +254,13 @@ pub(crate) fn submit_request(
     runtime
         .submit_request(agent, request, protocol)
         .map_err(|error| runtime_error(error, span))
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn open_response(
+    runtime: &mut NetRuntimeOwner, agent: NetAgent, request: NetRequest, span: Span,
+) -> Result<xsh_net::ResponseStream, RuntimeError> {
+    runtime.open_response(agent, request).map_err(|error| runtime_error(error, span))
 }
 
 #[cfg(feature = "net")]
@@ -341,8 +367,12 @@ pub(crate) fn receive_any(
 
 #[cfg(feature = "net")]
 pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
-    let headers = response
-        .headers
+    Value::Record(response_record(response))
+}
+
+#[cfg(feature = "net")]
+fn headers_value(headers: Vec<NetHeader>) -> Value {
+    let headers = headers
         .into_iter()
         .map(|header| {
             Value::Record(RecordMap::from([
@@ -351,11 +381,16 @@ pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
             ]))
         })
         .collect();
+    Value::List(headers)
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn response_record(response: xsh_net::NetResponse) -> RecordMap {
     let mut fields = std::collections::BTreeMap::from([
         (Arc::from("status"), Value::Int(response.status)),
         (Arc::from("reason"), Value::Str(response.reason.into())),
         (Arc::from("bytes"), Value::Int(response.bytes)),
-        (Arc::from("headers"), Value::List(headers)),
+        (Arc::from("headers"), headers_value(response.headers)),
         (Arc::from("url"), Value::Str(response.url.into())),
         (
             Arc::from("effective_url"),
@@ -367,7 +402,7 @@ pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
         fields.insert(Arc::from("body"), Value::Bytes(body));
         fields.insert(Arc::from("truncated"), Value::Bool(response.truncated));
     }
-    Value::Record(RecordMap::from(fields))
+    RecordMap::from(fields)
 }
 
 /// The ways a socket operation fails.
@@ -422,6 +457,8 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-scheme" | "net-method" => "Unsupported",
         "net-write" | "net-dest" | "net-rename" => "Write",
         "net-io" | "net-closed" => "Io",
+        "net-malformed-head" => "MalformedHead",
+        "net-head-too-large" => "HeadTooLarge",
         _ => "Other",
     }
 }

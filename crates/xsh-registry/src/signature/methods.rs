@@ -1247,6 +1247,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::ProcessHandleReadStdout,
                 ),
                 method(
+                    "read_stdout_line",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleReadStdoutLine,
+                ),
+                method(
                     "read_stderr",
                     vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
                     Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
@@ -1623,6 +1630,19 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::HttpStream,
+            methods: method_map(vec![
+                method(
+                    "read",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    net_result(Type::Optional(Box::new(Type::Bytes))),
+                    Effectful,
+                    RuntimeOp::NetHttpRead,
+                ),
+                method("close", Vec::new(), net_result(Type::Unit), Effectful, RuntimeOp::NetSocketClose),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::NetJob,
             methods: method_map(vec![
                 method(
@@ -1904,6 +1924,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     MethodReceiver::TcpListener => Some(Type::TcpListener),
                     MethodReceiver::TcpConnection => Some(Type::TcpConnection),
                     MethodReceiver::UdpSocket => Some(Type::UdpSocket),
+                    MethodReceiver::HttpStream => Some(Type::HttpStream),
                 };
             }
         }

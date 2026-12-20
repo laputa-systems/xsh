@@ -151,6 +151,13 @@ resource_table! {
         scope_release: ResourceScopeRelease::CloseRoot,
         with_release: Some(RuntimeOp::NetSocketCloseIfOpen),
     }),
+    HttpStream => (Type::HttpStream, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::NetSocketClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::NetSocketCloseIfOpen),
+    }),
 }
 
 impl ManagedResource {
@@ -201,7 +208,8 @@ mod tests {
                 ManagedResource::SqliteDb,
                 ManagedResource::TcpListener,
                 ManagedResource::TcpConnection,
-                ManagedResource::UdpSocket
+                ManagedResource::UdpSocket,
+                ManagedResource::HttpStream
             ]
         );
         assert_eq!(ManagedResource::for_with_type(&Type::FsLock), Some(ManagedResource::FsLock));

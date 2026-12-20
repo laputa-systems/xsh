@@ -37,11 +37,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod request_head;
+mod response_stream;
 mod rooted_download;
 mod runtime;
 mod tls_server;
 mod trust;
 
+pub use request_head::{RequestHead, parse_request_head};
+pub use response_stream::{BodyRead, ResponseStream};
 pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,
     NetRuntimeState, receive_any,
@@ -710,7 +714,7 @@ pub struct NetUpload {
     pub max_body_bytes: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetHeader {
     pub name: String,
     pub value: String,
@@ -1114,6 +1118,17 @@ fn response_reason<B>(response: &Response<B>) -> String {
     text
 }
 
+fn response_headers(response: &Response<Incoming>) -> Vec<NetHeader> {
+    response
+        .headers()
+        .iter()
+        .map(|(name, value)| NetHeader {
+            name: response_header_name(name.as_str()),
+            value: value.to_str().unwrap_or_default().to_string(),
+        })
+        .collect()
+}
+
 async fn h12_collect_response(
     response: Response<Incoming>,
     max_body_bytes: u64,
@@ -1121,14 +1136,7 @@ async fn h12_collect_response(
 ) -> NetResult<HttpResponse> {
     let status = response.status().as_u16();
     let reason = response_reason(&response);
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| NetHeader {
-            name: response_header_name(name.as_str()),
-            value: value.to_str().unwrap_or_default().to_string(),
-        })
-        .collect();
+    let headers = response_headers(&response);
     let mut body = response.into_body();
     let mut bytes = Vec::new();
     let mut truncated = false;
@@ -1295,21 +1303,23 @@ fn follow_redirect(request: &mut HttpRequest, status: u16, target: UrlParts) {
     request.url = target;
 }
 
-async fn h12_request_with_redirects(
+/// Sends `request`, following redirects, until a response is the result of the
+/// request. Returns it with the number of redirects followed and leaves the
+/// request that produced it in `request`.
+async fn final_response(
     client: &GuardedClient,
-    mut request: HttpRequest,
+    request: &mut HttpRequest,
     config: &RequestConfig,
-    max_body_bytes: u64,
-) -> NetResult<HttpResponse> {
+) -> NetResult<(Response<Incoming>, usize)> {
     let mut followed = 0_usize;
     loop {
-        let response = h12_send(client, &request, config).await?;
+        let response = h12_send(client, request, config).await?;
         let status = response.status().as_u16();
         let location = location_header(&response);
         let step = redirect_step(status, location.as_deref(), &request.url, followed, config)?;
         if let RedirectStep::Follow(target) = step {
             h12_discard_response(response, config).await?;
-            follow_redirect(&mut request, status, target);
+            follow_redirect(request, status, target);
             followed += 1;
             continue;
         }
@@ -1319,11 +1329,21 @@ async fn h12_request_with_redirects(
         {
             return Err(NetError::http_status(&response));
         }
-        let mut response = h12_collect_response(response, max_body_bytes, config).await?;
-        response.effective_url = request.url.absolute();
-        response.redirects = followed;
-        return Ok(response);
+        return Ok((response, followed));
     }
+}
+
+async fn h12_request_with_redirects(
+    client: &GuardedClient,
+    mut request: HttpRequest,
+    config: &RequestConfig,
+    max_body_bytes: u64,
+) -> NetResult<HttpResponse> {
+    let (response, followed) = final_response(client, &mut request, config).await?;
+    let mut response = h12_collect_response(response, max_body_bytes, config).await?;
+    response.effective_url = request.url.absolute();
+    response.redirects = followed;
+    Ok(response)
 }
 
 async fn h12_response_record(
@@ -1348,14 +1368,7 @@ async fn h12_write_download_response(
 ) -> NetResult<NetResponse> {
     let status = response.status().as_u16() as i64;
     let reason = response_reason(&response);
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| NetHeader {
-            name: response_header_name(name.as_str()),
-            value: value.to_str().unwrap_or_default().to_string(),
-        })
-        .collect();
+    let headers = response_headers(&response);
     let output_to_open = output.clone();
     runtime.run_file(move || output_to_open.acquire(overwrite)).await?;
     let mut body = response.into_body();
@@ -1399,51 +1412,33 @@ async fn h12_download_with_redirects(
     output: DownloadSink,
 ) -> NetResult<NetResponse> {
     let mut request = request;
-    let mut followed = 0_usize;
-    loop {
-        let response = h12_send(client, &request, config).await?;
-        let status = response.status().as_u16();
-        let location = location_header(&response);
-        let step = redirect_step(status, location.as_deref(), &request.url, followed, config)?;
-        if let RedirectStep::Follow(target) = step {
-            h12_discard_response(response, config).await?;
-            follow_redirect(&mut request, status, target);
-            followed += 1;
-            continue;
+    let (response, followed) = final_response(client, &mut request, config).await?;
+    let result = h12_write_download_response(
+        runtime,
+        response,
+        output.clone(),
+        download.max_body_bytes.unwrap_or(u64::MAX),
+        download.overwrite,
+        config,
+    )
+    .await;
+    let response = result?;
+    if let DownloadSink::Ambient(output) = &output {
+        if download.atomic {
+            let output = Arc::clone(output);
+            let destination = download.dest.clone();
+            let overwrite = download.overwrite;
+            runtime.run_file(move || output.publish(&destination, overwrite)).await?;
+        } else {
+            output.keep();
         }
-        if config.fail_status
-            && matches!(step, RedirectStep::Final)
-            && !(200..300).contains(&status)
-        {
-            return Err(NetError::http_status(&response));
-        }
-        let result = h12_write_download_response(
-            runtime,
-            response,
-            output.clone(),
-            download.max_body_bytes.unwrap_or(u64::MAX),
-            download.overwrite,
-            config,
-        )
-        .await;
-        let response = result?;
-        if let DownloadSink::Ambient(output) = &output {
-            if download.atomic {
-                let output = Arc::clone(output);
-                let destination = download.dest.clone();
-                let overwrite = download.overwrite;
-                runtime.run_file(move || output.publish(&destination, overwrite)).await?;
-            } else {
-                output.keep();
-            }
-        }
-        return Ok(NetResponse {
-            url: download.url.clone(),
-            effective_url: request.url.absolute(),
-            redirect_count: followed as i64,
-            ..response
-        });
     }
+    Ok(NetResponse {
+        url: download.url.clone(),
+        effective_url: request.url.absolute(),
+        redirect_count: followed as i64,
+        ..response
+    })
 }
 
 async fn async_with_timeout<T>(
