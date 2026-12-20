@@ -4706,6 +4706,7 @@ enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
     Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
     List(std::sync::Weak<Vec<LoweredValue>>),
+    Map(std::sync::Weak<BTreeMap<MapKey, LoweredValue>>),
 }
 
 impl CheckedRecordArguments {
@@ -4715,6 +4716,7 @@ impl CheckedRecordArguments {
             (LoweredValue::Record(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
             (LoweredValue::RecordVec(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
             (LoweredValue::SharedList(items), Type::List(_)) => Arc::strong_count(items) > 1,
+            (LoweredValue::Map(entries), Type::Map(_, _)) => Arc::strong_count(entries) > 1,
             _ => false,
         };
         if !shared { return check(); }
@@ -4727,6 +4729,8 @@ impl CheckedRecordArguments {
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
             (Some(CheckedRecord::List(prior)), LoweredValue::SharedList(items))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(items)) => return true,
+            (Some(CheckedRecord::Map(prior)), LoweredValue::Map(entries))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(entries)) => return true,
             _ => {}
         }
         let extension = match (previous.as_ref(), value, expected) {
@@ -4743,6 +4747,7 @@ impl CheckedRecordArguments {
             LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
             LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
             LoweredValue::SharedList(items) => Some(CheckedRecord::List(Arc::downgrade(items))),
+            LoweredValue::Map(entries) => Some(CheckedRecord::Map(Arc::downgrade(entries))),
             _ => unreachable!(),
         };
         true
@@ -9448,6 +9453,28 @@ impl Evaluator {
 mod record_binding_tests {
     use super::*;
     use crate::runtime::eval::LoweredCompFields;
+
+    #[test]
+    fn map_parameter_rechecks_edits_without_retaining_the_map() {
+        let cache = CheckedRecordArguments::default();
+        let positive = Type::Map(Box::new(Type::Str), Box::new(Type::UInt));
+        let key = MapKey::Str(Arc::from("count"));
+        let mut map = Arc::new(BTreeMap::from([(key.clone(), LoweredValue::Int(7))]));
+        let call = |entries| cache.accepts(0, 1, &LoweredValue::Map(entries), &positive);
+        assert!(call(Arc::clone(&map)));
+        assert_eq!(Arc::strong_count(&map), 1);
+        assert_eq!(Arc::weak_count(&map), 1);
+        assert!(call(Arc::clone(&map)));
+        let snapshot = Arc::clone(&map);
+        Arc::make_mut(&mut map).insert(key.clone(), LoweredValue::Int(-1));
+        assert!(!call(Arc::clone(&map)));
+        assert!(call(Arc::clone(&snapshot)));
+        drop(map);
+        let mut owned = snapshot;
+        Arc::make_mut(&mut owned).insert(key, LoweredValue::Int(-2));
+        assert!(!call(Arc::clone(&owned)));
+        assert!(!call(owned));
+    }
 
     #[test]
     fn record_parameter_rechecks_replacements_and_does_not_retain_values() {
