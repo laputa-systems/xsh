@@ -1,0 +1,24 @@
+== frame recalled cursor=2,5
+|testuser@<HOST> ~/parent space $ cd child
+|testuser@<HOST> ~/p/child $ cd '<HOME>/parent space/c
+|hild'
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/parent space
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/p/child
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<HOME>/parent space/c
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 hild'
+== frame replayed cursor=3,28
+|testuser@<HOST> ~/parent space $ cd child
+|testuser@<HOST> ~/p/child $ cd '<HOME>/parent space/c
+|hild'
+|testuser@<HOST> ~/p/child $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/parent space
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/p/child
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<HOME>/parent space/c
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 hild'
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/p/child
+== effect replay_pwd
+|<NotFound>

@@ -2,7 +2,7 @@
 
 use crate::pool::Pool;
 use crate::scan::names::{Listing, for_each_name};
-use crate::identity::{DIRECTORY_FLAGS, retry, retry_errno};
+use crate::identity::{DIRECTORY_FLAGS, removal_workers, retry, retry_errno};
 use rustix::fs::{AtFlags, FileType, Mode, RawMode, Stat};
 use rustix::io::Errno;
 use std::collections::VecDeque;
@@ -14,8 +14,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// More workers mostly add contention inside the kernel.
-const WORKERS: usize = 2;
 /// Removals before a second thread is worth starting.
 const ENTRIES_ALONE: usize = 256;
 const NAMES_PER_TASK: usize = 512;
@@ -64,8 +62,9 @@ pub fn empty_directory(root: OwnedFd, access: Access) -> io::Result<()> {
     let mut worker = Worker::new();
     worker.open.push_back((Arc::clone(&top), walk.top.try_clone()?));
     walk.empty(&top, &mut worker)?;
+    let workers = removal_workers(rustix::fs::fstatfs(&walk.top));
     std::thread::scope(|scope| {
-        let mut helpers = 1..WORKERS;
+        let mut helpers = 1..workers;
         walk.work(worker, |worker| {
             if worker.removed >= ENTRIES_ALONE && worker.tasks.len() > 1 && helpers.next().is_some() {
                 walk.pool.start_helper(scope, || walk.work(Worker::new(), |_| {}));

@@ -2735,6 +2735,7 @@ dependencies = [
  "h12tiny-client",
  "http",
  "http-body-util",
+ "httparse",
  "laputa-async-executor",
  "laputa-async-io",
  "laputa-async-net",

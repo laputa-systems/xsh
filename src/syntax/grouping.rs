@@ -440,13 +440,14 @@ pub fn inline_stage_expr(
     ) {
         return None;
     }
-    let block = arena.block(stage.block?);
+    let callback = arena.written_callback(stage)?;
+    let block = arena.block(callback.body);
     let mut statements = arena.stmt_ids(block.statements);
     let (Some(statement), None) = (statements.next(), statements.next()) else {
         return None;
     };
     match arena.stmt(statement).kind {
-        ArenaStmtKind::Expr(expr) if block.params.is_empty() && reads_inline(arena, expr) => {
+        ArenaStmtKind::Expr(expr) if callback.params.is_empty() && reads_inline(arena, expr) => {
             Some(expr)
         }
         _ => None,

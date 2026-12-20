@@ -2119,7 +2119,8 @@ fn note_checked_type_fact_mismatch(
 }
 
 fn concrete_checked_fact(ty: &Type) -> bool {
-    compact_checked_type_is_concrete(ty)
+    (compact_checked_type_is_concrete(ty)
+        || ty.contains_typed_callable() && !ty.contains_inference() && !ty.contains_recovery())
         && !matches!(
             ty.result_ok(),
             Some(Type::Any | Type::Unknown | Type::Invalid)
@@ -5139,13 +5140,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         StreamStageKind::Any => LoweredPipelineStage::Any { slot, predicate: value },
                         StreamStageKind::All => LoweredPipelineStage::All { slot, predicate: value },
                         StreamStageKind::ParMap | StreamStageKind::SortBy => {
+                            let settle = self.program.arena.settled_capture(&stage).is_some();
                             let mut configuration = Vec::new();
                             let entry = self.bodies.argument_bindings.get(&self.program.arena.span(stage.span))?.callable_entry;
                             let arguments = self.program.arena.call_args(stage.args).iter().enumerate().filter(|(index, _)| Some(*index) != entry).map(|(_, argument)| argument.clone()).collect::<Vec<_>>();
                             let arguments = self.lower_scheme_source_arguments(expression, &arguments, None, slots, current_function, facts, visited, lowered_types, &mut configuration)?;
-                            let configured = match arguments.as_slice() {
-                                [] => None,
-                                [argument] if self.bodies.argument_bindings.get(&self.program.arena.span(stage.span))?.argument_slots.as_slice() == [0] => {
+                            let argument_slots = &self.bodies.argument_bindings.get(&self.program.arena.span(stage.span))?.argument_slots;
+                            let configured = match arguments.iter().zip(argument_slots).find(|(_, slot)| **slot == 0) {
+                                None => None,
+                                Some((argument, _)) => {
                                     let jobs = argument.lowered?;
                                     let ty = lowered_types.get(&jobs)?.clone();
                                     configuration.push(push_build_row!(self, stmt, BuildStmtRow::Value { value: jobs }));
@@ -5153,11 +5156,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     lowered_types.insert(jobs, ty);
                                     Some(jobs)
                                 }
-                                _ => return self.block_scheme_lowering_expr(expression),
                             };
                             if stage.kind == StreamStageKind::ParMap {
                                 item_type = result;
-                                LoweredPipelineStage::ParMap { slot, jobs: configured, value }
+                                LoweredPipelineStage::ParMap { slot, jobs: configured, value, settle }
                             } else { LoweredPipelineStage::SortBy { slot, key: value, descending: configured } }
                         }
                         StreamStageKind::GroupBy => {
@@ -6295,7 +6297,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         };
                         push_build_row!(self, expr, BuildExprRow::ProcessCommandArgv(Box::new(command)))
                     } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb
-                        | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket)) = (receiver, plan.receiver)
+                        | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream)) = (receiver, plan.receiver)
                         && !plan.signature.pure
                         && plan.signature.effects.contains(&crate::syntax::node::Effect::Fs)
                     {
@@ -8704,8 +8706,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
         let uses_postfix_receiver = slots.postfix_receivers.contains_key(&id);
-        let lowered_result = self.lower_expr_untyped(id, slots, current_function, item_slot);
-        let lowered = lowered_result?;
+        let wraps_plain_subject = slots.plain_result_subject != Some(id) && self.bodies.plain_result_subjects.contains(&id);
+        let lowered = self.lower_expr_untyped(id, slots, current_function, item_slot)?;
+        // The checked facts describe the subject inside `Ok`, which has recorded them.
+        if wraps_plain_subject { return Some(lowered); }
         self.record_lowered_producer_inputs(id, lowered, slots)?;
         if let Some(crate::sema::value_materialization::InstantiationEvidence::Value(plan)) = self.bodies.call_instantiations.get(&crate::sema::schemes::InstantiationSite::value(id)) {
             let plan = plan.clone();
@@ -8812,7 +8816,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             };
             let checked_slot_type_conflicts = parameter_slot.is_some_and(|slot| {
-                if let Some(binding) = self.expression_binding(id) {
+                if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Item)
+                    && let Some(binding) = self.expression_binding(id)
+                {
                     if self.source_slot(id, slots) == Some(slot) {
                         !slots.record_checked_binding_type(binding, slot, ty.clone())
                     } else if uses_postfix_receiver {

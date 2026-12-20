@@ -277,6 +277,8 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "Unsupported", facets := [] },
       { name := "Write", facets := [.hostIo] },
       { name := "Io", facets := [] },
+      { name := "MalformedHead", facets := [] },
+      { name := "HeadTooLarge", facets := [] },
       { name := "Other", facets := [] }] },
   { name := "AssertionError"
     fields := ["message"]

@@ -1306,6 +1306,7 @@ pub struct ManagedChild {
     input: Option<InputDelivery>,
     input_error: Option<RunError>,
     duplex: bool,
+    stdout_readahead: StdoutReadahead,
     accepted_exit_codes: Option<AcceptedExitCodes>,
 }
 
@@ -2053,6 +2054,16 @@ pub(crate) enum DuplexOutput { Stdout, Stderr }
 
 pub(crate) enum PipeStep { Progress(usize), Pending, Eof }
 
+pub(crate) enum LineStep { Line(Vec<u8>), More, Pending, Eof }
+
+/// Stdout bytes a line read took from the pipe and no read has returned yet.
+#[derive(Default)]
+struct StdoutReadahead {
+    bytes: Vec<u8>,
+    /// The leading bytes known to hold no line end.
+    scanned: usize,
+}
+
 pub(crate) fn spawn_duplex_child(
     invocation: &ProcessInvocation,
     lifetime: Duration,
@@ -2116,6 +2127,45 @@ impl ManagedChild {
     pub(crate) fn step_duplex_read(&mut self, channel: DuplexOutput, out: &mut [u8]) -> Result<PipeStep, RunError> {
         debug_assert!(self.duplex);
         debug_assert!(!out.is_empty() && out.len() <= DUPLEX_CHUNK);
+        if matches!(channel, DuplexOutput::Stdout) && !self.stdout_readahead.bytes.is_empty() {
+            let readahead = &mut self.stdout_readahead;
+            let count = out.len().min(readahead.bytes.len());
+            out[..count].copy_from_slice(&readahead.bytes[..count]);
+            readahead.bytes.drain(..count);
+            readahead.scanned = readahead.scanned.saturating_sub(count);
+            return Ok(PipeStep::Progress(count));
+        }
+        self.step_duplex_pipe_read(channel, out)
+    }
+
+    /// Takes the next stdout line without its LF, reading the pipe at most once.
+    /// A failure leaves every byte for a later read.
+    pub(crate) fn step_duplex_read_line(&mut self, max: usize) -> Result<LineStep, RunError> {
+        let readahead = &mut self.stdout_readahead;
+        let end = memchr::memchr(b'\n', &readahead.bytes[readahead.scanned..]).map(|at| readahead.scanned + at);
+        if end.unwrap_or(readahead.bytes.len()) > max {
+            return Err(RunError::new("capture-limit", format!("the stdout line exceeds {max} bytes")));
+        }
+        if let Some(end) = end {
+            let mut line: Vec<u8> = readahead.bytes.drain(..=end).collect();
+            line.pop();
+            readahead.scanned = 0;
+            return Ok(LineStep::Line(line));
+        }
+        readahead.scanned = readahead.bytes.len();
+        let mut chunk = [0; 16384];
+        match self.step_duplex_pipe_read(DuplexOutput::Stdout, &mut chunk)? {
+            PipeStep::Progress(count) => {
+                self.stdout_readahead.bytes.extend_from_slice(&chunk[..count]);
+                Ok(LineStep::More)
+            }
+            PipeStep::Pending => Ok(LineStep::Pending),
+            PipeStep::Eof if self.stdout_readahead.bytes.is_empty() => Ok(LineStep::Eof),
+            PipeStep::Eof => Err(RunError::new("io", "stdout ended inside a line")),
+        }
+    }
+
+    fn step_duplex_pipe_read(&mut self, channel: DuplexOutput, out: &mut [u8]) -> Result<PipeStep, RunError> {
         let reader = match channel {
             DuplexOutput::Stdout => self.child.stdout.as_ref().map(AsFd::as_fd),
             DuplexOutput::Stderr => self.child.stderr.as_ref().map(AsFd::as_fd),
@@ -2280,6 +2330,7 @@ fn spawn_managed_inner(
         input,
         input_error: None,
         duplex: false,
+        stdout_readahead: StdoutReadahead::default(),
         accepted_exit_codes: invocation.accepted_exit_codes,
     };
     if stream {

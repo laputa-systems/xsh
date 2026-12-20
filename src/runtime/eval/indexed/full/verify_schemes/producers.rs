@@ -320,7 +320,15 @@ pub(in crate::runtime::eval::indexed::full) struct ProducerPrefixContext<'a> {
     index: &'a GroundProducerIndex,
 }
 
-impl ProducerPrefixContext<'_> {
+impl<'a> ProducerPrefixContext<'a> {
+    pub(in crate::runtime::eval::indexed::full) fn share_owner_structure(&self, decoder: &mut FullDecoder<'a>) -> Result<(), IrVerifyError> {
+        let evidence = self.index.owners.get(&decoder.owner).ok_or_else(|| IrVerifyError::new("producer prefix owner was not structurally verified"))?;
+        if evidence.range != decoder.instruction_range { return Err(IrVerifyError::new("producer prefix owner range differs from its structural proof")); }
+        decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner: decoder.owner, range: evidence.range.clone(), parents: &evidence.parents, statements: &evidence.statements, children: &evidence.children, siblings: &evidence.siblings });
+        *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
+        Ok(())
+    }
+
     pub(in crate::runtime::eval::indexed::full) fn immutable_function_reference_source(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<super::super::ImmutableCallableSource>, IrVerifyError> {
         if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range {
             return Err(IrVerifyError::new("callable source context disagrees with its owner range"));
@@ -450,12 +458,10 @@ impl ProducerPrefixContext<'_> {
                 _ => return Ok(None),
             };
             let binding = evidence.binding(decoder.store, owner, instruction, slot)?;
-            if let Some(pattern) = evidence.pattern_sources.get(&binding) {
+            if evidence.pattern_sources.contains_key(&binding) {
                 self.evidence.work.borrow_mut().charge(1)?;
-                if !evidence.writers.get(&binding).is_none_or(Vec::is_empty)
-                    || !matches!(source.checked_pattern_view(pattern.pattern)?, schema::PatternView::Bind { slot: bound } if bound == slot)
-                { return Ok(None); }
-                instruction = pattern.source;
+                let Some(subject) = evidence.whole_subject_source(&source, binding, slot)? else { return Ok(None); };
+                instruction = subject;
                 continue;
             }
             if let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding {
@@ -509,6 +515,15 @@ impl ProducerPrefixContext<'_> {
             owner = writer_decoder.owner;
             instruction = payload.raw()? as usize;
         }
+    }
+
+    pub(in crate::runtime::eval::indexed::full) fn immutable_match_subject(&self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize) -> Result<Option<usize>, IrVerifyError> {
+        if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range {
+            return Err(IrVerifyError::new("match subject context disagrees with its owner range"));
+        }
+        self.evidence.work.borrow_mut().charge(1)?;
+        let binding = self.evidence.binding(decoder.store, self.owner, instruction, slot)?;
+        self.evidence.whole_subject_source(decoder, binding, slot)
     }
 
     pub(in crate::runtime::eval::indexed::full) fn block_can_complete(&self, block: usize) -> bool {
@@ -1879,6 +1894,14 @@ impl ProducerOwner {
 
     fn header_returns(&self) -> impl Iterator<Item = &usize> {
         self.returns.iter().chain(self.callback_returns.values().flatten())
+    }
+
+    fn whole_subject_source(&self, decoder: &FullDecoder<'_>, binding: ProducerBinding, slot: usize) -> Result<Option<usize>, IrVerifyError> {
+        let Some(pattern) = self.pattern_sources.get(&binding) else { return Ok(None); };
+        if !self.writers.get(&binding).is_none_or(Vec::is_empty)
+            || !matches!(decoder.checked_pattern_view(pattern.pattern)?, schema::PatternView::Bind { slot: bound } if bound == slot)
+        { return Ok(None); }
+        Ok(Some(pattern.source))
     }
 
     fn binding(&self, store: &FullStore, owner: u32, at: usize, slot: usize) -> Result<ProducerBinding, IrVerifyError> {
@@ -4005,7 +4028,11 @@ impl<'a> ProducerProof<'a> {
             return match decoder.statement_view(declaration)? {
                 schema::StmtView::Let { annotation: Some(annotation), .. } => self.contract_type(annotation.id).map(Some),
                 schema::StmtView::Let { value, .. } => {
-                    let initial = self.declared_type(decoder, value.raw() as usize)?;
+                    let value = value.raw() as usize;
+                    let initial = match self.declared_type(decoder, value)? {
+                        Some(stored) => Some(self.declared_read_type(decoder, value, stored)?),
+                        None => None,
+                    };
                     if initial.is_some() && self.index.owners[&decoder.owner].writers.get(&binding).is_none_or(|writers| writers.len() <= 1) { return Ok(initial); }
                     if let Some(ty) = initial.as_ref()
                         && ty.contains_any()
@@ -5794,7 +5821,11 @@ impl<'a> ProducerProof<'a> {
                     self.expression(owner, instruction, actual, false);
                     pending.push((owner, CallableProducer::Expression(decoder.checked_block_tail_expression(&mut body)?), path));
                 }
-                schema::ExprView::ValueBlock { mut body, .. } => pending.push((owner, CallableProducer::Expression(decoder.checked_block_tail_expression(&mut body)?), path)),
+                schema::ExprView::ValueBlock { mut body, .. } => match decoder.checked_value_block_result(&mut body)? {
+                    super::super::CheckedValueBlockResult::Tail(tail) => pending.push((owner, CallableProducer::Expression(tail), path)),
+                    super::super::CheckedValueBlockResult::DoesNotComplete => {}
+                    super::super::CheckedValueBlockResult::Unit => return Err(IrVerifyError::new("checked value block has no value tail")),
+                },
                 schema::ExprView::IfExpr { mut branches, else_value, .. } => {
                     for branch in &mut branches { pending.push((owner, CallableProducer::Expression(branch?.1.raw() as usize), path.clone())); }
                     pending.push((owner, CallableProducer::Expression(else_value.raw() as usize), path));
@@ -7213,7 +7244,7 @@ impl<'a> ProducerProof<'a> {
                 let fields = (&mut fields).collect::<Result<Vec<_>, _>>()?;
                 if fields.len() != layout.fields.len() { return Err(IrVerifyError::new("ground tag producer disagrees with its declared payload count")); }
                 let types = layout.fields.iter().map(|field| field.type_id).collect::<Vec<_>>();
-                for (field, ty) in fields.iter().zip(types) { let ty = self.ground_type(ty)?; self.expression(owner, field.raw() as usize, ty, false); }
+                for (field, ty) in fields.iter().zip(types) { let ty = self.contract_type(ty)?; self.expression(owner, field.raw() as usize, ty, false); }
                 Ok(())
             }
             schema::ExprView::Error(super::super::ErrorExprView::Structured { family_identity, variant, mut fields, .. }) => {
@@ -8104,7 +8135,8 @@ impl<'a> ProducerProof<'a> {
         if !matches!((self.store.tags[source], expected),
             (FullTag::ExprList | FullTag::ExprListBuild, Type::List(_)) | (FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprModuleCall, Type::Map(_, _)) | (FullTag::ExprRecord, Type::Record(_)) | (FullTag::ExprValueBlock, Type::List(_)) | (FullTag::ExprPreparedConstant, Type::List(_) | Type::Map(_, _) | Type::Record(_)))
         { return Err(IrVerifyError::new("contextual aggregate argument has an incompatible consumer contract")); }
-        if matches!(expected, Type::Map(_, _)) && (self.store.tags[source] == FullTag::ExprMapLiteral || decoder.is_empty_map_literal_expression(source)?) {
+        if self.store.tags[source] == FullTag::ExprPreparedConstant
+            || matches!(expected, Type::Map(_, _)) && (self.store.tags[source] == FullTag::ExprMapLiteral || decoder.is_empty_map_literal_expression(source)?) {
             ensure_closed_type(expected)?;
         } else { ensure_producer_context_type(self.store.tags[source], expected)?; }
         let binding = self.binding(decoder.owner, argument, slot)?;

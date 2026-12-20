@@ -8,7 +8,10 @@ use super::{
     lowered_stats_field_value, lowered_str_value, lowered_value_from_runtime_any,
 };
 use super::operands::single_value_block_tail;
+use super::serial_pipeline::ParMapCallback;
+use super::values::capture_checked_error;
 use crate::runtime::eval::BindingStore;
+use crate::runtime::eval::indexed::full::PreparedInvocationBindings;
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
@@ -294,26 +297,74 @@ impl Evaluator {
     /// `Propagate` flow pending, as in `map`, so the caller stops the stage and
     /// the enclosing function returns the `Err` instead of raising a runtime
     /// error.
+    ///
+    /// A settled callback that fails yields its `Err` instead. This evaluator
+    /// may then hold what the failure interrupted, so it must run no further
+    /// item.
     pub(super) fn eval_indexed_par_map_item(
         &mut self,
         execution: &FullExecution<'_>,
-        body: Option<u32>,
-        value: u32,
+        applications: &PreparedInvocationBindings,
+        callback: ParMapCallback,
         slots: &mut [LoweredValue],
-        slot: usize,
+        item: LoweredValue,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let result = self.run_indexed_par_map_item(execution, applications, callback, slots, item, span);
+        if callback.settle { self.settle_par_map_item(result, span) } else { result }
+    }
+
+    fn settle_par_map_item(
+        &mut self,
+        result: Result<LoweredValue, RuntimeError>,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        match self.pending_value_block_flow.take() {
+            Some(
+                StmtFlow::Return(value @ LoweredValue::ResultErr(_))
+                | StmtFlow::Propagate(value @ LoweredValue::ResultErr(_)),
+            ) => {
+                self.pending_traceback = None;
+                return Ok(value);
+            }
+            flow => self.pending_value_block_flow = flow,
+        }
+        let mut error = match result {
+            Err(error) => error,
+            value => return value,
+        };
+        if error.within.is_some() || error.root_refresh_fault || self.stage_stop_observed {
+            return Err(error);
+        }
+        self.service_pending_signal(span)?;
+        self.shutdown_abort(span)?;
+        error.propagated = true;
+        let value = capture_checked_error(error)?;
+        self.pending_traceback = None;
+        Ok(value)
+    }
+
+    fn run_indexed_par_map_item(
+        &mut self,
+        execution: &FullExecution<'_>,
+        applications: &PreparedInvocationBindings,
+        ParMapCallback { slot, body, value, .. }: ParMapCallback,
+        slots: &mut [LoweredValue],
         item: LoweredValue,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         let _guard = self.enter_par_map_item();
         slots[slot] = item;
         let item_result = if let Some(body) = body {
-            match self.eval_indexed_statement_block(execution, body, slots, span) {
-                Ok(StmtFlow::None) => self.eval_indexed_expr(execution, value, slots, span),
+            match self.eval_indexed_statement_block(execution, Some(applications), body, slots, span) {
+                Ok(StmtFlow::None) => {
+                    self.eval_indexed_callback_expr(execution, Some(applications), value, slots, span)
+                }
                 Ok(flow) => Ok(self.preserve_lexical_expression_flow(flow)),
                 Err(error) => Err(error),
             }
         } else {
-            self.eval_indexed_expr(execution, value, slots, span)
+            self.eval_indexed_callback_expr(execution, Some(applications), value, slots, span)
         };
         match item_result? {
             ControlFlow::Continue(value) | ControlFlow::Break(value) => Ok(value),
@@ -330,10 +381,9 @@ impl Evaluator {
     pub(super) fn eval_indexed_par_map_parallel(
         &mut self,
         execution: &FullExecution<'_>,
-        body: Option<u32>,
-        value: u32,
+        applications: &PreparedInvocationBindings,
+        callback: ParMapCallback,
         slots: &[LoweredValue],
-        slot: usize,
         items: Vec<LoweredValue>,
         jobs: usize,
         span: Span,
@@ -393,19 +443,22 @@ impl Evaluator {
                         if let Some(start) = stage_start { timing.start_delay_ns = worker_start.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX); }
                         let allocation_stage = crate::mem_track::begin_worker_stage();
                         let _symbols = symbols.enter();
-                        let (mut worker, mut worker_slots) = {
+                        let new_worker = || {
                             let _setup = allocation_stage
                                 .scope(crate::mem_track::WorkerAllocationScope::Setup);
                             let mut worker = Evaluator::new_lowered_worker(shared);
                             worker.obey_stage_abandonment(Arc::clone(&abandoned));
                             // A traceback built in the callback names the
                             // functions that are running the stage.
-                            worker.call_stack = call_stack;
-                            if profiling { worker.profile = Some(Box::default()); }
+                            worker.call_stack = call_stack.clone();
                             worker.trace_enabled = tracing;
                             worker.trace_limit = trace_limit;
-                            (worker, base_slots)
+                            (worker, base_slots.clone())
                         };
+                        let (mut worker, mut worker_slots) = new_worker();
+                        if profiling { worker.profile = Some(Box::default()); }
+                        let mut output = WorkerOutput::default();
+                        let mut ownerships = Vec::with_capacity(1);
                         let mut results = {
                             let _results = allocation_stage
                                 .scope(crate::mem_track::WorkerAllocationScope::ParMapResults);
@@ -435,10 +488,9 @@ impl Evaluator {
                                 }
                                 let result = worker.eval_indexed_par_map_item(
                                     &execution,
-                                    body,
-                                    value,
+                                    applications,
+                                    callback,
                                     &mut worker_slots,
-                                    slot,
                                     item,
                                     span,
                                 );
@@ -461,6 +513,19 @@ impl Evaluator {
                                 if par_map_item_failed(&result, flow.as_ref()) {
                                     abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
+                                if callback.settle && matches!(result, Ok(LoweredValue::ResultErr(_))) {
+                                    if let Some(error) = worker.finish_owned_resources() {
+                                        worker.report_cleanup_error(&error, span);
+                                    }
+                                    output.extend(&WorkerOutput::take(&mut worker));
+                                    ownerships.push(ParMapWorkerOwnership::capture(&worker));
+                                    let (next, next_slots) = new_worker();
+                                    let mut ended = std::mem::replace(&mut worker, next);
+                                    worker_slots = next_slots;
+                                    worker.profile = ended.profile.take();
+                                    worker.trace_events = std::mem::take(&mut ended.trace_events);
+                                    worker.trace_dropped_events = ended.trace_dropped_events;
+                                }
                                 results.push((
                                     item_index,
                                     ParMapItemOutcome {
@@ -481,14 +546,16 @@ impl Evaluator {
                         if let (Some(first), Some(last)) = (first_item, last_item) { timing.busy_ns = last.duration_since(first).as_nanos().try_into().unwrap_or(u64::MAX); }
                         timing.wall_ns = crate::runtime::eval::profile::nanos(worker_start);
                         if profiling { timing.worker_alloc_peak_bytes = crate::mem_track::snapshot().peak_bytes as u64; }
+                        output.extend(&WorkerOutput::take(&mut worker));
+                        ownerships.push(ParMapWorkerOwnership::capture(&worker));
                         let _ = sender.send((
                             chunk_index,
                             results,
-                            WorkerOutput::take(&mut worker),
+                            output,
                             (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
                             worker.profile.take(),
                             timing,
-                            ParMapWorkerOwnership::capture(&worker),
+                            ownerships,
                         ));
                     })
                     .expect("failed to spawn lowered par-map worker");
@@ -496,7 +563,7 @@ impl Evaluator {
             }
             spawn_end = profiling.then(std::time::Instant::now);
             drop(sender);
-            let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, WorkerOutput, ParMapWorkerOwnership)>> =
+            let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, WorkerOutput, Vec<ParMapWorkerOwnership>)>> =
                 (0..workers.len()).map(|_| None).collect();
             let mut remaining = workers.len();
             // The stage never returns before its workers do: they borrow this
@@ -507,10 +574,10 @@ impl Evaluator {
             let mut gave_up: Option<RuntimeError> = None;
             while remaining > 0 {
                 match receiver.recv_timeout(std::time::Duration::from_millis(1)) {
-                    Ok((chunk_index, results, worker_output, events, profile, timing, ownership)) => {
+                    Ok((chunk_index, results, worker_output, events, profile, timing, ownerships)) => {
                         worker_profiles.push((profile, timing.wall_ns));
                         if profiling { worker_timings[chunk_index] = timing; }
-                        completed[chunk_index] = Some((results, worker_output, ownership));
+                        completed[chunk_index] = Some((results, worker_output, ownerships));
                         worker_traces[chunk_index] = events;
                         remaining -= 1;
                     }
@@ -546,8 +613,10 @@ impl Evaluator {
             }
             let mut bindings_added = false;
             for completed in &completed {
-                let Some((_, _, ownership)) = completed else { continue };
-                bindings_added |= self.adopt_par_map_worker_ownership(ownership);
+                let Some((_, _, ownerships)) = completed else { continue };
+                for ownership in ownerships {
+                    bindings_added |= self.adopt_par_map_worker_ownership(ownership);
+                }
             }
             if bindings_added {
                 self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
@@ -650,7 +719,7 @@ impl Evaluator {
                 continue;
             }
             slots[reduce_item_slot] = row;
-            match self.eval_indexed_statement_block(execution, reduce_body, slots, span)? {
+            match self.eval_indexed_statement_block(execution, None, reduce_body, slots, span)? {
                 StmtFlow::None => {}
                 flow => {
                     self.pending_value_block_flow = Some(flow);
@@ -754,15 +823,14 @@ impl Evaluator {
     pub(super) fn eval_indexed_par_map_flat_map_reduce_by(
         &mut self,
         execution: &FullExecution<'_>,
-        body: Option<u32>,
-        value: u32,
+        applications: &PreparedInvocationBindings,
+        callback: ParMapCallback,
         flatten: bool,
         reduce_item_slot: usize,
         reduce_body: u32,
         reduce_value: u32,
         op: ReduceByOp,
         slots: &[LoweredValue],
-        slot: usize,
         items: Vec<LoweredValue>,
         jobs: usize,
         span: Span,
@@ -825,10 +893,9 @@ impl Evaluator {
                                         .scope(crate::mem_track::WorkerAllocationScope::ParMapItem);
                                     worker.eval_indexed_par_map_item(
                                         &execution,
-                                        body,
-                                        value,
+                                        applications,
+                                        callback,
                                         &mut worker_slots,
-                                        slot,
                                         item,
                                         span,
                                     )?

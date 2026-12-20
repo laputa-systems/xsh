@@ -196,3 +196,145 @@ fn explicit_config_replaces_the_default_and_warns_when_missing() {
         "a missing config is a warning, not fatal"
     );
 }
+
+/// The layout of a release: `PREFIX/bin/xshi` and the core archive in `PREFIX/lib/xsh`, whose commands
+/// have no extension.
+#[test]
+fn fdu_runs_from_an_unpacked_core_archive() {
+    let prefix = tempfile::tempdir().expect("temporary prefix");
+    let source = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../core"));
+    let core = prefix.path().join("lib/xsh/core");
+    std::fs::create_dir_all(core.join("lib")).unwrap();
+    std::fs::create_dir_all(prefix.path().join("bin")).unwrap();
+    std::fs::copy(source.join("fdu.xsh"), core.join("fdu")).unwrap();
+    std::fs::write(core.join("xsht-config.ini"), "module_path = ..\n  .\n").unwrap();
+    for module in std::fs::read_dir(source.join("lib")).unwrap() {
+        let module = module.unwrap();
+        std::fs::copy(module.path(), core.join("lib").join(module.file_name())).unwrap();
+    }
+    let installed = prefix.path().join("bin/xshi");
+    std::fs::copy(test_bin!("xshi"), &installed).unwrap();
+
+    let home = tempfile::tempdir().expect("temporary HOME");
+    std::fs::create_dir(home.path().join("folder")).unwrap();
+    let output = Command::new(&installed)
+        .args(["--no-config", "-c", "fdu --summary ."])
+        .env("HOME", home.path())
+        .current_dir(home.path())
+        .output()
+        .expect("run the installed xshi");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stdout.contains("folder"), "{stdout}{stderr}");
+}
+
+/// An `exFAT` disk image, which cannot hold the transfer journal.
+#[cfg(target_os = "macos")]
+struct ExfatVolume {
+    scratch: tempfile::TempDir,
+}
+
+#[cfg(target_os = "macos")]
+impl ExfatVolume {
+    fn attach() -> Self {
+        let scratch = tempfile::tempdir().expect("temporary image directory");
+        let volume = Self { scratch };
+        let image = volume.scratch.path().join("volume.dmg");
+        std::fs::create_dir(volume.path()).expect("create mount point");
+        volume.hdiutil(&["create", "-quiet", "-size", "32m", "-fs", "ExFAT", "-volname", "xshi"], &image);
+        let mount_point = volume.path();
+        volume.hdiutil(
+            &["attach", "-quiet", "-nobrowse", "-mountpoint", mount_point.to_str().unwrap()],
+            &image,
+        );
+        volume
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.scratch.path().join("volume")
+    }
+
+    fn hdiutil(&self, arguments: &[&str], target: &std::path::Path) {
+        let status = Command::new("/usr/bin/hdiutil")
+            .args(arguments)
+            .arg(target)
+            .status()
+            .expect("run hdiutil");
+        assert!(status.success(), "hdiutil {arguments:?} {}", target.display());
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ExfatVolume {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet", "-force"])
+            .arg(self.path())
+            .status();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn copies_and_moves_reach_a_volume_that_cannot_hold_the_journal() {
+    let volume = ExfatVolume::attach();
+    let home = tempfile::tempdir().expect("temporary HOME");
+    let here = |name: &str| home.path().join(name);
+    let there = |name: &str| volume.path().join(name);
+    let run = |answer: &str, command: String| {
+        let mut child = Command::new(test_bin!("xshi"))
+            .args(["-c", &command])
+            .env("HOME", home.path())
+            .env("USER", "testuser")
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run xshi");
+        let written = child.stdin.take().unwrap().write_all(answer.as_bytes());
+        let output = child.wait_with_output().expect("wait for xshi");
+        if let Err(error) = written {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let target = volume.path().display().to_string();
+
+    std::fs::create_dir_all(here("tree/sub")).unwrap();
+    std::fs::write(here("tree/leaf"), b"leaf").unwrap();
+    std::fs::write(here("tree/sub/deep"), b"deep").unwrap();
+    std::os::unix::fs::symlink("leaf", here("tree/link")).unwrap();
+
+    let (status, stderr) = run("", format!("cp tree {target}/copy"));
+    assert_eq!(status, Some(0), "{stderr}");
+    assert!(stderr.contains("copying directly without journaled staging"), "{stderr}");
+    assert_eq!(std::fs::read(there("copy/sub/deep")).unwrap(), b"deep");
+
+    let (status, stderr) = run("n\n", format!("mv tree {target}/moved"));
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(stderr.contains("Continue with a lossy move? [y/N]"), "{stderr}");
+    assert!(here("tree/leaf").exists());
+    assert!(!there("moved").exists());
+
+    let (status, stderr) = run("y\n", format!("mv tree {target}/moved"));
+    assert_eq!(status, Some(0), "{stderr}");
+    assert!(!here("tree").exists());
+
+    let (status, stderr) = run("", format!("mv {target}/moved {target}/renamed"));
+    assert_eq!((status, stderr.as_str()), (Some(0), ""));
+
+    let (status, stderr) = run("y\n", format!("mv {target}/renamed back"));
+    assert_eq!(status, Some(0), "{stderr}");
+    assert!(!there("renamed").exists());
+    assert_eq!(std::fs::read(here("back/sub/deep")).unwrap(), b"deep");
+    assert_eq!(std::fs::read_link(here("back/link")).unwrap().to_str(), Some("leaf"));
+
+    std::fs::write(there("old"), b"old").unwrap();
+    std::fs::write(there("new"), b"new").unwrap();
+    let (status, stderr) = run("y\n", format!("mv --replace {target}/new {target}/old"));
+    assert_eq!(status, Some(0), "{stderr}");
+    assert_eq!(std::fs::read(there("old")).unwrap(), b"new");
+    assert!(!there("new").exists());
+}

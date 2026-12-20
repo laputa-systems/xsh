@@ -126,7 +126,7 @@ jobs:
           image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
           (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
 
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
@@ -289,7 +289,7 @@ jobs:
           git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
           echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
 
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
@@ -420,7 +420,7 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1 # Buildlib #108 merged commit
+      - uses: laputa-systems/buildlib/setup@v0.16.1 # Buildlib #108 merged commit
         with:
           executor: xsh
           install-musl-loader: 'false'
@@ -524,7 +524,7 @@ jobs:
 
       # The audit script lists modules with rg and reads coverage.json with jaq.
       - if: steps.pass.outputs.cache-hit != 'true'
-        uses: laputa-systems/buildlib/setup@v0.15.0
+        uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: rg jaq
           lock: .github/tools.lock.json

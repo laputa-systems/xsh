@@ -1,0 +1,73 @@
+== frame direct cursor=3,20
+|testuser@<HOST> ~ $ /bin/awk -f m /proc/self/status
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame pipeline cursor=6,20
+|testuser@<HOST> ~ $ /bin/awk -f m /proc/self/status
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $ /bin/awk -f m /proc/self/status | /bin/cat
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame list cursor=9,20
+|testuser@<HOST> ~ $ /bin/awk -f m /proc/self/status
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $ /bin/awk -f m /proc/self/status | /bin/cat
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $ true && /bin/awk -f m /proc/self/status
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 true
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame substitution cursor=13,20
+|testuser@<HOST> ~ $ /bin/awk -f m /proc/self/status
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $ /bin/awk -f m /proc/self/status | /bin/cat
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $ true && /bin/awk -f m /proc/self/status
+|/bin/awk: not found
+|
+|testuser@<HOST> ~ $ echo $(/bin/awk -f m /proc/self/status)
+|/bin/awk: not found
+|
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 true
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/awk
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@13 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

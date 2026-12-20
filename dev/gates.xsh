@@ -697,15 +697,15 @@ pure rust_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args
     ctx.root, tests.cargo_environment(ctx)?)
 }
 
-# The feature build gets its own target directory so it cannot replace the
-# stub `xshi` product that other cases have already bound.
-pure asterinas_xshi_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args: List[Str], debug = false) -> Result[contract.CommandSpec, Error] {
-  rust_gate(ctx, profile, name, ["-p", "xshi", "--features", "laputa-asterinas", "--target-dir", asterinas_xshi_target_dir(ctx).display(), @args], debug:)
+# `-p xshi` builds `xsh` with fewer features than the products do, so it gets its
+# own target directory and cannot replace the `xshi` that other cases have bound.
+pure xshi_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args: List[Str], debug = false) -> Result[contract.CommandSpec, Error] {
+  rust_gate(ctx, profile, name, ["-p", "xshi", "--target-dir", xshi_target_dir(ctx).display(), @args], debug:)
 }
 
 ## The Cargo target directory the interactive xshi harnesses build into.
-export pure asterinas_xshi_target_dir(ctx: context.Context) -> Path {
-  fp"{ctx.target_dir}/xshi-laputa-asterinas"
+export pure xshi_target_dir(ctx: context.Context) -> Path {
+  fp"{ctx.target_dir}/xshi-harnesses"
 }
 
 pure native_gate(ctx: context.Context, profile: tests.TestProfile, filter: Str) -> contract.CommandSpec {
@@ -857,11 +857,10 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-effect-oracle", ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true)?,
     ]
     Interactive => [
-      asterinas_xshi_gate(ctx, profile, "test-xshi-unit", ["--lib"], debug: true)?,
-      asterinas_xshi_gate(ctx, profile, "test-xshi-cli", ["--test", "cli"])?,
-      asterinas_xshi_gate(ctx, profile, "test-xshi-parity", ["--test", "parity", "--", "--test-threads=4"])?,
-      asterinas_xshi_gate(ctx, profile, "test-xshi-preparation", ["--test", "stdlib_preparation"])?,
-      rust_gate(ctx, profile, "test-xshi-stub", ["-p", "xshi", "--test", "stub_cli"], debug: true)?,
+      xshi_gate(ctx, profile, "test-xshi-unit", ["--lib"], debug: true)?,
+      xshi_gate(ctx, profile, "test-xshi-cli", ["--test", "cli"])?,
+      xshi_gate(ctx, profile, "test-xshi-parity", ["--test", "parity", "--", "--test-threads=4"])?,
+      xshi_gate(ctx, profile, "test-xshi-preparation", ["--test", "stdlib_preparation"])?,
     ]
     else => []
   }

@@ -94,6 +94,7 @@ use super::lower::{
     lowered_sum_records, lowered_sum_values, lowered_tag_key, take_shared,
 };
 use super::lowered_ops::{
+    is_string_keyed_record, published_map,
     append_lowered_list_element, append_lowered_map_literal, checked_int_binary,
     select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
     lowered_bytes_parts, lowered_bytes_value, lowered_contains_value, lowered_index_from_end_value,
@@ -4061,7 +4062,7 @@ fn lowered_status_segment_record(segment: &ProcessSegmentStatus) -> LoweredValue
 }
 
 fn lowered_fs_root_dir<'a>(
-    roots: &'a [Option<super::OwnedHostCapability>],
+    roots: &'a std::collections::BTreeMap<usize, super::OwnedHostCapability>,
     owner: &Arc<()>,
     root: &LoweredValue,
     span: Span,
@@ -4070,16 +4071,16 @@ fn lowered_fs_root_dir<'a>(
     let Some(slot) = id
         .checked_sub(1)
         .and_then(|index| usize::try_from(index).ok())
-        .and_then(|index| roots.get(index))
+        .and_then(|index| roots.get(&index))
     else {
         return Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span));
     };
-    slot.as_ref()
-        .and_then(|owned| match &owned.value {
-            super::HostCapability::Root(root) => Some(root.root()),
-            super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => None,
-        })
-        .ok_or_else(|| RuntimeError::new("fs-root", "root handle is not active").with_span(span))
+    match &slot.value {
+        super::HostCapability::Root(root) => Ok(root.root()),
+        super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
+            Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span))
+        }
+    }
 }
 
 fn read_link_path(path: &Path) -> std::io::Result<PathBuf> {
@@ -4767,6 +4768,14 @@ fn lowered_value_matches_param(
     physical_type_matches
         && lowered_param_check(lowered, index)
             .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
+}
+
+fn lowered_map_argument(kind: LoweredParamKind, value: &LoweredValue) -> std::borrow::Cow<'_, LoweredValue> {
+    if kind == LoweredParamKind::Typed(LoweredType::Map) && is_string_keyed_record(value) {
+        std::borrow::Cow::Owned(published_map(value.clone()))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    }
 }
 
 fn lowered_param_type_name(
@@ -6463,6 +6472,21 @@ impl Evaluator {
                     span,
                 )?
             }
+            callable; RuntimeOp::CryptoHmacSha256 if values.len() == 2 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha256", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha256", span)?;
+                lowered_runtime_result(
+                    crypto_module::hmac_sha256(key, message, span)
+                        .map(|tag| Value::digest(hash_module::digest_value(hash_module::HashAlgorithm::Sha256, tag.as_ref()))),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoHmacSha256Verify if values.len() == 3 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha256_verify", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha256_verify", span)?;
+                let tag = lowered_bytes_arg(&values[2], "crypto.hmac_sha256_verify", span)?;
+                lowered_runtime_result(crypto_module::hmac_sha256_verify(key, message, tag, span).map(Value::Bool), span)?
+            }
             callable; RuntimeOp::HashDigestFile if (2..=3).contains(&values.len()) => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.digest_file", span)?;
                 let length = lowered_int_arg_or(values.get(2).cloned(), 0, "hash.digest_file", span)?;
@@ -6714,6 +6738,13 @@ impl Evaluator {
             callable; RuntimeOp::RandomBytes if values.len() == 1 => {
                 let count = lowered_int_arg(values.pop(), "random.bytes", span)?;
                 match crate::modules::random::bytes(count, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::RandomSecureBytes if values.len() == 1 => {
+                let count = lowered_int_arg(values.pop(), "random.secure_bytes", span)?;
+                match crate::modules::random::secure_bytes(count, span) {
                     Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
@@ -7165,6 +7196,10 @@ impl Evaluator {
                 let pem = lowered_bytes_arg(&values[0], "net.validate_root_bundle", span)?;
                 lowered_runtime_result(net_module::validate_root_bundle(pem, span).map(|()| Value::Unit), span)?
             }
+            callable; RuntimeOp::NetParseRequestHead if values.len() == 1 => {
+                let bytes = lowered_bytes_arg(&values[0], "net.parse_request_head", span)?;
+                lowered_runtime_result(net_module::parse_request_head(bytes, span), span)?
+            }
             callable; RuntimeOp::NetPool if values.len() <= 3 => return self.eval_lowered_net_pool_values(values, span),
             callable; RuntimeOp::NetClosePool if values.len() <= 1 => {
                 let name = lowered_str_arg_owned(values.pop(), "default", "net.close_pool", span)?;
@@ -7176,7 +7211,7 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Unit)
             }
             callable; RuntimeOp::NetStart if values.len() == 1 => return self.eval_lowered_net_start_values(values, span),
-            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
+            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetOpen | RuntimeOp::NetHttpRead | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
             callable; RuntimeOp::SshConnect if values.len() == 1 => return self.eval_lowered_ssh_connect_values(values, span),
             callable; RuntimeOp::SshConnectAll if values.len() == 1 => return self.eval_lowered_ssh_connect_all_values(values, span),
             callable; RuntimeOp::SshExec if values.len() == 3 => return self.eval_lowered_ssh_exec_values(values, span),
@@ -7908,7 +7943,8 @@ impl Evaluator {
                 }
                 match args.get(index) {
                     Some(value) => {
-                        if !lowered_value_matches_param(lowered, index, kind, value) {
+                        let value = lowered_map_argument(kind, value);
+                        if !lowered_value_matches_param(lowered, index, kind, &value) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -7919,7 +7955,7 @@ impl Evaluator {
                             )
                             .with_span(span));
                         }
-                        values.push(value.clone());
+                        values.push(value.into_owned());
                     }
                     None => {
                         let Some(Some(default)) = lowered.param_defaults.get(index) else {
@@ -7947,7 +7983,8 @@ impl Evaluator {
             for (index, kind) in lowered.param_kinds.iter().copied().enumerate() {
                 match args.get(index) {
                     Some(value) => {
-                        if !lowered_value_matches_param(lowered, index, kind, value) {
+                        let value = lowered_map_argument(kind, value);
+                        if !lowered_value_matches_param(lowered, index, kind, &value) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -7958,7 +7995,7 @@ impl Evaluator {
                             )
                             .with_span(span));
                         }
-                        values.push(value.clone());
+                        values.push(value.into_owned());
                     }
                     None => {
                         let Some(Some(default)) = lowered.param_defaults.get(index) else {
@@ -9164,7 +9201,7 @@ impl Evaluator {
             return self.eval_lowered_module_call_values(method.sig.op, NativeArgumentValues::new(arguments), *span, None);
         }
         if let LoweredValue::ProcessHandle(handle) = &receiver
-            && matches!(name, "write_stdin" | "read_stdout" | "read_stderr" | "close_stdin")
+            && matches!(name, "write_stdin" | "read_stdout" | "read_stdout_line" | "read_stderr" | "close_stdin")
         {
             return self.eval_lowered_duplex_method(handle, name, values, *span);
         }

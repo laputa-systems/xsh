@@ -25,7 +25,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             || self.bodies.api_calls.get(&call).is_some_and(|checked| {
                 checked.receiver == Some(crate::modules::MethodReceiver::ProcessHandle)
                     && matches!(checked.sig.op,
-                        RuntimeOp::ProcessHandleReadStdout | RuntimeOp::ProcessHandleReadStderr
+                        RuntimeOp::ProcessHandleReadStdout | RuntimeOp::ProcessHandleReadStdoutLine
+                            | RuntimeOp::ProcessHandleReadStderr
                             | RuntimeOp::ProcessHandleWriteStdin | RuntimeOp::ProcessHandleCloseStdin)
             })
     }
@@ -955,9 +956,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. } = self.program.arena.expr_kind(callee)
             && self.checked_expr_type(base)
                 .or_else(|| self.concrete_checked_type(base)).is_some_and(|ty| {
-                matches!(ty, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket)
-                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket))
-                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket) && slots.postfix_receivers.contains_key(&base))
+                matches!(ty, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream)
+                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream))
+                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream) && slots.postfix_receivers.contains_key(&base))
             })
         {
             let plan = self.bodies.api_calls.get(&id).filter(|plan| plan.receiver.is_some())?;

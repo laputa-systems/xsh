@@ -5,7 +5,6 @@ use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-use rustix::fs::IFlags;
 use xsh_root::transfer::{
     Action, Cancellation, Collision, DeferredFlags, EngineOptions, Jobs, PolicyOptions, Progress,
     Progress as TransferProgress, Publication, PublishRequest, TreeTransfer, apply_deferred_flags,
@@ -14,8 +13,21 @@ use xsh_root::transfer::{
 
 use super::support::{Fixture, observe_path, open_directory, set_times};
 
+#[cfg(target_os = "linux")]
+const IMMUTABLE: u32 = rustix::fs::IFlags::IMMUTABLE.bits();
+#[cfg(target_os = "linux")]
+const APPEND: u32 = rustix::fs::IFlags::APPEND.bits();
+#[cfg(target_os = "linux")]
+const NODUMP: u32 = rustix::fs::IFlags::NODUMP.bits();
+#[cfg(target_os = "macos")]
+const IMMUTABLE: u32 = libc::UF_IMMUTABLE;
+#[cfg(target_os = "macos")]
+const APPEND: u32 = libc::UF_APPEND;
+#[cfg(target_os = "macos")]
+const NODUMP: u32 = libc::UF_NODUMP;
+
 #[test]
-fn mount_identity_comes_from_statx_and_distinguishes_mounts() {
+fn mount_identity_names_the_device_and_distinguishes_mounts() {
     let root = File::open("/").expect("open root filesystem");
     let root_mount = mount_id(root.as_fd()).expect("read root mount ID");
     assert_ne!(root_mount.mount_id, 0);
@@ -407,7 +419,7 @@ fn nonblocking_flags_are_applied_at_the_staged_name() {
     let source = work.join("source");
     fs::create_dir(&source).expect("create source");
     fs::write(source.join("file"), b"flag payload").expect("write file");
-    let flag = IFlags::NODUMP.bits();
+    let flag = NODUMP;
     if set_flag(&source.join("file"), flag, true).is_err() {
         eprintln!("NODUMP is unavailable on the fixture filesystem");
         return;
@@ -433,57 +445,73 @@ fn nonblocking_flags_are_applied_at_the_staged_name() {
     assert!(
         deferred
             .iter()
-            .all(|entry| entry.flags & IFlags::NODUMP.bits() == 0),
+            .all(|entry| entry.flags & NODUMP == 0),
         "a non-blocking flag must not be deferred"
     );
     let _ = set_flag(&source.join("file"), flag, false);
 }
 
 fn settable_blocking_flag(path: &std::path::Path) -> Option<u32> {
-    [IFlags::IMMUTABLE.bits(), IFlags::APPEND.bits()]
+    [IMMUTABLE, APPEND]
         .into_iter()
         .find(|&flag| set_flag(path, flag, true).is_ok() && set_flag(path, flag, false).is_ok())
 }
 
 fn read_flags(path: &std::path::Path) -> u32 {
     let file = File::open(path).expect("open flag fixture");
-    rustix::fs::ioctl_getflags(&file)
-        .expect("read inode flags")
-        .bits()
+    flags_of(&file).expect("read file flags")
+}
+
+#[cfg(target_os = "linux")]
+fn flags_of(file: &File) -> io::Result<u32> {
+    Ok(rustix::fs::ioctl_getflags(file)?.bits())
+}
+
+#[cfg(target_os = "macos")]
+fn flags_of(file: &File) -> io::Result<u32> {
+    Ok(rustix::fs::fstat(file)?.st_flags)
+}
+
+#[cfg(target_os = "linux")]
+fn set_flags_of(file: &File, flags: u32) -> io::Result<()> {
+    rustix::fs::ioctl_setflags(file, rustix::fs::IFlags::from_bits_retain(flags)).map_err(Into::into)
+}
+
+#[cfg(target_os = "macos")]
+fn set_flags_of(file: &File, flags: u32) -> io::Result<()> {
+    // SAFETY: fchflags takes a live descriptor and a flag word.
+    if unsafe { libc::fchflags(std::os::fd::AsRawFd::as_raw_fd(file), flags) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn set_flag(path: &std::path::Path, flag: u32, enabled: bool) -> io::Result<()> {
     let file = File::open(path)?;
-    let mut flags = rustix::fs::ioctl_getflags(&file)?.bits();
-    if enabled {
-        flags |= flag;
-    } else {
-        flags &= !flag;
-    }
-    rustix::fs::ioctl_setflags(&file, IFlags::from_bits_retain(flags))?;
-    Ok(())
+    let flags = flags_of(&file)?;
+    set_flags_of(&file, if enabled { flags | flag } else { flags & !flag })
 }
 
 struct RestoreFlags {
     file: File,
-    flags: IFlags,
+    flags: u32,
 }
 
 impl RestoreFlags {
     fn capture(path: &std::path::Path) -> io::Result<Self> {
         let file = File::open(path)?;
-        let flags = rustix::fs::ioctl_getflags(&file)?;
+        let flags = flags_of(&file)?;
         Ok(Self { file, flags })
     }
 }
 
 impl Drop for RestoreFlags {
     fn drop(&mut self) {
-        if let Err(error) = rustix::fs::ioctl_setflags(&self.file, self.flags) {
+        if let Err(error) = set_flags_of(&self.file, self.flags) {
             if std::thread::panicking() {
-                eprintln!("could not restore fixture inode flags: {error}");
+                eprintln!("could not restore fixture file flags: {error}");
             } else {
-                panic!("could not restore fixture inode flags: {error}");
+                panic!("could not restore fixture file flags: {error}");
             }
         }
     }

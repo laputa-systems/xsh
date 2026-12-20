@@ -50,7 +50,7 @@ mod pickers;
 #[path = "parity/scenarios.rs"]
 mod scenarios;
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_millis(60);
 const OSC7: &[u8] = b"\x1b]7;";
 const USER: &str = "testuser";
@@ -1539,19 +1539,21 @@ fn normalize_listing_transcript(transcript: &str) -> String {
 }
 
 /// A command that opens its controlling terminal prints the PTY's name; each
-/// run gets a fresh `/dev/pts/N`.
+/// run gets a fresh one.
 fn normalize_pty_paths(text: &str) -> String {
+    const PTY: &str = if cfg!(target_os = "macos") { "/dev/ttys" } else { "/dev/pts/" };
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(index) = rest.find("/dev/pts/") {
+    while let Some(index) = rest.find(PTY) {
         out.push_str(&rest[..index]);
-        let after = &rest[index + "/dev/pts/".len()..];
+        let after = &rest[index + PTY.len()..];
         let digits = after.chars().take_while(char::is_ascii_digit).count();
         if digits == 0 {
-            out.push_str("/dev/pts/");
+            out.push_str(PTY);
             rest = after;
         } else {
-            out.push_str("/dev/pts/<N>");
+            out.push_str(PTY);
+            out.push_str("<N>");
             rest = &after[digits..];
         }
     }
@@ -1807,7 +1809,7 @@ pub(crate) fn run_scenario(name: &str, fixture: &Fixture, script: fn(&mut Live))
 }
 
 fn known_gaps_path() -> PathBuf {
-    Path::new(cargo_env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/interactive-parity/known-gaps.txt")
+    golden_path("known-gaps")
 }
 
 fn known_gap(name: &str) -> bool {

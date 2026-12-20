@@ -1,7 +1,23 @@
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
 use graviola::Error as GraviolaError;
+use graviola::hashing::{HashOutput, Sha256, hmac::Hmac};
 use graviola::signing::eddsa::Ed25519VerifyingKey;
+
+fn hmac_sha256_of(key: &[u8], message: &[u8], span: Span) -> Result<Hmac<Sha256>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-hmac-hardware", error.to_string()).with_span(span))?;
+    let mut hmac = Hmac::new(key);
+    hmac.update(message);
+    Ok(hmac)
+}
+
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8], span: Span) -> Result<HashOutput, RuntimeError> {
+    hmac_sha256_of(key, message, span).map(Hmac::finish)
+}
+
+pub(crate) fn hmac_sha256_verify(key: &[u8], message: &[u8], tag: &[u8], span: Span) -> Result<bool, RuntimeError> {
+    hmac_sha256_of(key, message, span).map(|hmac| hmac.verify(tag).is_ok())
+}
 
 pub(crate) fn ed25519_verify(
     message: &[u8],

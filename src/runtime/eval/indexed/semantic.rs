@@ -182,6 +182,7 @@ pub(super) enum TypeTag {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
 }
 
 impl TypeTag {
@@ -217,6 +218,7 @@ impl TypeTag {
                 | Self::TcpListener
                 | Self::TcpConnection
                 | Self::UdpSocket
+                | Self::HttpStream
                 | Self::Unit
         )
     }
@@ -961,6 +963,7 @@ impl SemanticPools {
             TypeTag::TcpListener => Type::TcpListener,
             TypeTag::TcpConnection => Type::TcpConnection,
             TypeTag::UdpSocket => Type::UdpSocket,
+            TypeTag::HttpStream => Type::HttpStream,
             TypeTag::Unit => Type::Unit,
             TypeTag::Tag => Type::Tag(Name::from_symbol(Symbol::from_raw(data.lhs))),
             TypeTag::Optional => {
@@ -1107,6 +1110,7 @@ impl SemanticPools {
             TypeTag::TcpListener => Some("TcpListener"),
             TypeTag::TcpConnection => Some("TcpConnection"),
             TypeTag::UdpSocket => Some("UdpSocket"),
+            TypeTag::HttpStream => Some("HttpStream"),
             TypeTag::Unit => Some("Unit"),
             _ => None,
         };
@@ -1747,6 +1751,7 @@ impl SemanticPoolBuilder {
             Type::TcpListener => scalar(TypeTag::TcpListener),
             Type::TcpConnection => scalar(TypeTag::TcpConnection),
             Type::UdpSocket => scalar(TypeTag::UdpSocket),
+            Type::HttpStream => scalar(TypeTag::HttpStream),
             Type::Unit => scalar(TypeTag::Unit),
             Type::Tag(name) => named(TypeTag::Tag, *name),
             Type::Optional(inner) => self.unary(pools, TypeTag::Optional, inner)?,

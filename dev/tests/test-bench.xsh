@@ -199,7 +199,7 @@ test test_legacy_bench_commands_enable_required_features { |ctx|
   assert "--fast" not in baseline
   for argv in [fast, baseline] {
     let at = [index for index in range(argv.len()) if argv[index] == "--features"][0]
-    assert argv[at + 1] == "benchmark,laputa-asterinas"
+    assert argv[at + 1] == "benchmark"
   }
 }
 

@@ -363,7 +363,8 @@ impl LintExprVisitor<'_, '_> {
                     self.linter.lint_block_statements(block);
                     self.linter.pop_scope();
                 } else {
-                    self.linter.lint_stream_block(block);
+                    let params = self.linter.arena.block(block).params;
+                    self.linter.lint_stream_block(params, block);
                 }
             }
             ArenaExprKind::Retry {
@@ -1729,13 +1730,9 @@ impl<'a> Linter<'a> {
         }
     }
 
-    pub(super) fn lint_stream_block(&mut self, block: BlockId) {
+    pub(super) fn lint_stream_block(&mut self, params: ArenaRange, block: BlockId) {
         self.push_scope();
-        for param in self
-            .arena
-            .block_params(self.arena.block(block).params)
-            .to_vec()
-        {
+        for param in self.arena.block_params(params).to_vec() {
             self.define(
                 param.name.as_str().as_str(),
                 self.arena.span(param.span),
@@ -1751,10 +1748,10 @@ impl<'a> Linter<'a> {
         for arg in self.arena.call_args(stage.args).to_vec() {
             self.lint_call_arg(&arg);
         }
-        if let Some(block) = stage.block {
+        if let Some(callback) = self.arena.written_callback(stage) {
             let first_diagnostic = self.diagnostics.len();
-            self.lint_stream_block(block);
-            let span = self.arena.span(self.arena.block(block).span);
+            self.lint_stream_block(callback.params, callback.body);
+            let span = self.arena.span(self.arena.block(callback.body).span);
             if let Some(text) = self.source.get(span.range())
                 && !text.trim_start().starts_with('{')
             {

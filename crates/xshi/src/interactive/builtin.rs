@@ -349,7 +349,7 @@ pub(super) fn strip_quotes_for_lookup(word: &str) -> &str {
 pub(super) fn run_fdu(args: &[String], stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> i32 {
     use std::io::Write as _;
     let Some(script) = resolve_core_script("fdu") else {
-        writeln!(stderr, "xshi: fdu: cannot find core/fdu.xsh").ok();
+        writeln!(stderr, "xshi: fdu: cannot find the core scripts; unpack the release's core archive in PREFIX/lib/xsh, where xshi is in PREFIX/bin").ok();
         return 1;
     };
     let options = xsh::execution::script::RunOptions {
@@ -363,21 +363,24 @@ pub(super) fn run_fdu(args: &[String], stdout: &mut Vec<u8>, stderr: &mut Vec<u8
     i32::from(output.status)
 }
 
+/// Finds a core script in a source tree, where it is `NAME.xsh`, or in an unpacked core archive,
+/// where it is `NAME`.
 fn resolve_core_script(name: &str) -> Option<PathBuf> {
-    let file = format!("{name}.xsh");
+    let source = format!("{name}.xsh");
     let executable = std::env::current_exe().ok()?;
     let installed = executable
         .parent()
         .and_then(Path::parent)
-        .map(|prefix| prefix.join("lib/xsh/core").join(&file));
+        .map(|prefix| prefix.join("lib/xsh/core"));
     installed
         .into_iter()
         .chain(
             executable
                 .ancestors()
                 .skip(1)
-                .map(|base| base.join("core").join(&file)),
+                .map(|base| base.join("core")),
         )
+        .flat_map(|core| [core.join(&source), core.join(name)])
         .find(|candidate| candidate.is_file())
 }
 

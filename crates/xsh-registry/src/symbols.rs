@@ -131,6 +131,9 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         Type::UdpSocket => {
             output.insert("UdpSocket".to_string());
         }
+        Type::HttpStream => {
+            output.insert("HttpStream".to_string());
+        }
         Type::BuiltinParameter(_)
         | Type::Any
         | Type::Unknown
@@ -356,6 +359,7 @@ mod tests {
             | Type::TcpListener
             | Type::TcpConnection
             | Type::UdpSocket
+            | Type::HttpStream
             | Type::RelPath
             | Type::Unit => {}
         }

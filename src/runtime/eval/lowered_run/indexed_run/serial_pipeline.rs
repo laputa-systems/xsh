@@ -1064,6 +1064,7 @@ pub(super) struct ParMapCallback {
     pub(super) slot: usize,
     pub(super) body: Option<u32>,
     pub(super) value: u32,
+    pub(super) settle: bool,
 }
 
 pub(super) struct IndexedWorkListInput {
@@ -1098,12 +1099,12 @@ pub(super) fn indexed_work_list_input(
         .stage_view(stage.instruction)
         .map_err(|error| indexed_error(error, span))?
     {
-        StageView::ParMap { slot, jobs, value } => (
-            ParMapCallback { slot, body: None, value: value.raw() },
+        StageView::ParMap { slot, jobs, value, settle } => (
+            ParMapCallback { slot, body: None, value: value.raw(), settle },
             jobs.map(|jobs| jobs.raw()),
         ),
         StageView::ParMapBlock { slot, body, jobs, value } => (
-            ParMapCallback { slot, body: Some(body.block_id()), value: value.raw() },
+            ParMapCallback { slot, body: Some(body.block_id()), value: value.raw(), settle: false },
             jobs.map(|jobs| jobs.raw()),
         ),
         _ => return Ok(None),
@@ -1250,9 +1251,7 @@ struct IndexedReduceByStage {
 }
 
 struct IndexedParMapStage {
-    slot: usize,
-    body: Option<u32>,
-    value: u32,
+    callback: ParMapCallback,
     flatten: Option<bool>,
     reduce: Option<(usize, u32, u32, ReduceByOp)>,
     inputs: Option<Vec<LoweredValue>>,
@@ -1563,14 +1562,12 @@ impl IndexedMaterializedStage {
                     awaiting_value: false,
                 });
             }
-            StageView::ParMap { slot, jobs, value } => {
+            StageView::ParMap { slot, jobs, value, settle } => {
                 if let Some(jobs) = jobs {
                     arguments.push(jobs.raw());
                 }
                 par_map = Some(IndexedParMapStage {
-                    slot,
-                    body: None,
-                    value: value.raw(),
+                    callback: ParMapCallback { slot, body: None, value: value.raw(), settle },
                     flatten: None,
                     reduce: None,
                     inputs: None,
@@ -1586,9 +1583,12 @@ impl IndexedMaterializedStage {
                     arguments.push(jobs.raw());
                 }
                 par_map = Some(IndexedParMapStage {
-                    slot,
-                    body: Some(body.block_id()),
-                    value: value.raw(),
+                    callback: ParMapCallback {
+                        slot,
+                        body: Some(body.block_id()),
+                        value: value.raw(),
+                        settle: false,
+                    },
                     flatten: None,
                     reduce: None,
                     inputs: None,
@@ -1614,9 +1614,12 @@ impl IndexedMaterializedStage {
                     arguments.push(jobs.raw());
                 }
                 par_map = Some(IndexedParMapStage {
-                    slot,
-                    body: body.map(|body| body.block_id()),
-                    value: value.raw(),
+                    callback: ParMapCallback {
+                        slot,
+                        body: body.map(|body| body.block_id()),
+                        value: value.raw(),
+                        settle: false,
+                    },
                     flatten: Some(flatten),
                     reduce: Some((reduce_item_slot, reduce_body.block_id(), reduce_value.raw(), op)),
                     inputs: None,
@@ -1728,6 +1731,7 @@ impl IndexedMaterializedStage {
         &mut self,
         evaluator: &mut Evaluator,
         execution: &FullExecution<'_>,
+        applications: &crate::runtime::eval::indexed::full::PreparedInvocationBindings,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedMaterializedStep, RuntimeError> {
         if self.awaiting_argument {
@@ -1795,7 +1799,7 @@ impl IndexedMaterializedStage {
             return self.next_reduce(evaluator, slots);
         }
         if self.par_map.is_some() {
-            return self.next_par_map(evaluator, execution, slots);
+            return self.next_par_map(evaluator, execution, applications, slots);
         }
         if self.tag == FullStageTag::BytesChunks
             && self.argument_position == 0
@@ -2138,13 +2142,14 @@ impl IndexedMaterializedStage {
         &mut self,
         evaluator: &mut Evaluator,
         execution: &FullExecution<'_>,
+        applications: &crate::runtime::eval::indexed::full::PreparedInvocationBindings,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedMaterializedStep, RuntimeError> {
         let par_map = self.par_map.as_mut().expect("par-map state remains active");
         if par_map.awaiting_body {
             par_map.awaiting_body = false;
             par_map.awaiting_value = true;
-            return Ok(IndexedMaterializedStep::Expr(par_map.value));
+            return Ok(IndexedMaterializedStep::Expr(par_map.callback.value));
         }
         if par_map.awaiting_value {
             par_map.awaiting_value = false;
@@ -2155,12 +2160,12 @@ impl IndexedMaterializedStage {
             {
                 ControlFlow::Continue(value) => value,
                 ControlFlow::Break(value) => {
-                    slots[par_map.slot] = LoweredValue::Unit;
+                    slots[par_map.callback.slot] = LoweredValue::Unit;
                     par_map.active_item = None;
                     return Ok(IndexedMaterializedStep::Break(value));
                 }
             };
-            slots[par_map.slot] = LoweredValue::Unit;
+            slots[par_map.callback.slot] = LoweredValue::Unit;
             let (item_index, _) = par_map.active_item.take().expect("par-map item is active");
             if evaluator.trace_enabled {
                 evaluator.trace_lowered_parallel_job(
@@ -2180,6 +2185,7 @@ impl IndexedMaterializedStage {
             par_map.inputs = Some(evaluator.lowered_pipeline_input_items(input, self.span)?);
             let item_count = par_map.inputs.as_ref().expect("par-map input collected").len();
             if par_map.flatten.is_some()
+                || par_map.callback.settle
                 || jobs > 1 && item_count > 1
             {
                 let inputs = par_map.inputs.take().expect("par-map input was collected");
@@ -2192,15 +2198,14 @@ impl IndexedMaterializedStage {
                     } else {
                         evaluator.eval_indexed_par_map_flat_map_reduce_by(
                             execution,
-                            par_map.body,
-                            par_map.value,
+                            applications,
+                            par_map.callback,
                             flatten,
                             reduce_slot,
                             reduce_body,
                             reduce_value,
                             op,
                             slots,
-                            par_map.slot,
                             inputs,
                             jobs,
                             self.span,
@@ -2212,10 +2217,9 @@ impl IndexedMaterializedStage {
                     } else {
                         evaluator.eval_indexed_par_map_parallel(
                             execution,
-                            par_map.body,
-                            par_map.value,
+                            applications,
+                            par_map.callback,
                             slots,
-                            par_map.slot,
                             inputs,
                             jobs,
                             self.span,
@@ -2258,7 +2262,7 @@ impl IndexedMaterializedStage {
             .get_mut(item_index)
             .map(|item| std::mem::replace(item, LoweredValue::Unit))
             .expect("par-map item index is in bounds");
-        slots[par_map.slot] = item;
+        slots[par_map.callback.slot] = item;
         par_map.active_item = Some((item_index, evaluator.enter_par_map_item()));
         if evaluator.trace_enabled {
             evaluator.trace_lowered_parallel_job(
@@ -2269,12 +2273,12 @@ impl IndexedMaterializedStage {
                 self.span,
             );
         }
-        if let Some(body) = par_map.body {
+        if let Some(body) = par_map.callback.body {
             par_map.awaiting_body = true;
             Ok(IndexedMaterializedStep::Block(body))
         } else {
             par_map.awaiting_value = true;
-            Ok(IndexedMaterializedStep::Expr(par_map.value))
+            Ok(IndexedMaterializedStep::Expr(par_map.callback.value))
         }
     }
 
@@ -3450,11 +3454,12 @@ impl IndexedStageEngine {
         &mut self,
         evaluator: &mut Evaluator,
         execution: &FullExecution<'_>,
+        applications: &crate::runtime::eval::indexed::full::PreparedInvocationBindings,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedStageStep, RuntimeError> {
         loop {
             if let Some(materialized) = &mut self.materialized {
-                match materialized.next_frame(evaluator, execution, slots)? {
+                match materialized.next_frame(evaluator, execution, applications, slots)? {
                     IndexedMaterializedStep::Expr(expression) => {
                         return Ok(IndexedStageStep::Expr(expression));
                     }

@@ -134,13 +134,12 @@ test test_http_fixture_reads_fragmented_head_at_exact_limit {
 test test_http_fixture_preserves_nonempty_body_readahead {
   let header = b"POST /echo HTTP/1.1\r\nContent-Length: 8\r\n\r\n"
   let body = b"\x00\xff\r\n\r\nhi"
-  let buffer = bytes.concat([header, body])
-  if let request = http_fixture.split_head(buffer, header.len() - 4) {
-    assert request.bytes == header
-    assert request.buffered_body == body
-  } else {
-    test.fail("HTTP fixture missed a complete request head")
-  }
+  let pair = loopback_pair()?
+  pair.client.send(bytes.concat([header, body]), timeout: 5s)
+
+  let request = http_fixture.read_head(pair.server)?
+  assert request.bytes == header
+  assert request.buffered_body == body
 }
 
 test test_http_fixture_rejects_head_above_the_limit {
@@ -173,6 +172,96 @@ test test_within_ends_a_blocked_accept {
     let _ = listener.accept()?
   }
   assert outcome is Err(_)
+}
+
+# Both connections carry data before either server may finish, so one worker
+# serving them in turn would time out.
+test test_two_workers_hold_connections_from_one_listener {
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["serve", "serve", "request"] |> par-map(jobs: 3) { |role|
+    if role == "serve" {
+      let connection = listener.accept(timeout: 5s)?
+      connection.send(b"held")
+      recv_to_end(connection)?
+    } else {
+      let first = net.connect("127.0.0.1", listener.port, timeout: 5s)?
+      let second = net.connect("127.0.0.1", listener.port, timeout: 5s)?
+      assert first.recv(4, timeout: 5s)? == b"held"
+      assert second.recv(4, timeout: 5s)? == b"held"
+      first.send(b"done")
+      second.send(b"done")
+      b"served"
+    }
+  } |> collect()
+  assert outcomes == [b"done", b"done", b"served"]
+  assert listener.accept(timeout: 0ms) is Err(.Timeout {..})
+}
+
+test test_a_slow_handler_does_not_block_another_worker {
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["serve", "serve", "request"] |> par-map(jobs: 3) { |role|
+    if role == "serve" {
+      let connection = listener.accept(timeout: 5s)?
+      let request = connection.recv(16, timeout: 5s)?
+      if request == b"slow" {
+        assert connection.recv(16, timeout: 5s)? == b"release"
+      }
+
+      connection.send(request)
+      request
+    } else {
+      let slow = net.connect("127.0.0.1", listener.port, timeout: 5s)?
+      slow.send(b"slow")
+      let quick = net.connect("127.0.0.1", listener.port, timeout: 5s)?
+      quick.send(b"quick")
+      assert quick.recv(16, timeout: 5s)? == b"quick"
+      assert slow.recv(16, timeout: 50ms) is Err(.Timeout {..})
+      slow.send(b"release")
+      slow.recv(16, timeout: 5s)?
+    }
+  } |> collect()
+  assert outcomes[2] == b"slow"
+}
+
+test test_worker_accepts_honor_their_timeout_and_deadline {
+  let listener = net.listen("127.0.0.1", 0)?
+  let timed_out = [1, 2] |> par-map(jobs: 2) { |_| listener.accept(timeout: 50ms) is Err(.Timeout {..}) } |> collect()
+  assert timed_out == [true, true]
+
+  let started = time.monotonic()?
+  let outcome = within 100ms {
+    [1, 2] |> par-map(jobs: 2) { |_|
+      let _ = listener.accept()?
+      1
+    } |> count()
+  }
+  assert outcome is Err(_)
+  assert time.monotonic()? - started < 5 * 1000 * 1000 * 1000
+  let _ = net.connect("127.0.0.1", listener.port)?
+  let _ = listener.accept(timeout: 5s)?
+}
+
+test test_closing_a_listener_ends_accepts_in_other_workers {
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["accept", "accept", "close"] |> par-map(jobs: 3) { |role|
+    if role == "accept" {
+      listener.accept(timeout: 10s) is Err(.Io {..})
+    } else {
+      time.sleep(100ms)
+      listener.close()
+      listener.accept(timeout: 0ms) is Err(.Io {..})
+    }
+  } |> collect()
+  assert outcomes == [true, true, true]
+  assert listener.close() is Err(.Io {..})
+}
+
+test test_a_connection_stays_with_the_worker_that_owns_it {
+  let pair = loopback_pair()?
+  let moved = [1, 2] |> par-map(jobs: 2) { |_| pair.client.send(b"x") is Err(.Io {..}) } |> collect()
+  assert moved == [true, true]
+  pair.client.send(b"ok")
+  assert pair.server.recv(16, timeout: 5s)? == b"ok"
 }
 
 test test_tcp_calls_require_the_net_effect { |ctx|
@@ -329,6 +418,28 @@ test test_tls_serves_an_https_request { |ctx|
   }
 
   assert job.wait()?.body == b"hello"
+}
+
+test test_tls_carries_a_streamed_response { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["serve", "read"] |> par-map(jobs: 2) { |role|
+    if role == "serve" {
+      let connection = listener.accept(timeout: 10s)?
+      connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+      let _ = http_fixture.read_head(connection)?
+      connection.send(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n")
+      !(connection.recv(1, timeout: 10s) is Err(.Timeout {..}))
+    } else {
+      let response = net.open(
+        {method: "GET", url: f"https://127.0.0.1:{listener.port}/", ca_certificate: files.ca, timeout: 10s},
+      )?
+      assert response.read(64, timeout: 10s)? == b"first"
+      response.close()
+      true
+    }
+  } |> collect()
+  assert outcomes == [true, true]
 }
 
 test test_tls_close_ends_the_session { |ctx|
