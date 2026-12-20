@@ -43,9 +43,6 @@ pub enum RuntimeOp {
     BytesPackBe,
     BytesUnpackLe,
     BytesUnpackBe,
-    BytesPackSigned,
-    BytesUnpackSigned,
-    BytesPackFloat,
     BytesUnpackFloat,
     BytesReadAt,
     BytesResize,
@@ -813,4 +810,7 @@ pub enum RuntimeOp {
     CryptoHmacSha256Verify,
     RandomSecureBytes,
     NetParseRequestHead,
+    BytesPackSigned,
+    BytesUnpackSigned,
+    BytesPackFloat,
 }
