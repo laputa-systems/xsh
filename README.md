@@ -55,4 +55,6 @@ Follow the [development setup](docs/DEVELOPMENT.md) to build and verify XSH.
 
 ## License
 
-The repository has no project-wide license file. Bundled code may have its own licenses.
+XSH is available under the [MIT License](LICENSE). This grant also covers the
+XSH code at revision `a9b1734fa817c90c79a9cfc93c350408751c9e1e`.
+Bundled third-party code retains its own licenses.
