@@ -6,6 +6,10 @@ use verify
 
 const apparmor_userns_flag = p"/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 
+## The project config in the core archive. It lets commands and library modules find `core.lib.*`
+## and `lib.*` wherever the archive is unpacked.
+export const CORE_CONFIG = "module_path = ..\n  .\n"
+
 ## Returns the exact SHA-256 sidecar content using the sibling artifact name.
 export proc checksum_line(artifact_path: Path) [fs, error] -> Result[Str, Error] {
   f"""{hash.sha256(artifact_path)?.hex()}  {artifact_path.name}
@@ -63,10 +67,6 @@ export proc smoke(ctx: context.Context) [fs, process, error, io] -> Result[Unit,
     }
   }
 }
-
-## The project config in the core archive. It lets commands and library modules find `core.lib.*`
-## and `lib.*` wherever the archive is unpacked.
-export const CORE_CONFIG = "module_path = ..\n  .\n"
 
 ## Commands install without `.xsh`; library modules keep it so `use lib.*`
 ## resolves beside packaged commands through the normal module loader.
