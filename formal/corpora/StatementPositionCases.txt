@@ -139,3 +139,12 @@ assert true, "detail"
 
 assert-without-message	-	-
 assert true
+
+retry-delay-requires-time	check.effect-violation	-
+proc main() [fs] -> Unit { let _ = retry [1ms] { 7 } }
+
+retry-delay-with-time	-	-
+proc main() [time] -> Unit { let _ = retry [1ms] { 7 } }
+
+retry-no-delay-without-time	-	-
+proc main() [fs] -> Unit { let _ = retry [] { 7 } }
