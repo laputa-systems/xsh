@@ -191,3 +191,18 @@ for frame in [refuse(1), Raw("text"), Raw(1), Empty] { print ${describe(frame)} 
 """, status: 0)?
   assert output.stdout == "refused 1\ntext\nraw\nempty\n"
 }
+
+test test_binding_a_narrowed_value_keeps_its_type { |ctx|
+  let output = test.expect(ctx, r"""pure size(text: Str) -> Int { text.byte_len() }
+pure measure(value: Any) -> Int {
+  if value is Str {
+    let text = value
+    var edited = value
+    edited = edited + "!"
+    size(text) + size(edited)
+  } else { -1 }
+}
+print ${measure("abc")} ${measure(3)}
+""", status: 0)?
+  assert output.stdout == "7 -1\n"
+}

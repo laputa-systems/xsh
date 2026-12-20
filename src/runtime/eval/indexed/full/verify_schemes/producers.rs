@@ -4005,7 +4005,11 @@ impl<'a> ProducerProof<'a> {
             return match decoder.statement_view(declaration)? {
                 schema::StmtView::Let { annotation: Some(annotation), .. } => self.contract_type(annotation.id).map(Some),
                 schema::StmtView::Let { value, .. } => {
-                    let initial = self.declared_type(decoder, value.raw() as usize)?;
+                    let value = value.raw() as usize;
+                    let initial = match self.declared_type(decoder, value)? {
+                        Some(stored) => Some(self.declared_read_type(decoder, value, stored)?),
+                        None => None,
+                    };
                     if initial.is_some() && self.index.owners[&decoder.owner].writers.get(&binding).is_none_or(|writers| writers.len() <= 1) { return Ok(initial); }
                     if let Some(ty) = initial.as_ref()
                         && ty.contains_any()
