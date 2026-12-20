@@ -180,10 +180,11 @@ const REQUIRED: &[(&str, &[&str])] = &[
     (
         "module.fs.scan",
         &[
-            "without following symbolic links",
-            "one_file_system to true",
-            "keeps the entries read before it",
-            "report their first recorded read error",
+            "always comes after its parent",
+            "never followed below path",
+            "listed but not entered",
+            "could not be read in full, and the scan continues",
+            "held in memory",
         ],
     ),
     (

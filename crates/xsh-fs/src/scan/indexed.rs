@@ -1028,18 +1028,10 @@ fn scan_indexed_directory_with_buffer(
             continue;
         }
 
-        let mut found = classify_entry(&entry, directory, &task.lineage, token, child_exclusion_node, context, outbox);
+        let found = classify_entry(&entry, directory, &task.lineage, token, child_exclusion_node, context, outbox);
         if found.state != NodeStatus::Complete {
             complete = false;
         }
-        if let Some(message) = found.failure.take() {
-            complete = false;
-            outbox.notices.push(ScanEvent::DirectoryFailed {
-                directory: token,
-                message,
-            });
-        }
-
         let batch = &mut outbox.batch;
         let Ok(name_start) = u32::try_from(batch.names.len()) else {
             complete = false;
@@ -1067,6 +1059,7 @@ fn scan_indexed_directory_with_buffer(
             apparent_bytes: found.apparent_bytes,
             allocated_bytes: found.allocated_bytes,
             state: found.state,
+            failure: found.failure,
         });
 
         if (outbox.batch.entries.len() >= PUBLISH_ENTRIES || outbox.held_open >= HELD_OPEN_DIRECTORIES) && !outbox.flush(context) {

@@ -4,6 +4,7 @@ use core.lib.fdu_ui as ui
 use core.lib.tui_browser as browser
 use core.lib.tui_colors as colors
 use core.lib.tui_surface as surface
+use support.fdu_tree as fixture
 
 test test_fdu_indexed_scan_reports_tree_entries_and_root_listed { |ctx|
   let temp = test.temp_dir(ctx, name: "fdu-indexed")?
@@ -126,18 +127,18 @@ test test_fdu_scan_records_sizes_times_and_link_counts { |ctx|
   let tree = scan.tree(root)?
   let a = tree.nodes[node_at(tree, "a.txt") ?? -1]
   assert a.kind == .File
-  assert a.own_apparent == 6 and a.apparent == 6
+  assert a.apparent == 6
   assert a.allocated >= 0
   assert a.nlink == 2
   assert a.modified != null
   let sub = tree.nodes[node_at(tree, "sub") ?? -1]
   assert sub.kind == .Directory
-  assert sub.apparent == sub.own_apparent + 4
+  assert sub.apparent == 4
   assert sub.modified != null
   let b = tree.nodes[node_at(tree, "b.txt") ?? -1]
   let top = tree.nodes[tree.root]
-  assert top.apparent == top.own_apparent + a.apparent + b.apparent + sub.apparent
-  assert top.allocated == top.own_allocated + a.allocated + b.allocated + sub.allocated
+  assert top.apparent == a.apparent + b.apparent + sub.apparent
+  assert top.allocated == a.allocated + b.allocated + sub.allocated
 }
 
 test test_fdu_scan_never_follows_symlinks { |ctx|
@@ -174,23 +175,22 @@ test test_fdu_exclusions_name_exact_root_relative_paths { |ctx|
 }
 
 test test_fdu_rows_sort_by_size_name_and_date_and_filter_by_name {
-  var tree = model.empty()
-  let root = model.append(tree, null, b"root", p"/root", model.Root, 0, 0, null, 1, model.Pending)
-  tree = root.tree
-  let alpha = model.append(tree, root.id, b"alpha", p"/root/alpha", model.File, 20, 4096, 300, 1, model.Complete)
-  tree = model.settle(alpha.tree, alpha.id, model.Complete)
-  let beta = model.append(tree, root.id, b"Beta", p"/root/Beta", model.File, 30, 0, 100, 1, model.Complete)
-  tree = model.settle(beta.tree, beta.id, model.Complete)
-  let gamma = model.append(tree, root.id, b"gamma", p"/root/gamma", model.File, 10, 8192, 200, 1, model.Complete)
-  tree = model.settle(gamma.tree, gamma.id, model.Complete)
-  tree = model.settle(tree, root.id, model.Complete)
-  assert ui.visible_rows(tree, root.id, "", ui.Size, ui.Apparent) == [beta.id, alpha.id, gamma.id]
-  assert ui.visible_rows(tree, root.id, "", ui.Size, ui.Allocated) == [gamma.id, alpha.id, beta.id]
-  assert ui.visible_rows(tree, root.id, "", ui.Name, ui.Apparent) == [beta.id, alpha.id, gamma.id]
-  assert ui.visible_rows(tree, root.id, "", ui.Date, ui.Apparent) == [alpha.id, gamma.id, beta.id]
-  assert ui.visible_rows(tree, root.id, "a", ui.Name, ui.Apparent) == [beta.id, alpha.id, gamma.id]
-  assert ui.visible_rows(tree, root.id, "BET", ui.Name, ui.Apparent) == [beta.id]
-  assert ui.visible_rows(tree, root.id, "mm", ui.Size, ui.Apparent) == [gamma.id]
+  let tree = fixture.tree_of([
+    fixture.entry(null, b"root", model.Root),
+    fixture.entry(0, b"alpha", model.File, apparent: 20, allocated: 4096, modified: 300),
+    fixture.entry(0, b"Beta", model.File, apparent: 30, modified: 100),
+    fixture.entry(0, b"gamma", model.File, apparent: 10, allocated: 8192, modified: 200),
+  ])
+  let alpha = 1
+  let beta = 2
+  let gamma = 3
+  assert ui.visible_rows(tree, 0, "", ui.Size, ui.Apparent) == [beta, alpha, gamma]
+  assert ui.visible_rows(tree, 0, "", ui.Size, ui.Allocated) == [gamma, alpha, beta]
+  assert ui.visible_rows(tree, 0, "", ui.Name, ui.Apparent) == [beta, alpha, gamma]
+  assert ui.visible_rows(tree, 0, "", ui.Date, ui.Apparent) == [alpha, gamma, beta]
+  assert ui.visible_rows(tree, 0, "a", ui.Name, ui.Apparent) == [beta, alpha, gamma]
+  assert ui.visible_rows(tree, 0, "BET", ui.Name, ui.Apparent) == [beta]
+  assert ui.visible_rows(tree, 0, "mm", ui.Size, ui.Apparent) == [gamma]
 }
 
 test test_fdu_scan_unreadable_directory_is_incomplete_with_its_error { |ctx|
@@ -224,7 +224,7 @@ print f"root {word(tree.nodes[tree.root].state)}"
   let ran = run_argv(ctx, args)?
   if ran.status != 0 and "unshare failed" in ran.stderr { test.skip("the kernel refuses unprivileged user namespaces"); return }
   assert ran.status == 0, ran.stderr
-  let lines = ran.stdout.lines()
+  let lines = [@ran.stdout.lines()] |> sort
   assert lines[0].starts_with("locked Incomplete "), ran.stdout
   assert "Permission denied" in lines[0], ran.stdout
   assert lines[0].ends_with(" 0"), ran.stdout
@@ -263,5 +263,5 @@ for id in model.children(tree, tree.root) {
     return
   }
   assert ran.status == 0, ran.stderr
-  assert ran.stdout == "file.txt Complete 0\nloop Alias 0\nsub Mount 0\n", ran.stdout
+  assert (ran.stdout.lines() |> sort) == ["file.txt Complete 0", "loop Alias 0", "sub Mount 0"], ran.stdout
 }

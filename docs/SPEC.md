@@ -5882,7 +5882,7 @@ whole pipeline, which must be grouped (`check.ambiguous-grouping`).
 ### 13.2 Laziness
 
 Live sources produce items on demand: `fs.walk`, `fs.files`, `fs.dirs`,
-`fs.children`, `fs.scan`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
+`fs.children`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
 `List.to_queue()`, and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
 
 Bare `range(end)` and `range(start, end)` return `Stream[Int]` values that produce
