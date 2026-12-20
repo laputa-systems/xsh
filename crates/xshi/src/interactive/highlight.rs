@@ -84,6 +84,12 @@ pub(super) fn highlight_into(text: &str, spans: &mut Vec<Span>, mut command_know
                 spans.push(Span { start, end, style: Style::Operator });
                 command_position = true;
             }
+            LexemeKind::Operator(Operator::Amp) if text[end..].starts_with('>') => {
+                spans.push(Span { start, end, style: Style::Operator });
+            }
+            LexemeKind::Operator(Operator::Amp) if text[..start].ends_with('|') => {
+                spans.push(Span { start, end, style: Style::Operator });
+            }
             LexemeKind::Operator(_) => {
                 spans.push(Span { start, end, style: Style::Refused });
                 command_position = true;
@@ -160,6 +166,13 @@ mod tests {
         assert_eq!(styled("for x in a; do echo; done")[0], ("for", Style::Refused));
         assert_eq!(styled("(cd /tmp)")[0], ("(", Style::Refused));
         assert_eq!(styled("echo for if {"), [("echo", Style::KnownCommand)]);
+        assert_eq!(styled("echo |& nope &> git x")[1..], [
+            ("|", Style::Operator),
+            ("&", Style::Operator),
+            ("nope", Style::UnknownCommand),
+            ("&", Style::Operator),
+            (">", Style::Operator),
+        ]);
         assert_eq!(styled("! grep x"), [("!", Style::Operator), ("grep", Style::KnownCommand)]);
     }
 

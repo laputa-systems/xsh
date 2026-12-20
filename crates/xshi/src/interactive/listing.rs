@@ -240,11 +240,6 @@ fn truncate_to_width(text: &str, max_width: usize) -> &str {
     text
 }
 
-/// Display width with the reference listing's rules: variation selectors and
-/// emoji skin-tone modifiers occupy no columns, and neither does a character
-/// joined to the previous one by ZERO WIDTH JOINER.
-
-
 fn write_metadata(out: &mut String, e: &Entry, size_w: usize, age_w: usize) {
     out.push_str("  ");
     if size_w > 0 {

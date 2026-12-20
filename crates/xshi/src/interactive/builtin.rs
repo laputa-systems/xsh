@@ -318,6 +318,7 @@ pub(super) fn is_refused_builtin(name: &str) -> bool {
             | "wait"
             | "trap"
             | "umask"
+            | "ulimit"
             | "getopts"
     )
 }

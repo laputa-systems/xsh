@@ -487,7 +487,7 @@ fn nested_command_refusal(words: &[ShellWord]) -> Option<String> {
         if matches!(name.as_str(), "-v" | "-V") {
             return None;
         }
-        if builtin::is_refused_builtin(&name) {
+        if builtin::is_refused_builtin(name) {
             return Some(format!("`{name}` is not supported"));
         }
         if is_whole_line_builtin(name) {
@@ -3055,10 +3055,10 @@ fn is_glob_meta(ch: char) -> bool {
 }
 
 /// Accumulates the fields of one shell word. Literal text and quoted
-/// expansions extend the current field; unquoted expansions split on white
-/// space, so an empty one can vanish entirely.
-#[derive(Default)]
+/// expansions extend the current field; unquoted expansions split on the
+/// characters of `IFS`, so an empty one can vanish entirely.
 struct FieldBuilder {
+    separators: String,
     fields: Vec<Field>,
     text: String,
     pattern: String,
@@ -3066,6 +3066,19 @@ struct FieldBuilder {
 }
 
 impl FieldBuilder {
+    fn new(session: &Session) -> Self {
+        let separators = session
+            .var(b"IFS")
+            .map_or_else(|| " \t\n".to_owned(), |value| String::from_utf8_lossy(value).into_owned());
+        Self {
+            separators,
+            fields: Vec::new(),
+            text: String::new(),
+            pattern: String::new(),
+            started: false,
+        }
+    }
+
     fn literal(&mut self, text: &str, quoted: bool) {
         if text.is_empty() {
             self.started |= quoted;
@@ -3088,13 +3101,28 @@ impl FieldBuilder {
             return;
         }
         let mut buffer = [0_u8; 4];
-        for ch in value.chars() {
-            if matches!(ch, ' ' | '\t' | '\n') {
-                self.end_field();
-            } else {
+        let mut chars = value.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if !self.separators.contains(ch) {
                 self.literal(ch.encode_utf8(&mut buffer), false);
+                continue;
             }
+            if ch.is_whitespace() {
+                self.end_field();
+                self.skip_blank_separators(&mut chars);
+                if chars.next_if(|next| self.separators.contains(*next)).is_none() {
+                    continue;
+                }
+            } else {
+                self.started = true;
+                self.end_field();
+            }
+            self.skip_blank_separators(&mut chars);
         }
+    }
+
+    fn skip_blank_separators(&self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        while chars.next_if(|ch| ch.is_whitespace() && self.separators.contains(*ch)).is_some() {}
     }
 
     fn end_field(&mut self) {
@@ -3138,7 +3166,7 @@ fn expand_fields(
     word: &ShellWord,
     split: bool,
 ) -> Result<Vec<Field>, ExpansionError> {
-    let mut builder = FieldBuilder::default();
+    let mut builder = FieldBuilder::new(session);
     let mut first = true;
     for part in &word.parts {
         match part {
@@ -4201,7 +4229,7 @@ fn command_description(
 ) -> i32 {
     use io::Write as _;
     if builtin::is_refused_builtin(name) {
-        if verbose { writeln!(stderr, "xshi: {name}: not found").ok(); }
+        if verbose { writeln!(stderr, "{name}: not found").ok(); }
         return 1;
     }
     let builtin = builtin::is_builtin(name) || is_builtin_name(name) || internal_command_name(name).is_some();
@@ -4230,7 +4258,7 @@ fn command_description(
         }
         return 0;
     }
-    if verbose { writeln!(stderr, "xshi: {name}: not found").ok(); }
+    if verbose { writeln!(stderr, "{name}: not found").ok(); }
     1
 }
 
