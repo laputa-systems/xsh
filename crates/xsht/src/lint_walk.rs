@@ -44,6 +44,12 @@ pub(super) enum BindingOrigin {
     FunctionParameter { visibility: CallableVisibility },
 }
 
+enum BareCommandReference {
+    // Path redirects look up the whole word, not a dotted field path.
+    Name,
+    Path,
+}
+
 pub(super) struct LintExprVisitor<'a, 'b> {
     linter: &'a mut Linter<'b>,
     suppress_expr_autofixes: bool,
@@ -461,7 +467,11 @@ impl LintExprVisitor<'_, '_> {
         }
     }
 
-    fn visit_command_arg(&mut self, arg: &ArenaCommandArg, allow_bare_refs: bool) {
+    fn visit_command_arg(
+        &mut self,
+        arg: &ArenaCommandArg,
+        bare_reference: Option<BareCommandReference>,
+    ) {
         let arg_span = self.linter.arena.span(arg.span);
         match arg.kind {
             ArenaCommandArgKind::SpliceName(name) => {
@@ -478,16 +488,22 @@ impl LintExprVisitor<'_, '_> {
                     self.linter.lint_redundant_command_arg_interpolation(arg);
                 }
                 let part_list: Vec<ArenaWordPart> = self.linter.arena.word_parts(parts).collect();
-                if allow_bare_refs
-                    && let Some(text) =
-                        bare_command_word_parts(
-                            self.linter.source_id,
-                            self.linter.source,
-                            &part_list,
-                        )
-                    && let Some((root, _)) = parse_command_word_reference(&text)
+                if let Some(reference) = bare_reference
+                    && let Some(text) = bare_command_word_parts(
+                        self.linter.source_id,
+                        self.linter.source,
+                        &part_list,
+                    )
                 {
-                    self.linter.mark_used(root);
+                    let binding = match reference {
+                        BareCommandReference::Name => Some(text.as_str()),
+                        BareCommandReference::Path => {
+                            parse_command_word_reference(&text).map(|(root, _)| root)
+                        }
+                    };
+                    if let Some(binding) = binding {
+                        self.linter.mark_used(binding);
+                    }
                 }
                 // ${f"..."} is a Word with a single Interpolation whose expr is an FmtString.
                 // Since f"..." is now accepted directly as a typed command arg, the wrapper is
@@ -686,11 +702,11 @@ impl LintExprVisitor<'_, '_> {
             for assignment in arena.env_assignments(segment.env).to_vec() {
                 self.visit_env_assignment(&assignment);
             }
-            self.visit_command_arg(&segment.target, false);
+            self.visit_command_arg(&segment.target, None);
             for operand in arena.run_tail_operands(segment.tail).to_vec() {
                 match operand {
                     ArenaRunTailOperand::Argument(id) => {
-                        self.visit_command_arg(arena.command_arg(id), false);
+                        self.visit_command_arg(arena.command_arg(id), None);
                     }
                     ArenaRunTailOperand::Redirection(id) => {
                         self.visit_redirection(arena.redirection(id));
@@ -705,16 +721,19 @@ impl LintExprVisitor<'_, '_> {
 
     fn visit_env_assignment(&mut self, assignment: &ArenaEnvAssignment) {
         match assignment.value {
-            ArenaEnvAssignmentValue::CommandArg(ref arg) => self.visit_command_arg(arg, true),
+            ArenaEnvAssignmentValue::CommandArg(ref arg) => {
+                self.visit_command_arg(arg, Some(BareCommandReference::Path));
+            }
             ArenaEnvAssignmentValue::Expr(expr) => self.visit_expr(expr),
         }
     }
 
     fn visit_redirection(&mut self, redirection: &ArenaRedirection) {
         match redirection.target {
-            ArenaRedirectionTarget::Path(ref arg) | ArenaRedirectionTarget::Fd(ref arg) => {
-                self.visit_command_arg(arg, false);
+            ArenaRedirectionTarget::Path(ref arg) => {
+                self.visit_command_arg(arg, Some(BareCommandReference::Name));
             }
+            ArenaRedirectionTarget::Fd(ref arg) => self.visit_command_arg(arg, None),
         }
     }
 
@@ -1580,7 +1599,7 @@ impl<'a> Linter<'a> {
             linter: self,
             suppress_expr_autofixes: true,
         }
-        .visit_command_arg(arg, true);
+        .visit_command_arg(arg, Some(BareCommandReference::Path));
     }
 
     pub(super) fn lint_proc_command_arg(&mut self, arg: &ArenaCommandArg) {
@@ -1588,7 +1607,7 @@ impl<'a> Linter<'a> {
             linter: self,
             suppress_expr_autofixes: true,
         }
-        .visit_command_arg(arg, true);
+        .visit_command_arg(arg, Some(BareCommandReference::Path));
     }
 
     pub(super) fn lint_expr_or_run(&mut self, value: &ArenaExprOrRun) {
