@@ -572,8 +572,9 @@ impl Evaluator {
             // stage up, it raises `abandoned`, keeps waiting, and fails with
             // the reason once every worker is back.
             let mut gave_up: Option<RuntimeError> = None;
+            let since = std::time::Instant::now();
             while remaining > 0 {
-                match receiver.recv_timeout(std::time::Duration::from_millis(1)) {
+                match receiver.recv_timeout(self.worker_wait(since)) {
                     Ok((chunk_index, results, worker_output, events, profile, timing, ownerships)) => {
                         worker_profiles.push((profile, timing.wall_ns));
                         if profiling { worker_timings[chunk_index] = timing; }
