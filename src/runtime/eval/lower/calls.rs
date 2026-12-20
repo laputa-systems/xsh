@@ -306,7 +306,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 };
                 let crate::sema::schemes::SchemeType::Parameter(parameter) = parameter_type else { continue; };
                 let Some(expected) = instance.type_arguments().get(parameter).and_then(crate::sema::schemes::SchemeType::closed_ground_type) else { continue; };
-                if !matches!(expected, Type::Any | Type::Optional(_)) { continue; }
+                let module_contract = matches!(&expected, Type::Module(module)
+                    if matches!(module.origin, crate::sema::types::ModuleOrigin::Contract(_)));
+                if !module_contract && !matches!(expected, Type::Any | Type::Optional(_)) { continue; }
                 let closed = |ty: &Type| !ty.contains_inference() && !ty.contains_recovery();
                 let actual = closed_argument_type(&argument.ty).filter(closed).or_else(|| {
                     let crate::sema::arguments::ArgumentValueSource::Expression(expression) = argument.source else { return None; };
@@ -314,13 +316,21 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 });
                 let Some(actual) = actual else { continue; };
                 if actual == expected { continue; }
+                if module_contract && (!matches!(actual, Type::Module(_)) || !actual.matches_expected(&expected)) { continue; }
                 if let Type::Optional(payload) = &expected {
                     if actual.contains_any() || matches!(actual, Type::Optional(_) | Type::Result(_, _)) { continue; }
                     if actual != Type::Null && !actual.matches_stored(payload) { return None; }
                 }
                 let value = self.lower_call_argument(argument, slots, current_function, item_slot)?;
                 let expected = self.canonicalize_checked_type(expected);
-                let check = LoweredTypeCheck { name: Arc::from(expected.to_string()), ty: expected.clone(), schema: None };
+                let name = Arc::from(expected.to_string());
+                let check = if module_contract {
+                    // Keep the producer's own type and validate the call input
+                    // with the same ground check as an explicit typed binding.
+                    super::types::compact_type_check(super::LoweredType::Module, &expected, name)?
+                } else {
+                    LoweredTypeCheck { name, ty: expected, schema: None }
+                };
                 let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span: argument.span });
                 argument.lowered = Some(checked);
             }
