@@ -9,9 +9,9 @@ use crate::modules::api_spec;
 use crate::modules::net::{NetAgent, NetAgentKey, NetPoolOptions, NetRuntimeOwner};
 use crate::runtime::process::{
     CancellationDecision, CancellationPolicy, ManagedChild, ProcessGroup, ProcessSegmentStatus,
-    ProcessSegmentStatusKind, ProcessStatus, ProcessStatusKind, SignalHandlerGuard, cancel_managed,
-    install_hook_signal_handler, path_bytes, release_to_reaper, signal_snapshot,
-    TimedChildIdentity,
+    ProcessSegmentStatusKind, ProcessStatus, ProcessStatusKind, SignalHandlerGuard, SignalSnapshot,
+    TimedChildIdentity, cancel_managed, install_hook_signal_handler, path_bytes, release_to_reaper,
+    signal_snapshot,
 };
 use crate::runtime::signal::{
     HookSignal, hook_signal_from_number, normalize_hook_signal, signal_rejection_message,
@@ -970,6 +970,7 @@ struct EvaluatorSignalState {
     hook_running: bool,
     primary_forwarded: bool,
     escalated_traced: bool,
+    escalation_serviced: bool,
     shutdown_status: Option<u8>,
     shutdown_force: bool,
     shutdown_complete: bool,
@@ -5193,8 +5194,18 @@ impl Evaluator {
     }
 
     pub(super) fn blocking_wait_abort(&self, span: Span) -> Result<(), RuntimeError> {
-        let escalated =
-            self.signal_state.shutdown_complete && signal_snapshot().escalation.is_some();
+        if !self.signal_state.shutdown_complete {
+            return Ok(());
+        }
+        self.blocking_wait_abort_from_snapshot(span, signal_snapshot())
+    }
+
+    fn blocking_wait_abort_from_snapshot(
+        &self,
+        span: Span,
+        snapshot: SignalSnapshot,
+    ) -> Result<(), RuntimeError> {
+        let escalated = self.signal_state.shutdown_complete && snapshot.escalation.is_some();
         if escalated || self.shutting_down() {
             return Err(self.shutdown_abort_error(span));
         }
@@ -5446,12 +5457,7 @@ impl Evaluator {
         };
         let primary = hook_signal_from_number(primary_number);
         if let Some(escalation_number) = snapshot.escalation {
-            let escalation = hook_signal_from_number(escalation_number);
-            self.trace_signal_escalate(&primary, &escalation, span);
-            self.kill_active_process_groups();
-            let _ = self.cancel_net_jobs_for_signal(span);
-            self.signal_state.shutdown_status = Some(default_signal_status(&primary));
-            self.signal_state.shutdown_complete = true;
+            self.service_signal_escalation(&primary, escalation_number, span);
             return Ok(());
         }
 
@@ -5578,6 +5584,16 @@ impl Evaluator {
                 }
             }
         }
+    }
+
+    fn service_signal_escalation(&mut self, primary: &HookSignal, escalation: i32, span: Span) {
+        let escalation = hook_signal_from_number(escalation);
+        self.trace_signal_escalate(primary, &escalation, span);
+        self.kill_active_process_groups();
+        let _ = self.cancel_net_jobs_for_signal(span);
+        self.signal_state.shutdown_status = Some(default_signal_status(primary));
+        self.signal_state.shutdown_complete = true;
+        self.signal_state.escalation_serviced = true;
     }
 
     fn execute_signal_hook(&mut self, hook: &RegisteredSignalHook) -> Result<Flow, RuntimeError> {
