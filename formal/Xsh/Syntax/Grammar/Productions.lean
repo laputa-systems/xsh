@@ -3258,7 +3258,16 @@ def «primary_pattern» : Rule where
         ],
         .term ⟨.tag .lParen, false⟩,
         .opt (
-          .rule "pattern"),
+          .seq [
+            .rule "pattern",
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .rule "pattern"
+              ]),
+            .opt (
+              .term ⟨.tag .comma, false⟩)
+          ]),
         .term ⟨.tag .rParen, false⟩
       ],
       .seq [
@@ -3463,7 +3472,16 @@ def «condition_primary_pattern» : Rule where
         ],
         .term ⟨.tag .lParen, false⟩,
         .opt (
-          .rule "pattern"),
+          .seq [
+            .rule "pattern",
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .rule "pattern"
+              ]),
+            .opt (
+              .term ⟨.tag .comma, false⟩)
+          ]),
         .term ⟨.tag .rParen, false⟩
       ],
       .seq [

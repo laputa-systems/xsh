@@ -1283,6 +1283,13 @@ fn line_continuation_spellings_come_from_the_operator_table() {
     );
 }
 
+#[test]
+fn qualified_constructor_patterns_accept_multiple_arguments() {
+    assert_parser_and_grammar_agree("match v { pair.Both(a, b) => a + b }\n", true);
+    assert_parser_and_grammar_agree("if v is pair.Both(_, 2,) { f() }\n", true);
+    assert_parser_and_grammar_agree("if v is pair.Both(_, , 2) { f() }\n", false);
+}
+
 /// A target-typed `.Name` pattern is accepted inside patterns and after `is`,
 /// and never as the head of a match arm; the parser and the productions agree.
 #[test]
