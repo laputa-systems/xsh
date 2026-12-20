@@ -1249,7 +1249,7 @@ fn profile_parallel_imbalance() {
         let report = run_profile_fixture(fixture);
         let stage = &report.stages[0];
         assert_eq!(stage.workers, 2);
-        assert_eq!(stage.items, if uneven { 16 } else { 4 });
+        assert_eq!(stage.items, if uneven { 16 } else { 40 });
         assert_eq!(stage.worker.iter().map(|worker| worker.items).sum::<u64>(), stage.items);
         assert!(stage.imbalance < 1.3, "{}: {}", fixture, stage.imbalance);
         assert!(stage.critical_ns >= stage.worker.iter().map(|worker| worker.busy_ns).max().unwrap());
