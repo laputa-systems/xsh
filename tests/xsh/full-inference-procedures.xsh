@@ -975,3 +975,30 @@ print "ran"
     stderr: ["[check.type-mismatch]"],
   )?
 }
+
+test test_generic_match_completes_failure_arm_from_result_join { |ctx|
+  let source = r"""error WireError = Truncated
+error MessageError = Wire(error: WireError)
+pure lift_result(result) {
+  match result {
+    Ok(v) => Ok(v),
+    Err(e) => Err(MessageError.Wire(error: e))
+  }
+}
+let a: Result[Int, WireError] = Ok(42)
+let b: Result[Str, WireError] = Ok("yes")
+let x: Result[Int, Error] = lift_result(a)
+let y: Result[Str, Error] = lift_result(b)
+assert x is Ok(42)
+assert y is Ok("yes")
+let failed: Result[Int, WireError] = Err(WireError.Truncated())
+assert lift_result(failed) is Err(_)
+"""
+  test.expect(ctx, source, status: 0)?
+  for rejected in [
+    "let narrow: Result[Int, MessageError] = lift_result(a)",
+    "let wrong: Result[Str, Error] = lift_result(a)",
+  ] {
+    test.expect(ctx, source + rejected, status: 2, stderr: ["[check.type-mismatch]"])?
+  }
+}

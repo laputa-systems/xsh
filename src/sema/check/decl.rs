@@ -76,6 +76,23 @@ fn collect_body_type_facts(
     let mut assign_targets = FxHashSet::default();
     let mut expression_spans = Vec::new();
     let mut failure_only_completion_expressions = FxHashSet::default();
+    let mut tails = vec![body];
+    while let Some(block) = tails.pop() {
+        let Some(tail) = arena.stmt_ids(arena.block(block).statements).last() else { continue };
+        match arena.stmt_kind(arena.core_stmt_id(tail)) {
+            ArenaStmtKind::Expr(expression) if is_direct_err_constructor(arena, expression) => {
+                failure_only_completion_expressions.insert(expression);
+            }
+            ArenaStmtKind::Match { arms, .. } => {
+                tails.extend(arena.match_arms(arms).iter().map(|arm| arm.block));
+            }
+            ArenaStmtKind::If { branches, else_block } => {
+                tails.extend(arena.if_branches(branches).iter().map(|branch| branch.block));
+                tails.extend(else_block);
+            }
+            _ => {}
+        }
+    }
     let mut types = Vec::new();
     let mut tail_types = BTreeMap::new();
     while let Some((child, usage)) = pending.pop() {
@@ -122,13 +139,6 @@ fn collect_body_type_facts(
                 }
             }
             ArenaChild::Block(id) if blocks.insert((id, usage)) => {
-                if id == body
-                    && let Some(tail) = arena.stmt_ids(arena.block(id).statements).last()
-                    && let ArenaStmtKind::Expr(expression) = arena.stmt_kind(arena.core_stmt_id(tail))
-                    && is_direct_err_constructor(arena, expression)
-                {
-                    failure_only_completion_expressions.insert(expression);
-                }
                 arena.for_each_block_child(id, |child| pending.push((child, usage)));
             }
             ArenaChild::Pattern(id) if patterns.insert((id, usage)) => {
@@ -472,18 +482,20 @@ impl Checker {
                 body_types.insert(value, resolved);
             }
         }
-        let inferred_success = self.function_return_types.get(&body_span).and_then(|ty| match ty {
-            Type::Result(success, _) if **success != Type::Unknown && !success.contains_recovery() => Some((**success).clone()),
-            _ => None,
-        });
-        if let Some(inferred_success) = inferred_success {
+        if let Some(Type::Result(inferred_success, inferred_error)) = self.function_return_types.get(&body_span)
+            && **inferred_success != Type::Unknown
+            && !inferred_success.contains_recovery()
+        {
             for expression in failure_only_completion_expressions {
                 if self.result_constructors.get(&program.arena.expr_span(expression)) != Some(&super::CheckedResultConstructor::Err) { continue; }
                 if let Some(Type::Result(success, error)) = body_types.get_mut(&expression)
                     && **success == Type::Unknown
                     && !error.contains_recovery()
                 {
-                    **success = inferred_success.clone();
+                    *success = inferred_success.clone();
+                    if **inferred_error == Type::Error && error.matches_expected(inferred_error) {
+                        *error = inferred_error.clone();
+                    }
                 }
             }
         }
