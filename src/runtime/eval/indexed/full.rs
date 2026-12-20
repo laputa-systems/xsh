@@ -18953,6 +18953,13 @@ impl<'a> FullDecoder<'a> {
         Ok(match stage {
             S::Where { .. } | S::WhereBlock { .. } | S::SortBy { .. } | S::UniqueBy { .. }
             | S::Tee { .. } | S::Take(_) | S::Drop(_) | S::Repeat { .. } | S::Sort { .. } | S::Shuffle { .. } => stream(item),
+            S::ParMap { value, settle: true, .. } => {
+                let item = expression_type(value.raw() as usize)?;
+                if item.as_ref().is_some_and(|item| !item.is_result()) {
+                    return Err(IrVerifyError::new("settled par-map item is not a Result"));
+                }
+                stream(item)
+            }
             S::Map { value, .. } | S::MapBlock { value, .. } | S::ParMap { value, .. } | S::ParMapBlock { value, .. } => stream(expression_type(value.raw() as usize)?),
             S::FlatMap { value, .. } | S::FlatMapBlock { value, .. } => stream(expression_type(value.raw() as usize)?.and_then(|ty| ty.iteration_item_type())),
             S::TextLines => stream(Some(Type::Str)),
@@ -26036,6 +26043,7 @@ pipeline_stage_schema! {
         slot: usize,
         jobs: Option<BuildExprId>,
         value: BuildExprId,
+        settle: bool,
     };
     ParMapBlock struct {
         slot: usize,
@@ -39827,6 +39835,7 @@ for _ in range(2) {
                 slot: 12,
                 jobs: Some(expression(1)),
                 value: expression(0),
+                settle: true,
             },
             LoweredPipelineStage::ParMapBlock {
                 slot: 13,

@@ -509,7 +509,7 @@ fn stream_doc(stage: &str) -> ReferenceDoc {
             "Transforms stream items with bounded parallel workers.",
             "The worker bound is explicit, output order is deterministic for the ordered form, and cancellation still runs stream cleanup.",
             &["stream", "parallel", "bounded", "ordered"],
-            "par-map(jobs: Int = default, block) -> Stream[U]",
+            "par-map(jobs: Int = default, settle: Bool = false, block) -> Stream[U]",
         ),
         "each" => (
             "Runs a side-effecting block for each stream item.",

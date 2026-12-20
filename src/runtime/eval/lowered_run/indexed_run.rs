@@ -1501,6 +1501,17 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        self.eval_indexed_callback_expr(execution, None, instruction, slots, call_span)
+    }
+
+    pub(super) fn eval_indexed_callback_expr(
+        &mut self,
+        execution: &FullExecution<'_>,
+        applications: Option<&crate::runtime::eval::indexed::full::PreparedInvocationBindings>,
+        instruction: u32,
+        slots: &mut [LoweredValue],
+        call_span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let in_place = !self.force_frames && execution.is_in_place(instruction);
         let publish = !in_place || self.indexed_root_publication_pending();
         if publish {
@@ -1509,7 +1520,7 @@ impl Evaluator {
         let result = if in_place {
             self.eval_indexed_expr_inner(execution, instruction, slots, call_span)
         } else {
-            self.eval_indexed_expr_with_frames(execution, instruction, slots, call_span)
+            self.eval_indexed_expr_with_frames(execution, applications, instruction, slots, call_span)
         };
         let publication = if publish {
             self.sync_indexed_root_slots(slots, call_span)

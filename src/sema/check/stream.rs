@@ -330,10 +330,13 @@ impl Checker {
             }
             StreamStageKind::ParMap => {
                 self.check_stage_no_args_arena(arena, stage);
+                let settled = arena.arena.settled_capture(stage);
+                self.settled_captures
+                    .extend(settled.map(|capture| arena.arena.expr_span(capture)));
                 self.boundary.parallel_callback_depth += 1;
-                let actual = self.check_required_stream_block_arena(arena, source, stage, &item_ty);
+                let output_ty =
+                    self.check_required_stream_block_arena(arena, source, stage, &item_ty);
                 self.boundary.parallel_callback_depth -= 1;
-                let output_ty = actual;
                 if output_ty == Type::Unit {
                     self.error(
                         stage_span,
@@ -1137,6 +1140,22 @@ impl Checker {
                 },
                 _ => None,
             };
+        for (argument, parameter) in values.iter().zip(contract) {
+            if let Some(argument) = argument
+                && parameter.validation == StageParameterValidation::Literal
+                && argument.ty == Type::Bool
+                && literal_bool(argument).is_none()
+            {
+                self.error(
+                    argument.span,
+                    &format!(
+                        "write `{0}: true` or `{0}: false`; `{0}` decides the item type, so it must be a literal",
+                        parameter.name
+                    ),
+                    DiagnosticCode::CheckStreamSettle,
+                );
+            }
+        }
         if stage.kind == StreamStageKind::ReduceBy {
             let modes = &values[..3];
             let enabled = modes

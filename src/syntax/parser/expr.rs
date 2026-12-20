@@ -2693,6 +2693,11 @@ impl<'a> Parser<'a> {
         };
         let end = self.previous_end();
         let span = self.span(start, end);
+        let settled = kind == StreamStageKind::ParMap && arena.has_true_argument(args, "settle");
+        let block = match block {
+            Some(body) if settled => Some(arena.settle_stream_block(body, span)),
+            block => block,
+        };
         Some(arena.build_stream_stage(kind, block, args, span))
     }
 

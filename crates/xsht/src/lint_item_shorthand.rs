@@ -4,6 +4,7 @@ use xsh::frontend::source::Span;
 use xsh::frontend::symbols::Name;
 use xsh::frontend::syntax::arena::{
     ArenaExprKind, ArenaExprTag, ArenaPipeStageKind, ArenaStreamStage, AstArena, BlockId, ExprId,
+    WrittenCallback,
 };
 use xsh::frontend::syntax::node::{BinaryOp, StreamStageKind};
 use xsh::frontend::syntax::parser::Parser;
@@ -26,7 +27,7 @@ pub(super) fn stage_report(
     item_shorthand(
         arena,
         source,
-        stage.block?,
+        arena.written_callback(stage)?,
         stage_callback(arena, stage),
         line_width,
     )
@@ -43,7 +44,11 @@ pub(super) fn handler_report(
     let ArenaExprKind::ValueBlock(block) = arena.expr(handler).kind else {
         return None;
     };
-    item_shorthand(arena, source, block, Callback::Handler, line_width)
+    let written = WrittenCallback {
+        params: arena.block(block).params,
+        body: block,
+    };
+    item_shorthand(arena, source, written, Callback::Handler, line_width)
 }
 
 /// `fold` and `reduce` callbacks take the accumulator beside the item.
@@ -51,8 +56,8 @@ fn passes_one_item(kind: StreamStageKind) -> bool {
     !matches!(kind, StreamStageKind::Fold | StreamStageKind::Reduce)
 }
 
-fn named_parameter(arena: &AstArena, block: BlockId) -> Option<Name> {
-    match arena.block_params(arena.block(block).params) {
+fn named_parameter(arena: &AstArena, written: WrittenCallback) -> Option<Name> {
+    match arena.block_params(written.params) {
         [param] if param.name.as_str() != "_" => Some(param.name),
         _ => None,
     }
@@ -100,13 +105,15 @@ fn callback_blocks(arena: &AstArena) -> Vec<(BlockId, Callback)> {
                     .stream_stages(stages)
                     .iter()
                     .filter(|stage| one_item(stage.kind))
-                    .filter_map(|stage| Some((stage.block?, stage_callback(arena, stage)))),
+                    .filter_map(|stage| {
+                        Some((arena.written_callback(stage)?.body, stage_callback(arena, stage)))
+                    }),
             ),
             ArenaExprKind::Pipeline { stages, .. } => {
                 blocks.extend(arena.pipe_stages(stages).iter().filter_map(
                     |stage| match &stage.kind {
                         ArenaPipeStageKind::Stream(stage) if one_item(stage.kind) => {
-                            Some((stage.block?, stage_callback(arena, stage)))
+                            Some((arena.written_callback(stage)?.body, stage_callback(arena, stage)))
                         }
                         _ => None,
                     },
@@ -139,13 +146,13 @@ fn stage_callback(arena: &AstArena, stage: &ArenaStreamStage) -> Callback {
 fn item_shorthand(
     arena: &AstArena,
     source: &str,
-    block: BlockId,
+    written: WrittenCallback,
     callback: Callback,
     line_width: usize,
 ) -> Option<Diagnostic> {
-    let name = named_parameter(arena, block)?;
-    let param_span = arena.span(arena.block_params(arena.block(block).params)[0].span);
-    let block_span = arena.span(arena.block(block).span);
+    let name = named_parameter(arena, written)?;
+    let param_span = arena.span(arena.block_params(written.params)[0].span);
+    let block_span = arena.span(arena.block(written.body).span);
     let text = source.get(block_span.range())?;
     // Every spelling of the name in the block must be a use of the parameter:
     // a binder, label, field name, string, or comment that repeats it means a

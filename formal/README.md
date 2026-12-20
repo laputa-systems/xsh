@@ -1454,6 +1454,15 @@ schedule and eventual completion or stopping of its started items are
 assumptions, not claims about OS fairness. The model makes no data-race or
 Rust refinement claim and does not model callback state or process cleanup.
 
+`settle` models `par-map(settle: true)`: a failure the item owns becomes the
+value `.error`, and `contained` marks an `exit`, an enclosing deadline and a
+shutdown as failures it does not own. `par_settle` applies `par_bound` to the
+settled callback. When every item gives a value or fails on its own, a stage
+that is not given up returns one result for every input in input order, and no
+failure an item owns ever decides the stage. Like `par_bound`, it does not
+model the worker's evaluator or the failed item's cleanup; the native tests in
+`tests/xsh/par-map-settle.xsh` cover those.
+
 The `Witness` theorems give finite conformance evidence, not a universal
 implementation proof. `l1_returned_values` matches the L1 fixture's mapped
 values and its `take(2)` on one and two workers. `claim_order_values` and
