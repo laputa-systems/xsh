@@ -12,6 +12,7 @@ use super::{
     lowered_trim_str_predicate_value, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::indexed::full::in_place::{ImmediateNode, NO_NODE};
+use crate::runtime::eval::lowered_ops::published_map;
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use smallvec::SmallVec;
 
@@ -250,7 +251,7 @@ pub(super) fn lowered_comp_iterable(value: LoweredValue, span: Span) -> Result<L
     match value {
         LoweredValue::ResultOk(value) => lowered_comp_iterable(*value, span),
         LoweredValue::ResultErr(error) => Err(super::super::runtime_error_from_value(*error, span)),
-        value => Ok(value.materialize_list()),
+        value => Ok(published_map(value.materialize_list())),
     }
 }
 

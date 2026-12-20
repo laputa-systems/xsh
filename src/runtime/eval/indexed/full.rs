@@ -10558,7 +10558,7 @@ impl<'a> FullDecoder<'a> {
         let instruction_range = self.store.driver_instruction_range(step_index)?;
         let owner = driver_owner(step_index)
             .map_err(|_| IrVerifyError::new("binding writer owner is invalid"))?;
-        let decoder = FullDecoder {
+        let mut decoder = FullDecoder {
             unavailable_slot: None,
             store: self.store,
             owner,
@@ -10581,6 +10581,7 @@ impl<'a> FullDecoder<'a> {
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
+        if let Some(prefix) = &self.producer_prefix { prefix.share_owner_structure(&mut decoder)?; }
         let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
         match step.tag {
             FullDriverTag::Let => {
@@ -12575,9 +12576,7 @@ impl<'a> FullDecoder<'a> {
             CheckedValueBlockResult::Unit => Err(IrVerifyError::new(
                 "checked value block without a tail has an incompatible type",
             )),
-            CheckedValueBlockResult::DoesNotComplete => Err(IrVerifyError::new(
-                "checked value block has no value tail",
-            )),
+            CheckedValueBlockResult::DoesNotComplete => Ok(()),
         }
     }
 
@@ -12815,7 +12814,7 @@ impl<'a> FullDecoder<'a> {
         for arm in &mut arms {
             let (pattern, guard, value) = arm?;
             let value = value.raw() as usize;
-            arm_values.push(value);
+            arm_values.push((pattern.raw(), guard.is_some(), value));
             match self.checked_pattern_view(pattern.raw())? {
                 schema::PatternView::Literal(literal)
                     if literal.materialize()? == LoweredValue::Null && guard.is_none() =>
@@ -12856,8 +12855,16 @@ impl<'a> FullDecoder<'a> {
                 expected,
             );
         }
-        for value in arm_values {
-            self.checked_expression_matches_type(value, expected)?;
+        let mut subject_type = self.derive_checked_expression_type(subject as usize)?;
+        for (pattern, guarded, value) in arm_values {
+            let bound_type = match self.expression_view(value)? {
+                schema::ExprView::Param(slot) => self.checked_pattern_bound_type(pattern, slot, subject_type.as_ref())?,
+                _ => None,
+            };
+            if bound_type.is_none_or(|bound| !self.checked_type_fits(&bound, expected)) {
+                self.checked_expression_matches_type(value, expected)?;
+            }
+            subject_type = self.subject_after_arm(pattern, guarded, subject_type)?;
         }
         Ok(())
     }
@@ -13048,6 +13055,12 @@ impl<'a> FullDecoder<'a> {
             {
                 return self.immutable_callable_matches_type(instruction, slot, expected);
             }
+            if actual.is_none()
+                && let Some(prefix) = &self.producer_prefix
+                && let Some(subject) = prefix.immutable_match_subject(self, instruction, slot)?
+            {
+                return self.checked_expression_matches_type(subject, expected);
+            }
             return Err(IrVerifyError::new(
                 "checked callable expression slot disagrees with its expected type",
             ));
@@ -13173,6 +13186,15 @@ impl<'a> FullDecoder<'a> {
                         "checked null expression has an incompatible expected type",
                     ))
                 }
+            }
+            schema::ExprView::List(values) => {
+                let Type::List(item) = expected else {
+                    return Err(IrVerifyError::new("checked list literal has a non-list expected type"));
+                };
+                for value in values {
+                    self.checked_expression_matches_type(value?.raw() as usize, item)?;
+                }
+                Ok(())
             }
             // An empty map has no entries from which to infer key or value types.
             schema::ExprView::EmptyMap => {
@@ -13364,7 +13386,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::PathFmtString { .. }
             | schema::ExprView::Glob { .. }
             | schema::ExprView::RecordUpdate { .. }
-            | schema::ExprView::List(_)
             | schema::ExprView::ListBuild(_)
             | schema::ExprView::Range { .. }
             | schema::ExprView::Tag { .. }
@@ -14248,19 +14269,14 @@ impl<'a> FullDecoder<'a> {
             let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false); };
             let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
             let Some(Type::Callable(export)) = module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type) else { return Ok(false); };
-            // A typed proc parameter with no effect annotation can receive an
-            // export with known effects. Prove the signature from that export.
-            let contextual_proc = module.exact
-                && callable.kind == crate::sema::types::CallableKind::Proc
-                && matches!(callable.sig.effects.contract(), crate::sema::effects::EffectContract::Unknown)
-                && export.kind == callable.kind
-                && export.sig.params == callable.sig.params
-                && export.sig.return_ty == callable.sig.return_ty;
+            // A destination callable type may allow more effects than the export
+            // declares. Prove that the export itself fits that destination.
+            let contextual = module.exact && self.store.semantic.callable_type_fits(&export, callable);
             return Ok(match registered {
-                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual_proc),
+                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual),
                 // An interned export signature gives the field a full callable
                 // type. Verify that signature against the same module export.
-                Type::Callable(source) => contextual_proc && *source == export,
+                Type::Callable(source) => contextual && *source == export,
                 _ => false,
             });
         }

@@ -1119,6 +1119,21 @@ pub(super) fn lowered_assign_value(
     }
 }
 
+pub(super) fn is_string_keyed_record(value: &LoweredValue) -> bool {
+    matches!(value, LoweredValue::Record(_) | LoweredValue::RecordVec(_))
+}
+
+pub(super) fn published_map(value: LoweredValue) -> LoweredValue {
+    let entries = match value {
+        LoweredValue::Record(fields) => fields.iter()
+            .map(|(name, value)| (MapKey::Str(Arc::clone(name)), value.clone())).collect(),
+        LoweredValue::RecordVec(fields) => fields.iter()
+            .map(|(name, value)| (MapKey::Str(name.to_string().into()), value.clone())).collect(),
+        value => return value,
+    };
+    LoweredValue::Map(Arc::new(entries))
+}
+
 pub(super) fn lowered_return_value(
     kind: LoweredReturnKind,
     value: LoweredValue,
@@ -1147,6 +1162,13 @@ pub(super) fn lowered_return_value(
         }
         (LoweredReturnKind::Result(kind), value) if lowered_value_matches(kind, &value) => {
             Ok(LoweredValue::ResultOk(Box::new(value)))
+        }
+        (LoweredReturnKind::Plain(LoweredType::Map), value) if is_string_keyed_record(&value) => Ok(published_map(value)),
+        (LoweredReturnKind::Result(LoweredType::Map), LoweredValue::ResultOk(value)) if is_string_keyed_record(&value) => {
+            Ok(LoweredValue::ResultOk(Box::new(published_map(*value))))
+        }
+        (LoweredReturnKind::Result(LoweredType::Map), value) if is_string_keyed_record(&value) => {
+            Ok(LoweredValue::ResultOk(Box::new(published_map(value))))
         }
         _ => Err(RuntimeError::new("type-error", "lowered return type mismatch").with_span(span)),
     }
@@ -1750,6 +1772,11 @@ pub(super) fn lowered_method_value(
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let receiver = receiver.materialize_list();
+    let receiver = if is_string_keyed_record(&receiver) && !matches!(name, "len" | "get" | "keys") {
+        published_map(receiver)
+    } else {
+        receiver
+    };
     let receiver_type = receiver.type_name();
     if matches!(receiver, LoweredValue::Str(_) | LoweredValue::StrView(_)) {
         return lowered_str_method_value(&receiver, name, args, span)

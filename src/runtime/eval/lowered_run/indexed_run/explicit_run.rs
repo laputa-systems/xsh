@@ -70,7 +70,7 @@ use crate::runtime::eval::{
     LoweredRunPipelineSegment, LoweredRunTailOperand, ScanCheck,
     coverage_count, visit_retained_lowered_value, visit_retained_lowered_values,
 };
-use crate::runtime::eval::lowered_ops::lowered_record_update_batch;
+use crate::runtime::eval::lowered_ops::{lowered_record_update_batch, published_map};
 use crate::runtime::eval::lowered_run::validate_parameter_default;
 use crate::runtime::eval::route_witness::{
     RouteWitnessMode, frame_route,
@@ -10472,8 +10472,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Value(value) => {
                     let value = match value {
-                        LoweredValue::ResultOk(value) => *value,
-                        value => value,
+                        LoweredValue::ResultOk(value) => published_map(*value),
+                        value => published_map(value),
                     };
                     let value = match value {
                         LoweredValue::Stream(stream)

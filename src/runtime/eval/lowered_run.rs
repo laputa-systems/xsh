@@ -94,6 +94,7 @@ use super::lower::{
     lowered_sum_records, lowered_sum_values, lowered_tag_key, take_shared,
 };
 use super::lowered_ops::{
+    is_string_keyed_record, published_map,
     append_lowered_list_element, append_lowered_map_literal, checked_int_binary,
     select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
     lowered_bytes_parts, lowered_bytes_value, lowered_contains_value, lowered_index_from_end_value,
@@ -4769,6 +4770,14 @@ fn lowered_value_matches_param(
             .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
 }
 
+fn lowered_map_argument(kind: LoweredParamKind, value: &LoweredValue) -> std::borrow::Cow<'_, LoweredValue> {
+    if kind == LoweredParamKind::Typed(LoweredType::Map) && is_string_keyed_record(value) {
+        std::borrow::Cow::Owned(published_map(value.clone()))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    }
+}
+
 fn lowered_param_type_name(
     lowered: &FunctionHeader,
     index: usize,
@@ -7934,7 +7943,8 @@ impl Evaluator {
                 }
                 match args.get(index) {
                     Some(value) => {
-                        if !lowered_value_matches_param(lowered, index, kind, value) {
+                        let value = lowered_map_argument(kind, value);
+                        if !lowered_value_matches_param(lowered, index, kind, &value) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -7945,7 +7955,7 @@ impl Evaluator {
                             )
                             .with_span(span));
                         }
-                        values.push(value.clone());
+                        values.push(value.into_owned());
                     }
                     None => {
                         let Some(Some(default)) = lowered.param_defaults.get(index) else {
@@ -7973,7 +7983,8 @@ impl Evaluator {
             for (index, kind) in lowered.param_kinds.iter().copied().enumerate() {
                 match args.get(index) {
                     Some(value) => {
-                        if !lowered_value_matches_param(lowered, index, kind, value) {
+                        let value = lowered_map_argument(kind, value);
+                        if !lowered_value_matches_param(lowered, index, kind, &value) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -7984,7 +7995,7 @@ impl Evaluator {
                             )
                             .with_span(span));
                         }
-                        values.push(value.clone());
+                        values.push(value.into_owned());
                     }
                     None => {
                         let Some(Some(default)) = lowered.param_defaults.get(index) else {

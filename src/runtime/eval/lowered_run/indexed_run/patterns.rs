@@ -3,7 +3,7 @@ use super::{
     indexed_error, lowered_error_value_has_facet, lowered_record_field,
     lowered_value_from_runtime_any, ValueView,
 };
-use crate::map_key::MapKey;
+use crate::runtime::eval::lowered_ops::published_map;
 use crate::runtime::eval::indexed::full::schema::PatternView;
 use crate::sema::types::Type;
 
@@ -13,14 +13,7 @@ fn publish_type_capture(value: &LoweredValue, ty: &Type) -> LoweredValue {
     {
         // Membership already checked every value; publish a map only for the
         // new binding, without schema conversion or changing the subject.
-        let items = match value {
-            LoweredValue::Record(items) => items.iter()
-                .map(|(name, item)| (MapKey::Str(Arc::clone(name)), item.clone())).collect(),
-            LoweredValue::RecordVec(items) => items.iter()
-                .map(|(name, item)| (MapKey::Str(name.to_string().into()), item.clone())).collect(),
-            _ => return value.clone(),
-        };
-        return LoweredValue::Map(Arc::new(items));
+        return published_map(value.clone());
     }
     value.clone().materialize_validated_list(ty)
 }

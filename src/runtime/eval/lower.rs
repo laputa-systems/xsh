@@ -2119,7 +2119,8 @@ fn note_checked_type_fact_mismatch(
 }
 
 fn concrete_checked_fact(ty: &Type) -> bool {
-    compact_checked_type_is_concrete(ty)
+    (compact_checked_type_is_concrete(ty)
+        || ty.contains_typed_callable() && !ty.contains_inference() && !ty.contains_recovery())
         && !matches!(
             ty.result_ok(),
             Some(Type::Any | Type::Unknown | Type::Invalid)
@@ -8815,7 +8816,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             };
             let checked_slot_type_conflicts = parameter_slot.is_some_and(|slot| {
-                if let Some(binding) = self.expression_binding(id) {
+                if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Item)
+                    && let Some(binding) = self.expression_binding(id)
+                {
                     if self.source_slot(id, slots) == Some(slot) {
                         !slots.record_checked_binding_type(binding, slot, ty.clone())
                     } else if uses_postfix_receiver {
