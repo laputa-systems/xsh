@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 546
+Next: 547
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -657,6 +657,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Every spawn form connects the child's stdin to /dev/null, so an interactive supervisor cannot pass its terminal stdin to a child the way Node's stdio: 'inherit' does.
 - **Recommendation:** Add `stdin: .Inherit` (or accept the parent's stdin) to process.command_argv, honored by spawn and spawn_process_group, with a test.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-546 · P3 · Stdlib calls rebuild tables and temporaries on every call; mime lookup rebuilds its built-in table per extension
+
+- **Area:** Stdlib modules · Runtime values
+- **Where:** `src/modules/mime.rs` (`mime_table`, `builtin_table`, `insert_entry`, `lookup_path`); `src/modules/shlex.rs` (`quote_word`, `join`); `src/runtime/value.rs` (`unique_sorted_fields`, `RecordMap::from`); `src/runtime/eval/lowered_ops.rs` (`lowered_record_from_runtime`)
+- **Problem:** `mime_table()` rebuilds the whole built-in table for each lookup and each suffix `lookup_path` tries, cloning every extension and MIME string. In the `mime_batch` development workload this accounts for 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions. `shlex.join` allocates a `String` per word plus reallocations and an intermediate `Vec<String>`. Small records built through `RecordMap::from` take two `Vec` round trips each. LLVM and Forge builds of the same source make exactly the same number of allocations, so no compiler change removes them. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
+- **Recommendation:** Build the static built-in table once (a lazily initialized table) and keep reading `/etc/mime.types` per lookup so the host-overlay semantics stay; borrow the matched entry instead of cloning it, and iterate `lookup_path` suffixes over slices. Make `shlex.join` write into one buffer and borrow safe words. Acceptance: same outputs on the stdlib-port workloads and the mime/shlex tests, fewer allocations and retired instructions on `mime_batch`, `quote_batch` and `cli_repeated_parse` measured as in the evidence document.
+- **Fix with:** make-it-fast
 - **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
