@@ -936,15 +936,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-474 · P4 · dev/performance retains Python only as an independent core benchmark comparator
-
-- **Area:** dev tooling · performance harnesses
-- **Where:** `dev/performance/core_reference.py` and `dev/performance/core_bench.xsh`
-- **Problem:** `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against. Python is the subject of the measurement, not glue; the harness also uses `python3 -I` to record the interpreter version. The other Python file was a byte-checked excerpt of Laputa's former `bench/scenario.py` used by the matrix mutant tests. XSH PR #589 ported that fixture to `oracle_mutants/service_oracle.xsh`; `matrix.xsh` now checks it against Laputa's native `bench/scenario_lib.xsh`.
-- **Recommendation:** Keep the independent Python reference workload and version probe for as long as the comparator set includes Python. Revisit both together if that comparator is retired.
-- **Fix with:** dead-code-archaeology
-- **Effort:** S
-
 ### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
 
 - **Area:** stdlib · process
