@@ -6,11 +6,13 @@ inductive Check where
   | assertion (context : Context) (condition : Ty) (message : Option Ty := none)
   | question (context : Context) (operand : Ty)
   | fallback (left : Ty) (tail : FallbackTail)
+  | retryCompletion (attemptError tail : Ty)
 
 def Check.judgment : Check → Judgment
   | .assertion context condition message => checkAssert context condition message
   | .question context operand => checkQuestion context operand
   | .fallback left tail => checkFallback left tail
+  | .retryCompletion attemptError tail => ⟨some (retryResultType attemptError tail), []⟩
 
 inductive Observation where
   | expression (text : String)
@@ -117,12 +119,32 @@ def cases : List Case :=
       "pure retrieve(data: Result[Int], other: Result[Int]) -> Int { data ?? { |_| other? } }", none⟩
   ]
 
+private def retryCases : List Case :=
+  let int : Ty := .primitive .integer
+  let str : Ty := .primitive .string
+  let error : Ty := .primitive .error
+  let localError : Ty := .errorFamily "LocalError"
+  [
+    ⟨"retry-wraps-plain-tail", .retryCompletion error int,
+      "let selected = retry [] { 7 }", some (.expression "retry [] { 7 }")⟩,
+    ⟨"retry-retains-result-tail", .retryCompletion error (.result int str),
+      "pure observe(input: Result[Int, Str]) -> Result[Int, Str] { let selected = retry [] { input }; selected }",
+      some (.expression "retry [] { input }")⟩,
+    ⟨"retry-wraps-tail-with-captured-error", .retryCompletion localError int,
+      "error LocalError = Failed(message: Str)\npure observe(input: Result[Int, LocalError]) -> Result[Int, LocalError] { let selected = retry [] { input? }; selected }",
+      some (.expression "retry [] { input? }")⟩
+  ]
+
 def spelling : Ty → Option String
   | .primitive .integer => some "Int"
   | .primitive .boolean => some "Bool"
   | .primitive .string => some "Str"
   | .primitive .error => some "Error"
   | .errorFamily name => some name
+  | .result success failure => do
+    let success ← spelling success
+    let failure ← spelling failure
+    pure s!"Result[{success}, {failure}]"
   | _ => none
 
 def observed (c : Case) : Option (String × Option Ty) :=
@@ -134,7 +156,7 @@ def observed (c : Case) : Option (String × Option Ty) :=
 
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type"
-  for c in cases do
+  for c in cases ++ retryCases do
     let errors := c.check.judgment.diagnostics.map Diagnostic.code
     let (expression, type) ← match observed c with
       | none => pure ("-", "-")

@@ -156,4 +156,20 @@ theorem concrete_result_control_verdicts :
     (checkQuestion (.pureFunction (some (.errorFamily "OtherError")))
       (.result (.primitive .integer) (.errorFamily "LocalError"))).diagnostics = [.tryError] := by decide +kernel
 
+/-- The type of an ordinary checked retry after its attempt and error boundary
+    are checked. This does not infer or join the attempt's error type. -/
+def retryResultType (attemptError tail : Ty) : Ty :=
+  match tail with
+  | .result .. => tail
+  | _ => .result tail attemptError
+
+theorem retry_result_tail_keeps_its_types (attemptError success failure : Ty) :
+    retryResultType attemptError (.result success failure) = .result success failure := rfl
+
+theorem retry_plain_tail_uses_attempt_error (attemptError tail : Ty)
+    (plain : ∀ success failure, tail ≠ .result success failure) :
+    retryResultType attemptError tail = .result tail attemptError := by
+  cases tail <;> try rfl
+  exact (plain _ _ rfl).elim
+
 end Xsh.Typing.ResultControl

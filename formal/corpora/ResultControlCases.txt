@@ -142,3 +142,13 @@ pure retrieve(data: Result[Int]) -> Int { let outcome = try { data? }; outcome ?
 
 question-handler-no-capture	-	-	-
 pure retrieve(data: Result[Int], other: Result[Int]) -> Int { data ?? { |_| other? } }
+
+retry-wraps-plain-tail	-	retry [] { 7 }	Result[Int, Error]
+let selected = retry [] { 7 }
+
+retry-retains-result-tail	-	retry [] { input }	Result[Int, Str]
+pure observe(input: Result[Int, Str]) -> Result[Int, Str] { let selected = retry [] { input }; selected }
+
+retry-wraps-tail-with-captured-error	-	retry [] { input? }	Result[Int, LocalError]
+error LocalError = Failed(message: Str)
+pure observe(input: Result[Int, LocalError]) -> Result[Int, LocalError] { let selected = retry [] { input? }; selected }
