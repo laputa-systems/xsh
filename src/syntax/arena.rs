@@ -4457,6 +4457,10 @@ impl<'a> ArenaProgramBuilder<'a> {
         self.lowerer.push_expr_kind(ArenaExprKind::CodecSchema { kind, format, input, schema }, span)
     }
 
+    pub fn push_json_schema_expr(&mut self, schema: TypeExprId, span: Span) -> ExprId {
+        self.lowerer.push_expr_kind(ArenaExprKind::JsonSchema(schema), span)
+    }
+
     pub fn push_require_expr(
         &mut self,
         value: ExprId,
@@ -5111,6 +5115,7 @@ impl AstArena {
             ArenaExprKind::CodecSchema { format, input, schema, .. } => {
                 visit(Child::Expr(format)); visit(Child::Expr(input)); visit(Child::TypeExpr(schema));
             }
+            ArenaExprKind::JsonSchema(schema) => visit(Child::TypeExpr(schema)),
             ArenaExprKind::Require { value, schema, .. } => {
                 visit(Child::Expr(value));
                 if let Some(schema) = schema { visit(Child::TypeExpr(schema)); }
@@ -6120,6 +6125,7 @@ impl AstArena {
                     format: ExprId::new(raw[1] as usize), input: ExprId::new(raw[2] as usize), schema: TypeExprId::new(raw[3] as usize),
                 }
             }
+            ArenaExprTag::JsonSchema => ArenaExprKind::JsonSchema(TypeExprId::new(data.lhs as usize)),
             ArenaExprTag::Require | ArenaExprTag::RequireExact | ArenaExprTag::RequireStripped => ArenaExprKind::Require {
                 value: ExprId::new(data.lhs as usize),
                 schema: optional_type_expr_id(data.rhs),
@@ -7812,6 +7818,7 @@ pub enum ArenaExprTag {
     Try,
     Capture,
     CodecSchema,
+    JsonSchema,
     Require,
     RequireExact,
     RequireStripped,
@@ -8034,6 +8041,7 @@ pub enum ArenaExprKind {
         input: ExprId,
         schema: TypeExprId,
     },
+    JsonSchema(TypeExprId),
     Require {
         value: ExprId,
         schema: Option<TypeExprId>,
@@ -9292,6 +9300,7 @@ impl ArenaLowerer<'_> {
                 let data = self.push_expr_extra(&[match kind { xsh_registry::signature::CodecSchemaIntrinsic::Decode => 0, xsh_registry::signature::CodecSchemaIntrinsic::Read => 1 }, raw_expr_id(format), raw_expr_id(input), raw_type_expr_id(schema)]);
                 (ArenaExprTag::CodecSchema, data)
             }
+            ArenaExprKind::JsonSchema(schema) => (ArenaExprTag::JsonSchema, ArenaExprData::new(raw_type_expr_id(schema), 0)),
             ArenaExprKind::Require { value, schema, unknown_fields } => (
                 match unknown_fields {
                     UnknownFields::Preserve => ArenaExprTag::Require,

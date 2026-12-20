@@ -172,9 +172,20 @@ private def spelling : Ty → Option String
   | .result (.primitive .integer) (.primitive .error) => some "Result[Int, Error]"
   | _ => none
 
+private def cleanupLoopCases : List Case := [
+  transfer "defer-break-cannot-target-outer-loop"
+    "proc bad() [] { while true { defer { break }; break } }"
+    [.block, .cleanup, .block, .loop, .callable] .breakLoop,
+  transfer "defer-continue-cannot-target-outer-loop"
+    "proc bad() [] { while true { defer { continue }; break } }"
+    [.block, .cleanup, .block, .loop, .callable] .continueLoop,
+  transfer "defer-break-targets-inner-loop"
+    "proc fine() [] { defer { while true { break } } }"
+    [.block, .loop, .block, .cleanup, .callable] .breakLoop]
+
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type, optional script status"
-  for c in cases ++ optionalCases ++ patternLoopCases do
+  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases do
     let (expression, type) ← match c.observed with
       | none => pure ("-", "-")
       | some (text, ty) =>

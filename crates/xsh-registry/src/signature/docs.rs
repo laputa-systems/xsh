@@ -370,6 +370,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "utf8", "dynamic"],
         )),
+        ("json", "schema") => Some((
+            "Derives the JSON Schema 2020-12 document of a checked type.",
+            "The operand is a type, named as in value.require(T), and the result is constant data. A value from json.decode satisfies the schema exactly when its require(T) succeeds, so unknown record fields are allowed, an optional field may be null or absent, and a constructor default does not make a field optional. JSON Schema ignores how a number is written: require rejects 2.0 for Int and 1 for Float although the schema accepts them; Union[Int, Float] accepts every number in both. A type that no decoded value satisfies, such as Path, Bytes, Duration, a handle, a callable or a map without Str keys, is check.json-compatible.",
+            &["json", "schema", "validation"],
+        )),
         ("json", "write") => Some((
             "Writes one JSON-compatible value to a path.",
             "Uses json.encode formatting (pretty, ensure_ascii, spaced and field_order). Unsupported values fail before writing.",

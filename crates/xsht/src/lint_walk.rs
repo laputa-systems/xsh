@@ -175,7 +175,7 @@ impl LintExprVisitor<'_, '_> {
             | ArenaExprKind::Index { .. }
             | ArenaExprKind::Slice { .. }
             | ArenaExprKind::Wait(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::ErrorContext { .. }
             | ArenaExprKind::ContextScope { .. }

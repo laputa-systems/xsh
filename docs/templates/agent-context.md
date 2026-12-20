@@ -80,6 +80,7 @@ Decoded JSON has type `Any`. Validate it before use:
 `json.read(path)?.require(Config)?` or `json.decode(text)?.require(List[Row])?`.
 `.require` checks the whole value, allows extra object fields, and names the first
 mismatch. `json.encode(v)?` writes compact JSON with record keys sorted.
+`json.schema(Config)` is the JSON Schema of the values `.require(Config)` accepts.
 
 ## Functions and entry points
 

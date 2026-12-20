@@ -1139,6 +1139,7 @@ impl Exporter<'_> {
             ArenaExprKind::Try(value) => app(".tryExpr", [self.expr(value)]),
             ArenaExprKind::Capture(block) => app(".capture", [self.block(block)]),
             ArenaExprKind::CodecSchema { .. } => self.unsupported(span, "a codec schema call"),
+            ArenaExprKind::JsonSchema(_) => self.unsupported(span, "a JSON Schema call"),
             ArenaExprKind::Require {
                 value,
                 schema,

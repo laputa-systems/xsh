@@ -15121,7 +15121,7 @@ impl<'a> FullDecoder<'a> {
                 if fact.function_ref().is_some() {
                     return Err(IrVerifyError::new("prepared constant fact carries unrelated contract evidence"));
                 }
-                verify_schemes::ensure_substitution_type(&ty)?;
+                verify_schemes::ensure_closed_type(&ty)?;
                 let mut budget = constant_budget.borrow_mut();
                 let budget = budget.get_or_insert_with(|| verify_schemes::SchemeInstantiationBudget::for_prepared_constants(self.store, self.prepared_constant_work.get()));
                 self.verify_prepared_constant_type(value, &ty, &mut |amount| budget.charge(amount))?;
@@ -22309,7 +22309,7 @@ impl FullVerifier {
                 if fact.function_ref().is_some() {
                     return Err(IrVerifyError::new("prepared constant fact carries unrelated contract evidence"));
                 }
-                verify_schemes::ensure_substitution_type(ty)?;
+                verify_schemes::ensure_closed_type(ty)?;
             }
             if (structured_error != (store.tags[instruction] == FullTag::ExprError))
                 && !(structured_error && generic_call_result)
