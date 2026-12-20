@@ -1085,19 +1085,39 @@ fn compression_module() -> ModuleSig {
 }
 
 fn crypto_module() -> ModuleSig {
-    module_sig(vec![(
-        "ed25519_verify",
-        sig(
-            vec![
-                param("message", Type::Bytes),
-                param("public_key", Type::Bytes),
-                param("signature", Type::Bytes),
-            ],
-            result(Type::Bool),
-            true,
-            RuntimeOp::CryptoEd25519Verify,
+    module_sig(vec![
+        (
+            "ed25519_verify",
+            sig(
+                vec![
+                    param("message", Type::Bytes),
+                    param("public_key", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoEd25519Verify,
+            ),
         ),
-    )])
+        (
+            "hmac_sha256",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Digest),
+                true,
+                RuntimeOp::CryptoHmacSha256,
+            ),
+        ),
+        (
+            "hmac_sha256_verify",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes), param("tag", Type::Bytes)],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoHmacSha256Verify,
+            ),
+        ),
+    ])
 }
 
 fn shlex_module() -> ModuleSig {

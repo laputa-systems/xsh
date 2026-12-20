@@ -798,4 +798,6 @@ pub enum RuntimeOp {
     NetOpen,
     NetHttpRead,
     ProcessHandleReadStdoutLine,
+    CryptoHmacSha256,
+    CryptoHmacSha256Verify,
 }

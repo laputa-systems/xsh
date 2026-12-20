@@ -119,8 +119,8 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "compression" => ("Bounded compression of files or standard streams.", "Null paths select standard input and output; named destinations are created exclusively unless overwrite is true."),
         "crypto" => (
-            "Ed25519 signature verification.",
-            "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures.",
+            "Ed25519 signature verification and HMAC-SHA256.",
+            "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures. HMAC tags cover raw message bytes.",
         ),
         "locale" => ("Locale numeric and month metadata.", "Reads an explicit locale without changing process or thread locale. Bytes retain their encoding. musl uses a committed GNU libc metadata projection with exact supported names and aliases; other targets query installed native locales. Unavailable names return errors. This does not provide collation or character classes."),
         "numeric" => ("Native C long double text conversion.", "Uses an isolated C locale and the target C long double precision and range; values never pass through XSH Float."),
@@ -538,6 +538,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Verifies a detached RFC 8032 Ed25519 signature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them.",
             "Uses the PureEd25519 variant and passes message bytes unchanged, without text decoding or prehashing. public_key must be 32 bytes and signature must be 64 bytes. A valid signature returns Ok(true); a well-sized invalid signature returns Ok(false). Malformed lengths, invalid public-key encodings, and provider failures return Err with kinds crypto-ed25519-public-key-length, crypto-ed25519-signature-length, crypto-ed25519-public-key, and crypto-ed25519-provider respectively. Missing CPU features return crypto-ed25519-hardware, naming the feature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them. The operation has no host effects.",
             &["crypto", "ed25519", "verification", "signature"],
+        )),
+        ("crypto", "hmac_sha256") => Some((
+            "Calculates the HMAC-SHA256 tag of a message as a Digest.",
+            "The tag is the RFC 2104 HMAC over the bytes unchanged. A key of any length is accepted; 32 random bytes suit most uses. Check a received tag with crypto.hmac_sha256_verify, because comparing digests with == takes time that depends on where they differ. Missing CPU features return crypto-hmac-hardware, naming the feature.",
+            &["crypto", "hmac", "sha256", "signature"],
+        )),
+        ("crypto", "hmac_sha256_verify") => Some((
+            "Checks a received HMAC-SHA256 tag in constant time.",
+            "Returns Ok(true) only when tag is the whole 32-byte tag of message under key. A different, truncated or longer tag returns Ok(false); the time taken does not reveal where a 32-byte tag differs. Missing CPU features return crypto-hmac-hardware, naming the feature.",
+            &["crypto", "hmac", "sha256", "verification", "constant-time"],
         )),
         ("sqlite", "open") => Some((
             "Opens a file database in the current working-directory scope.",
