@@ -2653,7 +2653,7 @@ fn lowered_path_list(
         .collect()
 }
 
-fn lowered_int_list_arg(
+pub(super) fn lowered_int_list_arg(
     value: Option<LoweredValue>,
     operation: &str,
     span: Span,
@@ -5492,6 +5492,19 @@ impl Evaluator {
                 match fs_module::scan_filesystem(&self.host_path(&path), exclude, span) {
                     Ok(nodes) => lowered_result_ok(lowered_value_from_runtime_any(&nodes).ok_or_else(|| {
                         RuntimeError::new("type-error", "fs.scan produced an unsupported value").with_span(span)
+                    })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::FsRemoveScanned if values.len() == 2 => {
+                let operation = "fs.remove_scanned";
+                let nodes = lowered_int_list_arg(values.get(1).cloned(), operation, span)?;
+                let LoweredValue::FsTree(tree) = &values[0] else {
+                    return Err(RuntimeError::new("type-error", "fs.remove_scanned expected FsTree").with_span(span));
+                };
+                match fs_module::remove_scanned(tree, &nodes, span) {
+                    Ok(removed) => lowered_result_ok(lowered_value_from_runtime_any(&removed).ok_or_else(|| {
+                        RuntimeError::new("type-error", "fs.remove_scanned produced an unsupported value").with_span(span)
                     })?),
                     Err(error) => lowered_result_err_value(error),
                 }

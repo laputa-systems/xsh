@@ -100,6 +100,7 @@ pub enum Type {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Path,
     List(Box<Type>),
@@ -938,7 +939,7 @@ impl Type {
             }
             Self::BuiltinParameter(_) | Self::Inference(_) | Self::Any | Self::Unknown | Self::Invalid
             | Self::Null | Self::Bool | Self::Int | Self::UInt | Self::Float | Self::Duration
-            | Self::Str | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::ErasedRecord
+            | Self::Str | Self::Bytes | Self::Digest | Self::FsTree | Self::Regex | Self::Path | Self::ErasedRecord
             | Self::DynamicModule | Self::Status | Self::EnvPathList | Self::Error | Self::ErrorFamily(_)
             | Self::ErrorVariant { .. } | Self::ErrorFacet(_) | Self::ProcessError | Self::Function(_) | Self::SchemeCallable(_)
             | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::Unit | Self::Tag(_) => {}
@@ -1179,6 +1180,7 @@ impl Type {
             BuiltinTypeName::Str => Self::Str,
             BuiltinTypeName::Bytes => Self::Bytes,
             BuiltinTypeName::Digest => Self::Digest,
+            BuiltinTypeName::FsTree => Self::FsTree,
             BuiltinTypeName::Regex => Self::Regex,
             BuiltinTypeName::Path => Self::Path,
             BuiltinTypeName::Map => Self::Map(Box::new(Self::Str), Box::new(Self::Unknown)),
@@ -1219,6 +1221,7 @@ impl Type {
             Self::Str => Some(BuiltinTypeName::Str),
             Self::Bytes => Some(BuiltinTypeName::Bytes),
             Self::Digest => Some(BuiltinTypeName::Digest),
+            Self::FsTree => Some(BuiltinTypeName::FsTree),
             Self::Regex => Some(BuiltinTypeName::Regex),
             Self::Path => Some(BuiltinTypeName::Path),
             Self::Map(_, _) => Some(BuiltinTypeName::Map),
@@ -1807,6 +1810,7 @@ impl Type {
             Self::Str => Some("Str".to_string()),
             Self::Bytes => Some("Bytes".to_string()),
             Self::Digest => Some("Digest".to_string()),
+            Self::FsTree => Some("FsTree".to_string()),
             Self::Regex => Some("Regex".to_string()),
             Self::Path => Some("Path".to_string()),
             Self::List(inner) => Some(format!("List[{}]", inner.annotation_source()?)),
@@ -1904,6 +1908,7 @@ impl fmt::Display for Type {
             Self::Str => write!(f, "Str"),
             Self::Bytes => write!(f, "Bytes"),
             Self::Digest => write!(f, "Digest"),
+            Self::FsTree => write!(f, "FsTree"),
             Self::Regex => write!(f, "Regex"),
             Self::Path => write!(f, "Path"),
             Self::List(inner) => write!(f, "List[{inner}]"),

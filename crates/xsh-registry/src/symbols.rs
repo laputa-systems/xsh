@@ -144,6 +144,7 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         | Type::Str
         | Type::Bytes
         | Type::Digest
+        | Type::FsTree
         | Type::Regex
         | Type::Path
         | Type::Status
@@ -334,6 +335,7 @@ mod tests {
             | Type::Str
             | Type::Bytes
             | Type::Digest
+            | Type::FsTree
             | Type::Regex
             | Type::Path
             | Type::Status

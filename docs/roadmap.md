@@ -12,8 +12,9 @@ above new language features and is an approved exception to the feature freeze b
 merged on 2026-12-19. The donor is ish `ea84f3e`. FS-1 is done: `crates/xsh-fs` holds the ported
 scanner, the pruned discovery behind `fs.discover`, which
 [beats `fd`](#fd-retirement-gate-owner-direction-2026-12-19), and the [deletion engine](#fs-1-deletion)
-behind `Path.remove()`. FS-2's predicate is `fs.tree_is_stale`. Next: move `sweep` discovery and
-validation onto a released XSH, then FS-3 and FS-4, in the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19).
+behind `Path.remove()`. FS-2 is done: `sweep` finds caches with `fs.discover` and validates them
+with `fs.tree_is_stale`. FS-3 and FS-4 are done. Left: time a full `sweep`, qualify XFS and ship
+`xshi` in every release, in the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19).
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
@@ -1820,9 +1821,9 @@ FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
 |---|---|---|---|---|
 | FS-0 | done | Profile `sweep` by phase on the owner's Mac. | none | [Recorded below](#fs-0-profile) |
 | FS-1 | done | Port the scanner, pruned discovery and the deletion mechanism into `crates/xsh-fs`. | FS-0 | [Recorded below](#fs-1-deletion) |
-| FS-2 | P0 | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged |
+| FS-2 | done | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged; a full run is still to be timed |
 | FS-3 | done | Refresh `xshi` parity from `c30a151` to `90ba1f58d3fd`. Every Linux scenario matches a live ish; [the record](rfc/xshi-ish-catchup.md#resumption-on-2026-12-20) lists what differs. | none | `cargo test -p xshi --features laputa-asterinas --test parity` with `XSHI_PARITY_ISH_BIN` |
-| FS-4 | P1 | Scan and delete planning [moved](#fs-4-fdu). Left: hold a large tree outside XSH values. | FS-1 | `fdu` on a whole home directory uses memory close to the pinned ish |
+| FS-4 | done | Hold a scanned tree in the engine behind `FsTree`, and plan and delete there. | FS-1 | [Recorded below](#fs-4-fdu): peak memory within 1.25× of ish on a million entries |
 
 Consumers may stream, test or index, but share one traversal engine.
 
@@ -1872,17 +1873,23 @@ the M1 Max with APFS on 2026-12-19, with the same answers:
 
 ### FS-4 `fdu`
 
-`fdu` copied its whole node list for every entry it added, so loading 9,161 entries took 28 s and
-36,045 did not finish in two minutes. `fs.scan` now returns the engine's finished tree, and planning
-and applying a deletion are linear. On 2026-12-19 on the M1 Max, APFS, `fdu --summary`:
+`fs.scan` returns an `FsTree`: one immutable value that holds the engine's index, 64 bytes and a name
+per entry. A script reads it through batched queries (`summary`, `nodes`, `children`, `ancestors`,
+`removal`) that return only the rows it asks for. `fs.remove_scanned` deletes chosen entries with two
+workers and returns the updated tree, which shares unchanged chunks with the old one. `FsTree` is a
+type of its own, like `Digest`, not a general native-object mechanism.
 
-| Entries | XSH | Installed ish | Peak memory, XSH / ish |
-|---:|---:|---:|---:|
-| 36,045 | 0.41 s | 0.34 s | 139 / 3 MB |
-| 68,475 | 0.83 s | 1.53 s | 222 / 5 MB |
+On 2026-12-20 on the M1 Max, APFS, a tree of 1,001,010 entries, peak footprint / resident memory:
 
-The node list costs about 3 KB per entry in XSH values, so a home directory of millions of entries
-still needs the tree to stay native behind a handle.
+| Operation | XSH | ish | Footprint ratio |
+|---|---:|---:|---:|
+| Delete everything through the browser | 175 / 197 MB, 84.8 s | 141 / 150 MB, 88.9 s | 1.24 |
+| `fdu --summary` | 110 / 131 MB, 2.4–2.7 s | 3 MB, 2.3 s | – |
+
+ish's summary streams and keeps no tree. An XSH applet starts at about 35 MB, and the node list in
+XSH values cost about 2.3 KB per entry. After a browser scan macOS reports 115 MB for XSH and 61 MB
+for ish, but it leaves out the pages that `realloc` moved: the same arrays allocated up front take
+106 MB in ish. Linux memory is not measured.
 
 ### FS-1 deletion
 

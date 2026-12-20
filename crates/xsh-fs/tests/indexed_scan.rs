@@ -29,7 +29,7 @@ fn indexed(tree: &Tree) -> BTreeMap<PathBuf, (NodeId, Facts)> {
             let directory = record.entry_type == EntryType::Directory;
             let facts = (
                 record.entry_type,
-                record.identity.inode,
+                record.inode,
                 if directory { 0 } else { record.apparent_bytes },
                 if directory { 0 } else { record.allocated_bytes },
                 record.modified_time().unix_seconds().unwrap(),

@@ -950,6 +950,7 @@ pub enum Value {
     Str(Arc<str>),
     Bytes(Vec<u8>),
     Digest(Box<DigestValue>),
+    FsTree(FsTreeValue),
     Regex(RegexValue),
     Path(PathValue),
     List(Vec<Value>),
@@ -1071,6 +1072,8 @@ pub struct DigestValue {
     pub algorithm: String,
     pub bytes: Vec<u8>,
 }
+
+pub use crate::modules::fs::FsTreeValue;
 
 #[derive(Clone, Debug)]
 pub struct RegexValue {
