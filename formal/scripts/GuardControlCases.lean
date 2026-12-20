@@ -125,6 +125,18 @@ def cases : List Case :=
       [.block, .loop, .callable] .continueLoop true
   ]
 
+private def patternLoopCases : List Case :=
+  let int : Ty := .primitive .integer
+  [
+    pattern "pattern-catch-all-while-int"
+      "while let _ = 1 { break }" int true,
+    pattern "pattern-catch-all-list-rest"
+      "if let [..tail] = [1] { let _ = tail }" (.list int) true,
+    pattern "pattern-catch-all-while-optional"
+      "pure choose(input: Int?) -> Int { while let item = input { return item }; 0 }"
+      (.optional int) true (some "item")
+  ]
+
 private def optionalSource := "pure choose(input: Int?) -> Int { guard let item = input else { return 31 }; item }\n"
 
 private def optionalOutcome (subject : SpecValue) : Option Nat :=
@@ -162,7 +174,7 @@ private def spelling : Ty → Option String
 
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type, optional script status"
-  for c in cases ++ optionalCases do
+  for c in cases ++ optionalCases ++ patternLoopCases do
     let (expression, type) ← match c.observed with
       | none => pure ("-", "-")
       | some (text, ty) =>
