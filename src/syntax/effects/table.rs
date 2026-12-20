@@ -113,7 +113,7 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
     },
     ModuleCallRow {
         modules: &["unix"],
-        functions: Functions::Named(&["connect_stream", "read_fd", "write_fd", "notify_ready", "poll_fds"]),
+        functions: Functions::Named(&["connect_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"]),
         linux_only: false,
         effects: &[Effect::Process, Effect::Net],
     },

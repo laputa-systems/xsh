@@ -5348,6 +5348,28 @@ impl Evaluator {
         Err(error)
     }
 
+    /// How long a wait that began at `since` may block before it services
+    /// signals again. The longer it has waited, the less often it looks, so an
+    /// idle program is seldom woken. A deadline keeps the short interval.
+    pub(super) fn idle_wait(&self, since: Instant) -> Duration {
+        use crate::runtime::process::{IDLE_WAIT_POLL, WAIT_POLL};
+        if self.within_deadlines.is_empty() {
+            (since.elapsed() / 8).clamp(WAIT_POLL, IDLE_WAIT_POLL)
+        } else {
+            WAIT_POLL
+        }
+    }
+
+    /// [`Self::idle_wait`] for a parallel worker. A deadline or a child fed by
+    /// this evaluator needs attention sooner.
+    pub(super) fn worker_wait(&self, since: Instant) -> Duration {
+        if self.process_handles.is_empty() && self.within_deadlines.is_empty() {
+            self.idle_wait(since)
+        } else {
+            Duration::from_millis(1)
+        }
+    }
+
     fn enter_cleanup_action(&mut self) -> CleanupShield {
         self.cleanup_depth += 1;
         CleanupShield(std::mem::take(&mut self.within_deadlines))

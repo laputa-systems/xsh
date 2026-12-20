@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 pub const CAPTURE_LIMIT: usize = 16 * 1024 * 1024;
 const CANCELLATION_GRACE: Duration = Duration::from_millis(150);
 pub(crate) const WAIT_POLL: Duration = Duration::from_millis(10);
+pub(crate) const IDLE_WAIT_POLL: Duration = Duration::from_millis(100);
 static PRIMARY_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static ESCALATION_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static CHILD_STATUS_AUTHORITY: OnceLock<Mutex<ChildStatusAuthority>> = OnceLock::new();

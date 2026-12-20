@@ -1862,6 +1862,7 @@
         "UnixConnectStream",
         "UnixReadFd",
         "UnixWriteFd",
+        "UnixWriteAllFd",
         "UnixSeekFd",
         "UnixFadvise",
         "UnixCpuFeatures",
