@@ -123,3 +123,17 @@ test test_basenc_base58_leading_zeros_keep_nonzero_suffix { |ctx|
     assert result.stdout == example.encoded
   }
 }
+
+
+test test_basenc_byte_lookup_preserves_garbage_and_padding { |ctx|
+  let bad = invoke(ctx, ["--base64", "-d"], b"Zm9v\xffYmFy")?
+  assert bad.status == 1
+  assert bad.stdout == b"foo"
+  assert bad.stderr == "basenc: invalid input\n"
+  let skipped = invoke(ctx, ["--base64", "-di"], b"MTIzNA==\xffQUJD")?
+  assert skipped.status == 0, skipped.stderr
+  assert skipped.stdout == b"1234ABC"
+  let hex = invoke(ctx, ["--base16", "-di"], b"61aB\xffCd")?
+  assert hex.status == 0, hex.stderr
+  assert hex.stdout == b"a\xab\xcd"
+}
