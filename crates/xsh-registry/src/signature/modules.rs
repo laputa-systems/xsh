@@ -811,6 +811,19 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "pack_float",
+            sig(
+                vec![
+                    param("value", Type::Float),
+                    param("format", Type::Str),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::BytesPackFloat,
+            ),
+        ),
+        (
             "unpack_float",
             sig(
                 vec![

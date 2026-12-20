@@ -730,6 +730,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The input length must match the requested width and the selected signedness is explicit.",
             &["bytes", "decoding", "endian"],
         )),
+        ("bytes", "pack_float") => Some((
+            "Encodes a floating-point value as binary bytes.",
+            "Choose binary16, bfloat16, binary32, or binary64 and little or big endian. Rounds to nearest with ties to even, preserves signed zero, overflows to signed infinity, and emits a canonical positive quiet NaN.",
+            &["bytes", "encoding", "float", "endian"],
+        )),
         ("bytes", "unpack_float") => Some((
             "Decodes a floating-point value from binary bytes.",
             "format is binary16, bfloat16, binary32, or binary64; endian is little or big. offset is a nonnegative byte offset, and the selected value must fit within data.",

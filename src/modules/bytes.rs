@@ -256,14 +256,12 @@ pub(crate) fn unpack_int_be(
     unpack_int(bytes, offset, width, false, span)
 }
 
-pub(crate) fn unpack_float(
-    bytes: &[u8],
-    offset: i64,
+fn float_layout(
     format: &str,
     endian: &str,
+    kind: &'static str,
     span: Span,
-) -> Result<f64, RuntimeError> {
-    let kind = "bytes-unpack-float";
+) -> Result<(usize, bool), RuntimeError> {
     let width = match format {
         "binary16" | "bfloat16" => 2,
         "binary32" => 4,
@@ -281,6 +279,68 @@ pub(crate) fn unpack_float(
         "big" => false,
         _ => return Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
     };
+    Ok((width, little_endian))
+}
+
+// Round directly from binary64. Going through binary32 rounds some values
+// just above or below a 16-bit midpoint to the midpoint itself.
+fn narrow_float(value: f64, fraction_bits: u32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 48) & 0x8000) as u16;
+    let infinity = (0x7fff_u16 >> fraction_bits) << fraction_bits;
+    if value.is_nan() {
+        return infinity | (1 << (fraction_bits - 1));
+    }
+    let bias = (1 << (14 - fraction_bits)) - 1;
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 + bias;
+    if exponent > 2 * bias {
+        return sign | infinity;
+    }
+    if exponent < -(fraction_bits as i32) {
+        return sign;
+    }
+    let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let shift = 52 - fraction_bits + (1 - exponent).max(0) as u32;
+    let retained = significand >> shift;
+    let remainder = significand & ((1 << shift) - 1);
+    let halfway = 1 << (shift - 1);
+    let increment = remainder > halfway || (remainder == halfway && retained & 1 != 0);
+    let base = ((exponent - 1).max(0) as u16) << fraction_bits;
+    sign | (base + retained as u16 + u16::from(increment))
+}
+
+pub(crate) fn pack_float(
+    value: f64,
+    format: &str,
+    endian: &str,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let (width, little_endian) = float_layout(format, endian, "bytes-pack-float", span)?;
+    let bits = match format {
+        "binary16" => u64::from(narrow_float(value, 10)),
+        "bfloat16" => u64::from(narrow_float(value, 7)),
+        "binary32" if value.is_nan() => 0x7fc0_0000,
+        "binary32" => u64::from((value as f32).to_bits()),
+        "binary64" if value.is_nan() => 0x7ff8_0000_0000_0000,
+        "binary64" => value.to_bits(),
+        _ => unreachable!("format validated above"),
+    };
+    if little_endian {
+        Ok(bits.to_le_bytes()[..width].to_vec())
+    } else {
+        Ok(bits.to_be_bytes()[8 - width..].to_vec())
+    }
+}
+
+pub(crate) fn unpack_float(
+    bytes: &[u8],
+    offset: i64,
+    format: &str,
+    endian: &str,
+    span: Span,
+) -> Result<f64, RuntimeError> {
+    let kind = "bytes-unpack-float";
+    let (width, little_endian) = float_layout(format, endian, kind, span)?;
     if offset < 0 {
         return Err(RuntimeError::new(kind, "offset cannot be negative").with_span(span));
     }
@@ -846,6 +906,34 @@ mod tests {
 
     fn test_span() -> Span {
         Span::new(SourceId::new(0), 0, 0)
+    }
+
+    #[test]
+    fn float16_encodings_and_rounding_boundaries() {
+        for (format, nan, infinity) in [("binary16", 0x7e00, 0x7c00), ("bfloat16", 0x7fc0, 0x7f80)] {
+            let decode = |bits: u16| {
+                unpack_float(&bits.to_be_bytes(), 0, format, "big", test_span()).unwrap()
+            };
+            let check = |value: f64, expected: u16| {
+                let bytes = pack_float(value, format, "little", test_span()).unwrap();
+                assert_eq!(bytes, expected.to_le_bytes(), "{format} {value:?}");
+            };
+            for bits in 0..=u16::MAX {
+                let value = decode(bits);
+                check(value, if value.is_nan() { nan } else { bits });
+            }
+            for lower in 0..infinity {
+                let upper = lower + 1;
+                let midpoint = if upper == infinity {
+                    decode(lower) + (decode(lower) - decode(lower - 1)) / 2.0
+                } else {
+                    (decode(lower) + decode(upper)) / 2.0
+                };
+                check(midpoint.next_down(), lower);
+                check(midpoint, lower + (lower & 1));
+                check(midpoint.next_up(), upper);
+            }
+        }
     }
 
     #[test]

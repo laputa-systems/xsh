@@ -43,6 +43,7 @@ pub enum RuntimeOp {
     BytesPackBe,
     BytesUnpackLe,
     BytesUnpackBe,
+    BytesPackFloat,
     BytesUnpackFloat,
     BytesReadAt,
     BytesResize,

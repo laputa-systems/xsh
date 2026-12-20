@@ -6865,6 +6865,17 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::BytesPackFloat if values.len() == 3 => {
+                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;
+                let format = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;
+                let Some(LoweredValue::Float(value)) = values.pop() else {
+                    return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
+                };
+                match bytes_module::pack_float(value.0, &format, &endian, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::BytesUnpackFloat if values.len() == 4 => {
                 let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_float", span)?;
                 let offset = lowered_int_arg(values.get(1).cloned(), "bytes.unpack_float", span)?;

@@ -1,3 +1,17 @@
+test test_pack_float {
+  assert bytes.pack_float(1.5, "binary16", "big")? == b"\x3e\0"
+  assert bytes.pack_float(1.5, "bfloat16", "little")? == b"\xc0\x3f"
+  assert bytes.pack_float(-0.0, "binary32", "little")? == b"\0\0\0\x80"
+  assert bytes.pack_float(1.5, "binary64", "big")? == b"\x3f\xf8\0\0\0\0\0\0"
+  assert bytes.pack_float(65520.0, "binary16", "big")? == b"\x7c\0"
+  assert bytes.pack_float(1.0004882812500002, "binary16", "big")? == b"\x3c\x01"
+  assert bytes.pack_float(1.0039062500000002, "bfloat16", "big")? == b"\x3f\x81"
+  let nan = bytes.unpack_float(b"\xff\xff", 0, "binary16", "big")?
+  assert bytes.pack_float(nan, "binary32", "big")? == b"\x7f\xc0\0\0"
+  test.error_kind(bytes.pack_float(1.0, "float", "big"), "bytes-pack-float")
+  test.error_kind(bytes.pack_float(1.0, "binary16", "native"), "bytes-pack-float")
+}
+
 test test_bytes_from_text_preserves_utf8_and_trimmed_view_bounds {
   assert bytes.from_text("") == b""
   assert bytes.from_text("é\0🙂") == b"\xc3\xa9\0\xf0\x9f\x99\x82"

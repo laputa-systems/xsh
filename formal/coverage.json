@@ -1782,6 +1782,7 @@
         "BytesPackBe",
         "BytesUnpackLe",
         "BytesUnpackBe",
+        "BytesPackFloat",
         "BytesUnpackFloat",
         "BytesReadAt",
         "BytesResize",
