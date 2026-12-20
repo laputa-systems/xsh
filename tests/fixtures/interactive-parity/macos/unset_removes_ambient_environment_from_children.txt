@@ -6,6 +6,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 env
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 grep
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame after_unset cursor=7,20
 |testuser@<HOST> ~ $ env | grep AMBIENT
@@ -18,6 +20,12 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 env
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 grep
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 unset
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 env
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 grep
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

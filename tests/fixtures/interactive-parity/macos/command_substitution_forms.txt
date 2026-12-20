@@ -36,6 +36,7 @@
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo   spaced   out)"
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame failing_substitution cursor=12,20
 |testuser@<HOST> ~ $ echo a$(echo b)c `echo d`e
@@ -57,6 +58,7 @@
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo   spaced   out)"
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -83,6 +85,7 @@
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo   spaced   out)"
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

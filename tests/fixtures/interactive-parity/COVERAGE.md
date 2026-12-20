@@ -3,7 +3,7 @@
 Covers the `#[test]` lists in the `tests/` directory of [ish](https://github.com/joshuarli/ish) at
 `90ba1f58d3fd`. A scenario name
 means `crates/xshi/tests/parity/` records it from ish and requires xshi to
-match. `known-gap` entries are listed in `known-gaps.txt` with the owning code.
+match. `known-gap` entries are listed in `<os>/known-gaps.txt` with the owning code.
 
 ## tests/pty.rs (206)
 

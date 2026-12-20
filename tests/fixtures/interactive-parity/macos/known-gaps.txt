@@ -1,0 +1,13 @@
+# A scenario listed here must still differ from its ish golden. Each entry
+# names the code that owns the remaining difference.
+command_lookup_classifies_ish_commands_with_empty_path	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+completion_offers_git_refs_remotes_and_builtin_options	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_copy_uses_current_store_and_prefix_tmpdir_values	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_broken_stderr_cancels_bounded_work_and_keeps_the_prompt_usable	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_copy_and_move_lists_keep_successes_and_continue_after_failures	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_exact_targets_and_into_directories_preserve_real_bytes	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_quick_no_progress_copy_stays_quiet	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_redirections_prevent_failed_transfers_and_capture_stderr	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_rsync_interactive	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_standalone_negation_runs_in_the_shell_process	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs
+native_fs_static_dynamic_and_nested_fork_contexts_refuse_before_redirections	crates/xsh-root/src/transfer/unsupported.rs: cp, mv and rsync are the system's programs

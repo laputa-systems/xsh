@@ -13,8 +13,7 @@ Related documents:
 - `docs/DESIGN.md` records the design principles, stream performance advice and
   what XSH leaves out on purpose; it is not a contract.
 - `docs/SPEC-INTERACTIVE.md` is the contract for the interactive shell `xshi`.
-  Its interactive implementation requires the `laputa-asterinas` feature of
-  the `xshi` crate. It does not change how `.xsh` files parse, check, or run.
+  It does not change how `.xsh` files parse, check, or run.
 - `xsht api` lists the standard modules, methods and records with full
   signatures and details (`xsht api summary` lists every module).
   `xsht help COMMAND` prints command help and `xsht lint --list` the lint

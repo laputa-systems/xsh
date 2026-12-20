@@ -5,11 +5,6 @@ runner and `xsht` remains tooling-only. Interactive conveniences exist only
 inside `xshi`; they must not change `.xsh` script syntax, checking, runtime
 behavior, examples, docs generation, or tooling.
 
-The interactive implementation is enabled by the `laputa-asterinas` Cargo
-feature, which Laputa opts into only for its Asterinas shell guest. Builds
-without that feature retain a small executable stub and do not compile the
-interactive shell.
-
 ## 1. Reference Shell And Deviations
 
 `xshi` is behaviorally the `ish` shell built on XSH's process,
@@ -29,8 +24,9 @@ These differences remain:
 - `-c COMMAND` refuses the control flow, functions, `${NAME:-WORD}` operators,
   and `ulimit` that `ish -c` accepts.
 - XSH source (§5) and the operators `|&`, `&>`, and `&>>` are additions.
-- `cp`, `mv`, `rsync`, and `rmrf` need Linux, and refuse a replacement the file
-  system cannot make atomic; `ish` asks first.
+- On Linux, `cp`, `mv`, `rsync`, and `rmrf` refuse a replacement the file system
+  cannot make atomic; `ish` asks first. On macOS, `cp`, `mv`, and `rsync` are the
+  system's programs, and `rmrf` deletes without a journal.
 - `fdu` always deletes without a journal and has no `--guarded-delete`.
 
 Messages name the shell (`xshi:`), session state lives under the `xshi` names
@@ -421,7 +417,7 @@ with `` `NAME` is not supported `` and status `2`; `bg` is not a builtin. Any
 - `copy-scrollback` copies the session's typed lines to the clipboard (OSC 52).
 - `z QUERY` jumps to the best frecency match among directories recorded by
   `cd` and `z` in history and announces the destination on stderr.
-- `cp`, `mv`, `rsync`, and `rmrf` run in the shell process on XSH's internal
+- On Linux, `cp`, `mv`, `rsync`, and `rmrf` run in the shell process on XSH's internal
   transfer engine, with the reference shell's option grammar, operand mapping,
   and diagnostics. A copy is staged beside its destination and published by
   rename; a move renames within one file system and otherwise copies, then

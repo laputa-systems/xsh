@@ -161,8 +161,8 @@ Linux shipping `xsh` and `xsht` select `xsh-allocator` explicitly in
 `dev/targets.xsh`. Their default Cargo builds select it too. A no-default
 build that does not specify `allocator-bun` keeps the system allocator,
 including Laputa's Linux seed `xsh`. Other platforms use the system allocator
-regardless of feature selection. Interactive Asterinas `xshi` also uses the system allocator. The normal
-distribution ships its disabled stub. The jemalloc package in `Dockerfile.test` is preloaded into compiler
+regardless of feature selection. `xshi` also uses the system allocator.
+The jemalloc package in `Dockerfile.test` is preloaded into compiler
 steps only; no shipping product links it.
 
 If the Linux cutover regresses guest boot, correctness or bounded allocation,

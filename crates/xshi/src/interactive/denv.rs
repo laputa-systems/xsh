@@ -2190,8 +2190,7 @@ mod tests {
 
         assert!(!data.join(&own).exists());
         assert!(data.join(&live).exists());
-        if namespace != 1 {
-            assert!(data.join(&foreign).exists());
-        }
+        let hosts_have_namespaces = namespace != 0;
+        assert_eq!(data.join(&foreign).exists(), hosts_have_namespaces && namespace != 1);
     }
 }

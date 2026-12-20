@@ -305,6 +305,7 @@ mod tests {
         assert_eq!(command_words("gco ", &aliases), Some(words("git", &[Some("checkout")])));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn help_options_name_flags_but_not_placeholders() {
         let help = super::super::builtin::help("cp").unwrap();
@@ -318,6 +319,7 @@ mod tests {
         assert!(!options.contains(&"-SIGNAL"), "{options:?}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn builtin_options_complete_exclusively() {
         let mut comp = Completions::new();

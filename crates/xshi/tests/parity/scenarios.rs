@@ -5,8 +5,9 @@
 use super::{Fixture, Live, key, paste, run_scenario};
 
 macro_rules! parity {
-    ($name:ident, $fixture:expr, $script:expr) => {
+    ($(#[$attribute:meta])* $name:ident, $fixture:expr, $script:expr) => {
         #[test]
+        $(#[$attribute])*
         fn $name() {
             let fixture: Fixture = $fixture;
             run_scenario(stringify!($name), &fixture, $script);

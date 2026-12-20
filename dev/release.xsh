@@ -48,11 +48,10 @@ export proc smoke(ctx: context.Context) [fs, process, error, io] -> Result[Unit,
     ),
   )
   print f"[release-xshi-smoke target={ctx.target.triple}] {xshi} --no-config -c"
-  cd (ctx.root) {
-    let stub = run.capture --text $xshi --no-config -c "print \"ok\""
-    if ! stub.status.exited_with(1) or stub.stdout != ""
-      or "disabled" not in stub.stderr or "laputa-asterinas" not in stub.stderr {
-      let detail = f"xshi did not reject interactive execution as the distribution stub: {stub.stderr}"
+  cd (p"/") {
+    let ran = run.capture --text $xshi --no-config -c "echo ok"
+    if ! ran.status.ok or ran.stdout != "ok\n" or ran.stderr != "" {
+      let detail = f"xshi did not run a command: {ran.stderr}"
       eprint $detail
       return Err(
         stages.StageError.Failed(

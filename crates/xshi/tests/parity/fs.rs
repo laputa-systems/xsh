@@ -283,6 +283,7 @@ parity!(
 );
 
 parity!(
+    #[cfg_attr(not(target_os = "linux"), ignore = "xshi runs the system's cp there")]
     native_fs_ctrl_c_during_copy_returns_130_to_a_usable_prompt,
     cancellable_tree(),
     |sh: &mut Live| {
@@ -304,6 +305,7 @@ parity!(
 );
 
 parity!(
+    #[cfg_attr(not(target_os = "linux"), ignore = "xshi runs the system's cp there")]
     native_fs_ctrl_z_is_ignored_during_copy_and_external_job_control_still_works,
     cancellable_tree().executable(
         "bin/sleep",
@@ -348,12 +350,14 @@ fn signalled_copy(sh: &mut Live, signal: i32) {
 }
 
 parity!(
+    #[cfg_attr(not(target_os = "linux"), ignore = "xshi runs the system's cp there")]
     native_fs_sigterm_cancels_and_restores_the_terminal,
     cancellable_tree(),
     |sh: &mut Live| signalled_copy(sh, libc::SIGTERM)
 );
 
 parity!(
+    #[cfg_attr(not(target_os = "linux"), ignore = "xshi runs the system's cp there")]
     native_fs_sighup_cancels_and_restores_the_terminal,
     cancellable_tree(),
     |sh: &mut Live| signalled_copy(sh, libc::SIGHUP)
