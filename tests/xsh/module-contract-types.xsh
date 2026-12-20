@@ -617,7 +617,7 @@ test test_contract_meets_another_where_its_text_guarantees_it { |ctx|
 
 test test_annotated_module_return_keeps_each_static_import_origin { |ctx|
   let root = test.temp_dir(ctx, name: "contract-module-return-join")?
-  fp"{root}/settings.xsh".write("##! Settings.\n## Plain settings.\nexport type Bare = {name: Str, level: Int}\n")
+  fp"{root}/settings.xsh".write("##! Settings.\n## Plain settings.\nexport type Bare = {name: Str, level: Int}\n## Settings with a distinct defaulted schema.\nexport type Defaults = {name: Str, level: Int = 1}\n")
   let first = """##! First tuner.
 use settings
 ## First adjustment.
@@ -630,6 +630,11 @@ export pure tune(s: settings.Bare) -> settings.Bare { {name: s.name, level: s.le
 """
   fp"{root}/first.xsh".write(first)
   fp"{root}/second.xsh".write(second)
+  fp"{root}/wrong_schema.xsh".write("""##! Wrong schema.
+use settings
+## An adjustment with a structurally equal but incompatible declaration.
+export pure tune(s: settings.Defaults) -> settings.Defaults { s }
+""")
   let declaration = """use settings
 use first
 use second
@@ -660,11 +665,20 @@ print need(if b { bound } else { second })
 pure pick(b: Bool) -> C { if b { bound } else { 42 } }
 print level(pick(false))
 """
+  let wrong_schema = """
+use wrong_schema
+pure pick(b: Bool) -> C { if b { bound } else { wrong_schema } }
+print level(pick(false))
+"""
   let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
   assert test.expect(ctx, declaration + direct, status: 0, env:)?.stdout == "1\n2\n"
   assert test.expect(ctx, declaration + single_tail, status: 0, env:)?.stdout == "2\n"
   assert test.expect(ctx, declaration + binding, status: 0, env:)?.stdout == "1\n2\n"
   assert test.expect(ctx, declaration + joined, status: 0, env:)?.stdout == "1\n"
   test.expect(ctx, declaration + wrong, status: 2, stderr: ["check.type-mismatch"], env:)?
+  test.expect(ctx, declaration + wrong_schema, status: 2, stderr: [
+    "check.type-mismatch",
+    "does not satisfy the contract's schema declarations",
+  ], env:)?
   Ok()
 }
