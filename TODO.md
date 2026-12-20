@@ -623,15 +623,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-536 · P3 · No cryptographic random source
-
-- **Area:** Stdlib
-- **Where:** `random.bytes` (documented as non-cryptographic); niceforge scripts/dogfood-ci.mjs uses crypto.randomBytes for tokens
-- **Problem:** XSH has no CSPRNG, so scripts that mint tokens, nonces or secret file names (niceforge's dogfood-ci.mjs) cannot be ported without shelling out to another tool.
-- **Recommendation:** Add `random.secure_bytes(n)` backed by getrandom(2) on Linux and getentropy on macOS, failing rather than falling back.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process

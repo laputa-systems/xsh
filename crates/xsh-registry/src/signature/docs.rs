@@ -134,7 +134,7 @@ fn module_docs(module: &str) -> ApiDocs {
             "ELF file-format inspection and dynamic dependency metadata.",
             "",
         ),
-        "random" => ("Non-cryptographic pseudorandom bytes.", ""),
+        "random" => ("Cryptographic and non-cryptographic random bytes.", "Use random.secure_bytes for keys, tokens and other secrets, and random.bytes for test data."),
         "env" => (
             "Environment variable and PATH manipulation.",
             "Environment changes are explicit values or lexical overlays.",
@@ -799,6 +799,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Returns `count` non-cryptographic pseudorandom bytes. Not suitable for keys, tokens or other secrets.",
             "A negative count returns an error; zero returns empty bytes. Requires the env effect.",
             &["random", "bytes"],
+        )),
+        ("random", "secure_bytes") => Some((
+            "Returns `count` bytes from the operating system's cryptographic random source.",
+            "Suitable for keys, tokens, nonces and secret file names. Uses getrandom(2) on Linux, which waits until the kernel source is seeded, and getentropy on macOS. Fails rather than using a weaker source. A negative count returns an error; zero returns empty bytes. Requires the env effect.",
+            &["random", "bytes", "secure", "token", "key"],
         )),
         ("env", "get") => Some((
             "Reads one environment variable as text.",

@@ -800,4 +800,5 @@ pub enum RuntimeOp {
     ProcessHandleReadStdoutLine,
     CryptoHmacSha256,
     CryptoHmacSha256Verify,
+    RandomSecureBytes,
 }

@@ -1439,7 +1439,10 @@ fn ssh_module() -> ModuleSig {
 }
 
 fn random_module() -> ModuleSig {
-    module_sig(vec![("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes))])
+    module_sig(vec![
+        ("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes)),
+        ("secure_bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomSecureBytes)),
+    ])
 }
 
 fn env_module() -> ModuleSig {

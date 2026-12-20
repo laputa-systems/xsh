@@ -6720,6 +6720,13 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::RandomSecureBytes if values.len() == 1 => {
+                let count = lowered_int_arg(values.pop(), "random.secure_bytes", span)?;
+                match crate::modules::random::secure_bytes(count, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::BytesHuman if values.len() == 1 => {
                 let size = lowered_int_arg(values.pop(), "bytes.human", span)?;
                 LoweredValue::Str(bytes_module::human(size).into())
