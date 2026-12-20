@@ -4061,7 +4061,7 @@ fn lowered_status_segment_record(segment: &ProcessSegmentStatus) -> LoweredValue
 }
 
 fn lowered_fs_root_dir<'a>(
-    roots: &'a [Option<super::OwnedHostCapability>],
+    roots: &'a std::collections::BTreeMap<usize, super::OwnedHostCapability>,
     owner: &Arc<()>,
     root: &LoweredValue,
     span: Span,
@@ -4070,16 +4070,16 @@ fn lowered_fs_root_dir<'a>(
     let Some(slot) = id
         .checked_sub(1)
         .and_then(|index| usize::try_from(index).ok())
-        .and_then(|index| roots.get(index))
+        .and_then(|index| roots.get(&index))
     else {
         return Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span));
     };
-    slot.as_ref()
-        .and_then(|owned| match &owned.value {
-            super::HostCapability::Root(root) => Some(root.root()),
-            super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => None,
-        })
-        .ok_or_else(|| RuntimeError::new("fs-root", "root handle is not active").with_span(span))
+    match &slot.value {
+        super::HostCapability::Root(root) => Ok(root.root()),
+        super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
+            Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span))
+        }
+    }
 }
 
 fn read_link_path(path: &Path) -> std::io::Result<PathBuf> {

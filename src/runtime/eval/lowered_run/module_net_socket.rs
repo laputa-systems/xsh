@@ -511,17 +511,17 @@ impl Evaluator {
     }
 
     fn socket(&self, index: usize) -> io::Result<&NetSocket> {
-        match self.host_capabilities.get(index) {
-            Some(Some(super::super::OwnedHostCapability { value: super::super::HostCapability::Socket(socket), .. })) => Ok(socket),
+        match self.host_capabilities.get(&index) {
+            Some(super::super::OwnedHostCapability { value: super::super::HostCapability::Socket(socket), .. }) => Ok(socket),
             _ => Err(io::Error::new(ErrorKind::NotConnected, "the socket is closed")),
         }
     }
 
     fn connection(&mut self, index: usize) -> io::Result<&mut Connection> {
-        match self.host_capabilities.get_mut(index) {
-            Some(Some(super::super::OwnedHostCapability {
+        match self.host_capabilities.get_mut(&index) {
+            Some(super::super::OwnedHostCapability {
                 value: super::super::HostCapability::Socket(NetSocket::TcpConnection(connection)), ..
-            })) => Ok(connection),
+            }) => Ok(connection),
             _ => Err(io::Error::new(ErrorKind::NotConnected, "the socket is closed")),
         }
     }
