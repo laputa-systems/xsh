@@ -15872,6 +15872,95 @@ mod tests {
     }
 
     #[test]
+    fn typed_scalar_tree_reads_canonical_roots_and_keeps_local_short_circuit() {
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program(
+                "pure probe(n: Int, enabled: Bool) -> Bool { let result = enabled and 20 / n == 2; return result }\n",
+            );
+            program.symbol_owner().with_current(|| {
+                let span = Span::at(source_id, 0);
+                let execution = program.function_view(
+                    LoweredFunctionKey::Name(Name::intern("probe")), CallableKind::Pure,
+                ).unwrap().unwrap().execution().unwrap();
+                let expression = function_instruction(&program, &execution, FullTag::BoolAnd);
+                assert!(execution.is_in_place(expression));
+                let int_read = function_instruction(&program, &execution, FullTag::IntSlot);
+                let bool_read = function_instruction(&program, &execution, FullTag::BoolSlot);
+                let (tag, payload) = execution.instruction_id(int_read).unwrap();
+                let IntView::Slot(int_slot) = IntView::decode(&execution, tag, payload).unwrap()
+                else { panic!("integer slot expected") };
+                let (tag, payload) = execution.instruction_id(bool_read).unwrap();
+                let BoolView::Slot(bool_slot) = BoolView::decode(&execution, tag, payload).unwrap()
+                else { panic!("boolean slot expected") };
+                let identity = |name: &str, start| RuntimeBindingIdentity {
+                    namespace: program.binding_namespace(),
+                    name: name.into(),
+                    source: "typed-probe".into(),
+                    start,
+                    len: 1,
+                    owner: None,
+                };
+                for forced in [false, true] {
+                    let mut evaluator = Evaluator::new(Vec::new());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = forced;
+                    let removed = identity("removed", 0);
+                    let enabled = identity("enabled", 1);
+                    let n = identity("n", 2);
+                    let decoy = identity("decoy", 3);
+                    let store = Arc::make_mut(&mut evaluator.binding_values);
+                    let binding = |value| Binding { value, revision: 0, mutable: true };
+                    store.insert(removed.clone(), binding(LoweredValue::Int(0)));
+                    store.insert(enabled.clone(), binding(LoweredValue::Bool(true)));
+                    store.insert(n.clone(), binding(LoweredValue::Int(10)));
+
+                    let mut mirrors = vec![LoweredValue::Unit; int_slot.max(bool_slot) + 1];
+                    mirrors[int_slot] = LoweredValue::Int(0);
+                    mirrors[bool_slot] = LoweredValue::Bool(false);
+                    let mut bindings = Vec::new();
+                    bindings.resize_with(mirrors.len(), || None);
+                    for (slot, identity, kind) in [
+                        (int_slot, n.clone(), LoweredType::Int),
+                        (bool_slot, enabled.clone(), LoweredType::Bool),
+                    ] {
+                        bindings[slot] = Some(RootBinding {
+                            index: store.get_index_of(&identity).unwrap(),
+                            identity,
+                            kind,
+                            keys_revision: evaluator.binding_keys_revision,
+                            write_revision: 0,
+                        });
+                    }
+                    evaluator.indexed_root_slots = Some(IndexedRootSlots {
+                        address: mirrors.as_ptr() as usize,
+                        scope_revision: evaluator.scope_write_revision,
+                        bindings,
+                        faults: Vec::new(),
+                    });
+                    let old_index = store.get_index_of(&n).unwrap();
+                    store.swap_remove(&removed).unwrap();
+                    store.insert(decoy.clone(), binding(LoweredValue::Int(0)));
+                    assert_eq!(store.get_index(old_index).unwrap().0, &decoy);
+                    evaluator.binding_keys_revision += 1;
+
+                    let mut locals = mirrors.clone();
+                    let evaluate = |evaluator: &mut Evaluator, slots: &mut [LoweredValue]| {
+                        evaluator.eval_indexed_expr(&execution, expression, slots, span).unwrap()
+                    };
+                    assert!(matches!(evaluate(&mut evaluator, &mut mirrors),
+                        ControlFlow::Continue(LoweredValue::Bool(true))), "forced={forced}");
+                    assert!(matches!(evaluate(&mut evaluator, &mut locals),
+                        ControlFlow::Continue(LoweredValue::Bool(false))), "forced={forced}");
+                    assert!(matches!(mirrors[int_slot], LoweredValue::Int(0)));
+                    assert!(matches!(mirrors[bool_slot], LoweredValue::Bool(false)));
+                }
+            });
+        });
+    }
+
+    #[test]
     fn failed_root_refresh_runs_defer_and_returns_error_once() {
         use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
         crate::runtime::eval::run_eval(|| {

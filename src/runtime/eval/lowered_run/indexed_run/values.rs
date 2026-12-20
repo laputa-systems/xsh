@@ -1,4 +1,5 @@
-use crate::runtime::eval::CoverageOutcome;
+use crate::runtime::eval::{CoverageCounts, CoverageOutcome};
+use std::borrow::Cow;
 use super::{
     Arc, AssertionFailure, BTreeMap, BinaryOp, ControlFlow, Evaluator,
     FullExecution, FullTag, LoweredValue, Name, RuntimeError, Span, StmtFlow,
@@ -610,7 +611,8 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<ControlFlow<LoweredValue, i64>, RuntimeError> {
-        match eval_indexed_typed_scalar(execution, instruction, slots, call_span, true, self.coverage.as_ref())? {
+        let mut operands = TypedOperands::new(self, slots);
+        match eval_indexed_typed_scalar(execution, instruction, &mut operands, call_span, true)? {
             TypedScalarValue::Int(value) => Ok(ControlFlow::Continue(value)),
             TypedScalarValue::Bool(_) => Err(RuntimeError::new(
                 "indexed-ir",
@@ -627,7 +629,8 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<ControlFlow<LoweredValue, bool>, RuntimeError> {
-        match eval_indexed_typed_scalar(execution, instruction, slots, call_span, false, self.coverage.as_ref())? {
+        let mut operands = TypedOperands::new(self, slots);
+        match eval_indexed_typed_scalar(execution, instruction, &mut operands, call_span, false)? {
             TypedScalarValue::Bool(value) => Ok(ControlFlow::Continue(value)),
             TypedScalarValue::Int(_) => Err(RuntimeError::new(
                 "indexed-ir",
@@ -696,19 +699,48 @@ enum TypedScalarWork {
     },
 }
 
+// These trees run without calling user code. The frame address, not its
+// ownership mode, selects the binding store: an explicit frame can lend the
+// active driver slots or own locals that happen to use the same slot number.
+struct TypedOperands<'a> {
+    evaluator: &'a mut Evaluator,
+    slots: &'a mut [LoweredValue],
+    root_frame: bool,
+}
+
+impl<'a> TypedOperands<'a> {
+    fn new(evaluator: &'a mut Evaluator, slots: &'a mut [LoweredValue]) -> Self {
+        let root_frame = evaluator.indexed_root_slots.as_ref()
+            .is_some_and(|root| root.address == slots.as_ptr() as usize);
+        Self { evaluator, slots, root_frame }
+    }
+
+    #[inline]
+    fn value(&mut self, slot: usize, span: Span) -> Result<Cow<'_, LoweredValue>, RuntimeError> {
+        if self.root_frame {
+            self.evaluator.indexed_slot_view(self.slots, slot, span, false)
+        } else {
+            Ok(Cow::Borrowed(&self.slots[slot]))
+        }
+    }
+
+    fn coverage(&self) -> Option<&CoverageCounts> {
+        self.evaluator.coverage.as_ref()
+    }
+}
+
 fn eval_indexed_typed_scalar(
     execution: &FullExecution<'_>,
     instruction: u32,
-    slots: &mut [LoweredValue],
+    operands: &mut TypedOperands<'_>,
     call_span: Span,
     integer: bool,
-    coverage: Option<&crate::runtime::eval::CoverageCounts>,
 ) -> Result<TypedScalarValue, RuntimeError> {
     if integer {
-        return eval_typed_int_tree(execution, instruction, slots, call_span, coverage, TYPED_INT_TREE_DEPTH)
+        return eval_typed_int_tree(execution, instruction, operands, call_span, TYPED_INT_TREE_DEPTH)
             .map(TypedScalarValue::Int);
     }
-    eval_typed_scalar_work(execution, TypedScalarWork::Bool(instruction), slots, call_span, coverage)
+    eval_typed_scalar_work(execution, TypedScalarWork::Bool(instruction), operands, call_span)
 }
 
 const TYPED_INT_TREE_DEPTH: u8 = 48;
@@ -716,13 +748,12 @@ const TYPED_INT_TREE_DEPTH: u8 = 48;
 fn eval_typed_int_tree(
     execution: &FullExecution<'_>,
     instruction: u32,
-    slots: &mut [LoweredValue],
+    operands: &mut TypedOperands<'_>,
     call_span: Span,
-    coverage: Option<&crate::runtime::eval::CoverageCounts>,
     depth: u8,
 ) -> Result<i64, RuntimeError> {
     if depth == 0 {
-        return match eval_typed_scalar_work(execution, TypedScalarWork::Int(instruction), slots, call_span, coverage)? {
+        return match eval_typed_scalar_work(execution, TypedScalarWork::Int(instruction), operands, call_span)? {
             TypedScalarValue::Int(value) => Ok(value),
             TypedScalarValue::Bool(_) => Err(typed_scalar_stack_error("integer result", call_span)),
         };
@@ -730,28 +761,28 @@ fn eval_typed_int_tree(
     let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
     match IntView::decode(execution, tag, payload).map_err(|error| indexed_error(error, call_span))? {
         IntView::Int(value) => Ok(value),
-        IntView::Slot(slot) => typed_int_slot(slots, slot, call_span),
+        IntView::Slot(slot) => typed_int_slot(operands.value(slot, call_span)?.as_ref(), call_span),
         IntView::Binary { op, left, right, span } => {
-            let left = eval_typed_int_tree(execution, left.raw(), slots, call_span, coverage, depth - 1)?;
-            let right = match eval_typed_int_tree(execution, right.raw(), slots, call_span, coverage, depth - 1) {
+            let left = eval_typed_int_tree(execution, left.raw(), operands, call_span, depth - 1)?;
+            let right = match eval_typed_int_tree(execution, right.raw(), operands, call_span, depth - 1) {
                 Ok(right) => right,
                 Err(error) => return Err(right_operand_failure(execution, right.raw(), error, span)),
             };
             checked_int_binary(op, left, right, span)
         }
-        IntView::StrByteLenSlot { slot, span } => lowered_str_byte_len_value(&slots[slot], span),
-        IntView::StrCountLinesSlot { slot, span } => lowered_str_count_lines_value(&slots[slot], span),
-        IntView::FieldSlot { slot, field, span } => typed_int_field(execution, &slots[slot], field, span),
+        IntView::StrByteLenSlot { slot, span } => lowered_str_byte_len_value(operands.value(slot, span)?.as_ref(), span),
+        IntView::StrCountLinesSlot { slot, span } => lowered_str_count_lines_value(operands.value(slot, span)?.as_ref(), span),
+        IntView::FieldSlot { slot, field, span } => typed_int_field(execution, operands.value(slot, span)?.as_ref(), field, span),
         IntView::StrByteAtSlot { slot, index, default, span } => {
-            let index = eval_typed_int_tree(execution, index.raw(), slots, call_span, coverage, depth - 1)?;
-            match (lowered_str_byte_at_value(&slots[slot], index, -1, span)?, default) {
-                (-1, Some(default)) => eval_typed_int_tree(execution, default.raw(), slots, call_span, coverage, depth - 1),
+            let index = eval_typed_int_tree(execution, index.raw(), operands, call_span, depth - 1)?;
+            match (lowered_str_byte_at_value(operands.value(slot, span)?.as_ref(), index, -1, span)?, default) {
+                (-1, Some(default)) => eval_typed_int_tree(execution, default.raw(), operands, call_span, depth - 1),
                 (value, _) => Ok(value),
             }
         }
         IntView::ListIndexSlot { slot, index, span } => {
-            let index = eval_typed_int_tree(execution, index.raw(), slots, call_span, coverage, depth - 1)?;
-            typed_int_list_index(slots, slot, index, span)
+            let index = eval_typed_int_tree(execution, index.raw(), operands, call_span, depth - 1)?;
+            typed_int_list_index(operands.value(slot, span)?.as_ref(), index, span)
         }
     }
 }
@@ -788,7 +819,7 @@ pub(super) fn eval_immediate_node(execution: &FullExecution<'_>, node: u32, slot
 fn eval_immediate_int(execution: &FullExecution<'_>, nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<i64, RuntimeError> {
     match nodes[node as usize] {
         ImmediateNode::Int(value) => Ok(value),
-        ImmediateNode::IntSlot { slot, span } => typed_int_slot(slots, slot as usize, span.unwrap_or(call_span)),
+        ImmediateNode::IntSlot { slot, span } => typed_int_slot(&slots[slot as usize], span.unwrap_or(call_span)),
         ImmediateNode::IntBinary { op, left, right, span } => {
             let left = eval_immediate_int(execution, nodes, left, slots, call_span)?;
             let right = eval_immediate_int(execution, nodes, right, slots, call_span)?;
@@ -797,7 +828,7 @@ fn eval_immediate_int(execution: &FullExecution<'_>, nodes: &[ImmediateNode], no
         ImmediateNode::IntField { slot, field, span } => typed_int_field(execution, &slots[slot as usize], field, span),
         ImmediateNode::IntListIndex { slot, index, span } => {
             let index = eval_immediate_int(execution, nodes, index, slots, call_span)?;
-            typed_int_list_index(slots, slot as usize, index, span)
+            typed_int_list_index(&slots[slot as usize], index, span)
         }
         ImmediateNode::IntByteAt { slot, index, default, span } => {
             let index = eval_immediate_int(execution, nodes, index, slots, call_span)?;
@@ -859,8 +890,8 @@ fn right_operand_failure(execution: &FullExecution<'_>, right: u32, error: Runti
     }
 }
 
-fn typed_int_slot(slots: &[LoweredValue], slot: usize, call_span: Span) -> Result<i64, RuntimeError> {
-    let LoweredValue::Int(value) = slots[slot] else {
+fn typed_int_slot(value: &LoweredValue, call_span: Span) -> Result<i64, RuntimeError> {
+    let LoweredValue::Int(value) = *value else {
         return Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(call_span));
     };
     Ok(value)
@@ -883,8 +914,8 @@ fn typed_int_found(found: Option<&LoweredValue>, field: Name, span: Span) -> Res
     }
 }
 
-fn typed_int_list_index(slots: &[LoweredValue], slot: usize, index: i64, span: Span) -> Result<i64, RuntimeError> {
-    let items = match &slots[slot] {
+fn typed_int_list_index(value: &LoweredValue, index: i64, span: Span) -> Result<i64, RuntimeError> {
+    let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
         other => {
@@ -905,9 +936,8 @@ fn typed_int_list_index(slots: &[LoweredValue], slot: usize, index: i64, span: S
 fn eval_typed_scalar_work(
     execution: &FullExecution<'_>,
     root: TypedScalarWork,
-    slots: &mut [LoweredValue],
+    operands: &mut TypedOperands<'_>,
     call_span: Span,
-    coverage: Option<&crate::runtime::eval::CoverageCounts>,
 ) -> Result<TypedScalarValue, RuntimeError> {
     let mut work = SmallVec::<[TypedScalarWork; 4]>::new();
     work.push(root);
@@ -920,7 +950,7 @@ fn eval_typed_scalar_work(
                     .map_err(|error| indexed_error(error, call_span))?;
                 match view {
                     IntView::Int(value) => values.push(TypedScalarValue::Int(value)),
-                    IntView::Slot(slot) => values.push(TypedScalarValue::Int(typed_int_slot(slots, slot, call_span)?)),
+                    IntView::Slot(slot) => values.push(TypedScalarValue::Int(typed_int_slot(operands.value(slot, call_span)?.as_ref(), call_span)?)),
                     IntView::Binary { op, left, right, span } => {
                         work.push(TypedScalarWork::ApplyIntBinary { op, span });
                         work.push(TypedScalarWork::IntRight { instruction: right.raw(), span });
@@ -928,16 +958,16 @@ fn eval_typed_scalar_work(
                     }
                     IntView::StrByteLenSlot { slot, span } => {
                         values.push(TypedScalarValue::Int(lowered_str_byte_len_value(
-                            &slots[slot], span,
+                            operands.value(slot, span)?.as_ref(), span,
                         )?));
                     }
                     IntView::StrCountLinesSlot { slot, span } => {
                         values.push(TypedScalarValue::Int(lowered_str_count_lines_value(
-                            &slots[slot], span,
+                            operands.value(slot, span)?.as_ref(), span,
                         )?));
                     }
                     IntView::FieldSlot { slot, field, span } => {
-                        values.push(TypedScalarValue::Int(typed_int_field(execution, &slots[slot], field, span)?));
+                        values.push(TypedScalarValue::Int(typed_int_field(execution, operands.value(slot, span)?.as_ref(), field, span)?));
                     }
                     IntView::StrByteAtSlot {
                         slot,
@@ -964,7 +994,7 @@ fn eval_typed_scalar_work(
                     let IntView::Slot(slot) = IntView::decode(execution, tag, payload).map_err(|error| indexed_error(error, call_span))? else {
                         unreachable!("an IntSlot row decodes to a slot read")
                     };
-                    values.push(TypedScalarValue::Int(typed_int_slot(slots, slot, span)?));
+                    values.push(TypedScalarValue::Int(typed_int_slot(operands.value(slot, span)?.as_ref(), span)?));
                 } else {
                     work.push(TypedScalarWork::Int(instruction));
                 }
@@ -976,7 +1006,7 @@ fn eval_typed_scalar_work(
                 match view {
                     BoolView::Bool(value) => values.push(TypedScalarValue::Bool(value)),
                     BoolView::Slot(slot) => {
-                        let value = match &slots[slot] {
+                        let value = match operands.value(slot, call_span)?.as_ref() {
                             LoweredValue::Bool(value) => *value,
                             LoweredValue::Status(status) => status.success,
                             _ => {
@@ -994,7 +1024,7 @@ fn eval_typed_scalar_work(
                         work.push(TypedScalarWork::Bool(value.raw()));
                     }
                     BoolView::And(left, right) => {
-                        if let Some(coverage) = coverage {
+                        if let Some(coverage) = operands.coverage() {
                             for operand in [left.raw(), right.raw()] {
                                 if let Some(span) = execution.statement_span(operand) {
                                     for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
@@ -1007,13 +1037,13 @@ fn eval_typed_scalar_work(
                             op: FullTag::BoolAnd,
                             right: right.raw(),
                         });
-                        if coverage.is_some() && let Some(span) = execution.statement_span(left.raw()) {
+                        if operands.coverage().is_some() && let Some(span) = execution.statement_span(left.raw()) {
                             work.push(TypedScalarWork::CoverageBoolOperand(span));
                         }
                         work.push(TypedScalarWork::Bool(left.raw()));
                     }
                     BoolView::Or(left, right) => {
-                        if let Some(coverage) = coverage {
+                        if let Some(coverage) = operands.coverage() {
                             for operand in [left.raw(), right.raw()] {
                                 if let Some(span) = execution.statement_span(operand) {
                                     for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
@@ -1026,14 +1056,14 @@ fn eval_typed_scalar_work(
                             op: FullTag::BoolOr,
                             right: right.raw(),
                         });
-                        if coverage.is_some() && let Some(span) = execution.statement_span(left.raw()) {
+                        if operands.coverage().is_some() && let Some(span) = execution.statement_span(left.raw()) {
                             work.push(TypedScalarWork::CoverageBoolOperand(span));
                         }
                         work.push(TypedScalarWork::Bool(left.raw()));
                     }
                     BoolView::IntCompare { op, left, right } => {
-                        let left = eval_typed_int_tree(execution, left.raw(), slots, call_span, coverage, TYPED_INT_TREE_DEPTH)?;
-                        let right = eval_typed_int_tree(execution, right.raw(), slots, call_span, coverage, TYPED_INT_TREE_DEPTH)?;
+                        let left = eval_typed_int_tree(execution, left.raw(), operands, call_span, TYPED_INT_TREE_DEPTH)?;
+                        let right = eval_typed_int_tree(execution, right.raw(), operands, call_span, TYPED_INT_TREE_DEPTH)?;
                         let result = match op {
                             BinaryOp::Eq => left == right,
                             BinaryOp::Ne => left != right,
@@ -1051,22 +1081,23 @@ fn eval_typed_scalar_work(
                         needle,
                         span,
                     } => values.push(TypedScalarValue::Bool(lowered_str_predicate_text(
-                        &slots[slot], predicate, needle, span,
+                        operands.value(slot, span)?.as_ref(), predicate, needle, span,
                     )?)),
                     BoolView::ContainsSlot { slot, needle, span } => {
                         let needle = needle
                             .materialize()
                             .map_err(|error| indexed_error(error, span))?;
                         values.push(TypedScalarValue::Bool(lowered_contains_value(
-                            &slots[slot], &needle, span,
+                            operands.value(slot, span)?.as_ref(), &needle, span,
                         )?));
                     }
                     BoolView::StrContainsSlot { slot, needle, span } => {
-                        let result = if let Some(text) = lowered_str_value(&slots[slot]) {
+                        let receiver = operands.value(slot, span)?;
+                        let result = if let Some(text) = lowered_str_value(&receiver) {
                             bytes_contains(text.as_bytes(), needle.as_bytes())
                         } else {
                             lowered_contains_value(
-                                &slots[slot],
+                                &receiver,
                                 &LoweredValue::Str(Arc::from(needle)),
                                 span,
                             )?
@@ -1075,7 +1106,7 @@ fn eval_typed_scalar_work(
                     }
                     BoolView::TrimEmptySlot { slot, span } => {
                         values.push(TypedScalarValue::Bool(lowered_trim_is_empty_value(
-                            &slots[slot], span,
+                            operands.value(slot, span)?.as_ref(), span,
                         )?));
                     }
                     BoolView::TrimStrPredicateSlot {
@@ -1084,14 +1115,14 @@ fn eval_typed_scalar_work(
                         needle,
                         span,
                     } => values.push(TypedScalarValue::Bool(lowered_trim_str_predicate_value(
-                        &slots[slot], predicate, needle, span,
+                        operands.value(slot, span)?.as_ref(), predicate, needle, span,
                     )?)),
                     BoolView::LiteralCompareSlot { op, slot, value } => {
                         let value = value
                             .materialize()
                             .map_err(|error| indexed_error(error, call_span))?;
                         let equal = crate::runtime::eval::lowered_values_semantically_equal(
-                            &slots[slot], &value,
+                            operands.value(slot, call_span)?.as_ref(), &value,
                         );
                         let result = match op {
                             BinaryOp::Eq => equal,
@@ -1121,7 +1152,7 @@ fn eval_typed_scalar_work(
                 let Some(TypedScalarValue::Bool(value)) = values.last() else {
                     return Err(typed_scalar_stack_error("boolean coverage operand", call_span));
                 };
-                if let Some(coverage) = coverage {
+                if let Some(coverage) = operands.coverage() {
                     crate::runtime::eval::coverage_count(coverage, execution.sources(), span, Some(CoverageOutcome::Bool(*value)), 1);
                 }
             }
@@ -1132,7 +1163,7 @@ fn eval_typed_scalar_work(
                 if (op == FullTag::BoolAnd && !left) || (op == FullTag::BoolOr && left) {
                     values.push(TypedScalarValue::Bool(left));
                 } else {
-                    if coverage.is_some() && let Some(span) = execution.statement_span(right) {
+                    if operands.coverage().is_some() && let Some(span) = execution.statement_span(right) {
                         work.push(TypedScalarWork::CoverageBoolOperand(span));
                     }
                     work.push(TypedScalarWork::Bool(right));
@@ -1146,7 +1177,7 @@ fn eval_typed_scalar_work(
                 let Some(TypedScalarValue::Int(index)) = values.pop() else {
                     return Err(typed_scalar_stack_error("byte index", call_span));
                 };
-                let value = lowered_str_byte_at_value(&slots[slot], index, -1, span)?;
+                let value = lowered_str_byte_at_value(operands.value(slot, span)?.as_ref(), index, -1, span)?;
                 if value == -1 {
                     if let Some(default) = default {
                         work.push(TypedScalarWork::Int(default));
@@ -1161,7 +1192,7 @@ fn eval_typed_scalar_work(
                 let Some(TypedScalarValue::Int(index)) = values.pop() else {
                     return Err(typed_scalar_stack_error("list index", call_span));
                 };
-                values.push(TypedScalarValue::Int(typed_int_list_index(slots, slot, index, span)?));
+                values.push(TypedScalarValue::Int(typed_int_list_index(operands.value(slot, span)?.as_ref(), index, span)?));
             }
         }
     }
