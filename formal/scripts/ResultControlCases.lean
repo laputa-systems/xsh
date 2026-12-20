@@ -7,6 +7,7 @@ inductive Check where
   | question (context : Context) (operand : Ty)
   | fallback (left : Ty) (tail : FallbackTail)
   | retryCompletion (attemptError tail : Ty)
+  | captureCompletion (boundaryError tail : Ty)
   | retrySelection (selector : Xsh.Syntax.Pattern)
 
 def Check.judgment : Check → Judgment
@@ -14,6 +15,7 @@ def Check.judgment : Check → Judgment
   | .question context operand => checkQuestion context operand
   | .fallback left tail => checkFallback left tail
   | .retryCompletion attemptError tail => ⟨some (retryResultType attemptError tail), []⟩
+  | .captureCompletion boundaryError tail => ⟨some (captureResultType boundaryError tail), []⟩
   | .retrySelection selector => ⟨none, retrySelectionDiagnostics selector⟩
 
 inductive Observation where
@@ -156,6 +158,22 @@ private def retrySelectionCases : List Case :=
       "let result = retry [] on ((FetchError.Busy) | FetchError.Down) { attempt()? }", none⟩
   ]
 
+private def captureCases : List Case :=
+  let int : Ty := .primitive .integer
+  let str : Ty := .primitive .string
+  let error : Ty := .primitive .error
+  let localError : Ty := .errorFamily "LocalError"
+  [
+    ⟨"capture-wraps-plain-tail", .captureCompletion error int,
+      "let selected = try { 7 }", some (.expression "try { 7 }")⟩,
+    ⟨"capture-wraps-result-tail", .captureCompletion error (.result int str),
+      "let input: Result[Int, Str] = Err(\"held\")\nlet selected = try { input }",
+      some (.expression "try { input }")⟩,
+    ⟨"capture-wraps-tail-with-captured-error", .captureCompletion localError int,
+      "error LocalError = Failed(message: Str)\npure observe(input: Result[Int, LocalError]) -> Result[Int, LocalError] { let selected = try { input? }; selected }",
+      some (.expression "try { input? }")⟩
+  ]
+
 def spelling : Ty → Option String
   | .primitive .integer => some "Int"
   | .primitive .boolean => some "Bool"
@@ -177,7 +195,7 @@ def observed (c : Case) : Option (String × Option Ty) :=
 
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type"
-  for c in cases ++ retryCases ++ retrySelectionCases do
+  for c in cases ++ retryCases ++ retrySelectionCases ++ captureCases do
     let errors := c.check.judgment.diagnostics.map Diagnostic.code
     let (expression, type) ← match observed c with
       | none => pure ("-", "-")
