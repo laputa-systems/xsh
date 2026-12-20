@@ -456,6 +456,19 @@ proc main() [io, error] { print (try { f({}) } ?? 99) }
   }
 }
 
+test test_list_index_from_match_binding_needs_no_unsigned_map_validation { |ctx|
+  test.expect(
+    ctx,
+    r"""enum Instr { Call(Int) }
+pure lookup(ins: Instr, items: List[Int]) -> Result[Int, Str] {
+  match ins { Call(idx) => Ok(items[idx]) }
+}
+assert lookup(Call(1), [2, 7]) is Ok(7)
+""",
+    status: 0,
+  )?
+}
+
 test test_generic_map_key_validation_preserves_return_contract { |ctx|
   for operation in [
     "let _ = values.get(key)",

@@ -408,6 +408,7 @@ fn verify_uint_index_return_contract(decoder: &FullDecoder<'_>, index: usize) ->
         let schema::ExprView::Index { base, index, .. } = decoder.expression_view(instruction)? else { unreachable!() };
         let receiver = decoder.derive_checked_expression_type(base.raw() as usize)?
             .ok_or_else(|| IrVerifyError::new("ground UInt index receiver has no checked type"))?;
+        if !crate::sema::sealed_operation::is_uint_keyed_map(&receiver) { continue; }
         let key = match index {
             crate::runtime::eval::IndexOperand::Ordinary(index) => {
                 decoder.derive_checked_expression_type(index.raw() as usize)?
