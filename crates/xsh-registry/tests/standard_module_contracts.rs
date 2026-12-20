@@ -196,6 +196,16 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "returned with its error set",
         ],
     ),
+    (
+        "module.fs.tree_is_stale",
+        &[
+            "were last modified and last changed before before_ns",
+            "stops at the first entry that fails",
+            "vanishes meanwhile fails",
+            "never followed",
+            "nothing stops a later change",
+        ],
+    ),
     ("module.fs.walk", &["metadata-unavailable", ".gitignore"]),
     ("module.fs.files", &["metadata-unavailable", ".gitignore"]),
     ("module.fs.dirs", &["metadata-unavailable", ".gitignore"]),

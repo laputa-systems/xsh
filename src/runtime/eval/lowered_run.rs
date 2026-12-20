@@ -5519,6 +5519,20 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::FsTreeIsStale if (3..=4).contains(&values.len()) => {
+                let operation = "fs.tree_is_stale";
+                let before_ns = lowered_int_arg(values.get(1).cloned(), operation, span)?;
+                let uid = lowered_int_arg(values.get(2).cloned(), operation, span)?;
+                let without = match values.get(3).cloned() {
+                    Some(value) => lowered_str_list_runtime_arg(value, operation, span)?,
+                    None => Vec::new(),
+                };
+                let path = lowered_path_arg(values.remove(0), operation, span)?;
+                match fs_module::tree_is_stale(&self.host_path(&path), before_ns, uid, &without, span) {
+                    Ok(stale) => lowered_result_ok(LoweredValue::Bool(stale)),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::FsMetadata if values.len() == 1 => {
                 let path = lowered_path_arg(
                     values.pop().expect("checked value length"),

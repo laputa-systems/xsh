@@ -19,16 +19,18 @@ static FOUND_SHAPE: LazyLock<RecordShape> =
 /// More workers cost CPU time without finishing a large home directory sooner.
 const MOST_WORKERS: usize = 4;
 
+const CODE: &str = "fs-discover";
+
 #[derive(Default)]
-struct NamePatterns {
+pub(super) struct NamePatterns {
     literals: FxHashSet<Vec<u8>>,
     globs: Vec<Vec<u8>>,
 }
 
 impl NamePatterns {
-    fn add(&mut self, pattern: &str, span: Span) -> Result<(), RuntimeError> {
+    fn add(&mut self, pattern: &str, code: &'static str, span: Span) -> Result<(), RuntimeError> {
         if pattern.is_empty() || pattern.contains(['/', '\0']) {
-            return Err(RuntimeError::new("fs-discover", format!("pattern {pattern:?} must match one entry name"))
+            return Err(RuntimeError::new(code, format!("pattern {pattern:?} must match one entry name"))
                 .with_span(span));
         }
         let pattern = pattern.as_bytes().to_vec();
@@ -40,17 +42,30 @@ impl NamePatterns {
         Ok(())
     }
 
-    fn new(patterns: &[String], span: Span) -> Result<Self, RuntimeError> {
+    pub(super) fn new(patterns: &[String], code: &'static str, span: Span) -> Result<Self, RuntimeError> {
         let mut names = Self::default();
         for pattern in patterns {
-            names.add(pattern, span)?;
+            names.add(pattern, code, span)?;
         }
         Ok(names)
     }
 
-    fn matches(&self, name: &[u8]) -> bool {
+    pub(super) fn matches(&self, name: &[u8]) -> bool {
         self.literals.contains(name) || self.globs.iter().any(|pattern| glob_component_matches(pattern, name))
     }
+}
+
+pub(super) fn interrupted() -> bool {
+    cancellation_requested_signal().is_some() || captured_signal_pending()
+}
+
+pub(super) fn walk_error(error: &io::Error, operation: &str, code: &'static str, span: Span) -> RuntimeError {
+    if error.kind() == io::ErrorKind::Interrupted {
+        RuntimeError::new("canceled", format!("{operation} interrupted by a signal"))
+    } else {
+        RuntimeError::host(code, error)
+    }
+    .with_span(span)
 }
 
 pub(crate) struct Search {
@@ -62,14 +77,14 @@ pub(crate) struct Search {
 }
 
 pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, RuntimeError> {
-    let names = NamePatterns::new(&search.names, span)?;
-    let keep = NamePatterns::new(&search.keep, span)?;
+    let names = NamePatterns::new(&search.names, CODE, span)?;
+    let keep = NamePatterns::new(&search.keep, CODE, span)?;
     let mut skip = NamePatterns::default();
     let mut skip_in_root = NamePatterns::default();
     for pattern in &search.skip {
         match pattern.strip_prefix('/') {
-            Some(anchored) => skip_in_root.add(anchored, span)?,
-            None => skip.add(pattern, span)?,
+            Some(anchored) => skip_in_root.add(anchored, CODE, span)?,
+            None => skip.add(pattern, CODE, span)?,
         }
     }
     let workers = std::thread::available_parallelism().map_or(1, NonZeroUsize::get).min(MOST_WORKERS);
@@ -81,7 +96,7 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
     let summary = discover(
         &search.root,
         options,
-        || cancellation_requested_signal().is_some() || captured_signal_pending(),
+        interrupted,
         |candidate| {
             if names.matches(candidate.name) {
                 Verdict::Report
@@ -97,14 +112,7 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
         },
         |entry| found.lock().expect("pushing a match does not panic").push(entry),
     )
-    .map_err(|error| {
-        if error.kind() == io::ErrorKind::Interrupted {
-            RuntimeError::new("canceled", "fs.discover interrupted by a signal")
-        } else {
-            RuntimeError::host("fs-discover", &error)
-        }
-        .with_span(span)
-    })?;
+    .map_err(|error| walk_error(&error, "fs.discover", CODE, span))?;
     let mut rows = found
         .into_inner()
         .expect("pushing a match does not panic")

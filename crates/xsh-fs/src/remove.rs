@@ -22,7 +22,7 @@ const NAMES_PER_TASK: usize = 512;
 /// Names held before a listing pauses to unlink them, which bounds the memory for a huge directory.
 const MOST_NAMES: usize = 1 << 18;
 /// Ancestors that a worker keeps open. It reopens the others through `..`.
-const MOST_OPEN: usize = 32;
+const MOST_OPEN: usize = 8;
 
 /// Removes the directory at `path` and everything below it.
 ///
@@ -170,8 +170,6 @@ impl Walk {
             if let Err(error) = self.perform(task, &mut worker) {
                 self.failure.lock().expect("no code that can panic runs under this lock").get_or_insert(error);
                 self.pool.close();
-            }
-            if self.pool.is_closed() {
                 return;
             }
             after_each(&worker);
