@@ -5,7 +5,7 @@ use xsh_fs::tree::Tree;
 
 fn scan(root: &std::path::Path) -> Tree {
     let anchor = open_root(root).expect("the root opens");
-    scan_tree(anchor, ScanExclusions::default(), &std::sync::Arc::default()).expect("the scan completes").tree
+    scan_tree(anchor, ScanExclusions::default(), || false).expect("the scan completes").tree
 }
 
 fn cpu_milliseconds() -> f64 {

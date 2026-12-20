@@ -897,11 +897,16 @@ impl Checker {
             let previous = self.call_instantiations.insert(span, instantiation);
             assert!(previous.is_none(), "a call instantiation is published once");
         }
-        self.stream_stage_types.retain(|(namespace, span), stage| {
-            *namespace != self.current_namespace || !generalized_pipeline_stages.contains(span)
-                || !(self.type_constraints.resolve(&stage.input).is_ok_and(|ty| ty.contains_inference())
-                    || self.type_constraints.resolve(&stage.output).is_ok_and(|ty| ty.contains_inference()))
-        });
+        // Visit only this body's stage facts, in the same order as retain.
+        for span in generalized_pipeline_stages {
+            let key = (self.current_namespace, span);
+            if self.stream_stage_types.get(&key).is_some_and(|stage| {
+                self.type_constraints.resolve(&stage.input).is_ok_and(|ty| ty.contains_inference())
+                    || self.type_constraints.resolve(&stage.output).is_ok_and(|ty| ty.contains_inference())
+            }) {
+                self.stream_stage_types.remove(&key);
+            }
+        }
         for span in generalized_body_spans {
             self.expr_types.remove(&span);
             self.projections.remove(&span);

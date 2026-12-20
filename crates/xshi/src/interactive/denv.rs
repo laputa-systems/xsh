@@ -850,6 +850,15 @@ impl RetiredHelper {
         Self::DotenvIfExists,
     ];
 
+    /// The shell function that reports this helper. The accepted form of
+    /// `dotenv_if_exists` calls its reporter only for another path.
+    fn function(self) -> &'static str {
+        match self {
+            Self::DotenvIfExists => "__denv_reject_dotenv_if_exists",
+            _ => self.name(),
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::SourceEnv => "source_env",
@@ -864,6 +873,9 @@ impl RetiredHelper {
 
 impl std::fmt::Display for RetiredHelper {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if *self == Self::DotenvIfExists {
+            return formatter.write_str("dotenv_if_exists only accepts the discovered .env");
+        }
         write!(
             formatter,
             "{} was removed; use the automatically discovered .env or put setup in the approved .envrc",
@@ -913,7 +925,7 @@ impl FailureChannel {
     fn install_stubs(script: &mut String, reporters: [RawFd; 2]) {
         for (index, helper) in RetiredHelper::ALL.into_iter().enumerate() {
             let record = char::from(b'A' + index as u8);
-            writeln!(script, "{}() {{", helper.name()).unwrap();
+            writeln!(script, "{}() {{", helper.function()).unwrap();
             writeln!(script, "  printf '%s\\n' 'denv: {helper}' >&2").unwrap();
             for fd in reporters {
                 writeln!(script, "  printf '%s' '{record}' >&{fd} 2>/dev/null || :").unwrap();
@@ -956,6 +968,19 @@ impl FailureChannel {
             }
         }
     }
+}
+
+/// Defines `dotenv_if_exists`, which exports the approved `.env` entries while
+/// `.envrc` is still being evaluated.
+fn install_dotenv_if_exists(script: &mut String, entries: &[(String, String)]) {
+    script.push_str("dotenv_if_exists() {\n  case \"$#:${1-}\" in 0:|1:.env|1:./.env) ;; *) ");
+    script.push_str(RetiredHelper::DotenvIfExists.function());
+    script.push_str("; return 2 ;; esac\n");
+    for (key, value) in entries {
+        let value = value.replace('\'', "'\\''");
+        writeln!(script, "  export {key}='{value}' || return").unwrap();
+    }
+    script.push_str("  return 0\n}\n");
 }
 
 fn pipe_cloexec() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -1080,6 +1105,7 @@ fn eval_env_shell(
     script.push_str(BASH_STDLIB);
     script.push('\n');
     FailureChannel::install_stubs(&mut script, failure.reporters());
+    install_dotenv_if_exists(&mut script, dotenv_entries);
     script.push_str("__denv_src=$");
     script.push_str(ENVRC_SOURCE_VAR);
     script.push_str("\nunset ");
@@ -1860,6 +1886,42 @@ mod tests {
                     Err(err) => err,
                 };
                 assert!(err.contains("was removed"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn dotenv_if_exists_loads_approved_values_during_evaluation() {
+        if Command::new("bash").arg("-c").arg(":").status().is_err() {
+            return;
+        }
+        let tmp = temp("xshi_denv_dotenv_if_exists");
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let session = Session::for_test();
+        let entries = [("DENV_OPTIONAL".to_string(), "it's $(literal)".to_string())];
+        for shebang in ["", "#!/usr/bin/env bash\n"] {
+            let evaluate = |call: &str, entries: &[(String, String)]| {
+                let source = format!("{shebang}{call}\nexport DENV_SEEN=\"${{DENV_OPTIONAL-absent}}\"\n");
+                eval_env(
+                    &session,
+                    &project,
+                    Some(source.as_bytes()),
+                    entries,
+                    &pairs(&session),
+                    Duration::from_secs(5),
+                    &mut Vec::new(),
+                )
+            };
+            for call in ["dotenv_if_exists", "dotenv_if_exists .env", "dotenv_if_exists ./.env"] {
+                let diff = evaluate(call, &entries).unwrap();
+                assert!(diff.set.contains(&("DENV_SEEN".to_string(), b"it's $(literal)".to_vec())), "{call}");
+            }
+            let diff = evaluate("dotenv_if_exists", &[]).unwrap();
+            assert!(diff.set.contains(&("DENV_SEEN".to_string(), b"absent".to_vec())));
+            for call in ["dotenv_if_exists other || true", "dotenv_if_exists '' || true", "dotenv_if_exists .env x || true"] {
+                let error = evaluate(call, &entries).err().expect(call);
+                assert!(error.contains("only accepts the discovered .env"), "{error}");
             }
         }
     }

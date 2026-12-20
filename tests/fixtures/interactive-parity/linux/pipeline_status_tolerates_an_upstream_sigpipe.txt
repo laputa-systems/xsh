@@ -8,6 +8,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 yes
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 head
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -26,10 +28,14 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 yes
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 head
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 head
 @8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

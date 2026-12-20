@@ -61,6 +61,7 @@
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'echo quoted words'
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 q
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -93,6 +94,7 @@
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'echo quoted words'
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 q
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -131,6 +133,7 @@
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'echo quoted words'
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 q
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

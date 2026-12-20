@@ -127,3 +127,15 @@ run false
 status-run-failure	-	7
 run.status false
 7
+
+assert-non-bool-condition	check.assert-condition	-
+assert 1, "detail"
+
+assert-non-str-message	check.assert-message	-
+assert true, 1
+
+assert-with-message	-	-
+assert true, "detail"
+
+assert-without-message	-	-
+assert true

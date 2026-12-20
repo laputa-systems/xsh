@@ -9,6 +9,8 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 mkdir
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'ref: refs/heads/late-branch\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo

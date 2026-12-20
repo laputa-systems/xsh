@@ -25,6 +25,16 @@ fn list_dir_status(path: &str) -> i32 {
 // Line buffer: complex editing sequences
 // ---------------------------------------------------------------------------
 
+fn rendered(prompt: &mut prompt::Prompt, last_status: i32, pwd: &str, denv_dirty: bool) -> String {
+    let mut out = String::new();
+    prompt.render_into(&mut out, last_status, pwd, denv_dirty);
+    out
+}
+
+fn current_dir() -> String {
+    std::env::current_dir().unwrap().to_string_lossy().into_owned()
+}
+
 #[test]
 fn line_buffer_insert_middle() {
     let mut lb = LineBuffer::new();
@@ -956,11 +966,11 @@ fn prompt_display_len_utf8() {
 fn prompt_render_status_colors() {
     let mut p = prompt::Prompt::new();
     // status 0 → green, status 1 → red
-    let r0 = p.render(0);
+    let r0 = rendered(&mut p, 0, &current_dir(), false);
     assert!(r0.contains("\x1b[38;5;10m")); // bright green
     assert!(r0.ends_with(" $ "));
 
-    let r1 = p.render(1);
+    let r1 = rendered(&mut p, 1, &current_dir(), false);
     assert!(r1.contains("\x1b[38;5;1m")); // red
     assert!(r1.ends_with(" $ "));
 }
@@ -968,7 +978,7 @@ fn prompt_render_status_colors() {
 #[test]
 fn prompt_render_dirty_indicator() {
     let mut p = prompt::Prompt::new();
-    let r1 = p.render_with_state(0, "/tmp", true);
+    let r1 = rendered(&mut p, 0, "/tmp", true);
     assert!(r1.contains("\x1b[38;5;1m *"));
 }
 
@@ -990,7 +1000,7 @@ fn prompt_git_branch_in_git_repo() {
     // We're running from within a git repo (ish itself)
     let mut p = prompt::Prompt::new();
     let cwd = std::env::current_dir().unwrap();
-    let rendered = p.render_with_state(0, cwd.to_str().unwrap(), false);
+    let rendered = rendered(&mut p, 0, cwd.to_str().unwrap(), false);
     // Should detect git branch — the rendered prompt should contain a branch name
     // We can't predict the exact branch name, but it should be there
     // At minimum, the prompt should not crash
@@ -1003,9 +1013,9 @@ fn prompt_render_multiple() {
     // and git branch detection. Can't assert exact equality due to
     // env var races in parallel tests; just verify no panics.
     let mut p = prompt::Prompt::new();
-    let r1 = p.render(0);
+    let r1 = rendered(&mut p, 0, &current_dir(), false);
     assert!(r1.ends_with(" $ "));
-    let r2 = p.render(1);
+    let r2 = rendered(&mut p, 1, &current_dir(), false);
     assert!(r2.ends_with(" $ "));
 }
 
@@ -1661,7 +1671,7 @@ fn prompt_git_branch_detects_repo() {
 
     // Render sets PWD, but other tests may race. Just verify the code path runs.
     let mut p = prompt::Prompt::new();
-    let rendered = p.render_with_state(0, dir.to_str().unwrap(), false);
+    let rendered = rendered(&mut p, 0, dir.to_str().unwrap(), false);
     // If PWD wasn't clobbered, we see the branch. Either way, no crash.
     assert!(rendered.ends_with(" $ "));
 }
@@ -1674,7 +1684,7 @@ fn prompt_git_branch_detached_head() {
     std::fs::write(git_dir.join("HEAD"), "abc12345deadbeef\n").unwrap();
 
     let mut p = prompt::Prompt::new();
-    let rendered = p.render_with_state(0, dir.to_str().unwrap(), false);
+    let rendered = rendered(&mut p, 0, dir.to_str().unwrap(), false);
     assert!(rendered.ends_with(" $ "));
 }
 
@@ -1682,7 +1692,7 @@ fn prompt_git_branch_detached_head() {
 fn prompt_git_branch_no_repo() {
     let dir = tempdir_with_files(&[]);
     let mut p = prompt::Prompt::new();
-    let rendered = p.render_with_state(0, dir.to_str().unwrap(), false);
+    let rendered = rendered(&mut p, 0, dir.to_str().unwrap(), false);
     assert!(rendered.ends_with(" $ "));
 }
 
@@ -1695,10 +1705,10 @@ fn prompt_git_cache_no_repo_reuse() {
     let mut p = prompt::Prompt::new();
 
     // First render in dir with no repo — caches NoRepo
-    let _ = p.render_with_state(0, dir.to_str().unwrap(), false);
+    let _ = rendered(&mut p, 0, dir.to_str().unwrap(), false);
 
     // Render in subdir — exercises the NoRepo cache path
-    let r = p.render_with_state(0, subdir.to_str().unwrap(), false);
+    let r = rendered(&mut p, 0, subdir.to_str().unwrap(), false);
     assert!(r.ends_with(" $ "));
 }
 
@@ -1710,11 +1720,11 @@ fn prompt_git_invalidate_clears_cache() {
     std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
 
     let mut p = prompt::Prompt::new();
-    let _ = p.render_with_state(0, dir.to_str().unwrap(), false);
+    let _ = rendered(&mut p, 0, dir.to_str().unwrap(), false);
 
     // Invalidate and re-render — exercises the Unknown→Repo path again
     p.invalidate_git();
-    let r = p.render_with_state(0, dir.to_str().unwrap(), false);
+    let r = rendered(&mut p, 0, dir.to_str().unwrap(), false);
     assert!(r.ends_with(" $ "));
 }
 
@@ -1726,7 +1736,7 @@ fn prompt_git_bare_ref() {
     std::fs::write(git_dir.join("HEAD"), "ref: refs/remotes/origin/main\n").unwrap();
 
     let mut p = prompt::Prompt::new();
-    let rendered = p.render_with_state(0, dir.to_str().unwrap(), false);
+    let rendered = rendered(&mut p, 0, dir.to_str().unwrap(), false);
     assert!(rendered.ends_with(" $ "));
 }
 
@@ -1747,7 +1757,7 @@ fn prompt_git_worktree_gitdir_file() {
     .unwrap();
 
     let mut p = prompt::Prompt::new();
-    let rendered = p.render_with_state(0, worktree.to_str().unwrap(), false);
+    let rendered = rendered(&mut p, 0, worktree.to_str().unwrap(), false);
     assert!(rendered.ends_with(" $ "));
 }
 

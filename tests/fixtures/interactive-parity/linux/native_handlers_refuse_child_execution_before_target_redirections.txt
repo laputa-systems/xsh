@@ -5,6 +5,9 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame l_substitution cursor=7,20
 |testuser@<HOST> ~ $ command l >native-target | /bin/cat
@@ -17,6 +20,9 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -34,10 +40,16 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame c_substitution cursor=14,20
 |testuser@<HOST> ~ $ command l >native-target | /bin/cat
@@ -57,10 +69,16 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -85,14 +103,23 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame history_substitution cursor=21,20
 |testuser@<HOST> ~ $ command l >native-target | /bin/cat
@@ -119,14 +146,23 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -157,18 +193,29 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @21 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@21 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@21 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame parent_substitution cursor=23,20
 |testuser@<HOST> ~ $ echo $(command l >native-target)
@@ -199,14 +246,22 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@11 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@11 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@18 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -237,18 +292,27 @@
 |testuser@<HOST> ~ $
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@16 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/cat
 @18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @21 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 l
+@21 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == effect l_pipeline_target
 |absent

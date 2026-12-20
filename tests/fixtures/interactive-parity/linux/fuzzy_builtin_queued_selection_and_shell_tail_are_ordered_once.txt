@@ -1,0 +1,5 @@
+== frame settled cursor=0,0
+|testuser@<HOST> ~ $ echo settled
+|settled
+== effect selected
+|beta
