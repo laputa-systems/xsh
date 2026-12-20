@@ -135,6 +135,30 @@ theorem captured_question_completion (machine : Machine world) (fuel : Nat)
       Xsh.Results.Propagation.deliverQuestion, Xsh.Results.Propagation.resolveQuestionError,
       Xsh.Results.Propagation.resolveQuestionError.scan]
 
+/-- In an unfiltered retry attempt nested in a try, a direct question-mark
+    error belongs to the attempt. A delay continues with the attempt's frame;
+    exhaustion returns the original error as Result data. -/
+theorem question_retry_attempt_completion (machine : Machine world) (fuel : Nat)
+    (start after : Frame world) (operand : Expr) (reply : Except Datum Datum)
+    (delays : List Datum) (again : Frame world → List Datum → Valued world)
+    (evaluated : runValue machine fuel start operand = .value (resultValue reply) after) :
+    retryStep machine.context machine.typeTest none delays again
+      (runValue machine (fuel + 1) start (.tryExpr operand)) =
+      match Xsh.Results.Propagation.propagateResult
+          (.push .retryAttempt (.push .tryBlock .topLevel) :
+            Xsh.Results.Propagation.BoundaryStack Datum Datum) reply with
+      | .value payload _ => .value (.ok payload) after
+      | .retryFailure problem _ =>
+        match delays with
+        | [] => .value (.err problem) after
+        | delay :: rest => again { after with waited := after.waited ++ [delay] } rest
+      | _ => .exec .unsupported := by
+  cases reply <;> cases delays <;>
+    simp [runValue, evaluated, resultValue, Outcome.bind, propagate, fromEval, resultThen,
+      Value.eraseNominal, retryStep, retryable, Xsh.Results.Propagation.propagateResult,
+      Xsh.Results.Propagation.questionCompletion, Xsh.Results.Propagation.deliverQuestion,
+      Xsh.Results.Propagation.resolveQuestionError, Xsh.Results.Propagation.resolveQuestionError.scan]
+
 /-- A failed question-mark in a binding propagates out of the statement
     sequence before binding the result or executing any remaining statement. -/
 theorem question_binding_error_skips_remaining_statements (machine : Machine world) (fuel : Nat)
