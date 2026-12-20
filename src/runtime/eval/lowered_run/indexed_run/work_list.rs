@@ -328,8 +328,9 @@ impl WorkList {
     }
 
     fn receive(&mut self, evaluator: &mut Evaluator) -> Result<WorkListCompletion, RuntimeError> {
+        let since = std::time::Instant::now();
         loop {
-            match self.finished.recv_timeout(evaluator.worker_wait()) {
+            match self.finished.recv_timeout(evaluator.worker_wait(since)) {
                 Ok((worker, completion)) => {
                     self.idle.push(worker);
                     return Ok(completion.unwrap_or_else(|payload| std::panic::resume_unwind(payload)));

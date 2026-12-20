@@ -18,7 +18,7 @@ use crate::modules::{
 use crate::runtime::process::{timeval_ns, 
     CancellationPolicy, ChildWaitOutcome, FileRedirectionMode, ManagedStdio, ProcessEnd,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
-    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, WAIT_POLL, cancel_managed, path_bytes, poll_managed,
+    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, cancel_managed, path_bytes, poll_managed,
     resolve_executable, run_capture_with_stderr_policy, run_inherit_with_policy,
     run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed_with_cancellation,
 };
@@ -4886,8 +4886,10 @@ impl Evaluator {
         crate::startup_stdio::check(0)
             .map_err(|error| RuntimeError::host(operation, &error).with_span(span))?;
         let stdin = rustix::stdio::stdin();
-        let timeout = revent::Timespec::try_from(WAIT_POLL).expect("WAIT_POLL fits Timespec");
+        let slice = crate::modules::unix::poll::fifo_poll_slice(stdin.as_fd()).unwrap_or(Duration::MAX);
+        let since = Instant::now();
         loop {
+            let timeout = revent::Timespec::try_from(self.idle_wait(since).min(slice)).expect("an idle wait fits Timespec");
             let mut pollfds = [revent::PollFd::from_borrowed_fd(
                 stdin.as_fd(),
                 revent::PollFlags::IN,
@@ -6705,13 +6707,14 @@ impl Evaluator {
             }
             callable; RuntimeOp::TimeSleep if values.len() == 1 => {
                 let duration = lowered_duration_arg(values.pop(), "time.sleep", span)?;
-                let deadline = std::time::Instant::now() + Duration::from_millis(duration.millis);
+                let since = std::time::Instant::now();
+                let deadline = since + Duration::from_millis(duration.millis);
                 while std::time::Instant::now() < deadline {
                     self.service_pending_signal(span)?;
                     self.blocking_wait_abort(span)?;
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     let profile_wait = self.profile.as_ref().map(|_| Instant::now());
-                    std::thread::sleep(std::cmp::min(WAIT_POLL, remaining));
+                    std::thread::sleep(std::cmp::min(self.idle_wait(since), remaining));
                     self.profile_opaque("sleep", span, profile_wait, false);
                 }
                 lowered_result_ok(LoweredValue::Unit)
