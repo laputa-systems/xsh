@@ -195,7 +195,7 @@ test test_fdu_help_states_the_scan_and_deletion_rules { |ctx|
     stdout: [
       "The scan never follows symbolic links and does not cross mount boundaries.\n",
       "An excluded PATH is relative to the scanned root and names one exact entry.\n",
-      "Deletion is permanent and per entry: a directory is removed only when every\nentry in it was removed. --read-only disables deletion.\n",
+      "Deletion is permanent and per entry: a directory is removed only when every\nentry in it was removed. A replacement made after the scan may be deleted.\n--read-only disables deletion. Without a terminal, fdu prints the summary.\n",
     ],
     env: {XSH_MODULE_PATH: f"{ctx.core_dir}:{ctx.core_dir.parent()}"},
     name: "fdu",
