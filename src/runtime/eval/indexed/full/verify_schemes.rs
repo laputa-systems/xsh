@@ -6542,6 +6542,7 @@ fn runtime_complete_check_type(
         | Type::TcpListener
         | Type::TcpConnection
         | Type::UdpSocket
+        | Type::HttpStream
         | Type::Unit
         => true,
         Type::Optional(_) if source == Some(&Type::Null) => true,

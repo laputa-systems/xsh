@@ -95,6 +95,7 @@ const RECEIVERS: [MethodReceiver; 25] = [
     MethodReceiver::TcpListener,
     MethodReceiver::TcpConnection,
     MethodReceiver::UdpSocket,
+    MethodReceiver::HttpStream,
 ];
 
 /// The Lean constructor of `receiver`. The match has no wildcard, so a new
@@ -128,6 +129,7 @@ fn receiver_lean_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::TcpListener => "tcpListener",
         MethodReceiver::TcpConnection => "tcpConnection",
         MethodReceiver::UdpSocket => "udpSocket",
+        MethodReceiver::HttpStream => "httpStream",
     }
 }
 

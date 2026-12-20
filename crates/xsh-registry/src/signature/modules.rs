@@ -1210,6 +1210,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "open",
+            sig(
+                vec![param("request", Type::Record(BTreeMap::new()))],
+                net_result(Type::HttpStream),
+                false,
+                RuntimeOp::NetOpen,
+            ),
+        ),
+        (
             "request_many",
             sig(
                 vec![param("batch", Type::Record(BTreeMap::new()))],

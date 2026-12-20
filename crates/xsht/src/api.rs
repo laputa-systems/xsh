@@ -988,6 +988,7 @@ fn render_type(ty: &Type) -> String {
         Type::TcpListener => "TcpListener".to_string(),
         Type::TcpConnection => "TcpConnection".to_string(),
         Type::UdpSocket => "UdpSocket".to_string(),
+        Type::HttpStream => "HttpStream".to_string(),
         Type::Unit => "Unit".to_string(),
         Type::Tag(name) => name.to_string(),
         Type::Optional(inner) => format!("{}?", render_type(inner)),

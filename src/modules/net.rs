@@ -238,6 +238,13 @@ pub(crate) fn submit_request(
 }
 
 #[cfg(feature = "net")]
+pub(crate) fn open_response(
+    runtime: &mut NetRuntimeOwner, agent: NetAgent, request: NetRequest, span: Span,
+) -> Result<xsh_net::ResponseStream, RuntimeError> {
+    runtime.open_response(agent, request).map_err(|error| runtime_error(error, span))
+}
+
+#[cfg(feature = "net")]
 pub(crate) fn submit_rooted_download(
     runtime: &mut NetRuntimeOwner, agent: NetAgent, download: NetDownload, parent: xsh_root::Root, span: Span,
 ) -> Result<NetOperation, RuntimeError> {
@@ -341,6 +348,11 @@ pub(crate) fn receive_any(
 
 #[cfg(feature = "net")]
 pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
+    Value::Record(response_record(response))
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn response_record(response: xsh_net::NetResponse) -> RecordMap {
     let headers = response
         .headers
         .into_iter()
@@ -367,7 +379,7 @@ pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
         fields.insert(Arc::from("body"), Value::Bytes(body));
         fields.insert(Arc::from("truncated"), Value::Bool(response.truncated));
     }
-    Value::Record(RecordMap::from(fields))
+    RecordMap::from(fields)
 }
 
 /// The ways a socket operation fails.

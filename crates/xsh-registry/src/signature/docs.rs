@@ -19,6 +19,7 @@ pub fn associated_module_functions(
         MethodReceiver::TcpListener => &[("net", "listen")],
         MethodReceiver::TcpConnection => &[("net", "connect")],
         MethodReceiver::UdpSocket => &[("net", "udp_bind")],
+        MethodReceiver::HttpStream => &[("net", "open")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -53,6 +54,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
         MethodReceiver::UdpSocket => "UdpSocket",
+        MethodReceiver::HttpStream => "HttpStream",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -606,6 +608,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Starts an owned HTTP request and returns its NetJob handle.",
             "The handle is evaluator-owned and must be consumed with wait or cancel; transport work never executes XSH code.",
             &["net", "http", "ownership", "job"],
+        )),
+        ("net", "open") => Some((
+            "Sends an HTTP request and returns once the response head arrives, leaving the body to be read.",
+            "Takes the request record of net.request and follows redirects the same way; the returned HttpStream carries status, reason, headers, url, effective_url and redirect_count. timeout bounds the whole exchange, the body included, so leave it out for a response with no set end; headers_timeout and body_idle_timeout bound the wait for the head and for each part of the body. max_body_bytes applies only when given, and a longer body then fails with NetError.Other after the bytes before the limit; truncate_body is refused. The request uses HTTP/1.1. An evaluator holds at most 16 open responses, and another net.open then fails with NetError.Other; each par-map worker has its own. The scope that receives the response closes it, as does response.close().",
+            &["net", "http", "stream", "ownership"],
         )),
         ("net", "download_at") => Some((
             "Streams an atomic download to a relative file in an open FsRoot.",
@@ -3011,6 +3018,16 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Closes the socket.",
             "A second close fails with NetError.Io.",
             &["net", "udp", "ownership", "cleanup"],
+        )),
+        ("HttpStream", "read") => Some((
+            "Reads the next bytes of the response body, or null at its end.",
+            "Waits until some bytes arrive and returns at most max_bytes of them without waiting for more; chunked framing is removed. max_bytes must be positive; one call returns at most 1 MiB. timeout bounds this wait only: it fails with NetError.Timeout, loses no bytes, and the response can be read again. A body the server cut short, or that a limit of the request ended, fails with a NetError after the bytes that arrived before it.",
+            &["net", "http", "stream", "read"],
+        )),
+        ("HttpStream", "close") => Some((
+            "Abandons the response and closes its connection.",
+            "A connection with an unread body is closed, not returned to the pool. A second close fails with NetError.Io.",
+            &["net", "http", "stream", "cleanup"],
         )),
         ("TcpListener", "accept") => Some((
             "Waits for the next connection and returns it as an owned TcpConnection.",

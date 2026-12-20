@@ -7,7 +7,11 @@ use super::{
     RuntimeError, RuntimeOp, Span, lowered_bool_arg_or, lowered_duration_arg, lowered_int_arg, lowered_result_err_value,
     lowered_result_ok, lowered_str_arg_owned,
 };
+#[cfg(feature = "net")]
+use crate::modules::net;
 use crate::modules::net::{SocketFailure, socket_error};
+#[cfg(feature = "net")]
+use xsh_net::BodyRead;
 use crate::modules::net_socket::{self, Connection, NetSocket, Readiness, SharedListener, Step};
 use crate::runtime::value::{NetEndpoint, NetSocketValue};
 use crate::symbol::Name;
@@ -41,6 +45,13 @@ fn port(value: Option<LoweredValue>, operation: &str, span: Span) -> Result<u16,
     })
 }
 
+fn max_bytes_arg(value: Option<&LoweredValue>, operation: &str, span: Span) -> Result<usize, RuntimeError> {
+    let max = lowered_int_arg(value.cloned(), operation, span)?;
+    usize::try_from(max).ok().filter(|max| *max > 0).map(|max| max.min(MAX_READ)).ok_or_else(|| {
+        RuntimeError::new("invalid-argument", format!("{operation} max_bytes must be positive")).with_span(span)
+    })
+}
+
 fn failed(operation: &str, failure: SocketFailure, error: impl std::fmt::Display, span: Span) -> LoweredValue {
     lowered_result_err_value(socket_error(failure, format!("{operation}: {error}"), span))
 }
@@ -68,6 +79,8 @@ impl Evaluator {
         let value = match op {
             RuntimeOp::NetListen => self.net_listen(&mut values, span)?,
             RuntimeOp::NetConnect => self.net_connect(&mut values, span)?,
+            RuntimeOp::NetOpen => self.net_open(&mut values, span)?,
+            RuntimeOp::NetHttpRead => self.net_http_read(&values, span)?,
             RuntimeOp::NetTcpAccept => self.net_tcp_accept(&values, span)?,
             RuntimeOp::NetTcpRecv => self.net_tcp_recv(&values, span)?,
             RuntimeOp::NetTcpSend => self.net_tcp_send(&values, span)?,
@@ -162,16 +175,75 @@ impl Evaluator {
         })
     }
 
-    fn net_tcp_recv(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
-        let max_bytes = lowered_int_arg(values.get(1).cloned(), "recv", span)?;
-        let max_bytes = usize::try_from(max_bytes).ok().filter(|max| *max > 0).ok_or_else(|| {
-            RuntimeError::new("invalid-argument", "recv max_bytes must be positive").with_span(span)
+    #[cfg(feature = "net")]
+    fn net_open(&mut self, values: &mut NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let record = super::lowered_record_arg(values.pop(), "net.open", span)?;
+        let options = self.net_call_options(&record, span)?;
+        let limited = record.contains_key("max_body_bytes");
+        let mut request = self.net_request_from_record(record, span)?;
+        if request.truncate_body {
+            return Err(RuntimeError::new("invalid-argument", "net.open does not take truncate_body").with_span(span));
+        }
+        if !limited {
+            request.max_body_bytes = u64::MAX;
+        }
+        if let Err(error) = net::validate_request(&request, span) {
+            return Ok(lowered_result_err_value(error));
+        }
+        let opened = self.net_agent(&options, span).and_then(|agent| {
+            net::open_response(self.net_runtime.as_mut().expect("net agent initializes runtime"), agent, request, span)
+        });
+        let response = match opened {
+            Ok(response) => response,
+            Err(error) => return Ok(lowered_result_err_value(error)),
+        };
+        Ok(match self.wait_socket(None, span, |_, slice| Ok(response.wait_head(slice)))? {
+            Waited::Ready(Ok(head)) => {
+                let head = Arc::new(net::response_record(head));
+                self.own_socket(NetSocket::HttpStream(response), NetEndpoint::HttpStream { head })
+            }
+            Waited::Ready(Err(error)) => lowered_result_err_value(net::runtime_error(error, span)),
+            Waited::TimedOut | Waited::Failed(_) => unreachable!("the request bounds the wait for its head"),
+        })
+    }
+
+    #[cfg(not(feature = "net"))]
+    fn net_open(&mut self, _values: &mut NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        Ok(failed("net.open", SocketFailure::Io, "network support is disabled in this build", span))
+    }
+
+    #[cfg(feature = "net")]
+    fn net_http_read(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let max_bytes = max_bytes_arg(values.get(1), "read", span)?;
+        let Some(index) = self.socket_index(values.first()) else {
+            return Ok(closed("read", span));
+        };
+        let deadline = deadline(values.get(2), "read", span)?;
+        let read = self.wait_socket(deadline, span, |evaluator, slice| match evaluator.socket(index)? {
+            NetSocket::HttpStream(response) => Ok(response.read(max_bytes, slice)),
+            _ => Err(ErrorKind::NotConnected.into()),
         })?;
+        Ok(match read {
+            Waited::Ready(Ok(BodyRead::Bytes(bytes))) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+            Waited::Ready(Ok(BodyRead::End)) => lowered_result_ok(LoweredValue::Null),
+            Waited::Ready(Err(error)) => lowered_result_err_value(net::runtime_error(error, span)),
+            Waited::TimedOut => failed("read", SocketFailure::Timeout, "no body bytes arrived in time", span),
+            Waited::Failed(error) => failed("read", SocketFailure::Io, error, span),
+        })
+    }
+
+    #[cfg(not(feature = "net"))]
+    fn net_http_read(&mut self, _values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        Ok(closed("read", span))
+    }
+
+    fn net_tcp_recv(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let max_bytes = max_bytes_arg(values.get(1), "recv", span)?;
         let Some(index) = self.socket_index(values.first()) else {
             return Ok(closed("recv", span));
         };
         let deadline = deadline(values.get(2), "recv", span)?;
-        let mut buffer = vec![0; max_bytes.min(MAX_READ)];
+        let mut buffer = vec![0; max_bytes];
         let read = self.wait_socket(deadline, span, |evaluator, slice| {
             evaluator.attempt_connection(index, slice, |connection| connection.recv(&mut buffer))
         })?;
@@ -481,7 +553,7 @@ impl Evaluator {
     fn datagram_socket(&self, index: usize) -> io::Result<&UdpSocket> {
         match self.socket(index)? {
             NetSocket::Udp(socket) => Ok(socket),
-            NetSocket::TcpListener(_) | NetSocket::TcpConnection(_) => Err(ErrorKind::NotConnected.into()),
+            _ => Err(ErrorKind::NotConnected.into()),
         }
     }
 }

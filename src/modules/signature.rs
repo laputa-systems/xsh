@@ -120,6 +120,7 @@ impl ApiSpec {
                 MethodReceiver::TcpListener => "TcpListener",
                 MethodReceiver::TcpConnection => "TcpConnection",
                 MethodReceiver::UdpSocket => "UdpSocket",
+                MethodReceiver::HttpStream => "HttpStream",
                 _ => continue,
             };
             for method in &receiver.methods {
@@ -523,6 +524,7 @@ pub(crate) fn method_receiver_for_type(ty: &Type) -> Option<MethodReceiver> {
         Type::TcpListener => MethodReceiver::TcpListener,
         Type::TcpConnection => MethodReceiver::TcpConnection,
         Type::UdpSocket => MethodReceiver::UdpSocket,
+        Type::HttpStream => MethodReceiver::HttpStream,
         Type::Digest => MethodReceiver::Digest,
         Type::Regex => MethodReceiver::Regex,
         _ => return None,
@@ -669,7 +671,7 @@ fn native_operation_index(op: RuntimeOp) -> Option<&'static NativeOperationContr
         }
         for (receiver, methods) in api_spec().method_entries() {
             if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
-                | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket) { continue; }
+                | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream) { continue; }
             for method in methods {
                 for overload in &method.overloads {
                     let signature = &overload.sig;
@@ -1040,6 +1042,7 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         xsh_registry::types::Type::TcpListener => Type::TcpListener,
         xsh_registry::types::Type::TcpConnection => Type::TcpConnection,
         xsh_registry::types::Type::UdpSocket => Type::UdpSocket,
+        xsh_registry::types::Type::HttpStream => Type::HttpStream,
         xsh_registry::types::Type::Unit => Type::Unit,
         xsh_registry::types::Type::Optional(inner) => Type::Optional(Box::new(convert_type(inner))),
         xsh_registry::types::Type::Union(members) => {
@@ -1303,6 +1306,7 @@ mod tests {
                                 super::MethodReceiver::TcpListener => super::Type::TcpListener,
                                 super::MethodReceiver::TcpConnection => super::Type::TcpConnection,
                                 super::MethodReceiver::UdpSocket => super::Type::UdpSocket,
+                                super::MethodReceiver::HttpStream => super::Type::HttpStream,
                                 other => panic!("{label}: no probe receiver for {other:?}"),
                             });
                     let required = overload

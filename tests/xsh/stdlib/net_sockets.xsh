@@ -250,7 +250,7 @@ test test_closing_a_listener_ends_accepts_in_other_workers {
     } else {
       time.sleep(100ms)
       listener.close()
-      net.connect("127.0.0.1", listener.port) is Err(.Connect {..})
+      listener.accept(timeout: 0ms) is Err(.Io {..})
     }
   } |> collect()
   assert outcomes == [true, true, true]
@@ -419,6 +419,28 @@ test test_tls_serves_an_https_request { |ctx|
   }
 
   assert job.wait()?.body == b"hello"
+}
+
+test test_tls_carries_a_streamed_response { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["serve", "read"] |> par-map(jobs: 2) { |role|
+    if role == "serve" {
+      let connection = listener.accept(timeout: 10s)?
+      connection.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+      let _ = http_fixture.read_head(connection)?
+      connection.send(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n")
+      !(connection.recv(1, timeout: 10s) is Err(.Timeout {..}))
+    } else {
+      let response = net.open(
+        {method: "GET", url: f"https://127.0.0.1:{listener.port}/", ca_certificate: files.ca, timeout: 10s},
+      )?
+      assert response.read(64, timeout: 10s)? == b"first"
+      response.close()
+      true
+    }
+  } |> collect()
+  assert outcomes == [true, true]
 }
 
 test test_tls_close_ends_the_session { |ctx|

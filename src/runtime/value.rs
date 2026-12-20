@@ -1210,8 +1210,8 @@ impl PartialEq for SqliteDbValue {
 }
 impl Eq for SqliteDbValue {}
 
-/// A live socket of this evaluator. The addresses are the ones the socket had
-/// when it was opened, so they stay readable after it is closed.
+/// A live network connection of this evaluator. The fields of its endpoint were
+/// read when it was opened, so they stay readable after it is closed.
 #[derive(Clone, Debug)]
 pub struct NetSocketValue {
     pub(crate) id: i64,
@@ -1224,6 +1224,7 @@ pub enum NetEndpoint {
     TcpListener { local: std::net::SocketAddr, listener: std::sync::Weak<crate::modules::net_socket::SharedListener> },
     TcpConnection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
     UdpSocket { local: std::net::SocketAddr },
+    HttpStream { head: Arc<RecordMap> },
 }
 
 impl NetEndpoint {
@@ -1232,6 +1233,7 @@ impl NetEndpoint {
             Self::TcpListener { .. } => "TcpListener",
             Self::TcpConnection { .. } => "TcpConnection",
             Self::UdpSocket { .. } => "UdpSocket",
+            Self::HttpStream { .. } => "HttpStream",
         }
     }
 
@@ -1240,6 +1242,7 @@ impl NetEndpoint {
             Self::TcpListener { .. } => crate::sema::types::Type::TcpListener,
             Self::TcpConnection { .. } => crate::sema::types::Type::TcpConnection,
             Self::UdpSocket { .. } => crate::sema::types::Type::UdpSocket,
+            Self::HttpStream { .. } => crate::sema::types::Type::HttpStream,
         }
     }
 }

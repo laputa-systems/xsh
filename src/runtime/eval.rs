@@ -2104,6 +2104,7 @@ enum LoweredType {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
     Stream,
     Function(CallableKind),
     SchemeCallable,

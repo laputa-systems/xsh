@@ -15,6 +15,8 @@ pub(crate) enum NetSocket {
     TcpListener(Arc<SharedListener>),
     TcpConnection(Connection),
     Udp(UdpSocket),
+    #[cfg(feature = "net")]
+    HttpStream(xsh_net::ResponseStream),
 }
 
 /// A listening socket that several evaluators can accept on. The evaluator that

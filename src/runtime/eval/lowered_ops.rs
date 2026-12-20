@@ -1218,6 +1218,7 @@ impl NetEndpoint {
                 ("peer", part) => (peer, part),
                 _ => return None,
             },
+            Self::HttpStream { head } => return head.get(name).and_then(lowered_value_from_runtime_any),
         };
         match part {
             "host" => Some(LoweredValue::Str(address.ip().to_string().into())),
@@ -1232,6 +1233,7 @@ fn socket_lowered_type(endpoint: &NetEndpoint) -> LoweredType {
         NetEndpoint::TcpListener { .. } => LoweredType::TcpListener,
         NetEndpoint::TcpConnection { .. } => LoweredType::TcpConnection,
         NetEndpoint::UdpSocket { .. } => LoweredType::UdpSocket,
+        NetEndpoint::HttpStream { .. } => LoweredType::HttpStream,
     }
 }
 
@@ -1259,6 +1261,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::TcpListener => "TcpListener",
         LoweredType::TcpConnection => "TcpConnection",
         LoweredType::UdpSocket => "UdpSocket",
+        LoweredType::HttpStream => "HttpStream",
         LoweredType::Stream => "Stream",
         LoweredType::Function(kind) => kind.value_type_name(),
         LoweredType::SchemeCallable => "callable",
@@ -1660,7 +1663,7 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
         Domain::Str | Domain::Bytes | Domain::Int | Domain::Float | Domain::Path | Domain::RelPath | Domain::Digest
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
             | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::SqliteDb
-            | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket
+            | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket | Domain::HttpStream
     )
 }
 
