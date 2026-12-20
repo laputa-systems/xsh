@@ -859,6 +859,30 @@ proc choose(flag: Bool) [error] {
 }
 
 test test_dynamic_loop_projections_keep_conservative_stream_origins { |ctx|
+  let original = test.expect(
+    ctx,
+    r"""pure get(value: Any, keys: List[Str]) -> Any {
+  var current: Any = value
+  for key in keys {
+    current = match current {
+      record is Record => record.get(key) ?? null
+      entries is List[Any] => {
+        let index = key.parse_int() ?? -1
+        if index >= 0 and index < entries.len() { entries[index] } else { null }
+      }
+      else => null
+    }
+  }
+  current
+}
+let found = get({data: [[17]]}, ["data", "0", "0"])
+if found is Int { print $found }
+let missing = get({data: [[17]]}, ["data", "9"])
+assert missing == null
+""",
+    status: 0,
+  )?
+  assert original.stdout == "17\n", original.stdout
   let ran = test.expect(
     ctx,
     r"""pure walk(value: Any, indices: List[Int]) -> Any {
