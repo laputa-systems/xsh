@@ -256,16 +256,35 @@ pub(crate) fn unpack_int_be(
     unpack_int(bytes, offset, width, false, span)
 }
 
+#[derive(Clone, Copy)]
+enum FloatFormat {
+    Binary16,
+    BFloat16,
+    Binary32,
+    Binary64,
+}
+
+impl FloatFormat {
+    fn width(self) -> usize {
+        match self {
+            Self::Binary16 | Self::BFloat16 => 2,
+            Self::Binary32 => 4,
+            Self::Binary64 => 8,
+        }
+    }
+}
+
 fn float_layout(
     format: &str,
     endian: &str,
     kind: &'static str,
     span: Span,
-) -> Result<(usize, bool), RuntimeError> {
-    let width = match format {
-        "binary16" | "bfloat16" => 2,
-        "binary32" => 4,
-        "binary64" => 8,
+) -> Result<(FloatFormat, bool), RuntimeError> {
+    let format = match format {
+        "binary16" => FloatFormat::Binary16,
+        "bfloat16" => FloatFormat::BFloat16,
+        "binary32" => FloatFormat::Binary32,
+        "binary64" => FloatFormat::Binary64,
         _ => {
             return Err(RuntimeError::new(
                 kind,
@@ -279,34 +298,34 @@ fn float_layout(
         "big" => false,
         _ => return Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
     };
-    Ok((width, little_endian))
+    Ok((format, little_endian))
 }
 
 // Round directly from binary64. Going through binary32 rounds some values
 // just above or below a 16-bit midpoint to the midpoint itself.
-fn narrow_float(value: f64, fraction_bits: u32) -> u16 {
+fn narrow_float(value: f64, fraction_bits: u32) -> u64 {
     let bits = value.to_bits();
-    let sign = ((bits >> 48) & 0x8000) as u16;
-    let infinity = (0x7fff_u16 >> fraction_bits) << fraction_bits;
+    let sign = (bits >> 48) & 0x8000;
+    let infinity = (0x7fff_u64 >> fraction_bits) << fraction_bits;
     if value.is_nan() {
         return infinity | (1 << (fraction_bits - 1));
     }
     let bias = (1 << (14 - fraction_bits)) - 1;
-    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 + bias;
-    if exponent > 2 * bias {
+    let exponent = ((bits >> 52) & 0x7ff) + bias;
+    if exponent > 1023 + 2 * bias {
         return sign | infinity;
     }
-    if exponent < -(fraction_bits as i32) {
+    if exponent + u64::from(fraction_bits) < 1023 {
         return sign;
     }
     let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
-    let shift = 52 - fraction_bits + (1 - exponent).max(0) as u32;
+    let shift = 52 - u64::from(fraction_bits) + 1024_u64.saturating_sub(exponent);
     let retained = significand >> shift;
     let remainder = significand & ((1 << shift) - 1);
     let halfway = 1 << (shift - 1);
     let increment = remainder > halfway || (remainder == halfway && retained & 1 != 0);
-    let base = ((exponent - 1).max(0) as u16) << fraction_bits;
-    sign | (base + retained as u16 + u16::from(increment))
+    let base = exponent.saturating_sub(1024) << fraction_bits;
+    sign | (base + retained + u64::from(increment))
 }
 
 pub(crate) fn pack_float(
@@ -315,15 +334,15 @@ pub(crate) fn pack_float(
     endian: &str,
     span: Span,
 ) -> Result<Vec<u8>, RuntimeError> {
-    let (width, little_endian) = float_layout(format, endian, "bytes-pack-float", span)?;
+    let (format, little_endian) = float_layout(format, endian, "bytes-pack-float", span)?;
+    let width = format.width();
     let bits = match format {
-        "binary16" => u64::from(narrow_float(value, 10)),
-        "bfloat16" => u64::from(narrow_float(value, 7)),
-        "binary32" if value.is_nan() => 0x7fc0_0000,
-        "binary32" => u64::from((value as f32).to_bits()),
-        "binary64" if value.is_nan() => 0x7ff8_0000_0000_0000,
-        "binary64" => value.to_bits(),
-        _ => unreachable!("format validated above"),
+        FloatFormat::Binary16 => narrow_float(value, 10),
+        FloatFormat::BFloat16 => narrow_float(value, 7),
+        FloatFormat::Binary32 if value.is_nan() => 0x7fc0_0000,
+        FloatFormat::Binary32 => u64::from((value as f32).to_bits()),
+        FloatFormat::Binary64 if value.is_nan() => 0x7ff8_0000_0000_0000,
+        FloatFormat::Binary64 => value.to_bits(),
     };
     if little_endian {
         Ok(bits.to_le_bytes()[..width].to_vec())
@@ -340,7 +359,8 @@ pub(crate) fn unpack_float(
     span: Span,
 ) -> Result<f64, RuntimeError> {
     let kind = "bytes-unpack-float";
-    let (width, little_endian) = float_layout(format, endian, kind, span)?;
+    let (format, little_endian) = float_layout(format, endian, kind, span)?;
+    let width = format.width();
     if offset < 0 {
         return Err(RuntimeError::new(kind, "offset cannot be negative").with_span(span));
     }
@@ -370,11 +390,10 @@ pub(crate) fn unpack_float(
     };
 
     Ok(match format {
-        "binary16" => f64::from(f32::from_bits(binary16_to_binary32(bits as u16))),
-        "bfloat16" => f64::from(f32::from_bits((bits as u32) << 16)),
-        "binary32" => f64::from(f32::from_bits(bits as u32)),
-        "binary64" => f64::from_bits(bits),
-        _ => unreachable!("format validated above"),
+        FloatFormat::Binary16 => f64::from(f32::from_bits(binary16_to_binary32(bits as u16))),
+        FloatFormat::BFloat16 => f64::from(f32::from_bits((bits as u32) << 16)),
+        FloatFormat::Binary32 => f64::from(f32::from_bits(bits as u32)),
+        FloatFormat::Binary64 => f64::from_bits(bits),
     })
 }
 
