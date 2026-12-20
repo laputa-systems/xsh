@@ -34,6 +34,23 @@ pub struct MountIdentity {
     pub mount_point: Vec<u8>,
 }
 
+#[cfg(target_os = "linux")]
+const XFS_SUPER_MAGIC: u64 = 0x5846_5342;
+
+/// How many threads remove a tree fastest on its filesystem.
+///
+/// Two unlink faster than one on APFS and ext4. On XFS they wait for each other in the kernel and take
+/// about three times as long as one.
+pub fn removal_workers(filesystem: rustix::io::Result<fs::StatFs>) -> usize {
+    #[cfg(target_os = "linux")]
+    if filesystem.is_ok_and(|filesystem| filesystem.f_type as u64 == XFS_SUPER_MAGIC) {
+        return 1;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = filesystem;
+    2
+}
+
 pub fn retry_errno<T>(mut operation: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Result<T> {
     loop {
         match operation() {

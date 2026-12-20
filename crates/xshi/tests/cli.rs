@@ -196,3 +196,35 @@ fn explicit_config_replaces_the_default_and_warns_when_missing() {
         "a missing config is a warning, not fatal"
     );
 }
+
+/// The layout of a release: `PREFIX/bin/xshi` and the core archive in `PREFIX/lib/xsh`, whose commands
+/// have no extension.
+#[test]
+fn fdu_runs_from_an_unpacked_core_archive() {
+    let prefix = tempfile::tempdir().expect("temporary prefix");
+    let source = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../core"));
+    let core = prefix.path().join("lib/xsh/core");
+    std::fs::create_dir_all(core.join("lib")).unwrap();
+    std::fs::create_dir_all(prefix.path().join("bin")).unwrap();
+    std::fs::copy(source.join("fdu.xsh"), core.join("fdu")).unwrap();
+    std::fs::write(core.join("xsht-config.ini"), "module_path = ..\n  .\n").unwrap();
+    for module in std::fs::read_dir(source.join("lib")).unwrap() {
+        let module = module.unwrap();
+        std::fs::copy(module.path(), core.join("lib").join(module.file_name())).unwrap();
+    }
+    let installed = prefix.path().join("bin/xshi");
+    std::fs::copy(test_bin!("xshi"), &installed).unwrap();
+
+    let home = tempfile::tempdir().expect("temporary HOME");
+    std::fs::create_dir(home.path().join("folder")).unwrap();
+    let output = Command::new(&installed)
+        .args(["--no-config", "-c", "fdu --summary ."])
+        .env("HOME", home.path())
+        .current_dir(home.path())
+        .output()
+        .expect("run the installed xshi");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stdout.contains("folder"), "{stdout}{stderr}");
+}

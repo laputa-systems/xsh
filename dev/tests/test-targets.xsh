@@ -410,10 +410,11 @@ test test_core_archive_stages_command_and_library_paths { |ctx|
   let archive_path = fp"{root}/dist/core-fixture.tar.xz"
   let entries = archive.list(archive_path, .Tar)?.collect()
   let members = entries |> map .path.display()
-  assert members.len() == 3
+  assert members.len() == 4
   assert "core/bin/report.xsh-helper" in members
   assert "core/lib/report.xsh-helper.xsh" in members
   assert "core/applets.json" in members
+  assert "core/xsht-config.ini" in members
   assert ((entries |> where .path == "core/bin/report.xsh-helper")[0].mode ?? 0).bit_and(0o777) == 0o755
   assert ((entries |> where .path == "core/lib/report.xsh-helper.xsh")[0].mode ?? 0).bit_and(0o777) == 0o644
   assert ((entries |> where .path == "core/applets.json")[0].mode ?? 0).bit_and(0o777) == 0o644
