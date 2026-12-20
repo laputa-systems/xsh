@@ -1,3 +1,11 @@
+test test_bytes_from_text_preserves_utf8_and_trimmed_view_bounds {
+  assert bytes.from_text("") == b""
+  assert bytes.from_text("é\0🙂") == b"\xc3\xa9\0\xf0\x9f\x99\x82"
+  let padded = "  é\0🙂  "
+  assert bytes.from_text(padded.trim()) == b"\xc3\xa9\0\xf0\x9f\x99\x82"
+  assert bytes.from_text("   ".trim()) == b""
+}
+
 test test_bytes_construction_encoding_and_copy { |ctx|
   let data = bytes.concat([bytes.from_text("A"), bytes.from_ints([66, 67])?, bytes.zero(2)?])
   assert data == b"ABC\0\0"

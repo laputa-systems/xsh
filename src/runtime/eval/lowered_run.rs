@@ -6732,8 +6732,15 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::BytesFromText if values.len() == 1 => {
-                let text = lowered_str_arg_owned(values.pop(), "", "bytes.from_text", span)?;
-                LoweredValue::Bytes(bytes_module::from_text(&text).into())
+                let value = &values[0];
+                let Some(text) = lowered_str_value(value) else {
+                    return Err(RuntimeError::new(
+                        "type-error",
+                        format!("bytes.from_text expected Str, found {}", value.type_name()),
+                    )
+                    .with_span(span));
+                };
+                LoweredValue::Bytes(bytes_module::from_text(text))
             }
             callable; RuntimeOp::BytesFromInts if values.len() == 1 => {
                 let ints = lowered_int_list_arg(values.pop(), "bytes.from_ints", span)?;

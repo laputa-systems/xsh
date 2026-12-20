@@ -13,7 +13,7 @@ abbrev Ty := ValueType String
 
 inductive Diagnostic where
   | assertCondition | assertMessage | dynamicBoundary | effectViolation
-  | tryResult | tryContext | tryError
+  | tryResult | tryContext | tryError | retryPattern
   | resultFallback | fallbackBlockResult | fallbackBlockParams | typeMismatch
   deriving DecidableEq, Repr
 
@@ -25,6 +25,7 @@ def Diagnostic.code : Diagnostic → String
   | .tryResult => "check.try-result"
   | .tryContext => "check.try-context"
   | .tryError => "check.try-error"
+  | .retryPattern => "check.retry-pattern"
   | .resultFallback => "check.result-fallback"
   | .fallbackBlockResult => "check.fallback-block-result"
   | .fallbackBlockParams => "check.fallback-block-params"
@@ -171,5 +172,37 @@ theorem retry_plain_tail_uses_attempt_error (attemptError tail : Ty)
     retryResultType attemptError tail = .result tail attemptError := by
   cases tail <;> try rfl
   exact (plain _ _ rfl).elim
+
+mutual
+  /-- The retry selector's shape check, independent of ordinary pattern
+      typing and non-binding checks. Report each forbidden outer node; only
+      groups and alternatives are traversed by this pass. -/
+  def retrySelectionDiagnostics : Xsh.Syntax.Pattern → List Diagnostic
+    | .group inner => retrySelectionDiagnostics inner
+    | .alternation members => retrySelectionMembers members
+    | .literal _ | .record _ _ | .list _ _ | .tuple _ | .constructor _ _ =>
+      [.retryPattern]
+    | _ => []
+
+  def retrySelectionMembers : List Xsh.Syntax.Pattern → List Diagnostic
+    | [] => []
+    | member :: rest => retrySelectionDiagnostics member ++ retrySelectionMembers rest
+end
+
+theorem retry_selection_group_preserves_findings (inner : Xsh.Syntax.Pattern) :
+    retrySelectionDiagnostics (.group inner) = retrySelectionDiagnostics inner := rfl
+
+theorem retry_selection_members_append (first second : List Xsh.Syntax.Pattern) :
+    retrySelectionMembers (first ++ second) =
+      retrySelectionMembers first ++ retrySelectionMembers second := by
+  induction first with
+  | nil => rfl
+  | cons head tail ih => simp [retrySelectionMembers, ih, List.append_assoc]
+
+theorem retry_selection_alternation_preserves_multiplicity (first second : List Xsh.Syntax.Pattern) :
+    retrySelectionDiagnostics (.alternation (first ++ second)) =
+      retrySelectionDiagnostics (.alternation first) ++
+      retrySelectionDiagnostics (.alternation second) :=
+  retry_selection_members_append first second
 
 end Xsh.Typing.ResultControl

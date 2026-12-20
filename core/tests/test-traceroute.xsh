@@ -128,16 +128,49 @@ test test_traceroute_icmp_socket_choice_is_honored { |ctx|
   assert both.status == 0 or both.status == 1
 }
 
-test test_traceroute_ipv6_loopback { |ctx|
-  match open_udp("inet6", "::1", 0) {
-    Err(_) => {
-      test.skip("IPv6 loopback is unavailable")
-      return
-    }
-    Ok(probe) => {
-      unix.close_fd(probe)
-    }
+# Linux EPROTONOSUPPORT and EAFNOSUPPORT indicate unavailable IPv6 UDP.
+pure ipv6_udp_socket_unavailable(errno: Int?) -> Bool {
+  errno == 93 or errno == 97
+}
+
+# An absent ::1 is distinct from other bind failures.
+pure ipv6_loopback_address_unavailable(errno: Int?) -> Bool {
+  errno == 99
+}
+
+proc require_ipv6_udp_loopback() [env, process, net, error] {
+  requires.linux_kernel("IPv6 loopback is unavailable")
+  let c = linux.net_constants()
+  let probe = linux.socket(c.AF_INET6, c.SOCK_DGRAM) ?? { |failure|
+    assert ipv6_udp_socket_unavailable(failure.errno), failure.message
+    test.skip("IPv6 loopback is unavailable")
+    return
   }
+  defer unix.close_fd(probe)
+  if let Err(failure) = linux.bind(probe, {family: "inet6", address: "::1", port: 0}) {
+    assert ipv6_loopback_address_unavailable(failure.errno), failure.message
+    test.skip("IPv6 loopback is unavailable")
+  }
+  Ok()
+}
+
+test test_traceroute_only_skips_unavailable_ipv6_udp_or_loopback {
+  for errno in [93, 97] {
+    assert ipv6_udp_socket_unavailable(errno)
+    assert ! ipv6_loopback_address_unavailable(errno)
+  }
+  assert ipv6_loopback_address_unavailable(99)
+  assert ! ipv6_udp_socket_unavailable(99)
+  assert ! ipv6_udp_socket_unavailable(null)
+  assert ! ipv6_loopback_address_unavailable(null)
+  for errno in [1, 9, 13, 22, 24, 98] {
+    assert ! ipv6_udp_socket_unavailable(errno)
+    assert ! ipv6_loopback_address_unavailable(errno)
+  }
+}
+
+test test_traceroute_ipv6_loopback { |ctx|
+  require_ipv6_udp_loopback()
 
   let ran = traceroute(ctx, ["-6", "-n", "::1"])?
   let lines = ran.stdout.lines()
