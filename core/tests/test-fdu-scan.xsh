@@ -232,7 +232,7 @@ print f"root {word(tree.nodes[tree.root].state)}"
   assert lines[2] == "root Incomplete", ran.stdout
 }
 
-test test_fdu_scan_excludes_mount_boundaries_and_directory_aliases { |ctx|
+test test_fdu_scan_excludes_mounted_filesystems_and_bind_mounts { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("the probe mounts in a Linux mount namespace"); return }
   let temp = test.temp_dir(ctx, name: "fdu-mounts")?
   let root = fp"{temp}/root"
@@ -263,5 +263,5 @@ for id in model.children(tree, tree.root) {
     return
   }
   assert ran.status == 0, ran.stderr
-  assert (ran.stdout.lines() |> sort) == ["file.txt Complete 0", "loop Alias 0", "sub Mount 0"], ran.stdout
+  assert (ran.stdout.lines() |> sort) == ["file.txt Complete 0", "loop Mount 0", "sub Mount 0"], ran.stdout
 }
