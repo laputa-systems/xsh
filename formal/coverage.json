@@ -1782,6 +1782,8 @@
         "BytesPackBe",
         "BytesUnpackLe",
         "BytesUnpackBe",
+        "BytesPackSigned",
+        "BytesUnpackSigned",
         "BytesPackFloat",
         "BytesUnpackFloat",
         "BytesReadAt",

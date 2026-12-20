@@ -1,3 +1,30 @@
+test test_signed_fields {
+  for endian in ["little", "big"] {
+    for width in [1, 2, 4, 8] {
+      let raw = bytes.pack_signed(-1, width, endian)?
+      assert raw.len() == width
+      assert bytes.unpack_signed(raw, 0, width, endian)? == -1
+      test.error_kind(bytes.unpack_signed(raw, 1, width, endian), "bytes-unpack")
+    }
+  }
+  assert bytes.pack_signed(-128, 1, "big")? == b"\x80"
+  assert bytes.pack_signed(-32768, 2, "little")? == b"\0\x80"
+  assert bytes.pack_signed(2147483647, 4, "big")? == b"\x7f\xff\xff\xff"
+  assert bytes.pack_signed(-9223372036854775807 - 1, 8, "big")? == b"\x80\0\0\0\0\0\0\0"
+  assert bytes.unpack_signed(b"x\x80\0y", 1, 2, "big")? == -32768
+  assert bytes.unpack_signed(b"\0\0\0\x80", 0, 4, "little")? == -2147483648
+  assert bytes.unpack_le(b"\xff", 1)? == 255
+  test.error_kind(bytes.pack_le(-1, 1), "bytes-pack")
+  test.error_kind(bytes.pack_signed(-129, 1, "little"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(32768, 2, "big"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(2147483648, 4, "little"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(1, 3, "little"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(1, 2, "native"), "bytes-pack")
+  test.error_kind(bytes.unpack_signed(b"x", -1, 1, "little"), "bytes-unpack")
+  test.error_kind(bytes.unpack_signed(b"x", 0, 0, "big"), "bytes-unpack")
+  test.error_kind(bytes.unpack_signed(b"x", 0, 1, "native"), "bytes-unpack")
+}
+
 test test_pack_float {
   assert bytes.pack_float(1.5, "binary16", "big")? == b"\x3e\0"
   assert bytes.pack_float(1.5, "bfloat16", "little")? == b"\xc0\x3f"
@@ -8,6 +35,8 @@ test test_pack_float {
   assert bytes.pack_float(1.0039062500000002, "bfloat16", "big")? == b"\x3f\x81"
   let nan = bytes.unpack_float(b"\xff\xff", 0, "binary16", "big")?
   assert bytes.pack_float(nan, "binary32", "big")? == b"\x7f\xc0\0\0"
+  assert bytes.pack_float(nan, "binary64", "big")? == b"\x7f\xf8\0\0\0\0\0\0"
+  assert bytes.pack_float(-1.0 / 0.0, "binary32", "big")? == b"\xff\x80\0\0"
   test.error_kind(bytes.pack_float(1.0, "float", "big"), "bytes-pack-float")
   test.error_kind(bytes.pack_float(1.0, "binary16", "native"), "bytes-pack-float")
 }

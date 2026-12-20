@@ -6865,6 +6865,25 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::BytesPackSigned if values.len() == 3 => {
+                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.pack_signed", span)?;
+                let width = lowered_int_arg(values.pop(), "bytes.pack_signed", span)?;
+                let value = lowered_int_arg(values.pop(), "bytes.pack_signed", span)?;
+                match bytes_module::pack_signed(value, width, &endian, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::BytesUnpackSigned if values.len() == 4 => {
+                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.unpack_signed", span)?;
+                let width = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
+                let offset = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
+                let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_signed", span)?;
+                match bytes_module::unpack_signed(data, offset, width, &endian, span) {
+                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::BytesPackFloat if values.len() == 3 => {
                 let endian = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;
                 let format = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;

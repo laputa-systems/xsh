@@ -293,12 +293,44 @@ fn float_layout(
             .with_span(span));
         }
     };
-    let little_endian = match endian {
-        "little" => true,
-        "big" => false,
-        _ => return Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
-    };
-    Ok((format, little_endian))
+    Ok((format, is_little_endian(endian, kind, span)?))
+}
+
+fn is_little_endian(endian: &str, kind: &'static str, span: Span) -> Result<bool, RuntimeError> {
+    match endian {
+        "little" => Ok(true),
+        "big" => Ok(false),
+        _ => Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
+    }
+}
+
+pub(crate) fn pack_signed(
+    value: i64,
+    width: i64,
+    endian: &str,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let width = checked_int_width(width, "bytes-pack", span)?;
+    let little = is_little_endian(endian, "bytes-pack", span)?;
+    let shift = (8 - width) * 8;
+    if !((i64::MIN >> shift)..=(i64::MAX >> shift)).contains(&value) {
+        return Err(RuntimeError::new("bytes-pack", "signed value does not fit in requested width")
+            .with_span(span));
+    }
+    Ok(encode_bits(value.cast_unsigned(), width, little))
+}
+
+pub(crate) fn unpack_signed(
+    bytes: &[u8],
+    offset: i64,
+    width: i64,
+    endian: &str,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    let little = is_little_endian(endian, "bytes-unpack", span)?;
+    let bits = unpack_int(bytes, offset, width, little, span)?;
+    let shift = (8 - width) * 8;
+    Ok((bits << shift) >> shift)
 }
 
 // Round directly from binary64. Going through binary32 rounds some values
@@ -344,10 +376,14 @@ pub(crate) fn pack_float(
         FloatFormat::Binary64 if value.is_nan() => 0x7ff8_0000_0000_0000,
         FloatFormat::Binary64 => value.to_bits(),
     };
+    Ok(encode_bits(bits, width, little_endian))
+}
+
+fn encode_bits(bits: u64, width: usize, little_endian: bool) -> Vec<u8> {
     if little_endian {
-        Ok(bits.to_le_bytes()[..width].to_vec())
+        bits.to_le_bytes()[..width].to_vec()
     } else {
-        Ok(bits.to_be_bytes()[8 - width..].to_vec())
+        bits.to_be_bytes()[8 - width..].to_vec()
     }
 }
 
@@ -580,16 +616,7 @@ fn pack_int(
                 .with_span(span),
         );
     }
-    let bytes = if little_endian {
-        (value as u64).to_le_bytes()
-    } else {
-        (value as u64).to_be_bytes()
-    };
-    if little_endian {
-        Ok(bytes[..width].to_vec())
-    } else {
-        Ok(bytes[8 - width..].to_vec())
-    }
+    Ok(encode_bits(value.cast_unsigned(), width, little_endian))
 }
 
 fn unpack_int(
