@@ -8704,8 +8704,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
         let uses_postfix_receiver = slots.postfix_receivers.contains_key(&id);
-        let lowered_result = self.lower_expr_untyped(id, slots, current_function, item_slot);
-        let lowered = lowered_result?;
+        let wraps_plain_subject = slots.plain_result_subject != Some(id) && self.bodies.plain_result_subjects.contains(&id);
+        let lowered = self.lower_expr_untyped(id, slots, current_function, item_slot)?;
+        // The checked facts describe the subject inside `Ok`, which has recorded them.
+        if wraps_plain_subject { return Some(lowered); }
         self.record_lowered_producer_inputs(id, lowered, slots)?;
         if let Some(crate::sema::value_materialization::InstantiationEvidence::Value(plan)) = self.bodies.call_instantiations.get(&crate::sema::schemes::InstantiationSite::value(id)) {
             let plan = plan.clone();
