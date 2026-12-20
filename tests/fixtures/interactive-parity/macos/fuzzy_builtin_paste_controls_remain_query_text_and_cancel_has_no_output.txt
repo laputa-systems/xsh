@@ -1,0 +1,4 @@
+== frame usable cursor=0,0
+|testuser@<HOST> ~ $ echo pasted-safe
+|pasted-safe
+== effect selected

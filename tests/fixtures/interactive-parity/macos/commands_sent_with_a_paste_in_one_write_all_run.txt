@@ -1,0 +1,6 @@
+== frame output cursor=0,0
+|80235
+== effect first
+|pasted
+== effect second
+|second
