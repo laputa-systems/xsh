@@ -533,15 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
-
-- **Area:** checker
-- **Where:** src/sema (local inference of a `var` reassigned in a loop from a `match` whose arms read `Record.get` and `List[Any]` items)
-- **Problem:** `pure get(value: Any, keys: List[Str]) -> Any { var current: Any = value; for key in keys { current = match current { record is Record => record.get(key) ?? null; entries is List[Any] => { let index = key.parse_int() ?? -1; if index >= 0 and index < entries.len() { entries[index] } else { null } }; else => null } }; current }` (one statement per `;`) takes 9.6 s to check and then fails with `check.local-inference: type exceeds the supported nesting depth`, although `current` is declared `Any`. A test file with a few callers of such a function did not finish checking in four minutes. Moving the `match` into a helper with an explicit `-> Any` result checks in milliseconds; `formal/tests/scripts/test-check-inventory.xsh` (`get` and `step`) does that.
-- **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
 
 - **Area:** Runtime, stdlib JSON
