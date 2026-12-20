@@ -857,3 +857,45 @@ proc choose(flag: Bool) [error] {
     ],
   )
 }
+
+test test_dynamic_loop_projections_keep_conservative_stream_origins { |ctx|
+  let ran = test.expect(
+    ctx,
+    r"""pure walk(value: Any, indices: List[Int]) -> Any {
+  var current: Any = value
+  for index in indices {
+    if current is List[Any] {
+      current = current[index]
+    }
+  }
+  current
+}
+let found = walk([[17]], [0, 0])
+if found is Int { print $found }
+""",
+    status: 0,
+  )?
+  assert ran.stdout == "17\n", ran.stdout
+  expect_flow_cases(
+    ctx,
+    [
+      {
+        name: "dynamic-index-loop-fallible-pull",
+        source: r"""proc consume(value: Any, indices: List[Int]) [] -> Int {
+  var current: Any = value
+  for index in indices {
+    if current is List[Any] {
+      current = current[index]
+    }
+  }
+  if current is Stream[Int] {
+    for n in current { return n }
+  }
+  0
+}
+""",
+        diagnostics: ["check.effect-violation"],
+      },
+    ],
+  )
+}
