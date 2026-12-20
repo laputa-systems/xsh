@@ -123,3 +123,12 @@ if let [..tail] = [1] { let _ = tail }
 
 pattern-catch-all-while-optional	-	item	Int	-
 pure choose(input: Int?) -> Int { while let item = input { return item }; 0 }
+
+defer-break-cannot-target-outer-loop	check.defer-control-flow	-	-	-
+proc bad() [] { while true { defer { break }; break } }
+
+defer-continue-cannot-target-outer-loop	check.defer-control-flow	-	-	-
+proc bad() [] { while true { defer { continue }; break } }
+
+defer-break-targets-inner-loop	-	-	-	-
+proc fine() [] { defer { while true { break } } }
