@@ -89,7 +89,7 @@ struct TypeFlags {
 #[derive(Clone, Debug, Default)]
 struct TypeTable {
     entries: Vec<(super::Type, TypeFlags)>,
-    scalars: [Option<TypeId>; 22],
+    scalars: [Option<TypeId>; 23],
     by_hash: FxHashMap<u64, Vec<TypeId>>,
 }
 
@@ -108,7 +108,7 @@ impl TypeTable {
             super::Type::Regex => Some(12), super::Type::Path => Some(13), super::Type::ErasedRecord => Some(14),
             super::Type::DynamicModule => Some(15), super::Type::Status => Some(16), super::Type::EnvPathList => Some(17),
             super::Type::Error => Some(18), super::Type::ProcessError => Some(19), super::Type::Command => Some(20),
-            super::Type::Unit => Some(21),
+            super::Type::Unit => Some(21), super::Type::FsTree => Some(22),
             _ => None,
         };
         if let Some(index) = scalar {
@@ -415,7 +415,7 @@ mod tests {
         use super::super::Type;
         let mut table = TypeTable::default();
         for ty in [Type::Any, Type::Unknown, Type::Invalid, Type::Null, Type::Bool, Type::Int, Type::UInt,
-            Type::Float, Type::Duration, Type::Str, Type::Bytes, Type::Digest, Type::Regex, Type::Path,
+            Type::Float, Type::Duration, Type::Str, Type::Bytes, Type::Digest, Type::FsTree, Type::Regex, Type::Path,
             Type::ErasedRecord, Type::DynamicModule, Type::Status, Type::EnvPathList, Type::Error,
             Type::ProcessError, Type::Command, Type::Unit] {
             let id = table.intern(ty.clone());

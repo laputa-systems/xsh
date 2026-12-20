@@ -599,6 +599,7 @@ pub(super) fn encode_cache_key_value(value: &Value) -> Result<String, &'static s
         Value::FsLock(_) => return Err("FsLock"),
         Value::SshSession(_) => return Err("SshSession"),
         Value::SqliteDb(_) => return Err("SqliteDb"),
+        Value::FsTree(_) => return Err("FsTree"),
         Value::NetSocket(socket) => return Err(socket.endpoint.type_name()),
         Value::Unit => return Err("Unit"),
     })

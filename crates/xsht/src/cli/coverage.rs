@@ -1105,6 +1105,7 @@ fn coverage_receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::Bytes => "Bytes",
         MethodReceiver::Status => "Status",
         MethodReceiver::Digest => "Digest",
+        MethodReceiver::FsTree => "FsTree",
         MethodReceiver::Regex => "Regex",
         MethodReceiver::ProcessHandle => "ProcessHandle",
         MethodReceiver::NetJob => "NetJob",

@@ -45,6 +45,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::Bytes => "Bytes",
         MethodReceiver::Status => "Status",
         MethodReceiver::Digest => "Digest",
+        MethodReceiver::FsTree => "FsTree",
         MethodReceiver::Regex => "Regex",
         MethodReceiver::ProcessHandle => "ProcessHandle",
         MethodReceiver::NetJob => "NetJob",
@@ -458,9 +459,14 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "scan") => Some((
-            "Reads a whole directory tree into a list of linked nodes with subtree totals.",
-            "Nodes refer to each other by list index: parent, first_child and next_sibling. The first node is path itself, with kind root and path as its name, and a node always comes after its parent; siblings are in no particular order. A directory's apparent and allocated bytes and its descendants count cover everything below it, not the directory itself; a file with several links counts at each one. state is complete, incomplete (something below was unreadable or excluded), mount or alias; a mount point or a directory seen before is listed but not entered. error is set on an entry that could not be read in full, and the scan continues. Symbolic links are listed and never followed below path. exclude names exact paths relative to path, which are left out with everything below them. The directory is read in parallel and the whole tree is held in memory.",
+            "Reads a whole directory tree into an FsTree with the totals of each subtree.",
+            "The methods of FsTree read the entries, which are named by an integer identifier; the root is 0 and has path as its name, and the identifier of an entry is larger than that of its directory. A directory's apparent and allocated bytes and its descendants count cover everything below it, not the directory itself; a file with several links counts at each one. A mount point or a directory seen before is listed but not entered. The error of an entry says why it could not be read in full, and the scan continues. Symbolic links are listed and never followed below path. exclude names exact paths relative to path, which are left out with everything below them. The directory is read in parallel. The tree is held in memory, in a compact form that does not grow the heap of the script, does not follow later changes, and can be neither stored nor sent to another process.",
             &["filesystem", "scan", "sizes"],
+        )),
+        ("fs", "remove_scanned") => Some((
+            "Removes entries of a scanned tree for good and returns the tree without them.",
+            "It removes what FsTree.removal reports for the same entries. Each directory is opened without following symbolic links and must be the one that was scanned, but a file replaced since then is removed. A directory that gained an entry stays. A failure is counted, failure holds the first one, and the removal goes on; in the returned tree the directories above a failure are stale and the totals leave out what was removed. The given tree does not change. A stop signal ends the removal with a canceled error, after which the tree no longer matches the filesystem.",
+            &["filesystem", "scan", "remove"],
         )),
         ("fs", "discover") => Some((
             "Finds entries by name below a directory, in byte order, without looking inside the ones it finds.",
@@ -2951,6 +2957,31 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Formats a digest as base64 text.",
             "Formatting preserves the digest bytes and does not add a verification step.",
             &["hash", "digest", "base64"],
+        )),
+        ("FsTree", "summary") => Some((
+            "Counts the entries of a scanned tree and what the scan left out.",
+            "entries counts what is still in the tree below its root. unread counts entries the scan could not read, mounts the directories on another filesystem or mount, and aliases the directories reached a second time; the totals of the directories above leave out their contents.",
+            &["filesystem", "scan", "sizes"],
+        )),
+        ("FsTree", "nodes") => Some((
+            "Reads the entries of a scanned tree with the given identifiers, in the given order.",
+            "The root is entry 0. apparent and allocated are bytes and, for a directory, add up everything below it; descendants counts what is below it. modified is in seconds since the Unix epoch. kind is root, dir, file, symlink or other. state is complete, incomplete when the scan left something out, mount or alias for a directory that was not entered, stale when a removal below it failed, or removed. error is the first reason the entry could not be read. An identifier the tree does not have is an error, like a list index out of range.",
+            &["filesystem", "scan", "sizes"],
+        )),
+        ("FsTree", "children") => Some((
+            "Lists the identifiers of the entries directly inside a scanned directory, sorted.",
+            "by is name, in byte order, or allocated, apparent or modified, with the largest or newest first and equal ones by name. A filter keeps the names that contain it, ignoring case. Removed entries are left out.",
+            &["filesystem", "scan", "sorting"],
+        )),
+        ("FsTree", "ancestors") => Some((
+            "Lists the identifiers of the directories above a scanned entry, nearest first.",
+            "The last one is the root, entry 0, which has none above it.",
+            &["filesystem", "scan", "path"],
+        )),
+        ("FsTree", "removal") => Some((
+            "Tells what fs.remove_scanned would do with the given entries.",
+            "entries counts what would be removed, directories and everything below them included, and apparent and allocated are its bytes. An entry is removed only when the scan read it in full, and a directory only when everything in it is removed. skipped lists what stays, with one directory standing for everything below it when all of that stays. The root, a repeated entry and one below another given entry add nothing.",
+            &["filesystem", "scan", "remove", "preview"],
         )),
         ("Regex", "matches") => Some((
             "Tests whether a regex matches text.",

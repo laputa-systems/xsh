@@ -6,6 +6,7 @@ compile_error!("xsh-fs supports Linux and macOS");
 
 pub mod discover;
 pub mod identity;
+pub mod planned;
 mod pool;
 pub mod remove;
 pub mod scan;

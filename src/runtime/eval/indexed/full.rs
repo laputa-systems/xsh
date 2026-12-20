@@ -7578,6 +7578,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::Str => Type::Str,
         LoweredType::Bytes => Type::Bytes,
         LoweredType::Digest => Type::Digest,
+        LoweredType::FsTree => Type::FsTree,
         LoweredType::Regex => Type::Regex,
         LoweredType::Status => Type::Status,
         LoweredType::Path => Type::Path,
@@ -7716,6 +7717,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::Str => LoweredType::Str,
         Type::Bytes => LoweredType::Bytes,
         Type::Digest => LoweredType::Digest,
+        Type::FsTree => LoweredType::FsTree,
         Type::Regex => LoweredType::Regex,
         Type::Status => LoweredType::Status,
         Type::Path => LoweredType::Path,
@@ -9759,7 +9761,7 @@ impl<'a> FullDecoder<'a> {
     fn slot_holds_plain_data(&self, slot: usize) -> Result<bool, IrVerifyError> {
         fn plain(ty: &Type) -> bool {
             match ty {
-                Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest
+                Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree
                 | Type::Path => true,
                 Type::List(item) | Type::Set(item) | Type::Optional(item) => plain(item),
                 Type::Map(key, value) => plain(key) && plain(value),
@@ -24446,7 +24448,7 @@ lowered_value_schema! {
         Self::OmittedArgument => {
             return Err(IrBuildError::format("omitted_argument_literal", None, 0, 0));
         },
-        Self::Digest(_)
+        Self::Digest(_) | Self::FsTree(_)
         | Self::Status(_)
         | Self::EnvPathList(_)
         | Self::FsEntry(_)
@@ -62799,6 +62801,7 @@ proc local() [env, error] -> Int {
             (LoweredType::Str, Type::Str),
             (LoweredType::Bytes, Type::Bytes),
             (LoweredType::Digest, Type::Digest),
+            (LoweredType::FsTree, Type::FsTree),
             (LoweredType::Regex, Type::Regex),
             (LoweredType::Status, Type::Status),
             (LoweredType::Path, Type::Path),
