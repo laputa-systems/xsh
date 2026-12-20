@@ -602,7 +602,6 @@ fn visit_nonzero_ranges(
 }
 
 /// Fills a file made by [`host::create_file`] with everything but its metadata.
-#[allow(clippy::too_many_arguments)]
 fn fill_file(
     source: BorrowedFd<'_>,
     destination: BorrowedFd<'_>,

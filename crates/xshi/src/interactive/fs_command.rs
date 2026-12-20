@@ -1128,10 +1128,11 @@ fn transfer_directly(
         apply_deferred_flags(destination.parent.as_fd(), &destination.name, &deferred_flags)
     })
     .map_err(|error| Failure {
-        state: if observe_entry(destination.parent.as_fd(), &destination.name).is_ok() {
-            OperandState::DestinationPartiallyPublished
-        } else {
-            OperandState::FailedBeforePublication
+        state: match observe_entry(destination.parent.as_fd(), &destination.name) {
+            Err(missing) if missing.kind() == io::ErrorKind::NotFound => {
+                OperandState::FailedBeforePublication
+            }
+            _ => OperandState::DestinationPartiallyPublished,
         },
         error,
     })
@@ -1364,19 +1365,18 @@ fn retire_moved_source(
         error,
     };
     job.cancellation.check().map_err(retained)?;
-    if !staging_supported(source.parent.as_fd()).map_err(retained)? {
+    let confirm_unjournaled = || {
         let detail = "source filesystem cannot support journaled retirement; interruption can leave the source.";
-        if !job.confirm_lossy(&source.path, detail) {
-            return Err(retained(io::Error::other("lossy move declined")));
+        if job.confirm_lossy(&source.path, detail) {
+            Ok(())
+        } else {
+            Err(retained(io::Error::other("lossy move declined")))
         }
-        if observed.identity.kind != FileKind::Directory {
-            require_unchanged(source.parent.as_fd(), &source.name, observed).map_err(retained)?;
-            rfs::unlinkat(&source.parent, &source.name, rfs::AtFlags::empty())
-                .map_err(|error| retained(error.into()))?;
-            return Ok(OperandState::Moved);
-        }
-    }
+    };
     if observed.identity.kind == FileKind::Directory {
+        if !staging_supported(source.parent.as_fd()).map_err(retained)? {
+            confirm_unjournaled()?;
+        }
         return match rmrf::retire_moved_tree(
             source.parent.as_fd(),
             &source.name,
@@ -1396,7 +1396,17 @@ fn retire_moved_source(
             }),
         };
     }
-    let session = Session::start(source.parent.as_fd()).map_err(retained)?;
+    let session = match Session::start(source.parent.as_fd()) {
+        Ok(session) => session,
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            confirm_unjournaled()?;
+            require_unchanged(source.parent.as_fd(), &source.name, observed).map_err(retained)?;
+            rfs::unlinkat(&source.parent, &source.name, rfs::AtFlags::empty())
+                .map_err(|error| retained(error.into()))?;
+            return Ok(OperandState::Moved);
+        }
+        Err(error) => return Err(retained(error)),
+    };
     let request =
         Retirement::new(Vec::new(), source.name.clone(), observed.identity).map_err(retained)?;
     let result = session.remove(source.parent.as_fd(), request, |boundary, _, _| {

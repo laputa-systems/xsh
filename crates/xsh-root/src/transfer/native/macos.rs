@@ -134,7 +134,9 @@ fn open_entry(parent: BorrowedFd<'_>, name: &OsStr, flags: libc::c_int) -> io::R
 /// Creates a private destination directory and opens it.
 pub(super) fn create_directory(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     fs::mkdirat(parent, name, Mode::RWXU)?;
-    open_private_directory(parent, name)
+    open_private_directory(parent, name).map_err(|error| {
+        with_cleanup(error, fs::unlinkat(parent, name, AtFlags::REMOVEDIR))
+    })
 }
 
 /// Opens a just-created directory as mode 0700, without the ACL it may have
@@ -339,6 +341,7 @@ extern "C" fn stop_when_cancelled(
     }
 }
 
+/// `EPERM` means the object cannot have attributes, as in [`list_names`].
 fn resource_fork_length(fd: BorrowedFd<'_>) -> io::Result<Option<u64>> {
     match fs::fgetxattr_query(fd, RESOURCE_FORK) {
         Ok(length) => Ok(Some(length as u64)),

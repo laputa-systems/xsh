@@ -63,7 +63,12 @@ pub(super) fn create_file(
 /// Creates a private destination directory and opens it.
 pub(super) fn create_directory(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     fs::mkdirat(parent, name, Mode::from_raw_mode(0o700))?;
-    fs::openat(parent, name, DIRECTORY_FLAGS, Mode::empty()).map_err(Into::into)
+    let created = observe(parent, name)?;
+    let directory = fs::openat(parent, name, DIRECTORY_FLAGS, Mode::empty())?;
+    if !created.same_identity(observe_fd(directory.as_fd())?) {
+        return Err(io::Error::other("directory identity changed"));
+    }
+    Ok(directory)
 }
 
 /// Opens a just-created journal directory as mode 0700 whatever the umask.
