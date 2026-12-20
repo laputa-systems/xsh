@@ -9,9 +9,10 @@ One native filesystem engine in XSH serves `xshi`, usr's `sweep` and Laputa. It 
 above new language features and is an approved exception to the feature freeze below.
 **Started 2026-12-19: FS-0 is done.** ish's
 [lean fast deletion campaign](https://github.com/joshuarli/ish/blob/master/docs/roadmap.md#campaign-lean-fast-deletion-approved-2026-12-19)
-merged on 2026-12-19. The donor is ish `9a1c3db257a4a8d61a365105efff226e6fcee041`. Next:
-FS-1 of the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19). [FS-0](#fs-0-profile) shows
-that `sweep` spent most of its time on Git checks; usr has since fixed those.
+merged on 2026-12-19. The donor is ish `ea84f3e`. The first half of FS-1 is done: `crates/xsh-fs` holds
+the ported scanner and the pruned discovery behind `fs.discover`, which
+[beats `fd`](#fd-retirement-gate-owner-direction-2026-12-19). Next: move `sweep` discovery onto a released XSH, then
+port the deletion engine, in the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19).
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
@@ -1817,7 +1818,7 @@ FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
 | ID | Priority | Work | Prerequisites | Acceptance |
 |---|---|---|---|---|
 | FS-0 | done | Profile `sweep` by phase on the owner's Mac. | none | [Recorded below](#fs-0-profile) |
-| FS-1 | P0 | Port the traversal and deletion mechanisms. | FS-0 | Scanner and deletion match or beat the pinned ish on the same fixtures |
+| FS-1 | P0 | Port the deletion mechanism; traversal and discovery are in `crates/xsh-fs`. | FS-0 | Scanner and deletion match or beat the pinned ish on the same fixtures |
 | FS-2 | P0 | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged |
 | FS-3 | P1 | Refresh `xshi` parity from `c30a151` to the pinned ish, porting missing behavior and tests. | none; may run beside FS-1 | Live differential parity and qualified native builds |
 | FS-4 | P1 | Move `fdu`, `rmrf`, `fs.scan`, `fs.walk` and suitable removal callers. | FS-1 | Superseded implementations are deleted |
@@ -1872,7 +1873,21 @@ qualify on Asterinas.
 
 ### `fd` retirement gate (owner direction, 2026-12-19)
 
-Native pruned discovery is the first FS-1 deliverable. Once XSH beats `fd`, retire the
+Native pruned discovery is the first FS-1 deliverable. It beats `fd` on APFS and ext4:
+
+| Home directory, `sweep`'s rules, 4 workers | Entries | Matches | Wall, XSH / `fd` | CPU, XSH / `fd` | Peak memory, XSH / `fd` |
+|---|---:|---:|---:|---:|---:|
+| M1 Max, APFS | 4.10 million | 836 | 9.09 / 10.46 s | 32.5 / 37.7 s | 3 / 25 MB |
+| Ryzen 9950X, ext4, static musl | 7.52 million | 1,652 | 0.92 / 2.67 s | 3.6 / 10.6 s | 1 / 109 MB |
+
+These are medians of five alternating rounds on 2026-12-19 with warm caches, on hosts that were also
+running other work. The results were byte-identical. Reproduce the XSH side with
+`cargo run --release -p xsh-fs --example discover_bench PATH 4 cost`. The 1.5× goal is met on ext4 but
+not on APFS, where about three quarters of the time is the kernel opening 502,000 directories at
+about 30 µs each; bulk attribute listing, inode order, more workers and `searchfs` were all slower
+or no better. XFS is unmeasured for want of a native host.
+
+Once XSH beats `fd`, retire the
 external `fd` dependency rather than keep two traversal engines. Qualify the exact
 options and semantics used by `sweep` first: roots, pruning, ignore/hidden policy,
 name/type matching, symlinks, mount boundaries, raw filenames and errors. Compare

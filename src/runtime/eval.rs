@@ -10012,13 +10012,13 @@ fn append_path_component(prefix: &[u8], component: &[u8]) -> Vec<u8> {
     output
 }
 
-fn component_has_glob_meta(component: &[u8]) -> bool {
+pub(crate) fn component_has_glob_meta(component: &[u8]) -> bool {
     component
         .iter()
         .any(|byte| matches!(byte, b'*' | b'?' | b'['))
 }
 
-fn glob_component_matches(pattern: &[u8], name: &[u8]) -> bool {
+pub(crate) fn glob_component_matches(pattern: &[u8], name: &[u8]) -> bool {
     glob_component_matches_inner(pattern, name)
 }
 

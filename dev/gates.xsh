@@ -639,6 +639,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Automation] when changed_path.starts_with("dev/") or changed_path.starts_with("tools/") or changed_path == "Makefile"
   return [Soundness] when changed_path.starts_with("crates/xsh-fuzz/")
   return [Interactive] when changed_path.starts_with("crates/xshi/")
+  return [Compile, Stdlib] when changed_path.starts_with("crates/xsh-fs/")
   return [Runtime] when changed_path.starts_with("crates/xsh-net/") or changed_path.starts_with("crates/graviola-cpu/") or changed_path == "tests/linux_priv.rs"
   return [Compile, Api] when changed_path == "Cargo.toml" or changed_path == "Cargo.lock" or changed_path == "build.rs" or changed_path == "rust-toolchain.toml" or changed_path.starts_with(".cargo/")
   return [Compile] when changed_path.starts_with("src/") or changed_path.starts_with("crates/") or changed_path.starts_with("tests/") or changed_path == "AGENTS.md" or changed_path == "TODO.md" or changed_path == "xsht-config.ini" or changed_path == "Dockerfile.test"
@@ -807,6 +808,9 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       compile_gates += [
         rust_gate(ctx, profile, "test-root-security", ["-p", "xsh-root", "--test", "security"], debug: true)?,
         rust_gate(ctx, profile, "test-root-mutation", ["-p", "xsh-root", "--test", "mutation"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-unit", ["-p", "xsh-fs", "--lib"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-discover", ["-p", "xsh-fs", "--test", "discover"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-scan", ["-p", "xsh-fs", "--test", "indexed_scan"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-create", ["-p", "xsh-archive", "--test", "create"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-extract", ["-p", "xsh-archive", "--test", "extract"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-files", ["-p", "xsh-archive", "--test", "files"], debug: true)?,

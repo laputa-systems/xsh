@@ -1960,6 +1960,7 @@
         "FsDirs",
         "FsChildren",
         "FsScan",
+        "FsDiscover",
         "FsDu",
         "FsMetadata",
         "FsFilesystemStats",
@@ -16036,6 +16037,15 @@
       "status": "fragment",
       "scope": "Explicit propagation inside a capture agrees with the abstract try-boundary result for both success and failure.",
       "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
+    },
+    {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.question_retry_attempt_completion",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.question_retry_attempt_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Explicit propagation in an unfiltered retry inside a try agrees with the nearest retry boundary through success, another attempt, and exhaustion.",
+      "boundary": "The Core proof assumes an evaluated Result operand and covers unfiltered retries only. The native fixture compares retry inside try with a direct outer capture."
     },
     {
       "id": "fragment.Xsh.Proofs.Core.ResultControl.question_result_function_error",
