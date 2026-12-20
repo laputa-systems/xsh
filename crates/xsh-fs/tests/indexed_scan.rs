@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -7,7 +8,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::sync_channel;
 use xsh_fs::scan::{ScanExclusions, ScannedTree, open_root, open_root_no_follow, scan_tree, start_indexed_scan};
 use xsh_fs::tree::{DirectoryToken, EntryType, NodeId, NodeState, ScanEvent, Tree};
@@ -16,7 +16,7 @@ type Facts = (EntryType, u64, u64, u64, i64);
 
 fn scan(root: &Path, exclude: &[&str]) -> ScannedTree {
     let exclusions = ScanExclusions::from_paths(exclude.iter().map(PathBuf::from)).unwrap();
-    scan_tree(open_root_no_follow(root).unwrap(), exclusions, &Arc::default()).unwrap()
+    scan_tree(open_root_no_follow(root).unwrap(), exclusions, || false).unwrap()
 }
 
 fn indexed(tree: &Tree) -> BTreeMap<PathBuf, (NodeId, Facts)> {
@@ -94,7 +94,7 @@ fn the_index_matches_a_plain_walk() {
     let temp = tempfile::tempdir().unwrap();
     fixture(temp.path());
     let scanned = scan(temp.path(), &[]);
-    assert_eq!(scanned.failures, Vec::<String>::new());
+    assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
     let found = indexed(&scanned.tree);
     let expected = listed(temp.path());
     assert_eq!(found.iter().map(|(path, (_, facts))| (path.clone(), *facts)).collect::<BTreeMap<_, _>>(), expected);
@@ -180,7 +180,9 @@ fn an_unreadable_directory_is_reported_and_the_rest_is_indexed() {
     let found = indexed(&scanned.tree);
     assert_eq!(found.len(), 2);
     assert_eq!(scanned.failures.len(), 1);
-    assert!(scanned.failures[0].contains("ermission denied"), "{}", scanned.failures[0]);
+    let (directory, message) = &scanned.failures[0];
+    assert_eq!(*directory, found[Path::new("locked")].0);
+    assert!(message.contains("ermission denied"), "{message}");
     assert_eq!(scanned.tree.record(found[Path::new("locked")].0).unwrap().state, NodeState::Incomplete);
     assert_eq!(scanned.tree.record(found[Path::new("seen")].0).unwrap().state, NodeState::Complete);
     assert_eq!(scanned.tree.record(scanned.tree.root()).unwrap().state, NodeState::Incomplete);
@@ -195,7 +197,7 @@ fn only_open_root_follows_a_symlink_to_the_root() {
     let link = temp.path().join("link");
     symlink(&target, &link).unwrap();
     assert!(open_root_no_follow(&link).is_err());
-    let followed = scan_tree(open_root(&link).unwrap(), ScanExclusions::default(), &Arc::default()).unwrap();
+    let followed = scan_tree(open_root(&link).unwrap(), ScanExclusions::default(), || false).unwrap();
     assert_eq!(indexed(&followed.tree).len(), 1);
 }
 
@@ -203,7 +205,15 @@ fn only_open_root_follows_a_symlink_to_the_root() {
 fn a_cancelled_scan_returns_interrupted() {
     let temp = tempfile::tempdir().unwrap();
     fixture(temp.path());
-    let cancelled = Arc::new(AtomicBool::new(true));
-    let scanned = scan_tree(open_root(temp.path()).unwrap(), ScanExclusions::default(), &cancelled);
-    assert_eq!(scanned.err().map(|error| error.kind()), Some(io::ErrorKind::Interrupted));
+    for polls in 0..200_u32 {
+        let left = Cell::new(polls);
+        let reported = Cell::new(false);
+        let scanned = scan_tree(open_root(temp.path()).unwrap(), ScanExclusions::default(), || {
+            let cancelled = left.replace(left.get().saturating_sub(1)) == 0;
+            reported.set(reported.get() || cancelled);
+            cancelled
+        });
+        let error = scanned.err().map(|error| error.kind());
+        assert_eq!(error, reported.get().then_some(io::ErrorKind::Interrupted), "cancelled at poll {polls}");
+    }
 }

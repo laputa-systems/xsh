@@ -14,13 +14,9 @@ export enum State { Pending, Complete, Incomplete, Mount, Alias, Stale, Tombston
 export type Node = {
   parent: Int?,
   first_child: Int?,
-  last_child: Int?,
   next_sibling: Int?,
   name: Bytes,
-  absolute: Path,
   kind: Kind,
-  own_apparent: Int,
-  own_allocated: Int,
   apparent: Int,
   allocated: Int,
   modified: Int?,
@@ -30,139 +26,52 @@ export type Node = {
   descendants: Int,
 }
 
-## Retains the node arena and the root index.
-export type Tree = {nodes: List[Node], root: Int}
+## Retains the node arena, the root index, and the directory the root stands for.
+export type Tree = {nodes: List[Node], root: Int, location: Path}
 
-type Appended = {tree: Tree, id: Int}
-
-## Starts an empty tree.
-export pure empty() -> Tree {
-  {nodes: [], root: 0}
-}
-
-## Appends one node and links it after its parent's existing children.
-export pure append(
-  tree: Tree,
-  parent: Int?,
-  name: Bytes,
-  location: Path,
-  kind: Kind,
-  own_apparent: Int,
-  own_allocated: Int,
-  modified: Int?,
-  nlink: Int,
-  state: State,
-  error: Str? = null,
-) -> Appended {
-  let id = tree.nodes.len()
-  let node: Node = Node(
-    parent:,
-    first_child: null,
-    last_child: null,
-    next_sibling: null,
-    name:,
-    absolute: location,
-    kind:,
-    own_apparent:,
-    own_allocated:,
-    apparent: own_apparent,
-    allocated: own_allocated,
-    modified:,
-    nlink:,
-    state:,
-    error:,
-    descendants: 0,
-  )
+## Takes removed nodes out of their ancestors' totals and marks failed ones and their live ancestors stale.
+export pure after_deletion(tree: Tree, removed: List[Int], failed: List[Int]) -> Tree {
   var nodes = tree.nodes
-  if let parent_id = parent {
-    var upper = nodes[parent_id]
-    if let last = upper.last_child {
-      var sibling = nodes[last]
-      sibling.next_sibling = id
-      nodes[last] = sibling
-    } else {
-      upper.first_child = id
+  for id in removed {
+    var node = nodes[id]
+    node.state = Tombstone
+    nodes[id] = node
+    var current = node.parent
+    while current != null {
+      let at = current
+      var upper = nodes[at]
+      upper.apparent -= node.apparent
+      upper.allocated -= node.allocated
+      upper.descendants -= 1
+      nodes[at] = upper
+      current = upper.parent
     }
-    upper.last_child = id
-    nodes[parent_id] = upper
   }
-  nodes += [node]
-  {tree: {nodes: nodes, root: tree.root}, id: id}
-}
-
-## Settles one node with its final state and adds its totals to its parent.
-export pure settle(tree: Tree, id: Int, state: State, error: Str? = null) -> Tree {
-  var nodes = tree.nodes
-  var node = nodes[id]
-  let final_state = if node.state == Mount {
-    Mount
-  } else if node.state == Alias {
-    Alias
-  } else if node.state == Incomplete or state == Incomplete {
-    Incomplete
-  } else {
-    Complete
-  }
-  node.state = final_state
-  if error != null {
-    node.error = error
-  }
-  nodes[id] = node
-  if let parent_id = node.parent {
-    var upper = nodes[parent_id]
-    upper.apparent += node.apparent
-    upper.allocated += node.allocated
-    upper.descendants += node.descendants + 1
-    if final_state != Complete and upper.state == Pending {
-      upper.state = Incomplete
+  for id in failed {
+    var current: Int? = id
+    while current != null {
+      let at = current
+      var node = nodes[at]
+      if node.state != Tombstone {
+        node.state = Stale
+        nodes[at] = node
+      }
+      current = node.parent
     }
-    nodes[parent_id] = upper
   }
-  {nodes: nodes, root: tree.root}
+  {...tree, nodes: nodes}
 }
 
-## Marks one node with an explicit state without changing totals.
-export pure set_state(tree: Tree, id: Int, state: State) -> Tree {
-  var nodes = tree.nodes
-  var node = nodes[id]
-  node.state = state
-  nodes[id] = node
-  {nodes: nodes, root: tree.root}
-}
-
-## Marks one node and every live ancestor stale.
-export pure mark_stale(tree: Tree, id: Int) -> Tree {
-  var nodes = tree.nodes
-  var current: Int? = id
-  while current != null {
-    let at = current
-    var node = nodes[at]
-    if node.state != Tombstone {
-      node.state = Stale
-      nodes[at] = node
-    }
-    current = node.parent
+## Returns the path a node had when it was scanned.
+export pure location(tree: Tree, id: Int) -> Path {
+  var parts = [tree.location.bytes()]
+  let chain = chain_to_root(tree, id)
+  var index = chain.len()
+  while index > 0 {
+    index -= 1
+    parts += [b"/", tree.nodes[chain[index]].name]
   }
-  {nodes: nodes, root: tree.root}
-}
-
-## Removes one node's own bytes and entry count from its ancestors.
-export pure tombstone(tree: Tree, id: Int) -> Tree {
-  var nodes = tree.nodes
-  var node = nodes[id]
-  node.state = Tombstone
-  nodes[id] = node
-  var current = node.parent
-  while current != null {
-    let at = current
-    var upper = nodes[at]
-    upper.apparent -= node.own_apparent
-    upper.allocated -= node.own_allocated
-    upper.descendants -= 1
-    nodes[at] = upper
-    current = upper.parent
-  }
-  {nodes: nodes, root: tree.root}
+  bytes.concat(parts) as Path
 }
 
 ## Returns a node's direct children in index order.

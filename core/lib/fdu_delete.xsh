@@ -68,44 +68,58 @@ pure empty_plan(node_count: Int) -> Plan {
 
 type Work = {disposition: List[Disposition], targets: List[Int], skipped: List[Skipped]}
 
-pure classify_subtree(tree: model.Tree, id: Int, initial: Work) -> Work {
-  var work = initial
-  let node = tree.nodes[id]
-  if node.kind == .Directory and (node.state == .Complete or node.state == .Incomplete) {
-    let skipped_start = work.skipped.len()
-    var all_removed = true
-    var any_planned = false
-    var child = node.first_child
-    while child != null {
-      let at = child
-      work = classify_subtree(tree, at, work)
-      let outcome = work.disposition[at]
-      all_removed = all_removed and outcome == Remove
-      any_planned = any_planned or outcome != Retain
-      child = tree.nodes[at].next_sibling
+pure entered(node: model.Node) -> Bool {
+  node.kind == .Directory and (node.state == .Complete or node.state == .Incomplete)
+}
+
+# Decides every node below and including each of `roots`, children before their parent.
+pure classify(tree: model.Tree, roots: List[Int]) -> Work {
+  let nodes = tree.nodes
+  var disposition: List[Disposition] = [Retain for _ in range(nodes.len())]
+  var targets = []
+  var skipped: List[Skipped] = []
+  for root in roots {
+    var current: Int? = root
+    var returning = false
+    while current != null {
+      let id = current
+      let node = nodes[id]
+      if !returning and entered(node) and node.first_child != null {
+        current = node.first_child
+        continue
+      }
+      var all_removed = true
+      var any_planned = false
+      if returning {
+        var child = node.first_child
+        while child != null {
+          let at = child
+          all_removed = all_removed and disposition[at] == Remove
+          any_planned = any_planned or disposition[at] != Retain
+          child = nodes[at].next_sibling
+        }
+      }
+      if node.state == .Complete and all_removed {
+        targets += [id]
+        disposition[id] = Remove
+      } else if any_planned {
+        disposition[id] = Enter
+      } else {
+        var kept = skipped.len()
+        while kept > 0 and model.is_inside(tree, skipped[kept - 1].node, id) {
+          kept -= 1
+        }
+        if kept < skipped.len() {
+          skipped = skipped[..kept]
+        }
+        skipped += [{node: id, reason: skip_reason(node.state)}]
+      }
+      break when id == root
+      returning = node.next_sibling == null
+      current = if returning { node.parent } else { node.next_sibling }
     }
-    var outcome: Disposition = Retain
-    if node.state == .Complete and all_removed {
-      work.targets += [id]
-      outcome = Remove
-    } else if any_planned {
-      outcome = Enter
-    } else {
-      work.skipped = work.skipped[..skipped_start]
-      work.skipped += [{node: id, reason: skip_reason(node.state)}]
-      outcome = Retain
-    }
-    work.disposition[id] = outcome
-    return work
   }
-  if node.state == .Complete {
-    work.disposition[id] = Remove
-    work.targets += [id]
-  } else {
-    work.skipped += [{node: id, reason: skip_reason(node.state)}]
-    work.disposition[id] = Retain
-  }
-  work
+  {disposition: disposition, targets: targets, skipped: skipped}
 }
 
 pure has_selected_ancestor(tree: model.Tree, selected: Set[Int], id: Int) -> Bool {
@@ -165,17 +179,8 @@ export pure browser_plan(tree: model.Tree, selected: List[Int]) -> PlanResult {
     return {ok: false, plan: empty_plan(tree.nodes.len()), rejected: rejected}
   }
 
-  var work: Work = Work(
-    disposition: [Retain for _ in range(tree.nodes.len())],
-    targets: [],
-    skipped: [],
-  )
-  let roots: List[Int] = collect {
-    for id in unique {
-      work = classify_subtree(tree, id, work)
-      yield id when work.disposition[id] != Retain
-    }
-  }
+  let work = classify(tree, unique)
+  let roots = [id for id in unique if work.disposition[id] != Retain]
   if work.targets.is_empty() {
     return {
       ok: false,
@@ -214,32 +219,22 @@ export pure browser_plan(tree: model.Tree, selected: List[Int]) -> PlanResult {
 
 ## Removes every planned target in postorder and reports the outcome.
 export proc execute(tree: model.Tree, plan: Plan) [fs, error] -> Result[Executed, Error] {
-  var current = tree
-  var deleted = 0
-  var failed = 0
-  let messages: List[Str] = collect {
-    for target in plan.targets {
-      let node = current.nodes[target]
-      let removed = if node.kind == .Directory {
-        node.absolute.remove_dir()
-      } else {
-        node.absolute.unlink()
-      }
-      match removed {
-        Ok(_) => {
-          deleted += 1
-          current = model.tombstone(current, target)
-        }
-        Err(failure) => {
-          failed += 1
-          yield f"{node.absolute}: {failure.message}"
-          current = model.mark_stale(current, target)
-        }
+  var removed = []
+  var failed = []
+  var messages = []
+  for target in plan.targets {
+    let location = model.location(tree, target)
+    let outcome = if tree.nodes[target].kind == .Directory { location.remove_dir() } else { location.unlink() }
+    match outcome {
+      Ok(_) => removed += [target]
+      Err(failure) => {
+        failed += [target]
+        messages += [f"{location}: {failure.message}"]
       }
     }
   }
   Ok({
-    tree: current,
-    report: {deleted: deleted, failed: failed, skipped: plan.skipped.len(), messages: messages},
+    tree: model.after_deletion(tree, removed, failed),
+    report: {deleted: removed.len(), failed: failed.len(), skipped: plan.skipped.len(), messages: messages},
   })
 }

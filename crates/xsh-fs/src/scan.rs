@@ -3,13 +3,13 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use crate::tree::{
-    DirectoryToken, EntryBatch, FileIdentity, ModifiedTime, NodeStatus, ScanEvent, Tree, finish_scan_directory,
+    DirectoryToken, EntryBatch, FileIdentity, ModifiedTime, NodeId, NodeStatus, ScanEvent, Tree, finish_scan_directory,
     fold_entry_batch,
 };
 pub use exclusions::ScanExclusions;
@@ -79,20 +79,20 @@ fn without_trailing_slashes(path: &Path) -> Cow<'_, Path> {
     }
 }
 
-/// A finished scan: the tree and the message of every read that failed.
+/// A finished scan: the tree, and each read that failed with the entry it was for.
 pub struct ScannedTree {
     pub tree: Tree,
-    pub failures: Vec<String>,
+    pub failures: Vec<(NodeId, String)>,
 }
 
 /// Scans everything below `root` and returns once the tree is complete.
 ///
 /// # Errors
 ///
-/// Returns an error when the scan was cancelled, could not start, or found more entries or name
+/// Returns an error when `cancelled` returned true, could not start, or found more entries or name
 /// bytes than the index can address. A read failure below the root marks its ancestors incomplete
 /// and is listed in `failures` instead.
-pub fn scan_tree(root: RootAnchor, exclusions: ScanExclusions, cancelled: &Arc<AtomicBool>) -> io::Result<ScannedTree> {
+pub fn scan_tree(root: RootAnchor, exclusions: ScanExclusions, cancelled: impl Fn() -> bool) -> io::Result<ScannedTree> {
     const QUEUED_EVENTS: usize = 512;
     const RECYCLED_BATCHES: usize = 8;
     let full = || io::Error::new(io::ErrorKind::FileTooLarge, "the tree exceeds the index");
@@ -103,11 +103,16 @@ pub fn scan_tree(root: RootAnchor, exclusions: ScanExclusions, cancelled: &Arc<A
     let mut outcome = Ok(());
     let (sender, events) = sync_channel(QUEUED_EVENTS);
     let (recycled, returned_batches) = sync_channel(RECYCLED_BATCHES);
-    let worker = start_indexed_scan(root, exclusions, sender, returned_batches, Arc::clone(cancelled));
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = start_indexed_scan(root, exclusions, sender, returned_batches, Arc::clone(&stop));
     for event in events {
+        if cancelled() {
+            stop.store(true, Ordering::Relaxed);
+        }
         match event {
             ScanEvent::Entries(batch) => {
-                let folded = fold_entry_batch(&mut tree, &mut directories, &batch);
+                let mut folded = fold_entry_batch(&mut tree, &mut directories, &batch);
+                failures.append(&mut folded.failures);
                 let _ = recycled.try_send(batch);
                 if folded.exhausted {
                     outcome = Err(full());
@@ -124,17 +129,24 @@ pub fn scan_tree(root: RootAnchor, exclusions: ScanExclusions, cancelled: &Arc<A
                     tree.set_state(node, NodeStatus::Excluded(reason));
                 }
             }
-            ScanEvent::DirectoryFailed { message, .. } => failures.push(message),
+            ScanEvent::DirectoryFailed { directory, message } => {
+                let node = directories.get(directory.0 as usize).copied().flatten();
+                failures.push((node.unwrap_or_else(|| tree.root()), message));
+            }
             ScanEvent::Failed { message } => outcome = Err(io::Error::other(message)),
-            ScanEvent::Cancelled => outcome = Err(io::ErrorKind::Interrupted.into()),
-            ScanEvent::Started { .. }
+            ScanEvent::Cancelled
+            | ScanEvent::Started { .. }
             | ScanEvent::RootListed
             | ScanEvent::DirectoryWaiting { .. }
             | ScanEvent::Finished => {}
         }
     }
     worker.join().map_err(|_| io::Error::other("the scanner stopped unexpectedly"))?;
-    outcome.map(|()| ScannedTree { tree, failures })
+    outcome?;
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(ScannedTree { tree, failures })
 }
 
 pub fn start_indexed_scan(

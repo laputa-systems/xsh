@@ -458,9 +458,9 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "scan") => Some((
-            "Streams one size-annotated record per directory entry, children before their directory's done record.",
-            "Names, kinds, allocated and apparent sizes, modification times, link counts, mount-boundary and directory-alias exclusions, read errors, and exact root-relative omitted paths are reported without following symbolic links. An entry record whose done flag is false names one entry; a done record closes the directory whose index it repeats. The scan holds at most one open directory and the sorted names of the directories on the current path, so a large tree is consumed incrementally. exclude defaults to an empty list and one_file_system to true. A directory iteration failure keeps the entries read before it; that directory and its ancestors report their first recorded read error.",
-            &["filesystem", "scan", "streaming", "sizes"],
+            "Reads a whole directory tree into a list of linked nodes with subtree totals.",
+            "Nodes refer to each other by list index: parent, first_child and next_sibling. The first node is path itself, with kind root and path as its name, and a node always comes after its parent; siblings are in no particular order. A directory's apparent and allocated bytes and its descendants count cover everything below it, not the directory itself; a file with several links counts at each one. state is complete, incomplete (something below was unreadable or excluded), mount or alias; a mount point or a directory seen before is listed but not entered. error is set on an entry that could not be read in full, and the scan continues. Symbolic links are listed and never followed below path. exclude names exact paths relative to path, which are left out with everything below them. The directory is read in parallel and the whole tree is held in memory.",
+            &["filesystem", "scan", "sizes"],
         )),
         ("fs", "discover") => Some((
             "Finds entries by name below a directory, in byte order, without looking inside the ones it finds.",
