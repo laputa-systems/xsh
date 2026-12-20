@@ -29,25 +29,64 @@ fn compare_lowered_sort_direction(
     if descending { ordering.reverse() } else { ordering }
 }
 
-// Keep long materialized sum stages interruptible without reading the clock
-// for every element. The caller still owns closing the input.
-fn indexed_sum_items(
+// Keep the same cadence and arithmetic for materialized and live inputs.
+fn indexed_sum_rows(
     evaluator: &mut Evaluator,
-    items: &mut IndexedPipelineItems,
     span: Span,
+    mut next: impl FnMut(&mut Evaluator, Span) -> Result<Option<LoweredValue>, RuntimeError>,
+    mut poll: impl FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>,
 ) -> Result<i64, RuntimeError> {
     let mut sum = 0i64;
     let mut completed = 0usize;
     loop {
         if completed & 1023 == 0 {
-            evaluator.check_within_deadline(span)?;
+            poll(evaluator, span)?;
         }
-        let Some(item) = items.next(evaluator, span)? else { return Ok(sum) };
+        let Some(item) = next(evaluator, span)? else { return Ok(sum) };
         let LoweredValue::Int(value) = item else {
             return Err(RuntimeError::new("type-error", "sum expected Int stream").with_span(span));
         };
         sum = checked_int_binary(crate::syntax::node::BinaryOp::Add, sum, value, span)?;
         completed = completed.wrapping_add(1);
+    }
+}
+
+fn indexed_shared_sum_input(mut input: &LoweredValue) -> Option<&[LoweredValue]> {
+    loop {
+        match input {
+            LoweredValue::SharedList(items) => return Some(items.as_slice()),
+            LoweredValue::ResultOk(value) => input = value,
+            _ => return None,
+        }
+    }
+}
+
+fn indexed_sum_value(
+    evaluator: &mut Evaluator,
+    input: LoweredValue,
+    span: Span,
+    poll: impl FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>,
+) -> Result<i64, RuntimeError> {
+    // A shared list otherwise copies every row before the first sum poll.
+    if !evaluator.within_deadlines.is_empty()
+        && let Some(rows) = indexed_shared_sum_input(&input)
+    {
+        let mut rows = rows.iter().cloned();
+        return indexed_sum_rows(evaluator, span, |_, _| Ok(rows.next()), poll);
+    }
+
+    let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
+    let driven = indexed_sum_rows(evaluator, span, |evaluator, span| items.next(evaluator, span), poll);
+    let close = items.cancel(evaluator, span);
+    match driven {
+        Ok(sum) => {
+            close?;
+            Ok(sum)
+        }
+        Err(error) => {
+            let _ = close;
+            Err(error)
+        }
     }
 }
 
@@ -669,11 +708,41 @@ mod deadline_tests {
             LoweredValue::Int(25),
         ].into_iter());
         let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
-        let error = indexed_sum_items(&mut evaluator, &mut items, span).unwrap_err();
+        let error = indexed_sum_rows(&mut evaluator, span, |evaluator, span| items.next(evaluator, span), Evaluator::check_within_deadline).unwrap_err();
         assert_eq!(error.within, Some(deadline));
         assert_eq!(error.span, Some(span));
         evaluator.close_within_deadline(deadline);
-        assert_eq!(indexed_sum_items(&mut evaluator, &mut items, span).unwrap(), 42);
+        assert_eq!(indexed_sum_rows(&mut evaluator, span, |evaluator, span| items.next(evaluator, span), Evaluator::check_within_deadline).unwrap(), 42);
+    }
+
+    #[test]
+    fn materialized_shared_sum_polls_before_cloning_or_reaching_next_chunk() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let mut values = vec![LoweredValue::Int(0); 1024];
+        values[1023] = LoweredValue::Int(i64::MAX);
+        values.extend([LoweredValue::Int(1), LoweredValue::Int(-1)]);
+        let retained = Arc::new(values);
+        let shared = || LoweredValue::ResultOk(Box::new(LoweredValue::SharedList(Arc::clone(&retained))));
+        let outer = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
+        let mut polls = 0;
+        let mut expired = None;
+        let error = indexed_sum_value(&mut evaluator, shared(), span, |evaluator, span| {
+            polls += 1;
+            assert_eq!(Arc::strong_count(&retained), 2, "the reduction still borrows the original list");
+            if polls == 2 {
+                expired = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+            }
+            evaluator.check_within_deadline(span)
+        }).unwrap_err();
+        assert_eq!(polls, 2);
+        assert_eq!(error.within, expired);
+        assert_eq!(error.span, Some(span));
+        evaluator.close_within_deadline(expired.expect("second poll expired"));
+        evaluator.close_within_deadline(outer);
+
+        let overflow = indexed_sum_value(&mut evaluator, shared(), span, Evaluator::check_within_deadline).unwrap_err();
+        assert_eq!(overflow.kind, "integer-overflow");
     }
 }
 
@@ -2605,21 +2674,8 @@ impl IndexedMaterializedStage {
                 };
                 Ok(LoweredValue::List(values))
             }
-            FullStageTag::Sum => {
-                let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-                let driven = indexed_sum_items(evaluator, &mut items, span);
-                let close = items.cancel(evaluator, span);
-                match driven {
-                    Ok(sum) => {
-                        close?;
-                        Ok(LoweredValue::Int(sum))
-                    }
-                    Err(error) => {
-                        let _ = close;
-                        Err(error)
-                    }
-                }
-            }
+            FullStageTag::Sum => indexed_sum_value(evaluator, input, span, Evaluator::check_within_deadline)
+                .map(LoweredValue::Int),
             FullStageTag::Last | FullStageTag::Min | FullStageTag::Max => {
                 let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
                 let selected = indexed_select_items(evaluator, &mut items, self.tag, span, |evaluator, span| {
