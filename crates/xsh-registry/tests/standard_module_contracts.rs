@@ -180,11 +180,20 @@ const REQUIRED: &[(&str, &[&str])] = &[
     (
         "module.fs.scan",
         &[
-            "always comes after its parent",
+            "larger than that of its directory",
             "never followed below path",
             "listed but not entered",
             "could not be read in full, and the scan continues",
             "held in memory",
+        ],
+    ),
+    (
+        "module.fs.remove_scanned",
+        &[
+            "must be the one that was scanned",
+            "a file replaced since then is removed",
+            "directories above a failure are stale",
+            "The given tree does not change",
         ],
     ),
     (

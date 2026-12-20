@@ -173,6 +173,20 @@ theorem retry_plain_tail_uses_attempt_error (attemptError tail : Ty)
   cases tail <;> try rfl
   exact (plain _ _ rfl).elim
 
+/-- A checked try capture adds an outer Result even when its ordinary tail
+    is itself a Result value. The boundary's error type is already checked. -/
+def captureResultType (boundaryError tail : Ty) : Ty :=
+  .result tail boundaryError
+
+theorem capture_result_type (boundaryError tail : Ty) :
+    captureResultType boundaryError tail = .result tail boundaryError := rfl
+
+theorem capture_and_retry_result_tail_types (boundaryError success failure : Ty) :
+    captureResultType boundaryError (.result success failure) =
+      .result (.result success failure) boundaryError ∧
+    retryResultType boundaryError (.result success failure) =
+      .result success failure := ⟨rfl, rfl⟩
+
 mutual
   /-- The retry selector's shape check, independent of ordinary pattern
       typing and non-binding checks. Report each forbidden outer node; only

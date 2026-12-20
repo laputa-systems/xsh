@@ -987,6 +987,7 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-fs/src/remove.rs", stage: "test-fs-engine-remove", words: ["-p", "xsh-fs", "--test", "remove"], debug: true},
     {path: "crates/xsh-fs/tests/newest.rs", stage: "test-fs-engine-newest", words: ["-p", "xsh-fs", "--test", "newest"], debug: true},
     {path: "crates/xsh-fs/src/stale.rs", stage: "test-fs-engine-stale", words: ["-p", "xsh-fs", "--test", "stale"], debug: true},
+    {path: "crates/xsh-fs/src/planned.rs", stage: "test-fs-engine-planned", words: ["-p", "xsh-fs", "--test", "planned"], debug: true},
     {path: "crates/xsh-fs/src/scan.rs", stage: "test-fs-engine-scan", words: ["-p", "xsh-fs", "--test", "indexed_scan"], debug: true},
     {path: "crates/xsh-fs/src/tree.rs", stage: "test-fs-engine-unit", words: ["-p", "xsh-fs", "--lib"], debug: true},
     {path: "crates/xsh-net/src/lib.rs", stage: "test-net-unit", words: ["-p", "xsh-net", "--lib"], debug: true},

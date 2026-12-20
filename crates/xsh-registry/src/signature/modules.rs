@@ -1519,21 +1519,13 @@ fn fs_found_type() -> Type {
     ]))
 }
 
-fn fs_scan_node_type() -> Type {
-    let optional_index = || Type::Optional(Box::new(Type::Int));
+fn fs_removed_type() -> Type {
     Type::Record(BTreeMap::from([
-        ("allocated".to_owned(), Type::Int),
-        ("apparent".to_owned(), Type::Int),
-        ("descendants".to_owned(), Type::Int),
-        ("error".to_owned(), Type::Optional(Box::new(Type::Str))),
-        ("first_child".to_owned(), optional_index()),
-        ("kind".to_owned(), Type::Str),
-        ("modified".to_owned(), Type::Optional(Box::new(Type::Int))),
-        ("name".to_owned(), Type::Bytes),
-        ("next_sibling".to_owned(), optional_index()),
-        ("nlink".to_owned(), Type::Int),
-        ("parent".to_owned(), optional_index()),
-        ("state".to_owned(), Type::Str),
+        ("failed".to_owned(), Type::Int),
+        ("failure".to_owned(), Type::Optional(Box::new(Type::Str))),
+        ("removed".to_owned(), Type::Int),
+        ("skipped".to_owned(), Type::Int),
+        ("tree".to_owned(), Type::FsTree),
     ]))
 }
 
@@ -1615,9 +1607,18 @@ fn fs_module() -> ModuleSig {
                     param("path", Type::Path),
                     default_param("exclude", Type::List(Box::new(Type::Path))),
                 ],
-                result(Type::List(Box::new(fs_scan_node_type()))),
+                result(Type::FsTree),
                 false,
                 RuntimeOp::FsScan,
+            ),
+        ),
+        (
+            "remove_scanned",
+            sig(
+                vec![param("tree", Type::FsTree), param("nodes", Type::List(Box::new(Type::Int)))],
+                result(fs_removed_type()),
+                false,
+                RuntimeOp::FsRemoveScanned,
             ),
         ),
         (
@@ -4101,6 +4102,15 @@ fn process_module() -> ModuleSig {
                 result(spawn_record_type()),
                 false,
                 RuntimeOp::ProcessSpawn,
+            ),
+        ),
+        (
+            "spawn_duplex",
+            sig(
+                vec![param("command", Type::Command), param("lifetime", Type::Duration)],
+                Type::Result(Box::new(Type::ProcessHandle), Box::new(Type::ProcessError)),
+                false,
+                RuntimeOp::ProcessSpawnDuplex,
             ),
         ),
         (

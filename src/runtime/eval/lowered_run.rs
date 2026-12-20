@@ -2653,7 +2653,7 @@ fn lowered_path_list(
         .collect()
 }
 
-fn lowered_int_list_arg(
+pub(super) fn lowered_int_list_arg(
     value: Option<LoweredValue>,
     operation: &str,
     span: Span,
@@ -5496,6 +5496,19 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::FsRemoveScanned if values.len() == 2 => {
+                let operation = "fs.remove_scanned";
+                let nodes = lowered_int_list_arg(values.get(1).cloned(), operation, span)?;
+                let LoweredValue::FsTree(tree) = &values[0] else {
+                    return Err(RuntimeError::new("type-error", "fs.remove_scanned expected FsTree").with_span(span));
+                };
+                match fs_module::remove_scanned(tree, &nodes, span) {
+                    Ok(removed) => lowered_result_ok(lowered_value_from_runtime_any(&removed).ok_or_else(|| {
+                        RuntimeError::new("type-error", "fs.remove_scanned produced an unsupported value").with_span(span)
+                    })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::FsDiscover if (2..=5).contains(&values.len()) => {
                 let operation = "fs.discover";
                 let one_file_system =
@@ -7307,6 +7320,7 @@ impl Evaluator {
                 lowered_runtime_result(linux_module::namespaces(pid, span), span)?
             }
             callable; RuntimeOp::ProcessSpawn if matches!(values.len(), 1 | 2) => return self.eval_lowered_process_spawn_values(values, span),
+            callable; RuntimeOp::ProcessSpawnDuplex if values.len() == 2 => return self.eval_lowered_process_spawn_duplex_values(values, span),
             callable; RuntimeOp::ProcessWaitAny | RuntimeOp::ProcessWaitTimeout
                 if values.len() == 1 || values.len() == 2 =>
             return self.eval_lowered_process_wait_any_values(op, values, span),
@@ -9148,6 +9162,11 @@ impl Evaluator {
             arguments.push(Some(receiver));
             arguments.extend(values.into_iter().map(Some));
             return self.eval_lowered_module_call_values(method.sig.op, NativeArgumentValues::new(arguments), *span, None);
+        }
+        if let LoweredValue::ProcessHandle(handle) = &receiver
+            && matches!(name, "write_stdin" | "read_stdout" | "read_stderr" | "close_stdin")
+        {
+            return self.eval_lowered_duplex_method(handle, name, values, *span);
         }
         if let LoweredValue::ProcessHandle(handle) = &receiver
             && name == "cancel"

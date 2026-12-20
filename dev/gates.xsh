@@ -814,6 +814,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
         rust_gate(ctx, profile, "test-fs-engine-newest", ["-p", "xsh-fs", "--test", "newest"], debug: true)?,
         rust_gate(ctx, profile, "test-fs-engine-stale", ["-p", "xsh-fs", "--test", "stale"], debug: true)?,
         rust_gate(ctx, profile, "test-fs-engine-scan", ["-p", "xsh-fs", "--test", "indexed_scan"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-planned", ["-p", "xsh-fs", "--test", "planned"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-create", ["-p", "xsh-archive", "--test", "create"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-extract", ["-p", "xsh-archive", "--test", "extract"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-files", ["-p", "xsh-archive", "--test", "files"], debug: true)?,

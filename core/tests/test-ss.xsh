@@ -131,7 +131,8 @@ test test_ss_shows_established_connections_with_their_queues { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let ran = ss(ctx, ["-tn", only(scene.a)])?
+  # IPv4 and IPv6 can independently allocate the same numeric port.
+  let ran = ss(ctx, ["-4tn", only(scene.a)])?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == "State Recv-Q Send-Q Local Address:Port  Peer Address:Port"
@@ -146,7 +147,7 @@ test test_ss_header_suppression_and_ipv6_alignment { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let ran = ss(ctx, ["-tanH", only(scene.b)])?
+  let ran = ss(ctx, ["-6tanH", only(scene.b)])?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == f"LISTEN 0      4      [::1]:{scene.b}  [::]:*"
@@ -161,7 +162,7 @@ test test_ss_udp_unconnected_and_connected { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let ran = ss(ctx, ["-uan", only(scene.c)])?
+  let ran = ss(ctx, ["-4uan", only(scene.c)])?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == "State  Recv-Q Send-Q Local Address:Port  Peer Address:Port"
@@ -265,7 +266,7 @@ test test_ss_no_queues_and_oneline_layouts { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let quiet = ss(ctx, ["-tnQ", only(scene.a)])?
+  let quiet = ss(ctx, ["-4tnQ", only(scene.a)])?
   assert quiet.status == 0, quiet.stderr
   assert quiet.stdout.lines()[0] == "State Local Address:Port  Peer Address:Port"
   assert sorted_lines(quiet.stdout.lines() |> drop(1)) == sorted_lines([

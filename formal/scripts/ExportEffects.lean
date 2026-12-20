@@ -43,7 +43,7 @@ private def receiverName : MethodReceiver → String
   | .pathConstructor => "pathConstructor" | .result => "result" | .envPathList => "envPathList"
   | .path => "path" | .int => "int" | .float => "float" | .list => "list" | .map => "map"
   | .record => "record" | .stream => "stream" | .str => "str" | .bytes => "bytes"
-  | .status => "status" | .digest => "digest" | .regex => "regex"
+  | .status => "status" | .digest => "digest" | .fsTree => "fsTree" | .regex => "regex"
   | .processHandle => "processHandle" | .netJob => "netJob" | .fsRoot => "fsRoot"
   | .nonEmpty => "nonEmpty" | .relPath => "relPath" | .set => "set" | .sqliteDb => "sqliteDb"
   | .tcpListener => "tcpListener" | .tcpConnection => "tcpConnection"

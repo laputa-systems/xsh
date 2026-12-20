@@ -1,4 +1,6 @@
+use std::ffi::CStr;
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModifiedTime(i64);
@@ -19,7 +21,7 @@ impl Default for ModifiedTime {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(std::num::NonZeroU32);
 
 impl NodeId {
@@ -159,16 +161,19 @@ pub struct NodeRecord {
     first_child: Option<NodeId>,
     last_child: Option<NodeId>,
     next_sibling: Option<NodeId>,
-    name: Range<u32>,
-    pub entry_type: EntryType,
-    pub identity: FileIdentity,
+    pub inode: u64,
     modified_time: ModifiedTime,
-    pub link_count: u64,
     pub apparent_bytes: u64,
     pub allocated_bytes: u64,
     pub descendant_entries: u32,
+    pub link_count: u32,
+    name: NameOffset,
+    device: u16,
+    pub entry_type: EntryType,
     pub state: NodeState,
 }
+
+const _: () = assert!(size_of::<NodeRecord>() == 64);
 
 impl NodeRecord {
     pub fn parent(&self) -> Option<NodeId> {
@@ -183,50 +188,111 @@ impl NodeRecord {
         self.next_sibling
     }
 
-    pub fn name_range(&self) -> Range<u32> {
-        self.name.clone()
-    }
-
     pub fn modified_time(&self) -> ModifiedTime {
         self.modified_time
     }
 }
 
+/// The records, in chunks that copies of a tree share until one of them writes.
+#[derive(Clone, Default)]
+struct Records(Vec<Arc<Vec<NodeRecord>>>);
+
+impl Records {
+    const CHUNK: usize = 4096;
+
+    fn len(&self) -> usize {
+        self.0.last().map_or(0, |last| (self.0.len() - 1) * Self::CHUNK + last.len())
+    }
+
+    fn get(&self, id: NodeId) -> Option<&NodeRecord> {
+        self.0.get(id.index() / Self::CHUNK)?.get(id.index() % Self::CHUNK)
+    }
+
+    fn get_mut(&mut self, id: NodeId) -> Option<&mut NodeRecord> {
+        Arc::make_mut(self.0.get_mut(id.index() / Self::CHUNK)?).get_mut(id.index() % Self::CHUNK)
+    }
+
+    fn push(&mut self, record: NodeRecord) {
+        if self.len().is_multiple_of(Self::CHUNK) {
+            self.0.push(Arc::new(Vec::with_capacity(Self::CHUNK)));
+        }
+        Arc::make_mut(self.0.last_mut().expect("a chunk with room was just ensured")).push(record);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NameOffset(u32);
+
+/// The names, each ended by a NUL, in chunks that copies of a tree share.
+#[derive(Clone, Default)]
+struct Names(Vec<Arc<Vec<u8>>>);
+
+impl Names {
+    const CHUNK: usize = 1 << 16;
+
+    fn push(&mut self, name: &[u8]) -> Option<NameOffset> {
+        let needed = name.len() + 1;
+        if needed > Self::CHUNK || name.contains(&0) {
+            return None;
+        }
+        if self.0.last().is_none_or(|last| last.len() + needed > Self::CHUNK) {
+            self.0.push(Arc::new(Vec::with_capacity(Self::CHUNK)));
+        }
+        let start = (self.0.len() - 1) * Self::CHUNK;
+        let chunk = Arc::make_mut(self.0.last_mut().expect("a chunk with room was just ensured"));
+        let offset = u32::try_from(start + chunk.len()).ok()?;
+        chunk.extend_from_slice(name);
+        chunk.push(0);
+        Some(NameOffset(offset))
+    }
+
+    fn get(&self, offset: NameOffset) -> &[u8] {
+        let offset = offset.0 as usize;
+        let rest = &self.0[offset / Self::CHUNK][offset % Self::CHUNK..];
+        CStr::from_bytes_until_nul(rest).expect("each name ends with a NUL").to_bytes()
+    }
+}
+
+/// The entries of a scanned directory. Copies share what neither of them changes.
+#[derive(Clone)]
 pub struct Tree {
-    nodes: Vec<NodeRecord>,
-    names: Vec<u8>,
+    nodes: Records,
+    names: Names,
+    devices: Vec<u64>,
     root: NodeId,
 }
 
 impl Tree {
-    pub fn new(
-        root_name: &[u8],
-        identity: FileIdentity,
-        link_count: u64,
-    ) -> Option<Self> {
+    pub fn new(root_name: &[u8], identity: FileIdentity, link_count: u64) -> Option<Self> {
         let root = NodeId::from_index(0).expect("index zero fits");
-        let name_end = u32::try_from(root_name.len()).ok()?;
-        let mut names = Vec::with_capacity(root_name.len());
-        names.extend_from_slice(root_name);
-        Some(Self {
-            nodes: vec![NodeRecord {
-                parent: None,
-                first_child: None,
-                last_child: None,
-                next_sibling: None,
-                name: 0..name_end,
-                entry_type: EntryType::Root,
-                identity,
-                modified_time: ModifiedTime::default(),
-                link_count,
-                apparent_bytes: 0,
-                allocated_bytes: 0,
-                descendant_entries: 0,
-                state: NodeState::Scanning,
-            }],
-            names,
-            root,
-        })
+        let mut tree = Self { nodes: Records::default(), names: Names::default(), devices: Vec::new(), root };
+        let name = tree.names.push(root_name)?;
+        let device = tree.device_index(identity.device)?;
+        tree.nodes.push(NodeRecord {
+            parent: None,
+            first_child: None,
+            last_child: None,
+            next_sibling: None,
+            inode: identity.inode,
+            modified_time: ModifiedTime::default(),
+            apparent_bytes: 0,
+            allocated_bytes: 0,
+            descendant_entries: 0,
+            link_count: u32::try_from(link_count).unwrap_or(u32::MAX),
+            name,
+            device,
+            entry_type: EntryType::Root,
+            state: NodeState::Scanning,
+        });
+        Some(tree)
+    }
+
+    fn device_index(&mut self, device: u64) -> Option<u16> {
+        let index = self.devices.iter().position(|&known| known == device).unwrap_or_else(|| {
+            self.devices.push(device);
+            self.devices.len() - 1
+        });
+        u16::try_from(index).ok()
     }
 
     pub fn root(&self) -> NodeId {
@@ -238,28 +304,20 @@ impl Tree {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
-    }
-
-    pub fn shrink_to_fit(&mut self) {
-        self.nodes.shrink_to_fit();
-        self.names.shrink_to_fit();
-    }
-
-    pub fn retained_arena_bytes(&self) -> usize {
-        self.nodes
-            .capacity()
-            .saturating_mul(std::mem::size_of::<NodeRecord>())
-            .saturating_add(self.names.capacity())
+        self.nodes.len() == 0
     }
 
     pub fn record(&self, id: NodeId) -> Option<&NodeRecord> {
-        self.nodes.get(id.index())
+        self.nodes.get(id)
     }
 
     pub fn name(&self, id: NodeId) -> Option<&[u8]> {
-        let range = self.record(id)?.name.clone();
-        self.names.get(range.start as usize..range.end as usize)
+        self.record(id).map(|record| self.names.get(record.name))
+    }
+
+    pub fn identity(&self, id: NodeId) -> Option<FileIdentity> {
+        let record = self.record(id)?;
+        Some(FileIdentity { device: self.devices[usize::from(record.device)], inode: record.inode })
     }
 
     pub fn children(&self, id: NodeId) -> Children<'_> {
@@ -281,38 +339,36 @@ impl Tree {
         allocated_bytes: u64,
         state: NodeStatus,
     ) -> Option<NodeId> {
-        let index = self.nodes.len();
-        let id = NodeId::from_index(index)?;
-        let name_start = u32::try_from(self.names.len()).ok()?;
-        let name_end = name_start.checked_add(u32::try_from(name.len()).ok()?)?;
-        self.record(parent)?;
-        self.names.extend_from_slice(name);
+        let id = NodeId::from_index(self.nodes.len())?;
+        let last = self.record(parent)?.last_child;
+        let name = self.names.push(name)?;
+        let device = self.device_index(identity.device)?;
         self.nodes.push(NodeRecord {
             parent: Some(parent),
             first_child: None,
             last_child: None,
             next_sibling: None,
-            name: name_start..name_end,
-            entry_type,
-            identity,
+            inode: identity.inode,
             modified_time: ModifiedTime::default(),
-            link_count,
             apparent_bytes,
             allocated_bytes,
             descendant_entries: 0,
+            link_count: u32::try_from(link_count).unwrap_or(u32::MAX),
+            name,
+            device,
+            entry_type,
             state: state.into(),
         });
-        if let Some(last) = self.nodes[parent.index()].last_child {
-            self.nodes[last.index()].next_sibling = Some(id);
-        } else {
-            self.nodes[parent.index()].first_child = Some(id);
+        match last {
+            Some(last) => self.nodes.get_mut(last)?.next_sibling = Some(id),
+            None => self.nodes.get_mut(parent)?.first_child = Some(id),
         }
-        self.nodes[parent.index()].last_child = Some(id);
+        self.nodes.get_mut(parent)?.last_child = Some(id);
         Some(id)
     }
 
     pub fn set_state(&mut self, id: NodeId, state: NodeStatus) -> bool {
-        let Some(record) = self.nodes.get_mut(id.index()) else {
+        let Some(record) = self.nodes.get_mut(id) else {
             return false;
         };
         record.state = state.into();
@@ -320,7 +376,7 @@ impl Tree {
     }
 
     pub fn set_modified_time(&mut self, id: NodeId, modified_time: ModifiedTime) -> bool {
-        let Some(record) = self.nodes.get_mut(id.index()) else {
+        let Some(record) = self.nodes.get_mut(id) else {
             return false;
         };
         record.modified_time = modified_time;
@@ -331,7 +387,7 @@ impl Tree {
         let mut fits = true;
         let mut current = Some(id);
         while let Some(node) = current {
-            let Some(record) = self.nodes.get(node.index()) else {
+            let Some(record) = self.nodes.get(node) else {
                 return false;
             };
             if record.apparent_bytes.checked_add(apparent).is_none()
@@ -345,7 +401,7 @@ impl Tree {
         }
         let mut current = Some(id);
         while let Some(node) = current {
-            let record = &mut self.nodes[node.index()];
+            let record = self.nodes.get_mut(node).expect("the chain was read above");
             if fits {
                 record.apparent_bytes += apparent;
                 record.allocated_bytes += allocated;
@@ -362,7 +418,7 @@ impl Tree {
         let mut marked = 0;
         let mut current = Some(id);
         while let Some(node) = current {
-            let Some(record) = self.nodes.get_mut(node.index()) else {
+            let Some(record) = self.nodes.get_mut(node) else {
                 break;
             };
             if record.state == NodeState::Scanning || record.state == NodeState::Complete {
@@ -402,7 +458,7 @@ impl Tree {
         let removed_entries = descendant_entries.saturating_add(1);
         let mut current = Some(parent);
         while let Some(node) = current {
-            let record = self.nodes.get(node.index())?;
+            let record = self.nodes.get(node)?;
             if record.apparent_bytes < apparent
                 || record.allocated_bytes < allocated
                 || record.descendant_entries < removed_entries
@@ -437,7 +493,7 @@ impl Tree {
             } else {
                 next_sibling_after_subtree(self, node, id)
             };
-            self.nodes.get_mut(node.index())?.state = NodeState::Tombstone;
+            self.nodes.get_mut(node)?.state = NodeState::Tombstone;
             tombstoned = tombstoned.saturating_add(1);
             current = next;
         }
@@ -446,7 +502,7 @@ impl Tree {
         // allocating a lineage vector for every removed file.
         let mut current = Some(parent);
         while let Some(node) = current {
-            let record = &mut self.nodes[node.index()];
+            let record = self.nodes.get_mut(node).expect("the chain was read above");
             record.apparent_bytes -= apparent;
             record.allocated_bytes -= allocated;
             record.descendant_entries -= removed_entries;
@@ -458,7 +514,7 @@ impl Tree {
     pub fn mark_stale_to_root(&mut self, id: NodeId) {
         let mut current = Some(id);
         while let Some(node) = current {
-            let Some(record) = self.nodes.get_mut(node.index()) else {
+            let Some(record) = self.nodes.get_mut(node) else {
                 break;
             };
             if record.state != NodeState::Tombstone {
@@ -466,17 +522,6 @@ impl Tree {
             }
             current = record.parent;
         }
-    }
-
-    pub fn mark_scanning_incomplete(&mut self) -> usize {
-        let mut changed = 0;
-        for record in &mut self.nodes {
-            if record.state == NodeState::Scanning {
-                record.state = NodeState::Incomplete;
-                changed += 1;
-            }
-        }
-        changed
     }
 }
 
@@ -753,13 +798,44 @@ mod tests {
         assert!(tree.add_to_ancestors(directory, 7, 512, 1));
         // Leave the inner directory valid but make the outer ancestor reject
         // the subtraction. Nothing in the selected subtree should change.
-        tree.nodes[root.index()].allocated_bytes = 0;
+        tree.nodes.get_mut(root).unwrap().allocated_bytes = 0;
         assert_eq!(tree.tombstone_subtree(directory), None);
         assert_eq!(tree.record(file).unwrap().state, NodeState::Complete);
         assert_eq!(tree.record(directory).unwrap().state, NodeState::Complete);
         assert_eq!(tree.record(directory).unwrap().allocated_bytes, 512);
         assert_eq!(tree.record(root).unwrap().apparent_bytes, 7);
         assert_eq!(tree.record(root).unwrap().descendant_entries, 2);
+    }
+
+    #[test]
+    fn a_copy_keeps_every_entry_when_the_other_one_changes() {
+        let name = |index: usize| format!("{index}-{}", "x".repeat(index % 250)).into_bytes();
+        let mut tree = Tree::new(b"root", FileIdentity { device: 1, inode: 1 }, 1).unwrap();
+        let root = tree.root();
+        let entries: Vec<_> = (0..3 * super::Records::CHUNK)
+            .map(|index| {
+                let identity = FileIdentity { device: index as u64 % 3, inode: index as u64 };
+                let id = tree
+                    .append(root, &name(index), EntryType::RegularFile, identity, 1, 1, 1, NodeStatus::Complete)
+                    .unwrap();
+                (id, identity)
+            })
+            .collect();
+        assert!(tree.add_to_ancestors(root, entries.len() as u64, entries.len() as u64, entries.len() as u32));
+        let before = tree.clone();
+        for (id, _) in &entries[1..] {
+            assert_eq!(tree.tombstone_subtree(*id), Some((1, 1, 1)));
+        }
+        assert_eq!(tree.children(root).collect::<Vec<_>>(), [entries[0].0]);
+        assert_eq!(tree.record(root).unwrap().apparent_bytes, 1);
+        assert_eq!(before.children(root).count(), entries.len());
+        assert_eq!(before.record(root).unwrap().apparent_bytes, entries.len() as u64);
+        for (index, &(id, identity)) in entries.iter().enumerate() {
+            for tree in [&before, &tree] {
+                assert_eq!(tree.name(id), Some(name(index).as_slice()));
+                assert_eq!(tree.identity(id), Some(identity));
+            }
+        }
     }
 
     #[test]

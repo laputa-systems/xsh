@@ -1,10 +1,8 @@
 use core.lib.fdu_model as model
-use core.lib.fdu_scan as scan
 use core.lib.fdu_ui as ui
 use core.lib.tui_browser as browser
 use core.lib.tui_colors as colors
 use core.lib.tui_surface as surface
-use support.fdu_tree as fixture
 
 test test_fdu_indexed_scan_reports_tree_entries_and_root_listed { |ctx|
   let temp = test.temp_dir(ctx, name: "fdu-indexed")?
@@ -13,13 +11,13 @@ test test_fdu_indexed_scan_reports_tree_entries_and_root_listed { |ctx|
   fp"{root}/sub".mkdir()
   fp"{root}/sub/file.txt".write("sample")
   fp"{root}/top.bin".write("top")
-  let tree = scan.tree(root)?
-  assert model.children(tree, tree.root).len() == 2
-  assert tree.nodes[tree.root].state == .Complete
-  assert tree.nodes[tree.root].descendants == 3
+  let tree = fs.scan(root)?
+  assert tree.children(model.ROOT, by: "name").len() == 2
+  assert model.node(tree, model.ROOT).state == .Complete
+  assert model.node(tree, model.ROOT).descendants == 3
 }
 
-test test_fdu_scan_preserves_root_path_bytes_and_explicit_name { |ctx|
+test test_fdu_scan_preserves_root_path_bytes { |ctx|
   let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
   let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path
   if let Err(failure) = utf8_probe.write(b"") {
@@ -30,10 +28,8 @@ test test_fdu_scan_preserves_root_path_bytes_and_explicit_name { |ctx|
   let temp = test.temp_dir(ctx, name: "fdu-root-bytes")?
   let root = bytes.concat([temp.bytes(), b"/root-\xff"]) as Path
   root.mkdir()
-  let tree = scan.tree(root)?
-  assert tree.nodes[tree.root].name == root.bytes()
-  let named = scan.tree(root, name: b"custom")?
-  assert named.nodes[named.root].name == b"custom"
+  let tree = fs.scan(root)?
+  assert model.node(tree, model.ROOT).name == root.bytes()
 }
 
 test test_fdu_indexed_scan_with_exclusions_omits_excluded_paths { |ctx|
@@ -44,11 +40,11 @@ test test_fdu_indexed_scan_with_exclusions_omits_excluded_paths { |ctx|
   fp"{root}/omit".mkdir()
   fp"{root}/keep/file.txt".write("kept")
   fp"{root}/omit/file.txt".write("omitted")
-  let tree = scan.tree(root, excludes: [p"omit"])?
-  let names = [tree.nodes[id].name.utf8() ?? "" for id in model.children(tree, tree.root)]
+  let tree = fs.scan(root, exclude: [p"omit"])?
+  let names = [node.name.utf8() ?? "" for node in tree.nodes(tree.children(model.ROOT, by: "name"))]
   assert "keep" in names
   assert "omit" not in names
-  assert tree.nodes[tree.root].state == .Incomplete
+  assert model.node(tree, model.ROOT).state == .Incomplete
 }
 
 test test_fdu_displays_incomplete_directory_from_scan_record { |ctx|
@@ -58,12 +54,13 @@ test test_fdu_displays_incomplete_directory_from_scan_record { |ctx|
   fp"{root}/sub".mkdir()
   fp"{root}/sub/keep".write("kept")
   fp"{root}/sub/omit".write("omitted")
-  let tree = scan.tree(root, excludes: [p"sub/omit"])?
-  let rows = ui.visible_rows(tree, tree.root, "", ui.Name, ui.Apparent)
-  assert tree.nodes[rows[0]].state == .Incomplete
+  let tree = fs.scan(root, exclude: [p"sub/omit"])?
+  let rows = ui.visible_rows(tree, model.ROOT, "", ui.Name, ui.Apparent)
+  assert model.node(tree, rows[0]).state == .Incomplete
   let view: ui.View = ui.View(
     tree:,
-    current: tree.root,
+    root_name: b"root",
+    current: model.ROOT,
     rows:,
     browser: browser.reconcile(browser.initial(), rows),
     filter: "",
@@ -73,7 +70,7 @@ test test_fdu_displays_incomplete_directory_from_scan_record { |ctx|
     message: null,
     read_only: false,
     pending: null,
-    indexed: tree.nodes.len() - 1,
+    indexed: tree.summary().entries,
     scan_errors: 0,
     colors: colors.default_ls_colors(),
   )
@@ -87,10 +84,10 @@ test test_fdu_displays_incomplete_directory_from_scan_record { |ctx|
 
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
-# A child xsh program whose text names `root` wherever it says ROOT, so a
+# A child xsh program whose text names `root` wherever it says TREE, so a
 # probe can run in another namespace or as another user.
 proc program(ctx: TestContext, name: Str, source: Str, root: Path) [fs, error] -> Path {
-  test.temp_file(ctx, name:, contents: bytes.from_text(source.replace("ROOT", with: root.display())))?
+  test.temp_file(ctx, name:, contents: bytes.from_text(source.replace("TREE", with: root.display())))?
 }
 
 # Runs `args` with xsh's module path set and returns its status and output.
@@ -105,10 +102,10 @@ proc run_argv(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[
 }
 
 # The node of `tree` at the root-relative path `relative`, or null.
-pure node_at(tree: model.Tree, relative: Str) -> Int? {
-  var current = tree.root
+pure node_at(tree: FsTree, relative: Str) -> Int? {
+  var current = model.ROOT
   for part in relative.split("/") {
-    let found = [id for id in model.children(tree, current) if tree.nodes[id].name == bytes.from_text(part)]
+    let found = [row.id for row in tree.nodes(tree.children(current, by: "name")) if row.name == bytes.from_text(part)]
     return null when found.is_empty()
     current = found[0]
   }
@@ -124,19 +121,19 @@ test test_fdu_scan_records_sizes_times_and_link_counts { |ctx|
   fp"{root}/sub/c.txt".write("four")
   let linked = run.status ln ${fp"{root}/a.txt"} ${fp"{root}/b.txt"}
   assert linked.exited_with(0)
-  let tree = scan.tree(root)?
-  let a = tree.nodes[node_at(tree, "a.txt") ?? -1]
+  let tree = fs.scan(root)?
+  let a = model.node(tree, node_at(tree, "a.txt") ?? -1)
   assert a.kind == .File
   assert a.apparent == 6
   assert a.allocated >= 0
   assert a.nlink == 2
   assert a.modified != null
-  let sub = tree.nodes[node_at(tree, "sub") ?? -1]
+  let sub = model.node(tree, node_at(tree, "sub") ?? -1)
   assert sub.kind == .Directory
   assert sub.apparent == 4
   assert sub.modified != null
-  let b = tree.nodes[node_at(tree, "b.txt") ?? -1]
-  let top = tree.nodes[tree.root]
+  let b = model.node(tree, node_at(tree, "b.txt") ?? -1)
+  let top = model.node(tree, model.ROOT)
   assert top.apparent == a.apparent + b.apparent + sub.apparent
   assert top.allocated == a.allocated + b.allocated + sub.allocated
 }
@@ -149,14 +146,14 @@ test test_fdu_scan_never_follows_symlinks { |ctx|
   fp"{temp}/outside/large.bin".write(bytes.concat([b"x" for _ in range(5000)]))
   fp"{root}/link".symlink(to: fp"{temp}/outside")
   fp"{root}/small".write("ab")
-  let tree = scan.tree(root)?
+  let tree = fs.scan(root)?
   let link = node_at(tree, "link") ?? -1
-  assert tree.nodes[link].kind == .Symlink
-  assert model.children(tree, link).is_empty()
+  assert model.node(tree, link).kind == .Symlink
+  assert tree.children(link, by: "name").is_empty()
   assert node_at(tree, "link/large.bin") == null
-  assert tree.nodes[tree.root].apparent < 5000
-  assert tree.nodes[tree.root].state == .Complete
-  assert ui.visible_rows(tree, tree.root, "", ui.Name, ui.Apparent) == [link, node_at(tree, "small") ?? -1]
+  assert model.node(tree, model.ROOT).apparent < 5000
+  assert model.node(tree, model.ROOT).state == .Complete
+  assert ui.visible_rows(tree, model.ROOT, "", ui.Name, ui.Apparent) == [link, node_at(tree, "small") ?? -1]
 }
 
 test test_fdu_exclusions_name_exact_root_relative_paths { |ctx|
@@ -168,29 +165,31 @@ test test_fdu_exclusions_name_exact_root_relative_paths { |ctx|
   fp"{root}/keep/omit".mkdir()
   fp"{root}/omit/file.txt".write("omitted")
   fp"{root}/keep/omit/file.txt".write("kept")
-  let tree = scan.tree(root, excludes: [p"omit"])?
+  let tree = fs.scan(root, exclude: [p"omit"])?
   assert node_at(tree, "omit") == null
   assert node_at(tree, "keep/omit/file.txt") != null
-  assert tree.nodes[node_at(tree, "keep") ?? -1].state == .Complete
+  assert model.node(tree, node_at(tree, "keep") ?? -1).state == .Complete
 }
 
-test test_fdu_rows_sort_by_size_name_and_date_and_filter_by_name {
-  let tree = fixture.tree_of([
-    fixture.entry(null, b"root", model.Root),
-    fixture.entry(0, b"alpha", model.File, apparent: 20, allocated: 4096, modified: 300),
-    fixture.entry(0, b"Beta", model.File, apparent: 30, modified: 100),
-    fixture.entry(0, b"gamma", model.File, apparent: 10, allocated: 8192, modified: 200),
-  ])
-  let alpha = 1
-  let beta = 2
-  let gamma = 3
-  assert ui.visible_rows(tree, 0, "", ui.Size, ui.Apparent) == [beta, alpha, gamma]
-  assert ui.visible_rows(tree, 0, "", ui.Size, ui.Allocated) == [gamma, alpha, beta]
-  assert ui.visible_rows(tree, 0, "", ui.Name, ui.Apparent) == [beta, alpha, gamma]
-  assert ui.visible_rows(tree, 0, "", ui.Date, ui.Apparent) == [alpha, gamma, beta]
-  assert ui.visible_rows(tree, 0, "a", ui.Name, ui.Apparent) == [beta, alpha, gamma]
-  assert ui.visible_rows(tree, 0, "BET", ui.Name, ui.Apparent) == [beta]
-  assert ui.visible_rows(tree, 0, "mm", ui.Size, ui.Apparent) == [gamma]
+test test_fdu_rows_sort_by_size_name_and_date_and_filter_by_name { |ctx|
+  let root = fp"{test.temp_dir(ctx, name: "fdu-rows")?}/root"
+  root.mkdir()
+  fp"{root}/alpha".write(bytes.concat([b"x" for _ in range(200000)]))
+  fp"{root}/Beta".write(bytes.concat([b"x" for _ in range(400000)]))
+  fp"{root}/gamma".write("g")
+  fs.set_times(fp"{root}/alpha", mtime_sec: 300)
+  fs.set_times(fp"{root}/Beta", mtime_sec: 100)
+  fs.set_times(fp"{root}/gamma", mtime_sec: 200)
+  let tree = fs.scan(root)?
+  let alpha = node_at(tree, "alpha") ?? -1
+  let beta = node_at(tree, "Beta") ?? -1
+  let gamma = node_at(tree, "gamma") ?? -1
+  assert ui.visible_rows(tree, model.ROOT, "", ui.Size, ui.Apparent) == [beta, alpha, gamma]
+  assert ui.visible_rows(tree, model.ROOT, "", ui.Size, ui.Allocated) == [beta, alpha, gamma]
+  assert ui.visible_rows(tree, model.ROOT, "", ui.Date, ui.Apparent) == [alpha, gamma, beta]
+  assert ui.visible_rows(tree, model.ROOT, "a", ui.Name, ui.Apparent) == [beta, alpha, gamma]
+  assert ui.visible_rows(tree, model.ROOT, "BET", ui.Name, ui.Apparent) == [beta]
+  assert ui.visible_rows(tree, model.ROOT, "mm", ui.Size, ui.Apparent) == [gamma]
 }
 
 test test_fdu_scan_unreadable_directory_is_incomplete_with_its_error { |ctx|
@@ -203,16 +202,14 @@ test test_fdu_scan_unreadable_directory_is_incomplete_with_its_error { |ctx|
   fp"{root}/locked".chmod(0o000)
   defer fp"{root}/locked".chmod(0o755)
   let probe = program(ctx, "unreadable.xsh", """use core.lib.fdu_model as model
-use core.lib.fdu_scan as scan
 pure word(state: model.State) -> Str {
   if state == .Complete { "Complete" } else if state == .Incomplete { "Incomplete" } else if state == .Mount { "Mount" } else if state == .Alias { "Alias" } else { "Other" }
 }
-let tree = scan.tree(p"ROOT")?
-for id in model.children(tree, tree.root) {
-  let node = tree.nodes[id]
-  print f"{node.name.utf8() ?? ""} {word(node.state)} {node.error ?? "-"} {model.children(tree, id).len()}"
+let tree = fs.scan(p"TREE")?
+for node in model.nodes(tree, tree.children(model.ROOT, by: "name")) {
+  print f"{node.name.utf8() ?? ""} {word(node.state)} {node.error ?? "-"} {tree.children(node.id, by: "name").len()}"
 }
-print f"root {word(tree.nodes[tree.root].state)}"
+print f"root {word(model.node(tree, model.ROOT).state)}"
 """, root)
   # Root reads every directory, so as root the probe runs in a user
   # namespace without a mapping, where root's files are only other-readable.
@@ -241,16 +238,15 @@ test test_fdu_scan_excludes_mounted_filesystems_and_bind_mounts { |ctx|
   fp"{root}/loop".mkdir()
   fp"{root}/file.txt".write("data")
   let probe = program(ctx, "mounts.xsh", """use core.lib.fdu_model as model
-use core.lib.fdu_scan as scan
 pure word(state: model.State) -> Str {
   if state == .Complete { "Complete" } else if state == .Incomplete { "Incomplete" } else if state == .Mount { "Mount" } else if state == .Alias { "Alias" } else { "Other" }
 }
-linux.mount(b"none", p"ROOT/sub", fstype: "tmpfs")?
-p"ROOT/sub/inside.txt".write("inside")
-linux.mount(b"ROOT", p"ROOT/loop", options: ["bind"])?
-let tree = scan.tree(p"ROOT")?
-for id in model.children(tree, tree.root) {
-  print f"{tree.nodes[id].name.utf8() ?? ""} {word(tree.nodes[id].state)} {model.children(tree, id).len()}"
+linux.mount(b"none", p"TREE/sub", fstype: "tmpfs")?
+p"TREE/sub/inside.txt".write("inside")
+linux.mount(b"TREE", p"TREE/loop", options: ["bind"])?
+let tree = fs.scan(p"TREE")?
+for node in model.nodes(tree, tree.children(model.ROOT, by: "name")) {
+  print f"{node.name.utf8() ?? ""} {word(node.state)} {tree.children(node.id, by: "name").len()}"
 }
 """, root)
   let ran = run_argv(ctx, [fp"{ctx.core_dir}/unshare.xsh".display(), "-r", "-m", ctx.xsh_bin.display(), probe.display()])?

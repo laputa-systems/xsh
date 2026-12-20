@@ -3,7 +3,7 @@ import Xsh.Typing.Assignability
 /-! SPEC §8.6 for concrete guard operands and ordinary lexical transfers.
     Inference and narrowing supply the checked operand type. The flow fragment
     represents sequences, conditional branches, and local transfers. It leaves
-    match exhaustiveness, cleanup scopes, and stream stages to their own rules. -/
+    match exhaustiveness, cleanup execution, and stream stages to their own rules. -/
 namespace Xsh.Typing.GuardControl
 
 open Xsh.Core
@@ -14,7 +14,7 @@ abbrev Ty := ValueType String
 inductive Diagnostic where
   | ifCondition | dynamicBoundary | guardBinding | guardFallthrough
   | blockParams | handlerBlockParams | typeMismatch
-  | irrefutablePatternCondition | loopControl | returnOutsideCallable | unresolvedName
+  | irrefutablePatternCondition | loopControl | deferControlFlow | returnOutsideCallable | unresolvedName
   deriving DecidableEq
 
 def Diagnostic.code : Diagnostic → String
@@ -27,25 +27,34 @@ def Diagnostic.code : Diagnostic → String
   | .typeMismatch => "check.type-mismatch"
   | .irrefutablePatternCondition => "check.irrefutable-pattern-condition"
   | .loopControl => "check.loop-control"
+  | .deferControlFlow => "check.defer-control-flow"
   | .returnOutsideCallable => "check.return-outside-callable"
   | .unresolvedName => "check.unresolved-name"
 
 inductive Scope where
-  | block | loop | callable
+  | block | loop | callable | cleanup
   deriving DecidableEq
 
-/-- Frame index of the nearest loop within the current callable. -/
+/-- Frame index of the nearest loop within the current callable and cleanup. -/
 def loopTarget : List Scope → Option Nat
-  | [] | .callable :: _ => none
+  | [] | .callable :: _ | .cleanup :: _ => none
   | .loop :: _ => some 0
   | .block :: outer => (loopTarget outer).map Nat.succ
+
+/-- Was the first relevant scope a cleanup rather than a loop or callable? -/
+def loopBlockedByCleanup : List Scope → Bool
+  | .block :: outer => loopBlockedByCleanup outer
+  | .cleanup :: _ => true
+  | _ => false
 
 inductive Transfer where
   | returnValue | breakLoop | continueLoop
 
 def checkTransfer (scopes : List Scope) : Transfer → List Diagnostic
   | .returnValue => if scopes.contains .callable then [] else [.returnOutsideCallable]
-  | .breakLoop | .continueLoop => if (loopTarget scopes).isSome then [] else [.loopControl]
+  | .breakLoop | .continueLoop =>
+    if (loopTarget scopes).isSome then []
+    else if loopBlockedByCleanup scopes then [.deferControlFlow] else [.loopControl]
 
 inductive Flow where
   | ordinary
@@ -122,6 +131,19 @@ def checkPattern (subject : Ty) (irrefutable : Bool) : List Diagnostic :=
 theorem loop_target_boundary (outer : List Scope) :
     loopTarget (.block :: .loop :: outer) = some 1 ∧
     loopTarget (.block :: .callable :: outer) = none := ⟨rfl, rfl⟩
+
+theorem cleanup_loop_target_boundary (depth : Nat) (outer : List Scope) :
+    let blocks := List.replicate depth Scope.block
+    loopTarget (blocks ++ (.cleanup :: outer)) = none ∧
+    loopBlockedByCleanup (blocks ++ (.cleanup :: outer)) = true ∧
+    loopTarget (blocks ++ (.loop :: .cleanup :: outer)) = some depth ∧
+    loopBlockedByCleanup (blocks ++ (.loop :: .cleanup :: outer)) = false := by
+  induction depth with
+  | zero => exact ⟨rfl, rfl, rfl, rfl⟩
+  | succ depth ih =>
+    rcases ih with ⟨target, blocked, localTarget, localBlocked⟩
+    simp [List.replicate_succ, loopTarget, loopBlockedByCleanup, target, blocked,
+      localTarget, localBlocked]
 
 theorem guard_exit_branches (scopes : List Scope) (yes no : Flow) :
     definitelyExits scopes (.branch none yes no) =
