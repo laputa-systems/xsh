@@ -2822,7 +2822,14 @@ fn r132_primary_pattern() -> Item {
                 Item::Term(term(Class::Tag(TokenTag::Ident), false)),
             ]),
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
-            Item::Opt(Box::new(Item::Rule("pattern"))),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Rule("pattern"),
+                Item::Star(Box::new(Item::Seq(vec![
+                    Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                    Item::Rule("pattern"),
+                ]))),
+                Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Comma), false)))),
+            ]))),
             Item::Term(term(Class::Tag(TokenTag::RParen), false)),
         ]),
         Item::Seq(vec![
@@ -2991,7 +2998,14 @@ fn r137_condition_primary_pattern() -> Item {
                 Item::Term(term(Class::Tag(TokenTag::Ident), false)),
             ]),
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
-            Item::Opt(Box::new(Item::Rule("pattern"))),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Rule("pattern"),
+                Item::Star(Box::new(Item::Seq(vec![
+                    Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                    Item::Rule("pattern"),
+                ]))),
+                Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Comma), false)))),
+            ]))),
             Item::Term(term(Class::Tag(TokenTag::RParen), false)),
         ]),
         Item::Seq(vec![
