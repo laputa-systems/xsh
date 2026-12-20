@@ -2518,7 +2518,10 @@
         "CryptoHmacSha256",
         "CryptoHmacSha256Verify",
         "RandomSecureBytes",
-        "NetParseRequestHead"
+        "NetParseRequestHead",
+        "BytesPackSigned",
+        "BytesUnpackSigned",
+        "BytesPackFloat"
       ]
     },
     "types.callable_contract": {

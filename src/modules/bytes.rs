@@ -256,18 +256,35 @@ pub(crate) fn unpack_int_be(
     unpack_int(bytes, offset, width, false, span)
 }
 
-pub(crate) fn unpack_float(
-    bytes: &[u8],
-    offset: i64,
+#[derive(Clone, Copy)]
+enum FloatFormat {
+    Binary16,
+    BFloat16,
+    Binary32,
+    Binary64,
+}
+
+impl FloatFormat {
+    fn width(self) -> usize {
+        match self {
+            Self::Binary16 | Self::BFloat16 => 2,
+            Self::Binary32 => 4,
+            Self::Binary64 => 8,
+        }
+    }
+}
+
+fn float_layout(
     format: &str,
     endian: &str,
+    kind: &'static str,
     span: Span,
-) -> Result<f64, RuntimeError> {
-    let kind = "bytes-unpack-float";
-    let width = match format {
-        "binary16" | "bfloat16" => 2,
-        "binary32" => 4,
-        "binary64" => 8,
+) -> Result<(FloatFormat, bool), RuntimeError> {
+    let format = match format {
+        "binary16" => FloatFormat::Binary16,
+        "bfloat16" => FloatFormat::BFloat16,
+        "binary32" => FloatFormat::Binary32,
+        "binary64" => FloatFormat::Binary64,
         _ => {
             return Err(RuntimeError::new(
                 kind,
@@ -276,11 +293,110 @@ pub(crate) fn unpack_float(
             .with_span(span));
         }
     };
-    let little_endian = match endian {
-        "little" => true,
-        "big" => false,
-        _ => return Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
+    Ok((format, is_little_endian(endian, kind, span)?))
+}
+
+fn is_little_endian(endian: &str, kind: &'static str, span: Span) -> Result<bool, RuntimeError> {
+    match endian {
+        "little" => Ok(true),
+        "big" => Ok(false),
+        _ => Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
+    }
+}
+
+pub(crate) fn pack_signed(
+    value: i64,
+    width: i64,
+    endian: &str,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let width = checked_int_width(width, "bytes-pack", span)?;
+    let little = is_little_endian(endian, "bytes-pack", span)?;
+    let shift = (8 - width) * 8;
+    if !((i64::MIN >> shift)..=(i64::MAX >> shift)).contains(&value) {
+        return Err(RuntimeError::new("bytes-pack", "signed value does not fit in requested width")
+            .with_span(span));
+    }
+    Ok(encode_bits(value.cast_unsigned(), width, little))
+}
+
+pub(crate) fn unpack_signed(
+    bytes: &[u8],
+    offset: i64,
+    width: i64,
+    endian: &str,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    let little = is_little_endian(endian, "bytes-unpack", span)?;
+    let bits = unpack_int(bytes, offset, width, little, span)?;
+    let shift = (8 - width) * 8;
+    Ok((bits << shift) >> shift)
+}
+
+// Round directly from binary64. Going through binary32 rounds some values
+// just above or below a 16-bit midpoint to the midpoint itself.
+fn narrow_float(value: f64, fraction_bits: u32) -> u64 {
+    let bits = value.to_bits();
+    let sign = (bits >> 48) & 0x8000;
+    let infinity = (0x7fff_u64 >> fraction_bits) << fraction_bits;
+    if value.is_nan() {
+        return infinity | (1 << (fraction_bits - 1));
+    }
+    let bias = (1 << (14 - fraction_bits)) - 1;
+    let exponent = ((bits >> 52) & 0x7ff) + bias;
+    if exponent > 1023 + 2 * bias {
+        return sign | infinity;
+    }
+    if exponent + u64::from(fraction_bits) < 1023 {
+        return sign;
+    }
+    let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let shift = 52 - u64::from(fraction_bits) + 1024_u64.saturating_sub(exponent);
+    let retained = significand >> shift;
+    let remainder = significand & ((1 << shift) - 1);
+    let halfway = 1 << (shift - 1);
+    let increment = remainder > halfway || (remainder == halfway && retained & 1 != 0);
+    let base = exponent.saturating_sub(1024) << fraction_bits;
+    sign | (base + retained + u64::from(increment))
+}
+
+pub(crate) fn pack_float(
+    value: f64,
+    format: &str,
+    endian: &str,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let (format, little_endian) = float_layout(format, endian, "bytes-pack-float", span)?;
+    let width = format.width();
+    let bits = match format {
+        FloatFormat::Binary16 => narrow_float(value, 10),
+        FloatFormat::BFloat16 => narrow_float(value, 7),
+        FloatFormat::Binary32 if value.is_nan() => 0x7fc0_0000,
+        FloatFormat::Binary32 => u64::from((value as f32).to_bits()),
+        FloatFormat::Binary64 if value.is_nan() => 0x7ff8_0000_0000_0000,
+        FloatFormat::Binary64 => value.to_bits(),
     };
+    Ok(encode_bits(bits, width, little_endian))
+}
+
+fn encode_bits(bits: u64, width: usize, little_endian: bool) -> Vec<u8> {
+    if little_endian {
+        bits.to_le_bytes()[..width].to_vec()
+    } else {
+        bits.to_be_bytes()[8 - width..].to_vec()
+    }
+}
+
+pub(crate) fn unpack_float(
+    bytes: &[u8],
+    offset: i64,
+    format: &str,
+    endian: &str,
+    span: Span,
+) -> Result<f64, RuntimeError> {
+    let kind = "bytes-unpack-float";
+    let (format, little_endian) = float_layout(format, endian, kind, span)?;
+    let width = format.width();
     if offset < 0 {
         return Err(RuntimeError::new(kind, "offset cannot be negative").with_span(span));
     }
@@ -310,11 +426,10 @@ pub(crate) fn unpack_float(
     };
 
     Ok(match format {
-        "binary16" => f64::from(f32::from_bits(binary16_to_binary32(bits as u16))),
-        "bfloat16" => f64::from(f32::from_bits((bits as u32) << 16)),
-        "binary32" => f64::from(f32::from_bits(bits as u32)),
-        "binary64" => f64::from_bits(bits),
-        _ => unreachable!("format validated above"),
+        FloatFormat::Binary16 => f64::from(f32::from_bits(binary16_to_binary32(bits as u16))),
+        FloatFormat::BFloat16 => f64::from(f32::from_bits((bits as u32) << 16)),
+        FloatFormat::Binary32 => f64::from(f32::from_bits(bits as u32)),
+        FloatFormat::Binary64 => f64::from_bits(bits),
     })
 }
 
@@ -501,16 +616,7 @@ fn pack_int(
                 .with_span(span),
         );
     }
-    let bytes = if little_endian {
-        (value as u64).to_le_bytes()
-    } else {
-        (value as u64).to_be_bytes()
-    };
-    if little_endian {
-        Ok(bytes[..width].to_vec())
-    } else {
-        Ok(bytes[8 - width..].to_vec())
-    }
+    Ok(encode_bits(value.cast_unsigned(), width, little_endian))
 }
 
 fn unpack_int(
@@ -846,6 +952,34 @@ mod tests {
 
     fn test_span() -> Span {
         Span::new(SourceId::new(0), 0, 0)
+    }
+
+    #[test]
+    fn float16_encodings_and_rounding_boundaries() {
+        for (format, nan, infinity) in [("binary16", 0x7e00, 0x7c00), ("bfloat16", 0x7fc0, 0x7f80)] {
+            let decode = |bits: u16| {
+                unpack_float(&bits.to_be_bytes(), 0, format, "big", test_span()).unwrap()
+            };
+            let check = |value: f64, expected: u16| {
+                let bytes = pack_float(value, format, "little", test_span()).unwrap();
+                assert_eq!(bytes, expected.to_le_bytes(), "{format} {value:?}");
+            };
+            for bits in 0..=u16::MAX {
+                let value = decode(bits);
+                check(value, if value.is_nan() { nan } else { bits });
+            }
+            for lower in 0..infinity {
+                let upper = lower + 1;
+                let midpoint = if upper == infinity {
+                    decode(lower) + (decode(lower) - decode(lower - 1)) / 2.0
+                } else {
+                    (decode(lower) + decode(upper)) / 2.0
+                };
+                check(midpoint.next_down(), lower);
+                check(midpoint, lower + (lower & 1));
+                check(midpoint.next_up(), upper);
+            }
+        }
     }
 
     #[test]

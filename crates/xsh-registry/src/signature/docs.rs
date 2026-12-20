@@ -722,13 +722,28 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("bytes", "pack_le" | "pack_be") => Some((
             "Packs an integer into fixed-width little- or big-endian bytes.",
-            "The requested width and signedness determine the representation; values that do not fit return an error.",
+            "Accepts nonnegative Int values that fit in 1, 2, 4, or 8 bytes. Use pack_signed for signed fields.",
             &["bytes", "encoding", "endian"],
         )),
         ("bytes", "unpack_le" | "unpack_be") => Some((
             "Unpacks fixed-width little- or big-endian bytes into an integer.",
-            "The input length must match the requested width and the selected signedness is explicit.",
+            "Reads 1, 2, or 4 bytes as unsigned and 8 bytes as signed from offset. Use unpack_signed to sign-extend smaller fields.",
             &["bytes", "decoding", "endian"],
+        )),
+        ("bytes", "pack_signed") => Some((
+            "Encodes a signed integer as two's complement.",
+            "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
+            &["bytes", "encoding", "integer", "endian"],
+        )),
+        ("bytes", "unpack_signed") => Some((
+            "Reads a two's complement integer from a byte offset.",
+            "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. The whole field must fit within data.",
+            &["bytes", "decoding", "integer", "endian"],
+        )),
+        ("bytes", "pack_float") => Some((
+            "Encodes a floating-point value as binary bytes.",
+            "Choose binary16, bfloat16, binary32, or binary64 and little or big endian. Rounds to nearest with ties to even, preserves signed zero, overflows to signed infinity, and emits a canonical positive quiet NaN.",
+            &["bytes", "encoding", "float", "endian"],
         )),
         ("bytes", "unpack_float") => Some((
             "Decodes a floating-point value from binary bytes.",
