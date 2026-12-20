@@ -49,6 +49,24 @@ test test_bytes_from_text_preserves_utf8_and_trimmed_view_bounds {
   assert bytes.from_text("   ".trim()) == b""
 }
 
+test test_bytes_from_ints_preserves_order_ranges_and_input_aliases {
+  var input: List[Int] = [0, 127, 128, 255]
+  let alias = input
+  let packed = bytes.from_ints(input)?
+  input[0] = 42
+  assert packed == b"\0\x7f\x80\xff"
+  assert bytes.from_ints(alias)? == packed
+  assert bytes.from_ints(input)? == b"*\x7f\x80\xff"
+  for width in [0, 1, 16, 17, 128] {
+    let values = [index for index in range(width)]
+    let output = bytes.from_ints(values)?
+    assert output.len() == width
+    for index in range(width) { assert output.byte_at(index) == index }
+  }
+  test.error_kind(bytes.from_ints([-1]), "bytes-from-ints")
+  test.error_kind(bytes.from_ints([0, 256]), "bytes-from-ints")
+}
+
 test test_bytes_construction_encoding_and_copy { |ctx|
   let data = bytes.concat([bytes.from_text("A"), bytes.from_ints([66, 67])?, bytes.zero(2)?])
   assert data == b"ABC\0\0"
