@@ -13048,6 +13048,12 @@ impl<'a> FullDecoder<'a> {
             {
                 return self.immutable_callable_matches_type(instruction, slot, expected);
             }
+            if actual.is_none()
+                && let Some(prefix) = &self.producer_prefix
+                && let Some(subject) = prefix.immutable_match_subject(self, instruction, slot)?
+            {
+                return self.checked_expression_matches_type(subject, expected);
+            }
             return Err(IrVerifyError::new(
                 "checked callable expression slot disagrees with its expected type",
             ));

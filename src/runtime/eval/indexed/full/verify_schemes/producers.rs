@@ -450,12 +450,10 @@ impl ProducerPrefixContext<'_> {
                 _ => return Ok(None),
             };
             let binding = evidence.binding(decoder.store, owner, instruction, slot)?;
-            if let Some(pattern) = evidence.pattern_sources.get(&binding) {
+            if evidence.pattern_sources.contains_key(&binding) {
                 self.evidence.work.borrow_mut().charge(1)?;
-                if !evidence.writers.get(&binding).is_none_or(Vec::is_empty)
-                    || !matches!(source.checked_pattern_view(pattern.pattern)?, schema::PatternView::Bind { slot: bound } if bound == slot)
-                { return Ok(None); }
-                instruction = pattern.source;
+                let Some(subject) = evidence.whole_subject_source(&source, binding, slot)? else { return Ok(None); };
+                instruction = subject;
                 continue;
             }
             if let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding {
@@ -509,6 +507,15 @@ impl ProducerPrefixContext<'_> {
             owner = writer_decoder.owner;
             instruction = payload.raw()? as usize;
         }
+    }
+
+    pub(in crate::runtime::eval::indexed::full) fn immutable_match_subject(&self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize) -> Result<Option<usize>, IrVerifyError> {
+        if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range {
+            return Err(IrVerifyError::new("match subject context disagrees with its owner range"));
+        }
+        self.evidence.work.borrow_mut().charge(1)?;
+        let binding = self.evidence.binding(decoder.store, self.owner, instruction, slot)?;
+        self.evidence.whole_subject_source(decoder, binding, slot)
     }
 
     pub(in crate::runtime::eval::indexed::full) fn block_can_complete(&self, block: usize) -> bool {
@@ -1879,6 +1886,14 @@ impl ProducerOwner {
 
     fn header_returns(&self) -> impl Iterator<Item = &usize> {
         self.returns.iter().chain(self.callback_returns.values().flatten())
+    }
+
+    fn whole_subject_source(&self, decoder: &FullDecoder<'_>, binding: ProducerBinding, slot: usize) -> Result<Option<usize>, IrVerifyError> {
+        let Some(pattern) = self.pattern_sources.get(&binding) else { return Ok(None); };
+        if !self.writers.get(&binding).is_none_or(Vec::is_empty)
+            || !matches!(decoder.checked_pattern_view(pattern.pattern)?, schema::PatternView::Bind { slot: bound } if bound == slot)
+        { return Ok(None); }
+        Ok(Some(pattern.source))
     }
 
     fn binding(&self, store: &FullStore, owner: u32, at: usize, slot: usize) -> Result<ProducerBinding, IrVerifyError> {

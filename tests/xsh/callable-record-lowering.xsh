@@ -57,3 +57,20 @@ let called = ["a", "b", "c"] |> par-map(jobs: 2) { |name| call(host, name)? } |>
 print ${called.join(",")}
 """, ["a 2", "a", "a,b,none"])?
 }
+
+test test_null_callable_field_beside_evaluated_arguments { |ctx|
+  expect_lines(ctx, r"""type Entry = {name: Str, handler: Handler, complete: Complete?, more: Map[Any]}
+type Registry = {name: Str, entries: List[Entry], watch: Watch?}
+proc answer(registry: Registry) [io, error] -> Result[Str, Error] {
+  for entry in registry.entries {
+    if entry.complete == null {
+      let handler = entry.handler
+      return handler(Call(name: entry.name))
+    }
+  }
+  Ok("none")
+}
+let registry = Registry(name: "r", entries: [Entry(name: "a", handler: echo, complete: null, more: {})], watch: null)
+print (answer(registry)?)
+""", ["a"])?
+}
