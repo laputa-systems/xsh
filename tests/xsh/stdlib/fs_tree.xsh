@@ -16,7 +16,7 @@ proc sample(root: Path) [fs, error] {
 
 test test_fs_scan_totals_every_subtree { |ctx|
   let root = test.temp_dir(ctx, name: "tree-totals")?
-  sample(root)?
+  sample(root)
   let tree = fs.scan(root)?
   assert tree.summary() == {aliases: 0, entries: 6, mounts: 0, unread: 0}
   let docs = tree.nodes([named(tree, "docs") ?? -1])[0]
@@ -30,9 +30,9 @@ test test_fs_scan_totals_every_subtree { |ctx|
 
 test test_fs_tree_children_sorts_and_filters { |ctx|
   let root = test.temp_dir(ctx, name: "tree-children")?
-  sample(root)?
+  sample(root)
   let tree = fs.scan(root)?
-  let names = [node.name.utf8()? for node in tree.nodes(tree.children(0, "name"))]
+  let names = [node.name as Str for node in tree.nodes(tree.children(0, "name"))]
   assert names == ["Zed", "docs", "link"]
   assert tree.children(0, "name", filter: "ze") == [named(tree, "Zed") ?? -1]
   assert tree.children(named(tree, "Zed") ?? -1, "name") == []
@@ -40,7 +40,7 @@ test test_fs_tree_children_sorts_and_filters { |ctx|
 
 test test_fs_remove_scanned_returns_a_tree_without_what_it_removed { |ctx|
   let root = test.temp_dir(ctx, name: "tree-remove")?
-  sample(root)?
+  sample(root)
   let tree = fs.scan(root)?
   let docs = named(tree, "docs") ?? -1
   let removal = tree.removal([docs])
@@ -56,7 +56,7 @@ test test_fs_remove_scanned_returns_a_tree_without_what_it_removed { |ctx|
 
 test test_fs_remove_scanned_keeps_a_directory_that_gained_an_entry { |ctx|
   let root = test.temp_dir(ctx, name: "tree-gained")?
-  sample(root)?
+  sample(root)
   let tree = fs.scan(root)?
   fp"{root}/docs/new.txt".write("later")
   let docs = named(tree, "docs") ?? -1
@@ -68,7 +68,7 @@ test test_fs_remove_scanned_keeps_a_directory_that_gained_an_entry { |ctx|
 
 test test_fs_remove_scanned_keeps_a_directory_swapped_for_another { |ctx|
   let root = test.temp_dir(ctx, name: "tree-swapped")?
-  sample(root)?
+  sample(root)
   let tree = fs.scan(root)?
   fp"{root}/docs".rename(to: fp"{root}/moved")
   fp"{root}/docs".mkdir()
