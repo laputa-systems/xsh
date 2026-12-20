@@ -20,6 +20,16 @@ pub(super) struct CheckedRecordConstruction<T = Type> {
 }
 
 impl<'p> CompactLowerConstructProbe<'p, '_> {
+    fn lowered_method_at(&self, call: ExprId, name: Name) -> bool {
+        lowered_method_name(&name.as_str())
+            || self.bodies.api_calls.get(&call).is_some_and(|checked| {
+                checked.receiver == Some(crate::modules::MethodReceiver::ProcessHandle)
+                    && matches!(checked.sig.op,
+                        RuntimeOp::ProcessHandleReadStdout | RuntimeOp::ProcessHandleReadStderr
+                            | RuntimeOp::ProcessHandleWriteStdin | RuntimeOp::ProcessHandleCloseStdin)
+            })
+    }
+
     pub(super) fn canonical_alias_signature(&self, mut signature: crate::sema::types::CallableType, kind: crate::sema::types::CallableKind) -> Type {
         signature.effects = crate::sema::types::CallableEffects::from_contract(signature.effects.contract().clone().for_invocation(kind));
         self.canonicalize_checked_type(Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig: signature })))
@@ -1882,7 +1892,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     return None;
                 }
-                if !lowered_method_name(&name.as_str()) {
+                if !self.lowered_method_at(id, name) {
                     if name == "read_text"
                         && args_vec.is_empty()
                         && self.checked_path_method_arguments(id, &args_vec).is_some()
@@ -2487,7 +2497,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 // A checked `Path` method without a route is refused here
                 // too, instead of becoming a dynamic call that fails when run.
-                if !lowered_method_name(&name.as_str())
+                if !self.lowered_method_at(id, name)
                     && self.checked_path_method_arguments(id, &args_vec).is_some()
                 {
                     return None;
@@ -2507,7 +2517,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 .collect()
                         })
                 })?;
-                if !lowered_method_name(&name.as_str()) {
+                if !self.lowered_method_at(id, name) {
                     if let ArenaExprKind::Ident(module) = self.program.arena.expr_kind(base)
                         && let Some(call_args) = lowered_module_call_args(
                             module,

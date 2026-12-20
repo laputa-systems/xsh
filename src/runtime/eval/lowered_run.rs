@@ -7307,6 +7307,7 @@ impl Evaluator {
                 lowered_runtime_result(linux_module::namespaces(pid, span), span)?
             }
             callable; RuntimeOp::ProcessSpawn if matches!(values.len(), 1 | 2) => return self.eval_lowered_process_spawn_values(values, span),
+            callable; RuntimeOp::ProcessSpawnDuplex if values.len() == 2 => return self.eval_lowered_process_spawn_duplex_values(values, span),
             callable; RuntimeOp::ProcessWaitAny | RuntimeOp::ProcessWaitTimeout
                 if values.len() == 1 || values.len() == 2 =>
             return self.eval_lowered_process_wait_any_values(op, values, span),
@@ -9148,6 +9149,11 @@ impl Evaluator {
             arguments.push(Some(receiver));
             arguments.extend(values.into_iter().map(Some));
             return self.eval_lowered_module_call_values(method.sig.op, NativeArgumentValues::new(arguments), *span, None);
+        }
+        if let LoweredValue::ProcessHandle(handle) = &receiver
+            && matches!(name, "write_stdin" | "read_stdout" | "read_stderr" | "close_stdin")
+        {
+            return self.eval_lowered_duplex_method(handle, name, values, *span);
         }
         if let LoweredValue::ProcessHandle(handle) = &receiver
             && name == "cancel"
