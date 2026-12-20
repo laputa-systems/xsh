@@ -7,12 +7,14 @@ inductive Check where
   | question (context : Context) (operand : Ty)
   | fallback (left : Ty) (tail : FallbackTail)
   | retryCompletion (attemptError tail : Ty)
+  | retrySelection (selector : Xsh.Syntax.Pattern)
 
 def Check.judgment : Check → Judgment
   | .assertion context condition message => checkAssert context condition message
   | .question context operand => checkQuestion context operand
   | .fallback left tail => checkFallback left tail
   | .retryCompletion attemptError tail => ⟨some (retryResultType attemptError tail), []⟩
+  | .retrySelection selector => ⟨none, retrySelectionDiagnostics selector⟩
 
 inductive Observation where
   | expression (text : String)
@@ -135,6 +137,25 @@ private def retryCases : List Case :=
       some (.expression "retry [] { input? }")⟩
   ]
 
+private def retrySelectionCases : List Case :=
+  let busy : Xsh.Syntax.Pattern := .literal (.string "busy")
+  let down : Xsh.Syntax.Pattern := .literal (.string "down")
+  let busyVariant : Xsh.Syntax.Pattern := .errorVariant ⟨0⟩ ⟨1⟩ []
+  let downVariant : Xsh.Syntax.Pattern := .errorVariant ⟨0⟩ ⟨2⟩ []
+  let textAttempt := "proc attempt() -> Result[Str, Str] { Err(\"busy\") }\n"
+  [
+    ⟨"retry-selection-literal", .retrySelection (.group busy),
+      textAttempt ++ "let result = retry [] on (\"busy\") { attempt()? }", none⟩,
+    ⟨"retry-selection-nested-alternation",
+      .retrySelection (.group (.alternation [.group busy, down])),
+      textAttempt ++ "let result = retry [] on ((\"busy\") | \"down\") { attempt()? }", none⟩,
+    ⟨"retry-selection-nominal-alternation",
+      .retrySelection (.group (.alternation [.group busyVariant, downVariant])),
+      "error FetchError = Busy(message: Str) | Down(message: Str)\n" ++
+      "proc attempt() -> Result[Str, FetchError] { Err(FetchError.Busy(message: \"busy\")) }\n" ++
+      "let result = retry [] on ((FetchError.Busy) | FetchError.Down) { attempt()? }", none⟩
+  ]
+
 def spelling : Ty → Option String
   | .primitive .integer => some "Int"
   | .primitive .boolean => some "Bool"
@@ -156,7 +177,7 @@ def observed (c : Case) : Option (String × Option Ty) :=
 
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type"
-  for c in cases ++ retryCases do
+  for c in cases ++ retryCases ++ retrySelectionCases do
     let errors := c.check.judgment.diagnostics.map Diagnostic.code
     let (expression, type) ← match observed c with
       | none => pure ("-", "-")
