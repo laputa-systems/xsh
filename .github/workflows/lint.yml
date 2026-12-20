@@ -67,7 +67,7 @@ jobs:
           retention-days: 7
 
       - if: steps.reuse.outputs.run == ''
-        uses: laputa-systems/buildlib/setup@v0.15.0
+        uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
