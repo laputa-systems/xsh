@@ -265,3 +265,25 @@ for id in model.children(tree, tree.root) {
   assert ran.status == 0, ran.stderr
   assert (ran.stdout.lines() |> sort) == ["file.txt Complete 0", "loop Alias 0", "sub Mount 0"], ran.stdout
 }
+
+test test_fdu_prints_one_line_per_child_directory_without_a_terminal { |ctx|
+  let temp = test.temp_dir(ctx, name: "fdu-summary")?
+  let root = fp"{temp}/root"
+  root.mkdir()
+  for name in ["small", "large", "say \"hi\""] {
+    fp"{root}/{name}".mkdir()
+  }
+  fp"{root}/small/a".write("ab")
+  fp"{root}/large/b".write(bytes.concat([b"x" for _ in range(1536)]))
+  fp"{root}/loose".write("ignored")
+  let fdu = fp"{ctx.core_dir}/fdu.xsh".display()
+  let ran = run_argv(ctx, [fdu, "--apparent", root.display()])?
+  assert ran.status == 0, ran.stderr
+  assert ran.stdout == "1.5K\t\"large\"\n2B\t\"small\"\n0B\t\"say \\\"hi\\\"\"\n", ran.stdout
+  let both = run_argv(ctx, [fdu, "--summary", "--interactive", root.display()])?
+  assert both.status == 2
+  assert "cannot be used together" in both.stderr, both.stderr
+  let browser = run_argv(ctx, [fdu, "--interactive", root.display()])?
+  assert browser.status == 1
+  assert "requires terminal input and output" in browser.stderr, browser.stderr
+}
