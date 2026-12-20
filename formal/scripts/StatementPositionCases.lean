@@ -1,4 +1,5 @@
 import Xsh.Typing.StatementPosition
+import Xsh.Effects.Bounds
 
 open Xsh.Typing.StatementPosition
 
@@ -77,6 +78,20 @@ def assertionCases : List AssertionCase := [
   ⟨"assert-with-message", .bool, some .str, "assert true, \"detail\""⟩,
   ⟨"assert-without-message", .bool, none, "assert true"⟩]
 
+private structure RetryDelayCase where
+  label : String
+  clause : List Xsh.Syntax.Effect
+  delayCount : Nat
+  source : String
+
+private def retryDelayCases : List RetryDelayCase := [
+  ⟨"retry-delay-requires-time", [.fs], 1,
+    "proc main() [fs] -> Unit { let _ = retry [1ms] { 7 } }"⟩,
+  ⟨"retry-delay-with-time", [.time], 1,
+    "proc main() [time] -> Unit { let _ = retry [1ms] { 7 } }"⟩,
+  ⟨"retry-no-delay-without-time", [.fs], 0,
+    "proc main() [fs] -> Unit { let _ = retry [] { 7 } }"⟩]
+
 def main : IO Unit := do
   IO.println "# case, checker errors and optional script status"
   for c in cases do
@@ -97,5 +112,14 @@ def main : IO Unit := do
       | [] => pure "-"
       | [code] => pure code
       | _ => throw (IO.userError s!"{c.label}: expected at most one checker diagnostic")
+    IO.println s!"\n{c.label}\t{diagnostic}\t-"
+    IO.println c.source
+
+  for c in retryDelayCases do
+    let context : Xsh.Semantics.Effects.Bounds.Context 0 :=
+      ⟨some (.finite (Xsh.Core.EffectSet.ofList c.clause)), []⟩
+    let accepted := Xsh.Semantics.Effects.Bounds.scopedCheck context []
+      (Xsh.Semantics.Effects.Bounds.retryDelayRequirement c.delayCount)
+    let diagnostic := if accepted then "-" else "check.effect-violation"
     IO.println s!"\n{c.label}\t{diagnostic}\t-"
     IO.println c.source
