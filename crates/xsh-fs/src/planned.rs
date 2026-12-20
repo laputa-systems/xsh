@@ -1,6 +1,6 @@
 //! Removal of chosen entries of a scanned tree.
 
-use crate::identity::{DIRECTORY_FLAGS, identity, retry, retry_errno};
+use crate::identity::{DIRECTORY_FLAGS, identity, removal_workers, retry, retry_errno};
 use crate::tree::{EntryType, NodeId, NodeState, Tree};
 use rustc_hash::FxHashSet;
 use rustix::fs::{AtFlags, Mode};
@@ -15,8 +15,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 /// Directories that stay open on the way down. The others are reopened through `..`.
 const MOST_OPEN: usize = 16;
 const ENTRIES_PER_CHECK: usize = 256;
-/// More workers mostly add contention inside the kernel.
-const WORKERS: usize = 2;
 /// Below this a second thread costs more than it saves, and a part is not split further.
 const WORTH_SPLITTING: u32 = 1024;
 const PARTS: usize = 64;
@@ -190,7 +188,7 @@ pub fn remove(tree: &mut Tree, location: &Path, plan: Plan, cancelled: impl Fn()
         let parts = removal.split(&roots);
         let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            let helpers: Vec<_> = (1..WORKERS)
+            let helpers: Vec<_> = (1..removal_workers(rustix::fs::statfs(location)))
                 .filter_map(|_| {
                     let tree = removal.tree;
                     let (actions, parts, next, stopped) = (&actions, &parts, &next, &stopped);
