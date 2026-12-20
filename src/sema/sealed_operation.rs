@@ -215,9 +215,12 @@ pub(crate) fn index_store_selection(receiver: &Type, key: &Type) -> Option<(Seal
     }
 }
 
-pub(crate) fn requires_uint_key_validation(receiver: &Type, key: &Type) -> bool {
+pub(crate) fn is_uint_keyed_map(receiver: &Type) -> bool {
     matches!(receiver.unvalidated(), Type::Map(required, _) if required.unvalidated() == &Type::UInt)
-        && key.unvalidated() == &Type::Int
+}
+
+pub(crate) fn requires_uint_key_validation(receiver: &Type, key: &Type) -> bool {
+    is_uint_keyed_map(receiver) && key.unvalidated() == &Type::Int
 }
 
 pub(crate) fn may_require_uint_key_validation(receiver: &Type, key: &Type) -> bool {
