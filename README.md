@@ -18,7 +18,8 @@ Choose the `xsh` and `xsht` binaries for your platform from the
 to `xsh` and `xsht`, and put both in a directory on your `PATH`.
 Make them executable with `chmod +x xsh xsht`.
 The same releases carry `xshi`, the interactive shell; see its
-[specification](docs/SPEC-INTERACTIVE.md).
+[specification](docs/SPEC-INTERACTIVE.md). Its `fdu` command runs from the release's
+`core` archive: for `xshi` in `PREFIX/bin`, unpack it in `PREFIX/lib/xsh`.
 
 ```bash
 cat > hello.xsh <<'EOF'

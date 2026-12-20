@@ -232,7 +232,7 @@ test test_the_smoke_run_passes_and_writes_the_report_in_insertion_order { |ctx|
     run.capture --text $ctx.xsh_bin $script -- --bin-dir bins --core-archive dist/core-fixture.tar.xz --out results/report.json
   }?
   assert out.status.exited_with(0), out.stderr
-  assert out.stdout == "passed 8 isolated checks; 5 packaged core scripts\n", out.stdout
+  assert out.stdout == "passed 9 isolated checks; 5 packaged core scripts\n", out.stdout
   assert out.stderr == "", out.stderr
 
   let text = fp"{root}/results/report.json".read_text()?
@@ -247,7 +247,7 @@ test test_the_smoke_run_passes_and_writes_the_report_in_insertion_order { |ctx|
   assert report.core_entries == 5
   assert report.core_archive_sha256 == hash.sha256(fp"{root}/dist/core-fixture.tar.xz")?.hex()
   assert report.product_sha256["xsht"] == hash.sha256(fp"{root}/bins/xsht")?.hex()
-  assert report.checks.keys() == ["core_cat", "core_ls", "core_module_check", "system_report_version", "xsh", "xshi", "xsht_api", "xsht_check"]
+  assert report.checks.keys() == ["core_cat", "core_ls", "core_module_check", "system_report_version", "xsh", "xshi", "xshi_fdu", "xsht_api", "xsht_check"]
   assert report.checks["xshi"].status == 0
   assert report.checks["xshi"].stdout_sha256 == bytes.from_text("ok\n").sha256().hex()
   assert report.checks["xshi"].stderr_sha256 == bytes.from_text("").sha256().hex()

@@ -198,6 +198,9 @@ proc smoke(options: Options, root: Path, scratch: Path) [fs, process, env, io, e
   var expected = expected_core_entries(fp"{root}/core")?
   let scripts = expected.len()
   expected["core/applets.json"] = Expected(manifest, 0o644)
+  let config = fp"{scratch}/xsht-config.ini"
+  config.write(release.CORE_CONFIG)
+  expected["core/xsht-config.ini"] = Expected(config, 0o644)
   validate_core_archive(package, expected, scratch)
 
   let bundle = fp"{scratch}/bundle"
@@ -223,6 +226,7 @@ proc smoke(options: Options, root: Path, scratch: Path) [fs, process, env, io, e
   var steps = [
     Step(name: "xsh", argv: [binary.xsh, "smoke.xsh"], workdir: bundle),
     Step(name: "xshi", argv: [binary.xshi, "--no-config", "-c", "echo ok"], workdir: bundle),
+    Step(name: "xshi_fdu", argv: [binary.xshi, "--no-config", "-c", "fdu --summary ."], workdir: unrelated),
     Step(name: "xsht_check", argv: [binary.xsht, "check", "smoke.xsh"], workdir: bundle),
     Step(name: "xsht_api", argv: [binary.xsht, "api", "summary", "--format", "jsonl"], workdir: bundle),
     Step(name: "core_module_check", argv: [binary.xsht, "check", "core/getty"], workdir: bundle),
