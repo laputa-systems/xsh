@@ -1,9 +1,7 @@
 //! Internal filesystem-transfer substrate: a metadata record, hardlink-group
 //! preservation, cancellation, byte/hole progress, and a direct copy.
 //!
-//! Linux implements every operation. Other hosts return an unsupported error
-//! at each entry point so callers stay portable. The API is a Rust boundary
-//! only; it carries no script-visible contract.
+//! The API is a Rust boundary only; it carries no script-visible contract.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -35,7 +33,7 @@ pub const MIN_DESCRIPTORS: usize = 16;
 pub const MAX_DESCRIPTORS: usize = 256;
 
 /// The descriptors one worker holds while copying an entry.
-pub const WORKER_DESCRIPTORS: usize = 6;
+pub const WORKER_DESCRIPTORS: usize = if cfg!(target_os = "macos") { 8 } else { 6 };
 
 /// The in-process record budget reserved from the address space.
 pub const RECORD_MEMORY_BYTES: usize = 64 * 1024 * 1024;
@@ -191,7 +189,6 @@ fn kind_code(kind: FileKind) -> u8 {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn kind_from_code(code: u8) -> io::Result<FileKind> {
     match code {
         0 => Ok(FileKind::File),
@@ -240,10 +237,17 @@ pub struct Metadata {
     pub ctime: Timestamp,
     /// Extended attributes other than the POSIX access ACL.
     pub xattrs: Vec<Xattr>,
-    /// The raw `system.posix_acl_access` payload when the source has one.
+    /// The raw `system.posix_acl_access` payload on Linux, or the ACL's text
+    /// form on macOS, when the source has one.
     pub acl: Option<Vec<u8>>,
-    /// The Linux inode flags, or zero when the host cannot report them.
+    /// The Linux inode flags or macOS file flags that can be preserved, or
+    /// zero when the host cannot report them.
     pub flags: u32,
+    /// The creation time, on macOS.
+    pub birthtime: Option<Timestamp>,
+    /// The resource fork's length, on macOS, when the source has one. Its
+    /// bytes are copied with the file's data.
+    pub resource_fork: Option<u64>,
 }
 
 impl Default for Metadata {
@@ -261,6 +265,8 @@ impl Default for Metadata {
             xattrs: Vec::new(),
             acl: None,
             flags: 0,
+            birthtime: None,
+            resource_fork: None,
         }
     }
 }
@@ -309,8 +315,7 @@ impl Metadata {
 
     /// Applies only the inode flags that must be set after publication.
     ///
-    /// Symlink targets cannot represent those flags on Linux and are refused
-    /// with [`std::io::ErrorKind::Unsupported`].
+    /// Linux symlinks cannot represent those flags and are refused with [`std::io::ErrorKind::Unsupported`].
     pub fn apply_final(&self, target: MetadataTarget<'_>) -> io::Result<()> {
         platform::apply_final(target, self)
     }
@@ -370,9 +375,9 @@ impl Cancellation {
 /// How the bytes of one file reached the destination.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CopyMethod {
-    /// A reflink clone.
+    /// A reflink clone, or an APFS clone.
     Clone,
-    /// Sparse extents moved by `copy_file_range`.
+    /// Bytes copied by `copy_file_range` or `fcopyfile`.
     #[default]
     Native,
     /// Bytes moved by read and write.
@@ -459,8 +464,7 @@ impl LiveProgress {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn advance(&self, before: &Progress, after: &Progress) {
+        fn advance(&self, before: &Progress, after: &Progress) {
         for (counter, before, after) in [
             (&self.discovered_files, before.discovered_files, after.discovered_files),
             (&self.completed_files, before.completed_files, after.completed_files),
@@ -479,7 +483,6 @@ impl LiveProgress {
 }
 
 /// Adds what `after` counted beyond `before` to `live`, when there is one.
-#[cfg(target_os = "linux")]
 pub(crate) fn advance_live(live: Option<&LiveProgress>, before: &Progress, after: &Progress) {
     if let Some(live) = live {
         live.advance(before, after);
@@ -511,7 +514,7 @@ pub struct TreeTransfer<'a> {
 
 /// An inode flag set that must be applied after the object is published.
 ///
-/// Linux refuses to rename or remove an object carrying these flags, so a
+/// The kernel refuses to rename or remove an object carrying these flags, so a
 /// staged transfer records them and its caller applies them at the final name
 /// with [`Metadata::apply_final`].
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -550,7 +553,7 @@ pub fn transfer_tree(request: TreeTransfer<'_>) -> io::Result<()> {
 
 /// Applies deferred inode flags to a published entry.
 ///
-/// [`transfer_tree`] and [`publish_tree`] defer flags that Linux refuses to
+/// [`transfer_tree`] and [`publish_tree`] defer flags that the kernel refuses to
 /// carry through a rename. A staged publication applies them itself; a direct
 /// caller applies the returned list at the final name with this function.
 pub fn apply_deferred_flags(
@@ -895,8 +898,6 @@ pub struct Ancestor {
 
 /// One entry to capture and remove under the journal.
 #[derive(Clone, Debug)]
-// Only the Linux journal reads the fields; other targets construct it unused.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct Retirement {
     parents: Vec<Ancestor>,
     name: OsString,
@@ -926,8 +927,6 @@ impl Retirement {
 
 /// The two objects named by an atomic replacement.
 #[derive(Clone, Debug)]
-// Only the Linux journal reads the fields; other targets construct it unused.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct Publication {
     source: EntryIdentity,
     destination_parent: EntryIdentity,
@@ -1163,16 +1162,6 @@ fn validate_name(name: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::journal::Session;
-#[cfg(target_os = "linux")]
-use linux as platform;
-
-#[cfg(not(target_os = "linux"))]
-mod unsupported;
-#[cfg(not(target_os = "linux"))]
-pub use unsupported::Session;
-#[cfg(not(target_os = "linux"))]
-use unsupported as platform;
+mod native;
+pub use native::journal::Session;
+use native as platform;

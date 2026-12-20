@@ -225,40 +225,33 @@ pub(crate) fn apply_deferred_flags(
     durable: bool,
 ) -> io::Result<()> {
     for entry in deferred {
-        let relative = &entry.relative;
-        let root = fs::openat(parent, name, DIRECTORY_FLAGS, Mode::empty());
-        let (target, expected_directory) = match root {
-            Ok(root) if relative.as_os_str().is_empty() => (root, None),
-            Ok(root) => {
-                let (target_parent, target_name) = deferred_parent(root.as_fd(), relative)?;
-                let target = fs::openat(
-                    target_parent.as_fd(),
-                    &target_name,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?;
-                (target, Some(target_parent))
-            }
-            Err(error) if error == rustix::io::Errno::NOTDIR && relative.as_os_str().is_empty() => {
-                let target = fs::openat(
-                    parent,
-                    name,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?;
-                (target, None)
-            }
-            Err(error) => return Err(error.into()),
-        };
         let metadata = crate::transfer::Metadata {
             flags: entry.flags,
             ..crate::transfer::Metadata::default()
         };
+        let nested = if entry.relative.as_os_str().is_empty() {
+            None
+        } else {
+            let root = fs::openat(parent, name, DIRECTORY_FLAGS, Mode::empty())?;
+            Some(deferred_parent(root.as_fd(), &entry.relative)?)
+        };
+        let (parent, name) = nested
+            .as_ref()
+            .map_or((parent, name), |(parent, name)| (parent.as_fd(), name.as_os_str()));
+        if observe(parent, name)?.identity.kind == FileKind::Symlink {
+            apply_final(MetadataTarget::Symlink { parent, name }, &metadata)?;
+            continue;
+        }
+        let target = fs::openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
         apply_final(MetadataTarget::Fd(target.as_fd()), &metadata)?;
         if durable {
             super::sync_fd(target.as_fd())?;
         }
-        drop(expected_directory);
     }
     Ok(())
 }

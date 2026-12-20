@@ -36,8 +36,7 @@ Recording provenance:
 - ish executable SHA-256:
   `a5a47a7989223319747008e38e031ed5590f4139705014529933cbc60bfccfb6`.
 
-macOS goldens stay owner-deferred. Against a live ish on macOS, the scenarios
-that still differ are the transfer builtins, which need Linux.
+The macOS goldens are recorded from ish on macOS, and every scenario matches.
 
 ## Resumption on 2026-11-12
 
@@ -545,7 +544,7 @@ exist: `core/cp.xsh` (751), `core/mv.xsh` (445), `core/rm.xsh` (346).
 | ish-fs module (LOC) | Technique | XSH today | Gap |
 |---|---|---|---|
 | `platform/linux.rs:403` (1409) | `FICLONE`, `copy_file_range`, `fallocate`, `openat`/`O_NOFOLLOW`, `statx` mount id, short-read/cancel checks | `prims.rs:628-880` already does clone → `copy_file_range` → `pread`/`pwrite`, sparse extents (`prims.rs:533-563`), and reports `clone`/`copy_file_range`/`read_write`; `control.rs:41` does `RENAME_EXCHANGE`; `fs.rs:773` does `RENAME_NOREPLACE` | No `statx` mount identity, no hardlink-group transfer, no cancellation/partial-progress accounting, no short-source/cancel tests |
-| `platform/macos.rs:57` (1260) | `clonefile`/`fclonefileat`, `copyfile` with cancellation, resource forks, `O_EVTONLY` staging dirs | `prims.rs` `clone_replacing` clones with `fclonefileat` (staged beside the destination, renamed over it) for `fs.copy_file` reflink `always`/`auto`; `control.rs:41` and `fs.rs:773` already map `RENAME_EXCHANGE`/`RENAME_NOREPLACE` to `renamex_np` swap/excl through rustix; `xsh-root/src/macos.rs` does confined opens only | No `copyfile` with cancellation, no resource-fork or `O_EVTONLY` staging path, and the root-relative transfer engine (`xsh-root` `transfer`) is still Linux-only so it has no `fclonefileat` path |
+| `platform/macos.rs:57` (1260) | `clonefile`/`fclonefileat`, `copyfile` with cancellation, resource forks, `O_EVTONLY` staging dirs | `prims.rs` `clone_replacing` clones with `fclonefileat` (staged beside the destination, renamed over it) for `fs.copy_file` reflink `always`/`auto`; `control.rs:41` and `fs.rs:773` already map `RENAME_EXCHANGE`/`RENAME_NOREPLACE` to `renamex_np` swap/excl through rustix; `xsh-root/src/macos.rs` does confined opens only | Closed by `transfer/native/macos.rs` |
 | `engine/transfer.rs:225` (1297) | private staging, atomic publication, metadata apply, hardlink groups, durable receipts, direct-copy fallback | `fs.copy_file` creates/truncates the destination in place (`prims.rs:706-715`); `rooted_write_atomic` (`fs.rs:733-784`) covers single-file atomic write; `core/cp.xsh:57-136` applies xattrs/times/mode | No directory staging, no atomic replace of a tree, no hardlink grouping, no receipt/version revalidation, no crash-safe fallback policy |
 | `engine/records.rs:1` (660), `engine/retirement.rs:1` (240), `engine/anchored.rs:1` (147), `engine/mod.rs:1` (679), `engine/dry_run.rs:1` (368) | intent records, anchored parent walks, retirement, dry-run | `xsh-root` anchors opens (`Root::open_dir`, `mutate.rs:112-346`); no records | No journal, no per-entry retirement, no dry-run engine |
 | `sync.rs:75` (1122) | quick-check (kind/size/mtime), staged update, `--delete`, parallel transfers, cancellation cleanup | single-file copy only (`src/modules/fs/prims.rs:628`); `fs.walk` (`src/modules/fs.rs:1399`) exists | No local sync engine, quick-check, staged update, or `--delete`; each caller would orchestrate walk plus copy |
@@ -625,7 +624,6 @@ S6 depends on S1 only if the scan primitive reuses the metadata record.
   refusal that ish makes at execution time is not implemented. An
   all-external pipeline such as `sleep | cat` still hangs at Ctrl-Z until
   pipeline job control lands.
-- **macOS** stays owner-deferred; Linux first.
 
 ## 5. (E) Open questions for the owner
 

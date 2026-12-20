@@ -8,6 +8,7 @@ use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::fs::{self as rfs, XattrFlags};
+#[cfg(target_os = "linux")]
 use rustix::io::Errno;
 use xsh_root::transfer::{
     Action, Boundary, Cancellation, EngineOptions, Observation, Progress, PublishRequest,
@@ -269,6 +270,7 @@ pub fn access_acl(owner: u16, named_user: u16, group: u16, mask: u16, other: u16
     bytes
 }
 
+#[cfg(target_os = "linux")]
 pub fn unsupported_errno(error: Errno) -> bool {
     matches!(
         error,
@@ -276,6 +278,7 @@ pub fn unsupported_errno(error: Errno) -> bool {
     )
 }
 
+#[cfg(target_os = "linux")]
 pub fn try_set_user_xattr(fd: std::os::fd::BorrowedFd<'_>, name: &[u8], value: &[u8]) -> bool {
     match rfs::fsetxattr(fd, OsStr::from_bytes(name), value, XattrFlags::empty()) {
         Ok(()) => true,

@@ -1,23 +1,25 @@
 //! The `cp` and `mv` builtins: ish's option grammar, operand mapping,
 //! per-operand outcomes and diagnostics over XSH's internal transfer engine.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use rustix::fs::{self as rfs, Mode, OFlags, RenameFlags};
+use rustix::io::Errno;
 use xsh_root::FileKind;
 use xsh_root::transfer::{
     Action, CancelReason, Cancellation, Collision, EngineOptions, Jobs, LiveProgress, MergeRequest,
     Observation,
     Operands, Operation, PlannedOperand, PolicyOptions, PolicyRequest, Progress,
-    PublishRequest, dry_run, into_basename, merge_tree,
-    observe_entry, observe_fd, preflight, publish_tree, worker_count,
+    PublishRequest, TreeTransfer, apply_deferred_flags, dry_run, into_basename, merge_tree,
+    observe_entry, observe_fd, preflight, publish_tree, transfer_tree, worker_count,
 };
 
-#[cfg(target_os = "linux")]
 use xsh_root::transfer::{Publication, Removal, Retirement, Session};
 
 use super::foreground::{self, EventSink, Foreground, Sink, Streams};
@@ -287,6 +289,7 @@ enum Event {
     Progress(Progress),
     Operand(OperandOutcome),
     Diagnostic { path: PathBuf, message: String },
+    Confirm { prompt: String, answer: mpsc::SyncSender<bool> },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -411,6 +414,10 @@ fn run_command(
             {
                 retained_operands += 1;
             }
+            if let Event::Confirm { prompt, answer } = event {
+                let _ = answer.send(foreground.confirm(&prompt)?);
+                return Ok(());
+            }
             render_event(stderr, operation, verbose, dry_run, event)
         },
         |foreground| {
@@ -511,7 +518,7 @@ fn render_event(
 ) -> io::Result<()> {
     let label = operation.name();
     match event {
-        Event::Progress(_) => Ok(()),
+        Event::Progress(_) | Event::Confirm { .. } => Ok(()),
         Event::Diagnostic { path, message } => writeln!(
             stderr,
             "xshi: {label}: {}: {}",
@@ -713,6 +720,8 @@ struct Job<'a> {
     events: &'a EventSink<Event>,
     live: &'a LiveProgress,
     track_renamed_trees: bool,
+    lossy_consent: Cell<Option<bool>>,
+    direct_warned: Cell<bool>,
 }
 
 impl Job<'_> {
@@ -720,6 +729,24 @@ impl Job<'_> {
         if self.events.emit(event).is_err() {
             self.cancellation.cancel_for_output();
         }
+    }
+
+    /// Asks once per command whether a move may proceed without the journal.
+    fn confirm_lossy(&self, path: &Path, detail: &str) -> bool {
+        if let Some(accepted) = self.lossy_consent.get() {
+            return accepted;
+        }
+        let (answer, answered) = mpsc::sync_channel(1);
+        self.emit(Event::Confirm {
+            prompt: format!(
+                "xshi: mv: {}: {detail} Continue with a lossy move? [y/N] ",
+                escape_bytes(path.as_os_str().as_bytes())
+            ),
+            answer,
+        });
+        let accepted = answered.recv().unwrap_or(false);
+        self.lossy_consent.set(Some(accepted));
+        accepted
     }
 
     fn engine(&self, durable: bool) -> EngineOptions {
@@ -830,6 +857,8 @@ fn execute(
         live,
         track_renamed_trees: options.merge
             || matches!(&invocation.operands, Operands::Into { rest, .. } if !rest.is_empty()),
+        lossy_consent: Cell::new(None),
+        direct_warned: Cell::new(false),
     };
     let mut completion = Completion::Complete;
     let mut progress = Progress::default();
@@ -886,7 +915,6 @@ fn execute(
     }
 }
 
-#[cfg(target_os = "linux")]
 fn check_recovery_roots(operands: &Operands, cwd: BorrowedFd<'_>) -> Result<(), (PathBuf, io::Error)> {
     let check = |path: &Path| -> Result<(), (PathBuf, io::Error)> {
         let root = Root::establish(cwd, path, true).map_err(|error| (path.to_path_buf(), error))?;
@@ -935,11 +963,6 @@ fn check_recovery_roots(operands: &Operands, cwd: BorrowedFd<'_>) -> Result<(), 
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn check_recovery_roots(_operands: &Operands, _cwd: BorrowedFd<'_>) -> Result<(), (PathBuf, io::Error)> {
-    Err((PathBuf::new(), io::Error::new(io::ErrorKind::Unsupported, "filesystem transfer requires Linux")))
-}
-
 fn execute_operand(
     job: &Job<'_>,
     operand: &PlannedOperand,
@@ -984,6 +1007,13 @@ fn execute_operand(
         match rename_object(job, &source, &destination, operand.action, progress) {
             Ok(state) => return Ok(state),
             Err(failure) if failure.error.raw_os_error() == Some(libc::EXDEV) => {}
+            Err(failure)
+                if operand.action == Action::Replace
+                    && failure.state == OperandState::FailedBeforePublication
+                    && failure.error.kind() == io::ErrorKind::Unsupported =>
+            {
+                return replace_without_exchange(job, &source, &destination, progress);
+            }
             Err(failure) => return Err(failure),
         }
     }
@@ -1015,7 +1045,8 @@ fn execute_operand(
         } else {
             None
         };
-        publish_tree(
+        let before = *progress;
+        let published = publish_tree(
             PublishRequest {
                 source_parent: source.parent.as_fd(),
                 source_name: &source.name,
@@ -1030,12 +1061,115 @@ fn execute_operand(
                 live: Some(job.live),
             },
             |_| Ok(()),
-        )?;
+        );
+        match published {
+            Err(error)
+                if error.kind() == io::ErrorKind::Unsupported
+                    && operand.action == Action::Transfer
+                    && !staging_supported(destination.parent.as_fd())? =>
+            {
+                *progress = before;
+                transfer_directly(job, &source, &destination, engine, progress, &error)?;
+            }
+            published => published?,
+        }
     }
     if job.operation == FileOperation::Copy {
         return Ok(OperandState::Copied);
     }
     retire_moved_source(job, &source, &destination, observed)
+}
+
+/// Whether the file system holding `parent` can keep a transfer journal.
+fn staging_supported(parent: BorrowedFd<'_>) -> io::Result<bool> {
+    match Session::start(parent) {
+        Ok(session) => session.finish().map(|()| true),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Copies to an absent name on a file system that cannot hold the journal, as
+/// `exFAT` cannot. An interruption can leave a partial destination.
+fn transfer_directly(
+    job: &Job<'_>,
+    source: &Root,
+    destination: &Root,
+    engine: EngineOptions,
+    progress: &mut Progress,
+    reason: &io::Error,
+) -> Result<(), Failure> {
+    if job.operation == FileOperation::Move {
+        let detail = format!("destination cannot support journaled staging: {reason}.");
+        if !job.confirm_lossy(&destination.path, &detail) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "lossy move declined").into());
+        }
+    } else if !job.direct_warned.replace(true) {
+        job.emit(Event::Diagnostic {
+            path: destination.path.clone(),
+            message: format!(
+                "warning: destination staging unsupported; copying directly without journaled staging: {reason}"
+            ),
+        });
+    }
+    let mut deferred_flags = Vec::new();
+    transfer_tree(TreeTransfer {
+        source_parent: source.parent.as_fd(),
+        source_name: &source.name,
+        destination_parent: destination.parent.as_fd(),
+        destination_name: &destination.name,
+        engine,
+        cancellation: job.cancellation,
+        progress,
+        live: Some(job.live),
+        deferred_flags: &mut deferred_flags,
+    })
+    .and_then(|()| {
+        apply_deferred_flags(destination.parent.as_fd(), &destination.name, &deferred_flags)
+    })
+    .map_err(|error| Failure {
+        state: if observe_entry(destination.parent.as_fd(), &destination.name).is_ok() {
+            OperandState::DestinationPartiallyPublished
+        } else {
+            OperandState::FailedBeforePublication
+        },
+        error,
+    })
+}
+
+/// Replaces a leaf on a file system that can neither exchange names nor hold
+/// the journal, once the user accepts that the old destination may be lost.
+fn replace_without_exchange(
+    job: &Job<'_>,
+    source: &Root,
+    destination: &Root,
+    progress: &mut Progress,
+) -> Result<OperandState, Failure> {
+    let (Some(moved), Some(displaced)) = (source.observed, destination.observed) else {
+        return Err(io::Error::other("replacement entry is absent").into());
+    };
+    if [moved, displaced]
+        .iter()
+        .any(|entry| !matches!(entry.identity.kind, FileKind::File | FileKind::Symlink))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "lossy replacement supports only files and symlinks",
+        )
+        .into());
+    }
+    if !job.confirm_lossy(
+        &destination.path,
+        "replacement cannot use atomic exchange on this filesystem; the old destination may be lost.",
+    ) {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "lossy replace declined").into());
+    }
+    require_unchanged(source.parent.as_fd(), &source.name, moved)?;
+    require_unchanged(destination.parent.as_fd(), &destination.name, displaced)?;
+    rfs::renameat(&source.parent, &source.name, &destination.parent, &destination.name)?;
+    progress.discovered_files += 1;
+    progress.completed_files += 1;
+    Ok(OperandState::Moved)
 }
 
 fn plan_dry_run(
@@ -1164,7 +1298,8 @@ fn rename_absent(source: &Root, destination: &Root) -> io::Result<()> {
         RenameFlags::NOREPLACE,
     );
     match renamed {
-        Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL) => {}
+        Err(error)
+            if [Errno::OPNOTSUPP, Errno::NOTSUP, Errno::NOSYS, Errno::INVAL].contains(&error) => {}
         result => return result.map_err(Into::into),
     }
     match observe_entry(destination.parent.as_fd(), &destination.name) {
@@ -1177,7 +1312,6 @@ fn rename_absent(source: &Root, destination: &Root) -> io::Result<()> {
 
 /// Exchanges a moved leaf with the existing destination it replaces, then
 /// retires the displaced destination through the journal.
-#[cfg(target_os = "linux")]
 fn replace_by_exchange(
     source: &Root,
     destination: &Root,
@@ -1218,13 +1352,7 @@ fn replace_by_exchange(
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn replace_by_exchange(_source: &Root, _destination: &Root, _observed: Observation, _displaced: Observation) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "filesystem transfer requires Linux"))
-}
-
 /// Retires a moved source once its copy is published at the destination.
-#[cfg(target_os = "linux")]
 fn retire_moved_source(
     job: &Job<'_>,
     source: &Root,
@@ -1236,6 +1364,18 @@ fn retire_moved_source(
         error,
     };
     job.cancellation.check().map_err(retained)?;
+    if !staging_supported(source.parent.as_fd()).map_err(retained)? {
+        let detail = "source filesystem cannot support journaled retirement; interruption can leave the source.";
+        if !job.confirm_lossy(&source.path, detail) {
+            return Err(retained(io::Error::other("lossy move declined")));
+        }
+        if observed.identity.kind != FileKind::Directory {
+            require_unchanged(source.parent.as_fd(), &source.name, observed).map_err(retained)?;
+            rfs::unlinkat(&source.parent, &source.name, rfs::AtFlags::empty())
+                .map_err(|error| retained(error.into()))?;
+            return Ok(OperandState::Moved);
+        }
+    }
     if observed.identity.kind == FileKind::Directory {
         return match rmrf::retire_moved_tree(
             source.parent.as_fd(),
@@ -1288,11 +1428,6 @@ fn retire_moved_source(
         }),
         (Err(error), _) => Err(retained(error.error)),
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn retire_moved_source(_job: &Job<'_>, _source: &Root, _destination: &Root, _observed: Observation) -> Result<OperandState, Failure> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "filesystem transfer requires Linux").into())
 }
 
 #[cfg(test)]

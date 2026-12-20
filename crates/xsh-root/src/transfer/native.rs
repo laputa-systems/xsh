@@ -1,8 +1,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::mem::size_of;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,10 +9,16 @@ use std::sync::mpsc;
 use std::sync::{Condvar, Mutex};
 
 use rustix::fs::{
-    self, AtFlags, FileType, Gid, IFlags, Mode, OFlags, SeekFrom, StatxFlags, Timespec, Timestamps,
-    Uid, XattrFlags,
+    self, AtFlags, FileType, Mode, OFlags, SeekFrom, Timespec,
 };
 use rustix::io::Errno;
+
+#[cfg(target_os = "linux")]
+#[path = "native/linux.rs"]
+mod host;
+#[cfg(target_os = "macos")]
+#[path = "native/macos.rs"]
+mod host;
 
 pub(super) mod engine;
 pub(super) mod journal;
@@ -22,6 +27,7 @@ pub(super) mod stage;
 pub(super) mod sync;
 
 pub(super) use engine::worker_count;
+pub(super) use host::{apply, apply_final, capture};
 pub(super) use policy::preflight;
 pub(super) use stage::{apply_deferred_flags, merge, publish};
 pub(super) use sync::sync;
@@ -29,43 +35,17 @@ pub(super) use sync::sync;
 use super::{
     Cancellation, CopyMethod, CopyStats, DeferredFlags, DryRunEntry, EngineOptions, EntryIdentity,
     Metadata, MetadataTarget, MountIdentity, Observation, PolicyOptions, Preservation, Progress,
-    Action, LiveProgress, Target, Timestamp, TreeTransfer, Xattr, advance_live, decide,
+    Action, LiveProgress, Target, Timestamp, TreeTransfer, advance_live, decide,
     TRANSFER_BUFFER_BYTES,
 };
 use crate::FileKind;
+use host::{BLOCKING_FLAGS, directory_state, sync_fd};
 use journal::Session;
 
-const COPY_RANGE_CHUNK: usize = 8 * 1024 * 1024;
-const XATTR_CAPTURE_ATTEMPTS: usize = 8;
 const METADATA_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+const XATTR_CAPTURE_ATTEMPTS: usize = 8;
 const ALLOCATION_OVERHEAD: usize = 64;
 const ZERO_SCAN_WINDOW_BYTES: usize = 4 * 1024;
-const POSIX_ACL_ACCESS: &[u8] = b"system.posix_acl_access";
-const SECURITY_CAPABILITY: &[u8] = b"security.capability";
-const BLOCKING_FLAGS: u32 = IFlags::APPEND.bits() | IFlags::IMMUTABLE.bits();
-const STRUCTURAL_FLAGS: u32 = 0x0000_0100
-    | 0x0000_0200
-    | 0x0000_1000
-    | 0x0000_2000
-    | 0x0004_0000
-    | 0x0008_0000
-    | 0x0020_0000
-    | 0x0040_0000;
-const KNOWN_MUTABLE_FLAGS: u32 = IFlags::APPEND.bits()
-    | IFlags::COMPRESSED.bits()
-    | IFlags::DIRSYNC.bits()
-    | IFlags::IMMUTABLE.bits()
-    | IFlags::JOURNALING.bits()
-    | IFlags::NOATIME.bits()
-    | IFlags::NOCOW.bits()
-    | IFlags::NODUMP.bits()
-    | IFlags::NOTAIL.bits()
-    | IFlags::PROJECT_INHERIT.bits()
-    | IFlags::SECURE_REMOVAL.bits()
-    | IFlags::SYNC.bits()
-    | IFlags::TOPDIR.bits()
-    | IFlags::UNRM.bits();
-
 const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)
@@ -80,33 +60,28 @@ const WRITE_NEW_FLAGS: OFlags = OFlags::RDWR
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+#[allow(
+    clippy::useless_conversion,
+    clippy::unnecessary_cast,
+    clippy::cast_sign_loss,
+    reason = "stat field types differ between hosts, and the device cast matches std's MetadataExt::dev"
+)]
 fn observation_from_stat(stat: &fs::Stat) -> Observation {
-    let mode = stat.st_mode;
-    #[allow(clippy::useless_conversion, reason = "nlink_t is u32 on aarch64 Linux")]
-    let links = u64::from(stat.st_nlink);
+    let timestamp = |seconds, nanoseconds| Timestamp { seconds, nanoseconds };
     Observation {
         identity: EntryIdentity {
-            device: stat.st_dev,
+            device: stat.st_dev as u64,
             inode: stat.st_ino,
-            kind: crate::mutate::file_kind(FileType::from_raw_mode(mode as _)),
+            kind: crate::mutate::file_kind(FileType::from_raw_mode(stat.st_mode)),
         },
-        mode: mode & 0o7777,
+        mode: u32::from(stat.st_mode) & 0o7777,
         uid: stat.st_uid,
         gid: stat.st_gid,
-        links,
+        links: u64::from(stat.st_nlink),
         size: u64::try_from(stat.st_size).unwrap_or(0),
-        atime: Timestamp {
-            seconds: stat.st_atime,
-            nanoseconds: stat.st_atime_nsec as u32,
-        },
-        mtime: Timestamp {
-            seconds: stat.st_mtime,
-            nanoseconds: stat.st_mtime_nsec as u32,
-        },
-        ctime: Timestamp {
-            seconds: stat.st_ctime,
-            nanoseconds: stat.st_ctime_nsec as u32,
-        },
+        atime: timestamp(stat.st_atime, stat.st_atime_nsec as u32),
+        mtime: timestamp(stat.st_mtime, stat.st_mtime_nsec as u32),
+        ctime: timestamp(stat.st_ctime, stat.st_ctime_nsec as u32),
     }
 }
 
@@ -120,36 +95,6 @@ pub(super) fn observe_fd(fd: BorrowedFd<'_>) -> io::Result<Observation> {
     fs::fstat(fd)
         .map(|stat| observation_from_stat(&stat))
         .map_err(Into::into)
-}
-
-pub(super) fn directory_state(
-    fd: BorrowedFd<'_>,
-) -> io::Result<(EntryIdentity, MountIdentity)> {
-    let wanted = StatxFlags::INO | StatxFlags::MNT_ID;
-    let metadata = loop {
-        match fs::statx(fd, c"", AtFlags::EMPTY_PATH, wanted) {
-            Err(Errno::INTR) => continue,
-            result => break result?,
-        }
-    };
-    if !StatxFlags::from_bits_retain(metadata.stx_mask).contains(wanted) {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "kernel did not report the directory identity and mount ID",
-        ));
-    }
-    let device = fs::makedev(metadata.stx_dev_major, metadata.stx_dev_minor);
-    Ok((
-        EntryIdentity {
-            device,
-            inode: metadata.stx_ino,
-            kind: FileKind::Directory,
-        },
-        MountIdentity {
-            device,
-            mount_id: metadata.stx_mnt_id,
-        },
-    ))
 }
 
 pub(super) fn mount_identity(fd: BorrowedFd<'_>) -> io::Result<MountIdentity> {
@@ -176,12 +121,8 @@ fn require_unchanged_fd(expected: Observation, fd: BorrowedFd<'_>) -> io::Result
     }
 }
 
-fn metadata_from(
-    observed: Observation,
-    xattrs: Vec<Xattr>,
-    acl: Option<Vec<u8>>,
-    flags: u32,
-) -> Metadata {
+/// A record holding only what an observation reports.
+fn observed_metadata(observed: Observation) -> Metadata {
     Metadata {
         kind: observed.identity.kind,
         mode: observed.mode,
@@ -192,159 +133,7 @@ fn metadata_from(
         atime: observed.atime,
         mtime: observed.mtime,
         ctime: observed.ctime,
-        xattrs,
-        acl,
-        flags,
-    }
-}
-
-pub(super) fn capture(target: MetadataTarget<'_>) -> io::Result<Metadata> {
-    match target {
-        MetadataTarget::Fd(fd) => {
-            let observed = observe_fd(fd)?;
-            let (xattrs, acl) = read_fd_xattrs(fd)?;
-            let flags = capture_flags(fd)?;
-            Ok(metadata_from(observed, xattrs, acl, flags))
-        }
-        MetadataTarget::Symlink { parent, name } => {
-            let before = observe(parent, name)?;
-            let path = proc_fd_child(parent, name)?;
-            let (xattrs, acl) = read_path_xattrs(&path)?;
-            let after = observe(parent, name)?;
-            ensure_stable_link_metadata(before, after)?;
-            Ok(metadata_from(before, xattrs, acl, 0))
-        }
-    }
-}
-
-pub(super) fn apply(
-    target: MetadataTarget<'_>,
-    metadata: &Metadata,
-    preservation: Preservation,
-) -> io::Result<()> {
-    match target {
-        MetadataTarget::Fd(fd) => apply_fd(fd, metadata, preservation),
-        MetadataTarget::Symlink { parent, name } => {
-            apply_symlink(parent, name, metadata, preservation)
-        }
-    }
-}
-
-pub(super) fn apply_final(target: MetadataTarget<'_>, metadata: &Metadata) -> io::Result<()> {
-    let flags = metadata.flags & BLOCKING_FLAGS;
-    if flags == 0 {
-        return Ok(());
-    }
-    match target {
-        MetadataTarget::Fd(fd) => set_inode_flags(fd, metadata.flags),
-        MetadataTarget::Symlink { .. } => Err(unsupported_metadata(
-            "Linux cannot apply inode flags to symlinks",
-        )),
-    }
-}
-
-fn apply_fd(
-    fd: BorrowedFd<'_>,
-    metadata: &Metadata,
-    preservation: Preservation,
-) -> io::Result<()> {
-    let destination = observe_fd(fd)?;
-    let copy_owner_matches = destination.uid == metadata.uid && destination.gid == metadata.gid;
-    if preservation == Preservation::Move && !copy_owner_matches {
-        fs::fchown(
-            fd,
-            Some(Uid::from_raw(metadata.uid)),
-            Some(Gid::from_raw(metadata.gid)),
-        )?;
-    }
-
-    remove_unpreserved_fd_xattrs(fd, metadata, preservation, copy_owner_matches)?;
-
-    for xattr in &metadata.xattrs {
-        if preservation == Preservation::Copy
-            && !copy_owner_matches
-            && xattr.name.as_bytes() == SECURITY_CAPABILITY
-        {
-            continue;
-        }
-        fs::fsetxattr(fd, &xattr.name, &xattr.value, XattrFlags::empty())?;
-    }
-    if let Some(acl) = &metadata.acl {
-        fs::fsetxattr(fd, POSIX_ACL_ACCESS, acl, XattrFlags::empty())?;
-    }
-
-    let mut mode = metadata.mode & 0o7777;
-    if preservation == Preservation::Copy && !copy_owner_matches {
-        mode &= !0o6000;
-    }
-    fs::fchmod(fd, Mode::from_raw_mode(mode as _))?;
-    fs::futimens(
-        fd,
-        &Timestamps {
-            last_access: timespec(metadata.atime),
-            last_modification: timespec(metadata.mtime),
-        },
-    )?;
-    apply_prepublication_flags(fd, metadata.flags)
-}
-
-fn apply_symlink(
-    parent: BorrowedFd<'_>,
-    name: &OsStr,
-    metadata: &Metadata,
-    preservation: Preservation,
-) -> io::Result<()> {
-    let before = observe(parent, name)?;
-    if metadata.flags != 0 {
-        return Err(unsupported_metadata(
-            "Linux cannot preserve inode flags on symlinks",
-        ));
-    }
-    if preservation == Preservation::Move
-        && (before.uid != metadata.uid || before.gid != metadata.gid)
-    {
-        fs::chownat(
-            parent,
-            name,
-            Some(Uid::from_raw(metadata.uid)),
-            Some(Gid::from_raw(metadata.gid)),
-            AtFlags::SYMLINK_NOFOLLOW,
-        )?;
-    }
-    if metadata.acl.is_some() {
-        return Err(unsupported_metadata(
-            "Linux does not support POSIX ACLs on symlinks",
-        ));
-    }
-    let copy_owner_matches = before.uid == metadata.uid && before.gid == metadata.gid;
-    let path = proc_fd_child(parent, name)?;
-    remove_unpreserved_path_xattrs(&path, metadata, preservation, copy_owner_matches)?;
-    for xattr in &metadata.xattrs {
-        if preservation == Preservation::Copy
-            && !copy_owner_matches
-            && xattr.name.as_bytes() == SECURITY_CAPABILITY
-        {
-            continue;
-        }
-        fs::lsetxattr(&path, &xattr.name, &xattr.value, XattrFlags::empty())?;
-        ensure_link_identity(before, observe(parent, name)?)?;
-    }
-    fs::utimensat(
-        parent,
-        name,
-        &Timestamps {
-            last_access: timespec(metadata.atime),
-            last_modification: timespec(metadata.mtime),
-        },
-        AtFlags::SYMLINK_NOFOLLOW,
-    )?;
-    ensure_link_identity(before, observe(parent, name)?)
-}
-
-fn timespec(timestamp: Timestamp) -> Timespec {
-    Timespec {
-        tv_sec: timestamp.seconds,
-        tv_nsec: timestamp.nanoseconds.into(),
+        ..Metadata::default()
     }
 }
 
@@ -356,66 +145,11 @@ fn ensure_stable_link_metadata(before: Observation, after: Observation) -> io::R
     }
 }
 
-fn ensure_link_identity(before: Observation, after: Observation) -> io::Result<()> {
-    if before.same_identity(after) {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            "symlink identity changed while applying metadata",
-        ))
+fn timespec(timestamp: Timestamp) -> Timespec {
+    Timespec {
+        tv_sec: timestamp.seconds,
+        tv_nsec: timestamp.nanoseconds.into(),
     }
-}
-
-fn remove_unpreserved_fd_xattrs(
-    fd: BorrowedFd<'_>,
-    metadata: &Metadata,
-    preservation: Preservation,
-    owner_matches: bool,
-) -> io::Result<()> {
-    let mut budget = CaptureBudget::new(METADATA_CAPTURE_BYTES);
-    let names = list_xattr_names(|buffer| fd_list_xattrs(fd, buffer), &mut budget)?;
-    visit_xattr_names(&names, |name| {
-        let preserved = metadata
-            .xattrs
-            .iter()
-            .any(|xattr| xattr.name.as_bytes() == name)
-            && !(preservation == Preservation::Copy
-                && !owner_matches
-                && name == SECURITY_CAPABILITY);
-        if !preserved {
-            match fs::fremovexattr(fd, OsStr::from_bytes(name)) {
-                Ok(()) | Err(Errno::NODATA) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
-    })
-}
-
-fn remove_unpreserved_path_xattrs(
-    path: &OsStr,
-    metadata: &Metadata,
-    preservation: Preservation,
-    owner_matches: bool,
-) -> io::Result<()> {
-    let mut budget = CaptureBudget::new(METADATA_CAPTURE_BYTES);
-    let names = list_xattr_names(|buffer| path_list_xattrs(path, buffer), &mut budget)?;
-    visit_xattr_names(&names, |name| {
-        let preserved = metadata
-            .xattrs
-            .iter()
-            .any(|xattr| xattr.name.as_bytes() == name)
-            && !(preservation == Preservation::Copy
-                && !owner_matches
-                && name == SECURITY_CAPABILITY);
-        if !preserved {
-            match fs::lremovexattr(path, OsStr::from_bytes(name)) {
-                Ok(()) | Err(Errno::NODATA) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
-    })
 }
 
 struct CaptureBudget {
@@ -459,104 +193,6 @@ fn too_large() -> io::Error {
 
 fn allocation_error(error: std::collections::TryReserveError) -> io::Error {
     io::Error::new(io::ErrorKind::OutOfMemory, error)
-}
-
-fn fd_list_xattrs(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> rustix::io::Result<usize> {
-    if buffer.is_empty() {
-        fs::flistxattr_query(fd)
-    } else {
-        fs::flistxattr(fd, buffer)
-    }
-}
-
-fn fd_get_xattr(
-    fd: BorrowedFd<'_>,
-    name: &OsStr,
-    buffer: &mut [u8],
-) -> rustix::io::Result<usize> {
-    if buffer.is_empty() {
-        fs::fgetxattr_query(fd, name)
-    } else {
-        fs::fgetxattr(fd, name, buffer)
-    }
-}
-
-fn path_list_xattrs(path: &OsStr, buffer: &mut [u8]) -> rustix::io::Result<usize> {
-    if buffer.is_empty() {
-        fs::llistxattr_query(path)
-    } else {
-        fs::llistxattr(path, buffer)
-    }
-}
-
-fn path_get_xattr(
-    path: &OsStr,
-    name: &OsStr,
-    buffer: &mut [u8],
-) -> rustix::io::Result<usize> {
-    if buffer.is_empty() {
-        fs::lgetxattr_query(path, name)
-    } else {
-        fs::lgetxattr(path, name, buffer)
-    }
-}
-
-fn read_fd_xattrs(fd: BorrowedFd<'_>) -> io::Result<(Vec<Xattr>, Option<Vec<u8>>)> {
-    read_xattrs(
-        |buffer| fd_list_xattrs(fd, buffer),
-        |name, buffer| fd_get_xattr(fd, name, buffer),
-    )
-}
-
-fn read_path_xattrs(path: &OsStr) -> io::Result<(Vec<Xattr>, Option<Vec<u8>>)> {
-    read_xattrs(
-        |buffer| path_list_xattrs(path, buffer),
-        |name, buffer| path_get_xattr(path, name, buffer),
-    )
-}
-
-fn read_xattrs(
-    mut list: impl FnMut(&mut [u8]) -> rustix::io::Result<usize>,
-    mut get: impl FnMut(&OsStr, &mut [u8]) -> rustix::io::Result<usize>,
-) -> io::Result<(Vec<Xattr>, Option<Vec<u8>>)> {
-    let mut budget = CaptureBudget::new(METADATA_CAPTURE_BYTES);
-    let names = list_xattr_names(&mut list, &mut budget)?;
-    let mut xattr_count = 0usize;
-    visit_xattr_names(&names, |name| {
-        if name != POSIX_ACL_ACCESS {
-            xattr_count = xattr_count.checked_add(1).ok_or_else(too_large)?;
-        }
-        Ok(())
-    })?;
-
-    let xattr_storage = xattr_count
-        .checked_mul(size_of::<Xattr>())
-        .ok_or_else(too_large)?;
-    budget.check(xattr_storage)?;
-    let mut xattrs = Vec::new();
-    xattrs.try_reserve_exact(xattr_count).map_err(allocation_error)?;
-    budget.record(
-        xattrs
-            .capacity()
-            .checked_mul(size_of::<Xattr>())
-            .ok_or_else(too_large)?,
-    )?;
-
-    let mut acl = None;
-    visit_xattr_names(&names, |raw_name| {
-        let name = OsStr::from_bytes(raw_name);
-        let value = read_xattr_value(|buffer| get(name, buffer), &mut budget)?;
-        if raw_name == POSIX_ACL_ACCESS {
-            acl = Some(value);
-        } else {
-            xattrs.push(Xattr {
-                name: copy_xattr_name(raw_name, &mut budget)?,
-                value,
-            });
-        }
-        Ok(())
-    })?;
-    Ok((xattrs, acl))
 }
 
 fn list_xattr_names(
@@ -659,82 +295,8 @@ fn visit_xattr_names(
     Ok(())
 }
 
-fn proc_fd_child(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OsString> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.contains(&0)
-        || bytes.contains(&b'/')
-        || bytes == b"."
-        || bytes == b".."
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "symlink metadata name is not one directory entry",
-        ));
-    }
-    let mut path = format!("/proc/self/fd/{}/", parent.as_raw_fd()).into_bytes();
-    path.extend_from_slice(bytes);
-    Ok(OsString::from_vec(path))
-}
-
-fn capture_flags(fd: BorrowedFd<'_>) -> io::Result<u32> {
-    match fs::ioctl_getflags(fd) {
-        Ok(flags) => Ok(flags.bits()),
-        Err(error) if flags_unsupported(error) => Ok(0),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn apply_prepublication_flags(fd: BorrowedFd<'_>, source_flags: u32) -> io::Result<()> {
-    validate_flag_set(source_flags)?;
-    let flags = source_flags & !BLOCKING_FLAGS & !STRUCTURAL_FLAGS;
-    set_inode_flags(fd, flags)
-}
-
-fn set_inode_flags(fd: BorrowedFd<'_>, source_flags: u32) -> io::Result<()> {
-    validate_flag_set(source_flags)?;
-    let current = match fs::ioctl_getflags(fd) {
-        Ok(flags) => flags.bits(),
-        Err(error) if flags_unsupported(error) => {
-            if source_flags & !STRUCTURAL_FLAGS == 0 {
-                return Ok(());
-            }
-            return Err(unsupported_metadata(
-                "destination filesystem does not support inode flags",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let flags = (current & STRUCTURAL_FLAGS) | (source_flags & !STRUCTURAL_FLAGS);
-    match fs::ioctl_setflags(fd, IFlags::from_bits_retain(flags)) {
-        Ok(()) => Ok(()),
-        Err(error) if flags_unsupported(error) => Err(unsupported_metadata(
-            "destination filesystem cannot represent source inode flags",
-        )),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn validate_flag_set(flags: u32) -> io::Result<()> {
-    if flags & !(KNOWN_MUTABLE_FLAGS | STRUCTURAL_FLAGS) != 0 {
-        return Err(unsupported_metadata(
-            "source has inode flags that Linux cannot preserve",
-        ));
-    }
-    Ok(())
-}
-
-fn flags_unsupported(error: Errno) -> bool {
-    matches!(error, Errno::NOSYS | Errno::NOTSUP | Errno::NOTTY | Errno::INVAL)
-}
-
 fn unsupported_metadata(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message)
-}
-
-enum AccelerationError {
-    Unsupported,
-    Io(Errno),
 }
 
 enum SparseError {
@@ -742,32 +304,8 @@ enum SparseError {
     Io(io::Error),
 }
 
-fn try_reflink(source: BorrowedFd<'_>, destination: BorrowedFd<'_>) -> Result<(), AccelerationError> {
-    loop {
-        match fs::ioctl_ficlone(destination, source) {
-            Ok(()) => return Ok(()),
-            Err(Errno::INTR) => continue,
-            Err(error) if reflink_unsupported(error) => {
-                return Err(AccelerationError::Unsupported);
-            }
-            Err(error) => return Err(AccelerationError::Io(error)),
-        }
-    }
-}
-
-fn reflink_unsupported(error: Errno) -> bool {
-    matches!(
-        error,
-        Errno::XDEV | Errno::NOSYS | Errno::NOTSUP | Errno::NOTTY | Errno::INVAL
-    )
-}
-
-fn copy_range_unsupported(error: Errno) -> bool {
-    matches!(error, Errno::XDEV | Errno::NOSYS | Errno::NOTSUP | Errno::INVAL)
-}
-
 fn sparse_seek_unsupported(error: Errno) -> bool {
-    matches!(error, Errno::NOSYS | Errno::NOTSUP | Errno::INVAL)
+    matches!(error, Errno::NOSYS | Errno::NOTSUP | Errno::NOTTY | Errno::INVAL)
 }
 
 pub(super) fn copy_data(
@@ -788,15 +326,6 @@ pub(super) fn copy_data(
             error.kind(),
             format!("{error}; restoring the source offset also failed: {restore_error}"),
         )),
-    }
-}
-
-fn copy_stats(method: CopyMethod, length: u64, streamed: u64) -> CopyStats {
-    CopyStats {
-        method,
-        logical_bytes: length,
-        streamed_bytes: streamed,
-        hole_bytes: length.saturating_sub(streamed),
     }
 }
 
@@ -837,28 +366,11 @@ fn copy_data_at(
         return Ok(copy_stats(CopyMethod::Native, 0, 0));
     }
 
-    match try_reflink(source, destination) {
-        Ok(()) => {
-            cancellation.check()?;
-            let cloned_size = fs::fstat(destination)?.st_size;
-            if cloned_size < 0 || (cloned_size as u64) < length {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "reflink source ended before the captured length",
-                ));
-            }
-            fs::ftruncate(destination, length)?;
-            return Ok(copy_stats(CopyMethod::Clone, length, 0));
-        }
-        Err(AccelerationError::Unsupported) => fs::ftruncate(destination, 0)?,
-        Err(AccelerationError::Io(error)) => return Err(error.into()),
-    }
-
-    match copy_sparse_native(source, destination, length, cancellation) {
-        Ok(streamed) => {
+    match host::copy_accelerated(source, destination, length, cancellation) {
+        Ok(stats) => {
             verify_source_length(source, length)?;
             fs::ftruncate(destination, length)?;
-            return Ok(copy_stats(CopyMethod::Native, length, streamed));
+            return Ok(stats);
         }
         Err(SparseError::Unsupported) => fs::ftruncate(destination, 0)?,
         Err(SparseError::Io(error)) => return Err(error),
@@ -875,6 +387,15 @@ fn copy_data_at(
     verify_source_length(source, length)?;
     fs::ftruncate(destination, length)?;
     Ok(copy_stats(CopyMethod::Buffered, length, streamed))
+}
+
+fn copy_stats(method: CopyMethod, length: u64, streamed: u64) -> CopyStats {
+    CopyStats {
+        method,
+        logical_bytes: length,
+        streamed_bytes: streamed,
+        hole_bytes: length.saturating_sub(streamed),
+    }
 }
 
 fn verify_source_length(source: BorrowedFd<'_>, length: u64) -> io::Result<()> {
@@ -897,107 +418,38 @@ fn seek_retry(fd: BorrowedFd<'_>, position: SeekFrom) -> rustix::io::Result<u64>
     }
 }
 
-fn copy_sparse_native(
+/// Seeks to a data or hole boundary, or reports `None` past the last one.
+fn seek_sparse(fd: BorrowedFd<'_>, position: SeekFrom) -> Result<Option<u64>, SparseError> {
+    match seek_retry(fd, position) {
+        Ok(offset) => Ok(Some(offset)),
+        Err(Errno::NXIO) => Ok(None),
+        Err(error) if sparse_seek_unsupported(error) => Err(SparseError::Unsupported),
+        Err(error) => Err(SparseError::Io(error.into())),
+    }
+}
+
+/// The next range of data at or after `offset`, or `None` when only a hole is
+/// left before `length`.
+fn next_extent(
     source: BorrowedFd<'_>,
-    destination: BorrowedFd<'_>,
+    offset: u64,
     length: u64,
-    cancellation: &Cancellation,
-) -> Result<u64, SparseError> {
-    let mut offset = 0;
-    let mut streamed = 0;
-    while offset < length {
-        cancellation.check().map_err(SparseError::Io)?;
-        let data = match seek_sparse(source, SeekFrom::Data(offset)) {
-            Ok(data) => data,
-            Err(SparseSeekError::End) => break,
-            Err(SparseSeekError::Unsupported) => return Err(SparseError::Unsupported),
-            Err(SparseSeekError::Io(error)) => return Err(SparseError::Io(error)),
-        };
-        if data >= length {
-            break;
-        }
-        let hole = match seek_sparse(source, SeekFrom::Hole(data)) {
-            Ok(hole) => hole.min(length),
-            Err(SparseSeekError::End) => length,
-            Err(SparseSeekError::Unsupported) => return Err(SparseError::Unsupported),
-            Err(SparseSeekError::Io(error)) => return Err(SparseError::Io(error)),
-        };
-        if hole <= data {
-            return Err(SparseError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "sparse extent did not advance",
-            )));
-        }
-        let mut input_offset = data;
-        let mut output_offset = data;
-        while output_offset < hole {
-            cancellation.check().map_err(SparseError::Io)?;
-            let count = usize::try_from((hole - output_offset).min(COPY_RANGE_CHUNK as u64))
-                .expect("copy range is bounded by its chunk size");
-            match copy_file_range(
-                source,
-                &mut input_offset,
-                destination,
-                &mut output_offset,
-                count,
-            ) {
-                Ok(0) => {
-                    return Err(SparseError::Io(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "source ended before the captured length",
-                    )));
-                }
-                Ok(copied) => streamed += copied as u64,
-                Err(error) if copy_range_unsupported(error) => {
-                    return Err(SparseError::Unsupported);
-                }
-                Err(error) => return Err(SparseError::Io(error.into())),
-            }
-        }
-        offset = hole;
+) -> Result<Option<std::ops::Range<u64>>, SparseError> {
+    if offset >= length {
+        return Ok(None);
     }
-    Ok(streamed)
-}
-
-fn copy_file_range(
-    source: BorrowedFd<'_>,
-    input_offset: &mut u64,
-    destination: BorrowedFd<'_>,
-    output_offset: &mut u64,
-    count: usize,
-) -> Result<usize, Errno> {
-    loop {
-        match fs::copy_file_range(
-            source,
-            Some(input_offset),
-            destination,
-            Some(output_offset),
-            count,
-        ) {
-            Err(Errno::INTR) => continue,
-            result => return result,
-        }
+    let Some(data) = seek_sparse(source, SeekFrom::Data(offset))?.filter(|data| *data < length)
+    else {
+        return Ok(None);
+    };
+    let hole = seek_sparse(source, SeekFrom::Hole(data))?.map_or(length, |hole| hole.min(length));
+    if hole <= data {
+        return Err(SparseError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sparse extent did not advance",
+        )));
     }
-}
-
-enum SparseSeekError {
-    End,
-    Unsupported,
-    Io(io::Error),
-}
-
-fn seek_sparse(fd: BorrowedFd<'_>, position: SeekFrom) -> Result<u64, SparseSeekError> {
-    loop {
-        match fs::seek(fd, position) {
-            Ok(offset) => return Ok(offset),
-            Err(Errno::NXIO) => return Err(SparseSeekError::End),
-            Err(error) if sparse_seek_unsupported(error) => {
-                return Err(SparseSeekError::Unsupported);
-            }
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(SparseSeekError::Io(error.into())),
-        }
-    }
+    Ok(Some(data..hole))
 }
 
 fn copy_sparse_buffered(
@@ -1009,32 +461,12 @@ fn copy_sparse_buffered(
 ) -> Result<u64, SparseError> {
     let mut offset = 0;
     let mut streamed = 0;
-    while offset < length {
+    while let Some(extent) = next_extent(source, offset, length)? {
         cancellation.check().map_err(SparseError::Io)?;
-        let data = match seek_sparse(source, SeekFrom::Data(offset)) {
-            Ok(data) => data,
-            Err(SparseSeekError::End) => break,
-            Err(SparseSeekError::Unsupported) => return Err(SparseError::Unsupported),
-            Err(SparseSeekError::Io(error)) => return Err(SparseError::Io(error)),
-        };
-        if data >= length {
-            break;
-        }
-        let hole = match seek_sparse(source, SeekFrom::Hole(data)) {
-            Ok(hole) => hole.min(length),
-            Err(SparseSeekError::End) => length,
-            Err(SparseSeekError::Unsupported) => return Err(SparseError::Unsupported),
-            Err(SparseSeekError::Io(error)) => return Err(SparseError::Io(error)),
-        };
-        if hole <= data {
-            return Err(SparseError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "sparse extent did not advance",
-            )));
-        }
-        streamed += copy_buffered_range(source, destination, data, hole, scratch, cancellation)
-            .map_err(SparseError::Io)?;
-        offset = hole;
+        offset = extent.end;
+        streamed +=
+            copy_buffered_range(source, destination, extent.start, extent.end, scratch, cancellation)
+                .map_err(SparseError::Io)?;
     }
     Ok(streamed)
 }
@@ -1169,6 +601,31 @@ fn visit_nonzero_ranges(
     Ok(())
 }
 
+/// Fills a file made by [`host::create_file`] with everything but its metadata.
+#[allow(clippy::too_many_arguments)]
+fn fill_file(
+    source: BorrowedFd<'_>,
+    destination: BorrowedFd<'_>,
+    cloned: bool,
+    length: u64,
+    metadata: &Metadata,
+    scratch: &mut [u8],
+    cancellation: &Cancellation,
+) -> io::Result<CopyStats> {
+    if cloned {
+        cancellation.check()?;
+        if observe_fd(destination)?.size != length {
+            return Err(io::Error::other("source length changed while cloning"));
+        }
+        return Ok(copy_stats(CopyMethod::Clone, length, 0));
+    }
+    let stats = copy_data(source, destination, length, scratch, cancellation)?;
+    if metadata.resource_fork.is_some() {
+        host::copy_resource_fork(source, destination, scratch, cancellation)?;
+    }
+    Ok(stats)
+}
+
 struct DirectoryRecord {
     relative: PathBuf,
     metadata: Metadata,
@@ -1273,10 +730,12 @@ impl TransferContext<'_> {
                 progress,
             )?,
             FileKind::Symlink => copy_symlink_leaf(
+                self,
                 source_parent.as_fd(),
                 &work.source_name,
                 destination_parent.as_fd(),
                 &work.destination_name,
+                &work.parent.join(&work.destination_name),
                 work.observed,
             )?,
             _ => {
@@ -1417,17 +876,15 @@ fn copy_file_leaf(
         ));
     }
     let metadata = capture(MetadataTarget::Fd(source.as_fd()))?;
-    let destination = fs::openat(
-        destination_parent,
-        destination_name,
-        WRITE_NEW_FLAGS,
-        Mode::from_raw_mode(0o600),
-    )?;
+    let (destination, cloned) =
+        host::create_file(source.as_fd(), destination_parent, destination_name, &metadata)?;
     let result = (|| {
-        let stats = copy_data(
+        let stats = fill_file(
             source.as_fd(),
             destination.as_fd(),
+            cloned,
             observed.size,
+            &metadata,
             buffer,
             context.cancellation,
         )?;
@@ -1457,10 +914,12 @@ fn copy_file_leaf(
 }
 
 fn copy_symlink_leaf(
+    context: &TransferContext<'_>,
     source_parent: BorrowedFd<'_>,
     source_name: &OsStr,
     destination_parent: BorrowedFd<'_>,
     destination_name: &OsStr,
+    relative: &Path,
     observed: Observation,
 ) -> io::Result<Observation> {
     let metadata = capture(MetadataTarget::Symlink {
@@ -1483,6 +942,7 @@ fn copy_symlink_leaf(
         let cleanup = fs::unlinkat(destination_parent, destination_name, AtFlags::empty());
         return Err(with_cleanup(error, cleanup));
     }
+    defer_flags(context, relative, &metadata);
     observe(destination_parent, destination_name)
 }
 
@@ -1498,15 +958,6 @@ fn defer_flags(context: &TransferContext<'_>, relative: &Path, metadata: &Metada
             relative: relative.to_path_buf(),
             flags: metadata.flags,
         });
-    }
-}
-
-pub(super) fn sync_fd(fd: BorrowedFd<'_>) -> io::Result<()> {
-    loop {
-        match fs::fsync(fd) {
-            Err(Errno::INTR) => continue,
-            result => return result.map_err(Into::into),
-        }
     }
 }
 
@@ -1672,17 +1123,7 @@ fn run_directory_tree(
     }
     let jobs = worker_count(&engine)?;
     let source_directory = open_directory(source_parent, source_name, source)?;
-    fs::mkdirat(
-        destination_parent,
-        destination_name,
-        Mode::from_raw_mode(0o700),
-    )?;
-    let destination_directory = fs::openat(
-        destination_parent,
-        destination_name,
-        DIRECTORY_FLAGS,
-        Mode::empty(),
-    )?;
+    let destination_directory = host::create_directory(destination_parent, destination_name)?;
     let destination_identity = observe_fd(destination_directory.as_fd())?.identity;
     let root_metadata = capture(MetadataTarget::Fd(source_directory.as_fd()))?;
     require_unchanged_fd(source, source_directory.as_fd())?;
@@ -1857,12 +1298,8 @@ fn produce_directory_work(
                     }
                     let metadata = capture(MetadataTarget::Fd(child.as_fd()))?;
                     require_unchanged_fd(observed, child.as_fd())?;
-                    fs::mkdirat(
-                        destination_directory.as_fd(),
-                        name,
-                        Mode::from_raw_mode(0o700),
-                    )?;
-                    let published = observe(destination_directory.as_fd(), name)?;
+                    let created = host::create_directory(destination_directory.as_fd(), name)?;
+                    let published = observe_fd(created.as_fd())?;
                     context
                         .directories
                         .lock()
@@ -2161,39 +1598,5 @@ fn directory_chain_contains(
             return Ok(false);
         }
         current = parent;
-    }
-}
-
-#[cfg(test)]
-mod xattr_tests {
-    use super::*;
-    use std::os::fd::AsFd;
-
-    #[test]
-    fn capture_xattrs_and_retry_growth() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let fd = file.as_file().as_fd();
-        let payload = b"\x02\0\0\x02\xff\0\x01\0\0\0\0\0";
-        for (name, value) in [("user.first", &b"hello"[..]), ("user.binary", &payload[..]), ("user.third", &b"world"[..])] {
-            fs::fsetxattr(fd, name, value, XattrFlags::empty()).unwrap();
-        }
-        let (attributes, _) = read_fd_xattrs(fd).unwrap();
-        let (path_attributes, _) = read_path_xattrs(file.path().as_os_str()).unwrap();
-        for captured in [&attributes, &path_attributes] {
-            for (name, value) in [("user.first", &b"hello"[..]), ("user.binary", &payload[..]), ("user.third", &b"world"[..])] {
-                assert!(captured.iter().any(|attr| attr.name == name && attr.value == value));
-            }
-        }
-        fs::fsetxattr(fd, "user.growing", b"a", XattrFlags::empty()).unwrap();
-        let mut grow = true;
-        let mut budget = CaptureBudget::new(METADATA_CAPTURE_BYTES);
-        let value = read_xattr_value(|buffer| {
-            if !buffer.is_empty() && grow {
-                fs::fsetxattr(fd, "user.growing", payload, XattrFlags::empty()).unwrap();
-                grow = false;
-            }
-            fd_get_xattr(fd, OsStr::new("user.growing"), buffer)
-        }, &mut budget).unwrap();
-        assert_eq!(value, payload);
     }
 }

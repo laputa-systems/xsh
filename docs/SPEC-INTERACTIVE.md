@@ -24,9 +24,8 @@ These differences remain:
 - `-c COMMAND` refuses the control flow, functions, `${NAME:-WORD}` operators,
   and `ulimit` that `ish -c` accepts.
 - XSH source (§5) and the operators `|&`, `&>`, and `&>>` are additions.
-- On Linux, `cp`, `mv`, `rsync`, and `rmrf` refuse a replacement the file system
-  cannot make atomic; `ish` asks first. On macOS, `cp`, `mv`, and `rsync` are the
-  system's programs, and `rmrf` deletes without a journal.
+- `rmrf` deletes without a journal, and without the warning `ish` prints, on a file
+  system that cannot hold one.
 - `fdu` always deletes without a journal and has no `--guarded-delete`.
 
 Messages name the shell (`xshi:`), session state lives under the `xshi` names
