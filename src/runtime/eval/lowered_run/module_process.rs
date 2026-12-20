@@ -2,12 +2,17 @@ use super::{
     Evaluator, Arc, BTreeMap, CancellationPolicy, ChildWaitOutcome, ControlFlow, Duration, Instant,
     LoweredValue, NativeArgumentValues, ProcessInvocation, RunError, RuntimeError, RuntimeOp, Span,
     SpawnOptions, display_spawn_argv, lowered_command_arg, lowered_duration_arg,
-    lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
+    lowered_int_arg, lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
     lowered_process_wait_any_record,
     lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
     path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command,
 };
-use crate::runtime::process::{WAIT_POLL, await_child_exit, open_child_exit_fd};
+use crate::runtime::process::{
+    CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
+    cancel_managed, open_child_exit_fd, spawn_duplex_child, with_cleanup_error,
+};
+use crate::runtime::value::ProcessHandleValue;
+use crate::trace::{TraceKind, TracePayload};
 use std::os::fd::OwnedFd;
 
 pub(super) fn parse_child_umask(mask: Option<i64>) -> Result<Option<u16>, RunError> {
@@ -125,6 +130,173 @@ impl Evaluator {
         Ok(ControlFlow::Continue(value))
     }
 
+    pub(super) fn eval_lowered_process_spawn_duplex_values(
+        &mut self, mut values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let lifetime = lowered_duration_arg(values.pop(), "process.spawn_duplex", span)?;
+        let plan = lowered_command_arg(values.remove(0), "process.spawn_duplex", span)?;
+        if plan.detach || plan.same_group || plan.new_session || plan.ignore_hup {
+            return Ok(ControlFlow::Continue(lowered_process_run_error(
+                RunError::new("spawn-options", "duplex child requires its own managed process group").with_span(span),
+            )));
+        }
+        let invocation = self.invocation_from_command_plan(&plan, span)?;
+        self.trace_spawn_start(span, &invocation, false);
+        self.flush_shared_stdio();
+        let value = match spawn_duplex_child(&invocation, Duration::from_millis(lifetime.millis)) {
+            Ok(child) => {
+                let handle = self.process_handle_value(child, span);
+                self.trace_leaf(TraceKind::SpawnReady, Some(span), None, TracePayload::SpawnReady {
+                    handle_id: handle.id,
+                    pid: Some(handle.pid as u32),
+                });
+                lowered_result_ok(LoweredValue::ProcessHandle(Box::new(handle)))
+            }
+            Err(error) => lowered_process_run_error(error.with_span(span)),
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
+    pub(super) fn eval_lowered_duplex_method(
+        &mut self, handle: &ProcessHandleValue, method: &str, values: Vec<LoweredValue>, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let error = |kind, text| ControlFlow::Continue(lowered_process_run_error(
+            RunError::new(kind, text).with_span(span),
+        ));
+        if !Arc::ptr_eq(&self.resource_owner, &handle.owner) {
+            return Ok(error("unknown", "process handle is no longer live"));
+        }
+        let writing = method == "write_stdin";
+        let closing = method == "close_stdin";
+        let by_line = method == "read_stdout_line";
+        if (closing && !values.is_empty()) || (!closing && !matches!(values.len(), 1 | 2)) {
+            return Err(RuntimeError::new("arity-error", "invalid duplex pipe argument count").with_span(span));
+        }
+        let mut buffer = Vec::new();
+        let mut max_line = 0;
+        let mut bytes = &[][..];
+        if writing {
+            bytes = match &values[0] {
+                LoweredValue::Bytes(bytes) => bytes.as_ref(),
+                LoweredValue::BytesView(view) => view.as_slice(),
+                _ => return Err(RuntimeError::new("type-error", "write_stdin expects Bytes").with_span(span)),
+            };
+        } else if by_line {
+            max_line = match usize::try_from(lowered_int_arg(values.first().cloned(), method, span)?) {
+                Ok(max) if max > 0 => max,
+                _ => return Ok(error("io", "duplex max_bytes must be positive")),
+            };
+        } else if !closing {
+            let max = lowered_int_arg(values.first().cloned(), method, span)?;
+            let Some(max) = usize::try_from(max).ok().filter(|max| (1..=DUPLEX_CHUNK).contains(max)) else {
+                return Ok(error("io", "duplex max_bytes must be between 1 and 65536"));
+            };
+            buffer.resize(max, 0);
+        }
+        let op_deadline = match values.get(1) {
+            None => None,
+            Some(timeout) => {
+                let timeout = lowered_duration_arg(Some(timeout.clone()), method, span)?;
+                let Some(deadline) = Instant::now().checked_add(Duration::from_millis(timeout.millis)) else {
+                    return Ok(error("io", "duplex operation timeout is not representable"));
+                };
+                Some(deadline)
+            }
+        };
+
+        loop {
+            let Some(live) = self.process_handles.get(&handle.id) else {
+                return Ok(error("unknown", "process handle is no longer live"));
+            };
+            if !live.child.is_duplex() {
+                return Ok(error("io", "operation requires a duplex process handle"));
+            }
+            let group = live.child.process_group();
+            let deadline = live.child.deadline.expect("duplex lifetime is required");
+            if Instant::now() >= deadline {
+                let timed_out = RunError::new("timeout", "duplex process lifetime expired");
+                return Ok(self.stop_duplex_child(handle.id, timed_out, libc::SIGKILL, Duration::ZERO, span));
+            }
+            match self.check_process_group(group) {
+                CancellationDecision::Continue => self.blocking_wait_abort(span)?,
+                CancellationDecision::Forward(signal) => {
+                    let canceled = RunError::new("canceled", "duplex process canceled");
+                    return Ok(self.stop_duplex_child(handle.id, canceled, signal, Duration::from_millis(150), span));
+                }
+                CancellationDecision::Escalate(_) => {
+                    let canceled = RunError::new("canceled", "duplex process canceled");
+                    return Ok(self.stop_duplex_child(handle.id, canceled, libc::SIGKILL, Duration::ZERO, span));
+                }
+            }
+            if Instant::now() >= deadline {
+                let timed_out = RunError::new("timeout", "duplex process lifetime expired");
+                return Ok(self.stop_duplex_child(handle.id, timed_out, libc::SIGKILL, Duration::ZERO, span));
+            }
+            let Some(live) = self.process_handles.get_mut(&handle.id) else {
+                return Ok(error("unknown", "process handle is no longer live"));
+            };
+            if closing {
+                live.child.close_duplex_stdin();
+                return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));
+            }
+            let step = if by_line {
+                match live.child.step_duplex_read_line(max_line) {
+                    Ok(LineStep::Line(line)) => {
+                        return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Bytes(line.into()))));
+                    }
+                    Ok(LineStep::More) => continue,
+                    Ok(LineStep::Pending) => Ok(PipeStep::Pending),
+                    Ok(LineStep::Eof) => Ok(PipeStep::Eof),
+                    Err(error) => Err(error),
+                }
+            } else if writing {
+                live.child.step_duplex_write(bytes)
+            } else {
+                let channel = if method == "read_stdout" { DuplexOutput::Stdout } else { DuplexOutput::Stderr };
+                live.child.step_duplex_read(channel, &mut buffer)
+            };
+            match step {
+                Ok(PipeStep::Progress(count)) => {
+                    let value = if writing { LoweredValue::Int(count as i64) } else {
+                        buffer.truncate(count);
+                        LoweredValue::Bytes(buffer.into())
+                    };
+                    return Ok(ControlFlow::Continue(lowered_result_ok(value)));
+                }
+                Ok(PipeStep::Eof) => return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Null))),
+                Ok(PipeStep::Pending) => {}
+                Err(error) => return Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span)))),
+            }
+            let now = Instant::now();
+            if op_deadline.is_some_and(|limit| now >= limit && limit < deadline) {
+                return Ok(error("timeout", "duplex pipe operation timed out"));
+            }
+            let until = op_deadline.map_or(deadline, |limit| limit.min(deadline));
+            let tick = until.saturating_duration_since(now).min(WAIT_POLL);
+            if !tick.is_zero() {
+                std::thread::sleep(tick);
+            }
+        }
+    }
+
+    fn stop_duplex_child(
+        &mut self, id: u64, mut error: RunError, signal: i32, grace: Duration, span: Span,
+    ) -> ControlFlow<LoweredValue, LoweredValue> {
+        if let Some(live) = self.take_process_handle(&id) {
+            let group = live.child.process_group();
+            match cancel_managed(live.child, signal, grace) {
+                Ok(Some(status)) => {
+                    self.last_status = Some(status.clone());
+                    error = error.with_status(status);
+                }
+                Ok(None) => {}
+                Err(cleanup) => error = with_cleanup_error(error, cleanup),
+            }
+            self.process_group_finished(group);
+        }
+        ControlFlow::Continue(lowered_process_run_error(error.with_span(span)))
+    }
+
     pub(super) fn eval_lowered_process_wait_any_values(
         &mut self, op: RuntimeOp, mut values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
@@ -146,6 +318,11 @@ impl Evaluator {
             }
         };
 
+        if handles.iter().any(|handle| self.process_handles.get(&handle.id).is_some_and(|live| live.child.is_duplex())) {
+            return Ok(ControlFlow::Continue(lowered_process_run_error(
+                RunError::new("wait", "duplex process handles require ordinary wait").with_span(span),
+            )));
+        }
         let exit_fds = self.exit_fds(handles.iter().map(|handle| handle.id));
         loop {
             for (index, handle) in handles.iter().enumerate() {
@@ -213,6 +390,11 @@ impl Evaluator {
             }
         };
 
+        if handles.iter().any(|handle| self.process_handles.get(&handle.id).is_some_and(|live| live.child.is_duplex())) {
+            return Ok(ControlFlow::Continue(lowered_process_run_error(
+                RunError::new("wait", "duplex process handles require ordinary wait").with_span(span),
+            )));
+        }
         let exit_fds = self.exit_fds(handles.iter().map(|handle| handle.id));
         loop {
             let mut completed = Vec::new();

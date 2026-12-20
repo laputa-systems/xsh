@@ -6,6 +6,10 @@ use verify
 
 const apparmor_userns_flag = p"/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 
+## The project config in the core archive. It lets commands and library modules find `core.lib.*`
+## and `lib.*` wherever the archive is unpacked.
+export const CORE_CONFIG = "module_path = ..\n  .\n"
+
 ## Returns the exact SHA-256 sidecar content using the sibling artifact name.
 export proc checksum_line(artifact_path: Path) [fs, error] -> Result[Str, Error] {
   f"""{hash.sha256(artifact_path)?.hex()}  {artifact_path.name}
@@ -48,11 +52,10 @@ export proc smoke(ctx: context.Context) [fs, process, error, io] -> Result[Unit,
     ),
   )
   print f"[release-xshi-smoke target={ctx.target.triple}] {xshi} --no-config -c"
-  cd (ctx.root) {
-    let stub = run.capture --text $xshi --no-config -c "print \"ok\""
-    if ! stub.status.exited_with(1) or stub.stdout != ""
-      or "disabled" not in stub.stderr or "laputa-asterinas" not in stub.stderr {
-      let detail = f"xshi did not reject interactive execution as the distribution stub: {stub.stderr}"
+  cd (p"/") {
+    let ran = run.capture --text $xshi --no-config -c "echo ok"
+    if ! ran.status.ok or ran.stdout != "ok\n" or ran.stderr != "" {
+      let detail = f"xshi did not run a command: {ran.stderr}"
       eprint $detail
       return Err(
         stages.StageError.Failed(
@@ -210,7 +213,8 @@ export proc package_core(ctx: context.Context, tag: Str) [fs, error] -> Result[U
 
   stages.ensure_dir(fp"{stage}/core")
   fp"{stage}/core/applets.json".write(applet_manifest(ctx)?)
-  let archived = [@archive_entries, p"core/applets.json"]
+  fp"{stage}/core/xsht-config.ini".write(CORE_CONFIG)
+  let archived = [@archive_entries, p"core/applets.json", p"core/xsht-config.ini"]
   archive.create(core_archive, stage, archived, .Tar, compression: .Xz, collision: .Replace)
 
   if core_archive.metadata()?.size == 0 {

@@ -1808,7 +1808,7 @@ fn r91_primary() -> Item {
         Item::Rule("literal"),
         Item::Seq(vec![
             Item::Not(vec![vec![term(Class::Word("collect"), false), term(Class::Tag(TokenTag::LBrace), false)]]),
-            Item::Not(vec![vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Word("decode_as"), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Word("read_as"), false), term(Class::Tag(TokenTag::LParen), false)]]),
+            Item::Not(vec![vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Word("decode_as"), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Word("read_as"), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Word("schema"), false), term(Class::Tag(TokenTag::LParen), false)]]),
             Item::NotContextScope,
             Item::Term(term(Class::Tag(TokenTag::Ident), false)),
         ]),
@@ -1954,6 +1954,18 @@ fn r92_codec_schema_call() -> Item {
                     Item::Rule("expression_item"),
                     Item::Term(term(Class::Tag(TokenTag::Comma), false)),
                 ]),
+                Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+                Item::Rule("type_expr"),
+                Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+            ]))),
+            Item::Term(term(Class::Tag(TokenTag::RParen), false)),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Word("json"), false)),
+            Item::Term(term(Class::Tag(TokenTag::Dot), false)),
+            Item::Term(term(Class::Word("schema"), false)),
+            Item::Term(term(Class::Tag(TokenTag::LParen), false)),
+            Item::Group(Box::new(Item::Seq(vec![
                 Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
                 Item::Rule("type_expr"),
                 Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -2810,7 +2822,14 @@ fn r132_primary_pattern() -> Item {
                 Item::Term(term(Class::Tag(TokenTag::Ident), false)),
             ]),
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
-            Item::Opt(Box::new(Item::Rule("pattern"))),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Rule("pattern"),
+                Item::Star(Box::new(Item::Seq(vec![
+                    Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                    Item::Rule("pattern"),
+                ]))),
+                Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Comma), false)))),
+            ]))),
             Item::Term(term(Class::Tag(TokenTag::RParen), false)),
         ]),
         Item::Seq(vec![
@@ -2979,7 +2998,14 @@ fn r137_condition_primary_pattern() -> Item {
                 Item::Term(term(Class::Tag(TokenTag::Ident), false)),
             ]),
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
-            Item::Opt(Box::new(Item::Rule("pattern"))),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Rule("pattern"),
+                Item::Star(Box::new(Item::Seq(vec![
+                    Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                    Item::Rule("pattern"),
+                ]))),
+                Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Comma), false)))),
+            ]))),
             Item::Term(term(Class::Tag(TokenTag::RParen), false)),
         ]),
         Item::Seq(vec![
@@ -3608,7 +3634,7 @@ fn r155_call_argument_chain() -> Item {
     Item::Alt(vec![
         Item::Rule("codec_schema_argument"),
         Item::Seq(vec![
-            Item::Not(vec![vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("decode_as"), true), term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("read_as"), true), term(Class::Tag(TokenTag::LParen), true)]]),
+            Item::Not(vec![vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("decode_as"), true), term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("read_as"), true), term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("schema"), true), term(Class::Tag(TokenTag::LParen), true)]]),
             Item::Alt(vec![
                 Item::Term(term(Class::Tag(TokenTag::Ident), false)),
                 Item::Term(term(Class::Tag(TokenTag::String), false)),
@@ -3702,6 +3728,18 @@ fn r156_codec_schema_argument() -> Item {
                         Item::Rule("expression_item"),
                         Item::Term(term(Class::Tag(TokenTag::Comma), false)),
                     ]),
+                    Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+                    Item::Rule("type_expr"),
+                    Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+                ]))),
+                Item::Term(term(Class::Tag(TokenTag::RParen), false)),
+            ]),
+            Item::Seq(vec![
+                Item::Term(term(Class::Word("json"), false)),
+                Item::Term(term(Class::Tag(TokenTag::Dot), true)),
+                Item::Term(term(Class::Word("schema"), true)),
+                Item::Term(term(Class::Tag(TokenTag::LParen), true)),
+                Item::Group(Box::new(Item::Seq(vec![
                     Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
                     Item::Rule("type_expr"),
                     Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
@@ -4000,7 +4038,7 @@ fn r169_run_option_value() -> Item {
             Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Tag(TokenTag::LBracket), true)]]),
         ]),
         Item::Seq(vec![
-            Item::Not(vec![vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("decode_as"), true), term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("read_as"), true), term(Class::Tag(TokenTag::LParen), true)]]),
+            Item::Not(vec![vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("decode_as"), true), term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Word("codec"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("read_as"), true), term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Word("json"), false), term(Class::Tag(TokenTag::Dot), true), term(Class::Word("schema"), true), term(Class::Tag(TokenTag::LParen), true)]]),
             Item::Term(term(Class::Tag(TokenTag::Ident), false)),
             Item::Peek(vec![vec![term(Class::Tag(TokenTag::Dot), true)], vec![term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Tag(TokenTag::LBracket), true)]]),
             Item::Plus(Box::new(Item::Rule("glued_postfix"))),

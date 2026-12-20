@@ -1917,6 +1917,14 @@ impl<'a> ArenaProgramBuilder<'a> {
         id
     }
 
+    pub fn has_true_argument(&self, args: ArenaRange, name: &str) -> bool {
+        let arena = &self.lowerer.arena;
+        arena.call_args(args).iter().any(|arg| {
+            matches!(arg.kind, ArenaCallArgKind::Named { name: found, value, .. }
+                if found == name && matches!(arena.expr_kind(value), ArenaExprKind::Bool(true)))
+        })
+    }
+
     pub fn block_parameter_count(&self, block: BlockId) -> usize {
         self.lowerer.arena.block(block).params.len as usize
     }
@@ -4405,6 +4413,23 @@ impl<'a> ArenaProgramBuilder<'a> {
             .push_expr_kind(ArenaExprKind::Capture(block), span)
     }
 
+    /// The callback of a settled stage: `{ |item| BODY }` becomes
+    /// `{ |item| try { BODY } }`. Every node added spans the stage, which no
+    /// written expression, statement, or block does.
+    pub fn settle_stream_block(&mut self, body: BlockId, stage: Span) -> BlockId {
+        let empty = ArenaRange::new(0, 0);
+        let params = std::mem::replace(
+            &mut self.lowerer.arena.blocks[body.index()].params,
+            empty,
+        );
+        let capture = self.push_capture_expr(body, stage);
+        self.begin_block();
+        self.push_expr_statement(capture, stage);
+        let callback = self.finish_block(&[], stage);
+        self.lowerer.arena.blocks[callback.index()].params = params;
+        callback
+    }
+
     pub fn push_retry_expr(
         &mut self,
         delays: ArenaRange,
@@ -4455,6 +4480,10 @@ impl<'a> ArenaProgramBuilder<'a> {
 
     pub fn push_codec_schema_expr(&mut self, kind: xsh_registry::signature::CodecSchemaIntrinsic, format: ExprId, input: ExprId, schema: TypeExprId, span: Span) -> ExprId {
         self.lowerer.push_expr_kind(ArenaExprKind::CodecSchema { kind, format, input, schema }, span)
+    }
+
+    pub fn push_json_schema_expr(&mut self, schema: TypeExprId, span: Span) -> ExprId {
+        self.lowerer.push_expr_kind(ArenaExprKind::JsonSchema(schema), span)
     }
 
     pub fn push_require_expr(
@@ -5111,6 +5140,7 @@ impl AstArena {
             ArenaExprKind::CodecSchema { format, input, schema, .. } => {
                 visit(Child::Expr(format)); visit(Child::Expr(input)); visit(Child::TypeExpr(schema));
             }
+            ArenaExprKind::JsonSchema(schema) => visit(Child::TypeExpr(schema)),
             ArenaExprKind::Require { value, schema, .. } => {
                 visit(Child::Expr(value));
                 if let Some(schema) = schema { visit(Child::TypeExpr(schema)); }
@@ -5920,6 +5950,33 @@ impl AstArena {
         id
     }
 
+    /// The `try` a settled stage's callback expands to.
+    pub fn settled_capture(&self, stage: &ArenaStreamStage) -> Option<ExprId> {
+        let statement = self.stmt_ids(self.block(stage.block?).statements).next()?;
+        match self.stmt(statement).kind {
+            ArenaStmtKind::Expr(expr)
+                if matches!(self.expr_kind(expr), ArenaExprKind::Capture(_))
+                    && self.expr_span(expr) == self.span(stage.span) =>
+            {
+                Some(expr)
+            }
+            _ => None,
+        }
+    }
+
+    /// The callback block of a stage as the user wrote it.
+    pub fn written_callback(&self, stage: &ArenaStreamStage) -> Option<WrittenCallback> {
+        let block = stage.block?;
+        let body = match self.settled_capture(stage).map(|expr| self.expr_kind(expr)) {
+            Some(ArenaExprKind::Capture(body)) => body,
+            _ => block,
+        };
+        Some(WrittenCallback {
+            params: self.block(block).params,
+            body,
+        })
+    }
+
     pub fn block(&self, id: BlockId) -> &ArenaBlock {
         &self.blocks[id.index()]
     }
@@ -6120,6 +6177,7 @@ impl AstArena {
                     format: ExprId::new(raw[1] as usize), input: ExprId::new(raw[2] as usize), schema: TypeExprId::new(raw[3] as usize),
                 }
             }
+            ArenaExprTag::JsonSchema => ArenaExprKind::JsonSchema(TypeExprId::new(data.lhs as usize)),
             ArenaExprTag::Require | ArenaExprTag::RequireExact | ArenaExprTag::RequireStripped => ArenaExprKind::Require {
                 value: ExprId::new(data.lhs as usize),
                 schema: optional_type_expr_id(data.rhs),
@@ -7812,6 +7870,7 @@ pub enum ArenaExprTag {
     Try,
     Capture,
     CodecSchema,
+    JsonSchema,
     Require,
     RequireExact,
     RequireStripped,
@@ -8034,6 +8093,7 @@ pub enum ArenaExprKind {
         input: ExprId,
         schema: TypeExprId,
     },
+    JsonSchema(TypeExprId),
     Require {
         value: ExprId,
         schema: Option<TypeExprId>,
@@ -8315,6 +8375,13 @@ pub struct ArenaPipeStage {
 pub enum ArenaPipeStageKind {
     Expr(ExprId),
     Stream(ArenaStreamStage),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WrittenCallback {
+    pub params: ArenaRange,
+    /// The block whose span and statements are the written ones.
+    pub body: BlockId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -9292,6 +9359,7 @@ impl ArenaLowerer<'_> {
                 let data = self.push_expr_extra(&[match kind { xsh_registry::signature::CodecSchemaIntrinsic::Decode => 0, xsh_registry::signature::CodecSchemaIntrinsic::Read => 1 }, raw_expr_id(format), raw_expr_id(input), raw_type_expr_id(schema)]);
                 (ArenaExprTag::CodecSchema, data)
             }
+            ArenaExprKind::JsonSchema(schema) => (ArenaExprTag::JsonSchema, ArenaExprData::new(raw_type_expr_id(schema), 0)),
             ArenaExprKind::Require { value, schema, unknown_fields } => (
                 match unknown_fields {
                     UnknownFields::Preserve => ArenaExprTag::Require,

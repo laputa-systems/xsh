@@ -178,7 +178,7 @@ impl Evaluator {
         let execution = view
             .execution()
             .map_err(|error| indexed_error(error, call_span))?;
-        let flow = self.eval_indexed_statement_block(&execution, body, slots, call_span)?;
+        let flow = self.eval_indexed_statement_block(&execution, None, body, slots, call_span)?;
         match flow {
             StmtFlow::None => Ok(Flow::Continue(Value::Unit)),
             StmtFlow::Value(value) | StmtFlow::Return(value) => {

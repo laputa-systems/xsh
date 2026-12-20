@@ -3598,7 +3598,7 @@ impl<'a> Linter<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4194,8 +4194,8 @@ impl<'a> Linter<'a> {
     /// checker publishes the qualifier only outside stream stage blocks,
     /// where `.Name` is not an item read.
     fn lint_inferred_variant(&mut self, expr: ExprId) {
-        let span = self.arena.expr(expr).span;
-        let Some(qualifier) = self.redundant_variant_qualifiers.get(&span).copied() else {
+        let expr = self.arena.expr(expr);
+        let Some(qualifier) = self.redundant_variant_qualifiers.get(&expr.span).copied() else {
             return;
         };
         let mut diagnostic = Diagnostic::new(
@@ -4214,11 +4214,18 @@ impl<'a> Linter<'a> {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
         });
+        let variant = match expr.kind {
+            ArenaExprKind::Call { callee, .. } => self.arena.expr(callee).kind,
+            kind => kind,
+        };
         if plain && !leading_dot_continues_previous_line(self.source, qualifier.start()) {
-            diagnostic = diagnostic.with_fix_hint(FixHint::deletion(
-                qualifier,
-                "select the variant from the expected type",
-            ));
+            let hint = match variant {
+                ArenaExprKind::Field { name, .. } => {
+                    format!("select `.{name}` from the expected type")
+                }
+                _ => "select the variant from the expected type".to_owned(),
+            };
+            diagnostic = diagnostic.with_fix_hint(FixHint::deletion(qualifier, hint));
         }
         self.diagnostics.push(diagnostic);
     }
@@ -4524,7 +4531,7 @@ impl<'a> Linter<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }

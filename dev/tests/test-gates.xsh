@@ -983,6 +983,13 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-allocator/global.rs", stage: "test-allocator-global", words: ["-p", "xsh-allocator", "--test", "global"], debug: false},
     {path: "crates/xsh-root/src/lib.rs", stage: "test-root-security", words: ["-p", "xsh-root", "--test", "security"], debug: true},
     {path: "crates/xsh-root/src/transfer.rs", stage: "test-fs-transfer", words: ["-p", "xsh", "--test", "fs_transfer"], debug: false},
+    {path: "crates/xsh-fs/src/discover.rs", stage: "test-fs-engine-discover", words: ["-p", "xsh-fs", "--test", "discover"], debug: true},
+    {path: "crates/xsh-fs/src/remove.rs", stage: "test-fs-engine-remove", words: ["-p", "xsh-fs", "--test", "remove"], debug: true},
+    {path: "crates/xsh-fs/tests/newest.rs", stage: "test-fs-engine-newest", words: ["-p", "xsh-fs", "--test", "newest"], debug: true},
+    {path: "crates/xsh-fs/src/stale.rs", stage: "test-fs-engine-stale", words: ["-p", "xsh-fs", "--test", "stale"], debug: true},
+    {path: "crates/xsh-fs/src/planned.rs", stage: "test-fs-engine-planned", words: ["-p", "xsh-fs", "--test", "planned"], debug: true},
+    {path: "crates/xsh-fs/src/scan.rs", stage: "test-fs-engine-scan", words: ["-p", "xsh-fs", "--test", "indexed_scan"], debug: true},
+    {path: "crates/xsh-fs/src/tree.rs", stage: "test-fs-engine-unit", words: ["-p", "xsh-fs", "--lib"], debug: true},
     {path: "crates/xsh-net/src/lib.rs", stage: "test-net-unit", words: ["-p", "xsh-net", "--lib"], debug: true},
     {path: "crates/xsh-net/tests/explicit_dns.rs", stage: "test-net-explicit-dns", words: ["-p", "xsh-net", "--test", "explicit_dns"], debug: true},
     {path: "crates/graviola-cpu/src/lib.rs", stage: "test-graviola-cpu-unit", words: ["-p", "graviola-cpu", "--lib"], debug: true},
@@ -991,9 +998,9 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-registry/src/errors.rs", stage: "test-registry-runtime-codes", words: ["-p", "xsh", "--lib", "trace::lean::"], debug: true},
     {path: "crates/xsh-fuzz/src/driver.rs", stage: "test-effect-oracle", words: ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true},
     {path: "crates/xsht/src/lint.rs", stage: "test-tooling-unit", words: ["-p", "xsht", "--lib", "--skip", "sugar_expansion_tests", "--skip", "desugar_tests"], debug: true},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-unit", words: ["-p", "xshi", "--features", "laputa-asterinas", "--lib"], debug: true},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-cli", words: ["-p", "xshi", "--features", "laputa-asterinas", "--test", "cli"], debug: false},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-parity", words: ["-p", "xshi", "--features", "laputa-asterinas", "--test", "parity", "--test-threads=4"], debug: false},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-unit", words: ["-p", "xshi", "--lib"], debug: true},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-cli", words: ["-p", "xshi", "--test", "cli"], debug: false},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-parity", words: ["-p", "xshi", "--test", "parity", "--test-threads=4"], debug: false},
   ]
   for owner in owners {
     let plan = gates.lane_plan(ctx, tests.Verification, gates.select([owner.path])?)?
@@ -1010,14 +1017,14 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
   assert gates.select(["tests/stdlib_port.rs"])?.areas == [gates.Stdlib, gates.Api]
 }
 
-test test_interactive_feature_harnesses_do_not_share_the_product_target {
+test test_interactive_harnesses_do_not_share_the_product_target {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.lane_plan(ctx, tests.Verification, gates.select(["crates/xshi/src/lib.rs"])?)?
-  let featured = [spec for spec in plan |> where "laputa-asterinas" in .argv]
-  assert featured.len() == 4
-  let separate = gates.asterinas_xshi_target_dir(ctx).display()
+  let harnesses = [spec for spec in plan |> where .stage.starts_with("test-xshi-")]
+  assert harnesses.len() == 4
+  let separate = gates.xshi_target_dir(ctx).display()
   assert separate != ctx.target_dir.display()
-  for spec in featured {
+  for spec in harnesses {
     var at = -1
     var separator = spec.argv.len()
     for index in range(spec.argv.len()) {
@@ -1026,7 +1033,7 @@ test test_interactive_feature_harnesses_do_not_share_the_product_target {
     }
     assert at > 0 and at < separator and spec.argv[at + 1] == separate, spec.stage
   }
-  let parity = [spec for spec in featured |> where .stage == "test-xshi-parity"][0]
+  let parity = [spec for spec in harnesses |> where .stage == "test-xshi-parity"][0]
   let build = gates.harness_build_argv(parity.argv)
   var kept = false
   for index in range(build.len() - 1) {
@@ -1034,9 +1041,6 @@ test test_interactive_feature_harnesses_do_not_share_the_product_target {
   }
   assert kept, build.join(" ")
   assert gates.harness_arguments(parity.argv) == ["--test-threads=4"]
-  let stub = [spec for spec in plan |> where .stage == "test-xshi-stub"]
-  assert stub.len() == 1
-  assert "--target-dir" not in stub[0].argv
 }
 
 test test_harness_selection_ignores_thread_count_options {

@@ -100,6 +100,7 @@ pub enum Type {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Path,
     List(Box<Type>),
@@ -135,6 +136,7 @@ pub enum Type {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
     Unit,
     Tag(Name),
     Optional(Box<Type>),
@@ -938,10 +940,10 @@ impl Type {
             }
             Self::BuiltinParameter(_) | Self::Inference(_) | Self::Any | Self::Unknown | Self::Invalid
             | Self::Null | Self::Bool | Self::Int | Self::UInt | Self::Float | Self::Duration
-            | Self::Str | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::ErasedRecord
+            | Self::Str | Self::Bytes | Self::Digest | Self::FsTree | Self::Regex | Self::Path | Self::ErasedRecord
             | Self::DynamicModule | Self::Status | Self::EnvPathList | Self::Error | Self::ErrorFamily(_)
             | Self::ErrorVariant { .. } | Self::ErrorFacet(_) | Self::ProcessError | Self::Function(_) | Self::SchemeCallable(_)
-            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::Unit | Self::Tag(_) => {}
+            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream | Self::Unit | Self::Tag(_) => {}
         }
     }
 
@@ -1179,6 +1181,7 @@ impl Type {
             BuiltinTypeName::Str => Self::Str,
             BuiltinTypeName::Bytes => Self::Bytes,
             BuiltinTypeName::Digest => Self::Digest,
+            BuiltinTypeName::FsTree => Self::FsTree,
             BuiltinTypeName::Regex => Self::Regex,
             BuiltinTypeName::Path => Self::Path,
             BuiltinTypeName::Map => Self::Map(Box::new(Self::Str), Box::new(Self::Unknown)),
@@ -1200,6 +1203,7 @@ impl Type {
             BuiltinTypeName::TcpListener => Self::TcpListener,
             BuiltinTypeName::TcpConnection => Self::TcpConnection,
             BuiltinTypeName::UdpSocket => Self::UdpSocket,
+            BuiltinTypeName::HttpStream => Self::HttpStream,
             BuiltinTypeName::Result => Self::Result(Box::new(Self::Unknown), Box::new(Self::Error)),
             BuiltinTypeName::Unit => Self::Unit,
             BuiltinTypeName::RelPath => Self::rel_path(),
@@ -1219,6 +1223,7 @@ impl Type {
             Self::Str => Some(BuiltinTypeName::Str),
             Self::Bytes => Some(BuiltinTypeName::Bytes),
             Self::Digest => Some(BuiltinTypeName::Digest),
+            Self::FsTree => Some(BuiltinTypeName::FsTree),
             Self::Regex => Some(BuiltinTypeName::Regex),
             Self::Path => Some(BuiltinTypeName::Path),
             Self::Map(_, _) => Some(BuiltinTypeName::Map),
@@ -1241,6 +1246,7 @@ impl Type {
             Self::TcpListener => Some(BuiltinTypeName::TcpListener),
             Self::TcpConnection => Some(BuiltinTypeName::TcpConnection),
             Self::UdpSocket => Some(BuiltinTypeName::UdpSocket),
+            Self::HttpStream => Some(BuiltinTypeName::HttpStream),
             Self::Result(_, _) => Some(BuiltinTypeName::Result),
             Self::Unit => Some(BuiltinTypeName::Unit),
             Self::BuiltinParameter(_)
@@ -1807,6 +1813,7 @@ impl Type {
             Self::Str => Some("Str".to_string()),
             Self::Bytes => Some("Bytes".to_string()),
             Self::Digest => Some("Digest".to_string()),
+            Self::FsTree => Some("FsTree".to_string()),
             Self::Regex => Some("Regex".to_string()),
             Self::Path => Some("Path".to_string()),
             Self::List(inner) => Some(format!("List[{}]", inner.annotation_source()?)),
@@ -1848,6 +1855,7 @@ impl Type {
             Self::TcpListener => Some("TcpListener".to_string()),
             Self::TcpConnection => Some("TcpConnection".to_string()),
             Self::UdpSocket => Some("UdpSocket".to_string()),
+            Self::HttpStream => Some("HttpStream".to_string()),
             Self::Tag(name) => Some(name.to_string()),
             Self::Optional(inner) => Some(format!("{}?", inner.annotation_source()?)),
             Self::Union(members) => Some(format!(
@@ -1904,6 +1912,7 @@ impl fmt::Display for Type {
             Self::Str => write!(f, "Str"),
             Self::Bytes => write!(f, "Bytes"),
             Self::Digest => write!(f, "Digest"),
+            Self::FsTree => write!(f, "FsTree"),
             Self::Regex => write!(f, "Regex"),
             Self::Path => write!(f, "Path"),
             Self::List(inner) => write!(f, "List[{inner}]"),
@@ -1951,6 +1960,7 @@ impl fmt::Display for Type {
             Self::TcpListener => write!(f, "TcpListener"),
             Self::TcpConnection => write!(f, "TcpConnection"),
             Self::UdpSocket => write!(f, "UdpSocket"),
+            Self::HttpStream => write!(f, "HttpStream"),
             Self::Unit => write!(f, "Unit"),
             Self::Tag(name) => {
                 let identity = name.as_str();

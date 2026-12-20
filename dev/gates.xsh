@@ -639,6 +639,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Automation] when changed_path.starts_with("dev/") or changed_path.starts_with("tools/") or changed_path == "Makefile"
   return [Soundness] when changed_path.starts_with("crates/xsh-fuzz/")
   return [Interactive] when changed_path.starts_with("crates/xshi/")
+  return [Compile, Stdlib] when changed_path.starts_with("crates/xsh-fs/")
   return [Runtime] when changed_path.starts_with("crates/xsh-net/") or changed_path.starts_with("crates/graviola-cpu/") or changed_path == "tests/linux_priv.rs"
   return [Compile, Api] when changed_path == "Cargo.toml" or changed_path == "Cargo.lock" or changed_path == "build.rs" or changed_path == "rust-toolchain.toml" or changed_path.starts_with(".cargo/")
   return [Compile] when changed_path.starts_with("src/") or changed_path.starts_with("crates/") or changed_path.starts_with("tests/") or changed_path == "AGENTS.md" or changed_path == "TODO.md" or changed_path == "xsht-config.ini" or changed_path == "Dockerfile.test"
@@ -696,15 +697,15 @@ pure rust_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args
     ctx.root, tests.cargo_environment(ctx)?)
 }
 
-# The feature build gets its own target directory so it cannot replace the
-# stub `xshi` product that other cases have already bound.
-pure asterinas_xshi_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args: List[Str], debug = false) -> Result[contract.CommandSpec, Error] {
-  rust_gate(ctx, profile, name, ["-p", "xshi", "--features", "laputa-asterinas", "--target-dir", asterinas_xshi_target_dir(ctx).display(), @args], debug:)
+# `-p xshi` builds `xsh` with fewer features than the products do, so it gets its
+# own target directory and cannot replace the `xshi` that other cases have bound.
+pure xshi_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args: List[Str], debug = false) -> Result[contract.CommandSpec, Error] {
+  rust_gate(ctx, profile, name, ["-p", "xshi", "--target-dir", xshi_target_dir(ctx).display(), @args], debug:)
 }
 
 ## The Cargo target directory the interactive xshi harnesses build into.
-export pure asterinas_xshi_target_dir(ctx: context.Context) -> Path {
-  fp"{ctx.target_dir}/xshi-laputa-asterinas"
+export pure xshi_target_dir(ctx: context.Context) -> Path {
+  fp"{ctx.target_dir}/xshi-harnesses"
 }
 
 pure native_gate(ctx: context.Context, profile: tests.TestProfile, filter: Str) -> contract.CommandSpec {
@@ -807,6 +808,13 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       compile_gates += [
         rust_gate(ctx, profile, "test-root-security", ["-p", "xsh-root", "--test", "security"], debug: true)?,
         rust_gate(ctx, profile, "test-root-mutation", ["-p", "xsh-root", "--test", "mutation"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-unit", ["-p", "xsh-fs", "--lib"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-discover", ["-p", "xsh-fs", "--test", "discover"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-remove", ["-p", "xsh-fs", "--test", "remove"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-newest", ["-p", "xsh-fs", "--test", "newest"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-stale", ["-p", "xsh-fs", "--test", "stale"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-scan", ["-p", "xsh-fs", "--test", "indexed_scan"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-planned", ["-p", "xsh-fs", "--test", "planned"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-create", ["-p", "xsh-archive", "--test", "create"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-extract", ["-p", "xsh-archive", "--test", "extract"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-files", ["-p", "xsh-archive", "--test", "files"], debug: true)?,
@@ -849,11 +857,10 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-effect-oracle", ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true)?,
     ]
     Interactive => [
-      asterinas_xshi_gate(ctx, profile, "test-xshi-unit", ["--lib"], debug: true)?,
-      asterinas_xshi_gate(ctx, profile, "test-xshi-cli", ["--test", "cli"])?,
-      asterinas_xshi_gate(ctx, profile, "test-xshi-parity", ["--test", "parity", "--", "--test-threads=4"])?,
-      asterinas_xshi_gate(ctx, profile, "test-xshi-preparation", ["--test", "stdlib_preparation"])?,
-      rust_gate(ctx, profile, "test-xshi-stub", ["-p", "xshi", "--test", "stub_cli"], debug: true)?,
+      xshi_gate(ctx, profile, "test-xshi-unit", ["--lib"], debug: true)?,
+      xshi_gate(ctx, profile, "test-xshi-cli", ["--test", "cli"])?,
+      xshi_gate(ctx, profile, "test-xshi-parity", ["--test", "parity", "--", "--test-threads=4"])?,
+      xshi_gate(ctx, profile, "test-xshi-preparation", ["--test", "stdlib_preparation"])?,
     ]
     else => []
   }

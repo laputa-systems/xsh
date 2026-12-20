@@ -80,6 +80,7 @@ Decoded JSON has type `Any`. Validate it before use:
 `json.read(path)?.require(Config)?` or `json.decode(text)?.require(List[Row])?`.
 `.require` checks the whole value, allows extra object fields, and names the first
 mismatch. `json.encode(v)?` writes compact JSON with record keys sorted.
+`json.schema(Config)` is the JSON Schema of the values `.require(Config)` accepts.
 
 ## Functions and entry points
 
@@ -121,7 +122,8 @@ such as GNU and BusyBox.
 `fold(init) { |acc, x| ... }`. A stage block reads its item as `.`; name it
 (`{ |row| ... }`) when nesting. `par-map(jobs: 3) { |x| ... }` runs at most 3 blocks at
 once and keeps input order. Stage options are always named: `par-map(jobs: 3)`, never
-`par-map(3)`. Also: `[x.id for x in xs if x.ok]`, `x in xs`, `xs[1..]`,
+`par-map(3)`. With `settle: true` a failed item yields its `Err` instead of ending the
+stage. Also: `[x.id for x in xs if x.ok]`, `x in xs`, `xs[1..]`,
 `xs += [y]`, `m[k] = v`, `m.get(k) ?? 0`, and `for {key, value} in m` in key order.
 
 ## Cleanup, retries, timeouts

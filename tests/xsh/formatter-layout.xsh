@@ -1088,3 +1088,24 @@ proc main(input: Path, candidate: Path, tarball: Path, name: Str, suffix: Str) {
 """
   assert formatted(ctx, source)? == expected
 }
+
+test test_fmt_keeps_the_callback_of_a_settled_par_map { |ctx|
+  let source = """let rows = [{n: 1}, {n: 0}]
+let inline = rows |> par-map(settle: true) 1 / .n
+let named = rows |> par-map(jobs: 2, settle: true) { |row| 1 / row.n }
+let broken = rows |> par-map(settle: true) { |row|
+  # The comment stays in the callback.
+  let n = row.n
+
+  1 / n
+}
+let discarded = rows |> par-map(settle: true) { |_| try { 1 } }
+"""
+  assert formatted(ctx, source)? == source
+  test.expect(
+    ctx,
+    source + "print (inline.len() + named.len() + broken.len() + discarded.len())\n",
+    status: 0,
+    stdout: ["8"],
+  )?
+}

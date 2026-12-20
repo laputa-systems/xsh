@@ -21,7 +21,8 @@ export enum Dialog { None, Help(browser.Pane), Filter(Str) }
 
 ## Reports the focused pane, split, and marks of the browser.
 export type View = {
-  tree: model.Tree,
+  tree: FsTree,
+  root_name: Bytes,
   current: Int,
   rows: List[Int],
   browser: browser.State,
@@ -56,38 +57,17 @@ export pure size_of(node: model.Node, mode: SizeMode) -> Int {
   }
 }
 
-## Returns the node name as lossy text for filtering.
-export pure name_text(node: model.Node) -> Str {
-  node.name.utf8() ?? ""
-}
-
-## Returns one directory's rows in the selected order.
-export pure list_rows(tree: model.Tree, directory: Int, sort: SortMode, size: SizeMode) -> List[Int] {
-  let children = model.children(tree, directory)
-  match sort {
-    Name => children |> sort-by { |id| name_text(tree.nodes[id]) }
-    Date => {
-      let ordered = children |> sort-by { |id| name_text(tree.nodes[id]) }
-      ordered |> sort-by { |id| -(tree.nodes[id].modified ?? -9223372036854775807) }
-    }
-    Size => {
-      let ordered = children |> sort-by { |id| name_text(tree.nodes[id]) }
-      ordered |> sort-by { |id| -size_of(tree.nodes[id], size) }
+## Returns the rows of one directory that pass the filter, in the selected order.
+export pure visible_rows(tree: FsTree, directory: Int, filter: Str, sort: SortMode, size: SizeMode) -> List[Int] {
+  let by = match sort {
+    Name => "name"
+    Date => "modified"
+    Size => match size {
+      Allocated => "allocated"
+      Apparent => "apparent"
     }
   }
-}
-
-## Reports whether a row's name contains the filter case-insensitively.
-export pure matches_filter(node: model.Node, filter: Str) -> Bool {
-  return true when filter == ""
-  name_text(node).lower().find(filter.lower()) != null
-}
-
-## Returns the rows of one directory that pass the filter.
-export pure visible_rows(tree: model.Tree, directory: Int, filter: Str, sort: SortMode, size: SizeMode) -> List[Int] {
-  let rows = list_rows(tree, directory, sort, size)
-  return rows when filter == ""
-  [id for id in rows if matches_filter(tree.nodes[id], filter)]
+  tree.children(directory, by, filter)
 }
 
 ## Returns the marked directory that already covers `id`, if any.
@@ -121,13 +101,12 @@ pure bar_column(node: model.Node, mode: SizeMode, total: Int, cells: Int) -> Str
 
 pure state_marker(state: model.State) -> Str {
   match state {
-    model.Pending => "…"
     model.Incomplete => "!"
     model.Mount => "M"
     model.Alias => "A"
     model.Stale => "~"
     model.Complete => " "
-    model.Tombstone => " "
+    model.Removed => " "
   }
 }
 
@@ -158,9 +137,8 @@ pure entry_kind(node: model.Node) -> colors.EntryKind {
 }
 
 ## Returns a row's base style from marks, states, and LS_COLORS.
-export pure row_style(view: View, id: Int) -> colors.Style {
-  let node = view.tree.nodes[id]
-  return colors.RED when id in view.browser.marked_set
+export pure row_style(view: View, node: model.Node) -> colors.Style {
+  return colors.RED when node.id in view.browser.marked_set
   match node.state {
     model.Incomplete | .Stale => colors.YELLOW
     model.Mount | .Alias => colors.RED
@@ -212,9 +190,9 @@ pure status_text(view: View, width: Int) -> Str {
     else => f" · {view.scan_errors} scan errors"
   })
   if let plan = view.pending {
-    let skipped = if plan.skipped.is_empty() { "" } else { f" · {plan.skipped.len()} skipped" }
-    let plural = if plan.roots.len() == 1 { "" } else { "s" }
-    return f" Permanently delete {plan.roots.len()} item{plural} ({plan.targets.len()} entries, {tui_surface.format_size(plan.allocated)})? Enter confirms · Esc cancels{skipped} · {count}"
+    let skipped = if plan.skipped == 0 { "" } else { f" · {plan.skipped} skipped" }
+    let plural = if plan.roots == 1 { "" } else { "s" }
+    return f" Permanently delete {plan.roots} item{plural} ({plan.entries} entries, {tui_surface.format_size(plan.allocated)})? Enter confirms · Esc cancels{skipped} · {count}"
   }
   if let message = view.message {
     let head = f" {count}"
@@ -313,6 +291,8 @@ pure title_text(view: View, columns: Int) -> Str {
   var text = " fdu"
   if view.read_only {
     text += " · read only"
+  } else if view.pending != null {
+    text += " · fast delete · concurrent replacements may be deleted"
   }
   if view.size_mode == .Apparent {
     text += " · apparent sizes"
@@ -329,13 +309,13 @@ pure quoted(text: Str) -> Str {
 
 pure render_browser(screen: tui_surface.CellScreen, area: tui_surface.Rect, view: View, initial_top: Int, now: Int) -> PaneFrame {
   let focused = view.browser.focus == .Browser
-  let node = view.tree.nodes[view.current]
+  let node = model.node(view.tree, view.current)
   let total = size_of(node, view.size_mode)
   let relative = model.relative_display(view.tree, view.current)
   let location = if relative == "" {
-    tui_surface.escape_name(view.tree.nodes[view.tree.root].name)
+    tui_surface.escape_name(view.root_name)
   } else {
-    f"{tui_surface.escape_name(view.tree.nodes[view.tree.root].name)}/{relative}"
+    f"{tui_surface.escape_name(view.root_name)}/{relative}"
   }
   let counts = f" ({view.rows.len()} shown, {node.descendants} total, {tui_surface.format_size(total)})"
   let inner_width = if area.width > 2 { area.width - 2 } else { 0 }
@@ -364,12 +344,9 @@ pure render_rows(
   let bar_cells = if width >= 63 { BAR_CELLS_WIDE } else if width >= 58 { BAR_CELLS_NARROW } else { 0 }
   let cursor_index = browser.cursor_index(view.browser, view.rows)
   let covered = covering_mark(view)
-  for offset in range(area.height) {
-    let index = start + offset
-    break when index >= view.rows.len()
-    let id = view.rows[index]
-    let node = view.tree.nodes[id]
-    let mark = if id in view.browser.marked_set { "[x]" } else if covered != null { "[=]" } else { "   " }
+  var index = start
+  for node in model.nodes(view.tree, view.rows |> drop(start) |> take(area.height)) {
+    let mark = if node.id in view.browser.marked_set { "[x]" } else if covered != null { "[=]" } else { "   " }
     let marker = state_marker(node.state)
     let size_text = state_size(node, view.size_mode)
     let percent = if show_percent { percent_column(node, view.size_mode, directory_total) } else { "" }
@@ -382,9 +359,10 @@ pure render_rows(
     let used = tui.cell_width(prefix) + tui.cell_width(suffix)
     let name_budget = if width > used { width - used } else { 0 }
     let text = padded(f"{prefix}{tui_surface.clip_end(name, name_budget)}{suffix}", width)
-    let base = row_style(view, id)
+    let base = row_style(view, node)
     let style = if cursor_index == index { colors.with_cursor(base, focused) } else { base }
-    current = apply_rect(current, {x: area.x, y: area.y + offset, width: area.width, height: 1}, text, style)
+    current = apply_rect(current, {x: area.x, y: area.y + index - start, width: area.width, height: 1}, text, style)
+    index += 1
   }
   {screen: current, top: start}
 }
@@ -392,10 +370,10 @@ pure render_rows(
 pure render_marked(screen: tui_surface.CellScreen, area: tui_surface.Rect, view: View, initial_top: Int, now: Int) -> PaneFrame {
   let focused = view.browser.focus == .Marked
   var total = 0
-  for id in view.browser.marks {
-    total += size_of(view.tree.nodes[id], view.size_mode)
+  for node in model.nodes(view.tree, view.browser.marks) {
+    total += size_of(node, view.size_mode)
   }
-  let root_total = size_of(view.tree.nodes[view.tree.root], view.size_mode)
+  let root_total = size_of(model.node(view.tree, model.ROOT), view.size_mode)
   let percent = percent_text(total, root_total)
   let plural = if view.browser.marks.len() == 1 { "" } else { "s" }
   let title = f" Marked {view.browser.marks.len()} item{plural} ({tui_surface.format_size(total)}, {percent}% of {tui_surface.format_size(root_total)})"
@@ -423,17 +401,14 @@ pure render_marked(screen: tui_surface.CellScreen, area: tui_surface.Rect, view:
   let window = browser.window_start(initial_top, view.browser.marked_cursor, view.browser.marks.len(), bordered.inner.height)
   var current = bordered.screen
   let width = bordered.inner.width
-  for offset in range(bordered.inner.height) {
-    let index = window.start + offset
-    break when index >= view.browser.marks.len()
-    let id = view.browser.marks[index]
-    let node = view.tree.nodes[id]
+  var index = window.start
+  for node in model.nodes(view.tree, view.browser.marks |> drop(window.start) |> take(bordered.inner.height)) {
     let marker = state_marker(node.state)
     let size_text = state_size(node, view.size_mode)
     let age = tui_surface.format_age(node.modified, now)
     let suffix = kind_suffix(node)
     let prefix = f" {marker}{right(size_text, SIZE_COLUMN_WIDTH)} {right(age, AGE_COLUMN_WIDTH)}  "
-    let entry_path = model.relative_display(view.tree, id)
+    let entry_path = model.relative_display(view.tree, node.id)
     let used = tui.cell_width(prefix) + tui.cell_width(suffix)
     let budget = if width > used { width - used } else { 0 }
     let text = padded(f"{prefix}{tui_surface.clip_start(entry_path, budget)}{suffix}", width)
@@ -444,10 +419,11 @@ pure render_marked(screen: tui_surface.CellScreen, area: tui_surface.Rect, view:
     }
     current = apply_rect(
       current,
-      {x: bordered.inner.x, y: bordered.inner.y + offset, width: width, height: 1},
+      {x: bordered.inner.x, y: bordered.inner.y + index - window.start, width: width, height: 1},
       text,
       style,
     )
+    index += 1
   }
   {screen: current, top: window.start}
 }

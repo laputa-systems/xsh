@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 pub const CAPTURE_LIMIT: usize = 16 * 1024 * 1024;
 const CANCELLATION_GRACE: Duration = Duration::from_millis(150);
 pub(crate) const WAIT_POLL: Duration = Duration::from_millis(10);
+pub(crate) const IDLE_WAIT_POLL: Duration = Duration::from_millis(100);
 static PRIMARY_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static ESCALATION_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static CHILD_STATUS_AUTHORITY: OnceLock<Mutex<ChildStatusAuthority>> = OnceLock::new();
@@ -1305,6 +1306,8 @@ pub struct ManagedChild {
     cgroup: CgroupScope,
     input: Option<InputDelivery>,
     input_error: Option<RunError>,
+    duplex: bool,
+    stdout_readahead: StdoutReadahead,
     accepted_exit_codes: Option<AcceptedExitCodes>,
 }
 
@@ -2045,6 +2048,162 @@ pub fn spawn_managed(
         .map(|(child, _, _)| child)
 }
 
+pub(crate) const DUPLEX_CHUNK: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) enum DuplexOutput { Stdout, Stderr }
+
+pub(crate) enum PipeStep { Progress(usize), Pending, Eof }
+
+pub(crate) enum LineStep { Line(Vec<u8>), More, Pending, Eof }
+
+/// Stdout bytes a line read took from the pipe and no read has returned yet.
+#[derive(Default)]
+struct StdoutReadahead {
+    bytes: Vec<u8>,
+    /// The leading bytes known to hold no line end.
+    scanned: usize,
+}
+
+pub(crate) fn spawn_duplex_child(
+    invocation: &ProcessInvocation,
+    lifetime: Duration,
+) -> Result<ManagedChild, RunError> {
+    let deadline = Instant::now().checked_add(lifetime)
+        .filter(|_| !lifetime.is_zero())
+        .ok_or_else(|| RunError::new("spawn-options", "duplex lifetime must be positive and representable"))?;
+    if !invocation.redirections.is_empty() || invocation.timeout.is_some() {
+        return Err(RunError::new("spawn-options", "duplex stdin and outputs cannot be redirected; use the duplex lifetime"));
+    }
+    let mut options = SpawnManagedOptions::inherited_process_group();
+    options.stdin = ManagedStdio::Piped;
+    options.stdout = ManagedStdio::Piped;
+    options.stderr = ManagedStdio::Piped;
+    let mut child = spawn_managed(invocation, options)?;
+    let configured = (|| {
+        let stdin = child.child.stdin.as_ref().ok_or_else(|| RunError::new("io", "missing duplex stdin pipe"))?;
+        let stdout = child.child.stdout.as_ref().ok_or_else(|| RunError::new("io", "missing duplex stdout pipe"))?;
+        let stderr = child.child.stderr.as_ref().ok_or_else(|| RunError::new("io", "missing duplex stderr pipe"))?;
+        set_nonblocking(stdin.as_fd())?;
+        set_nonblocking(stdout.as_fd())?;
+        set_nonblocking(stderr.as_fd())
+    })();
+    if let Err(error) = configured {
+        return Err(match cancel_managed(child, libc::SIGKILL, Duration::ZERO) {
+            Ok(_) => error,
+            Err(cleanup) => with_cleanup_error(error, cleanup),
+        });
+    }
+    child.duplex = true;
+    child.deadline = Some(deadline);
+    Ok(child)
+}
+
+impl ManagedChild {
+    pub(crate) fn is_duplex(&self) -> bool { self.duplex }
+
+    pub(crate) fn close_duplex_stdin(&mut self) {
+        debug_assert!(self.duplex);
+        self.child.stdin = None;
+    }
+
+    pub(crate) fn step_duplex_write(&mut self, bytes: &[u8]) -> Result<PipeStep, RunError> {
+        debug_assert!(self.duplex);
+        let writer = self.child.stdin.as_ref().ok_or_else(|| RunError::new("io", "duplex stdin is closed"))?;
+        if bytes.is_empty() {
+            return Ok(PipeStep::Progress(0));
+        }
+        match rio::write(writer, &bytes[..bytes.len().min(DUPLEX_CHUNK)]) {
+            Ok(0) => Err(RunError::new("io", "duplex stdin write made no progress")),
+            Ok(count) => Ok(PipeStep::Progress(count)),
+            Err(rio::Errno::AGAIN | rio::Errno::INTR) => Ok(PipeStep::Pending),
+            Err(rio::Errno::PIPE) => {
+                self.close_duplex_stdin();
+                Err(RunError::new("io", "duplex stdin broken pipe"))
+            }
+            Err(error) => Err(RunError::new("io", error.to_string())),
+        }
+    }
+
+    pub(crate) fn step_duplex_read(&mut self, channel: DuplexOutput, out: &mut [u8]) -> Result<PipeStep, RunError> {
+        debug_assert!(self.duplex);
+        debug_assert!(!out.is_empty() && out.len() <= DUPLEX_CHUNK);
+        if matches!(channel, DuplexOutput::Stdout) && !self.stdout_readahead.bytes.is_empty() {
+            let readahead = &mut self.stdout_readahead;
+            let count = out.len().min(readahead.bytes.len());
+            out[..count].copy_from_slice(&readahead.bytes[..count]);
+            readahead.bytes.drain(..count);
+            readahead.scanned = readahead.scanned.saturating_sub(count);
+            return Ok(PipeStep::Progress(count));
+        }
+        self.step_duplex_pipe_read(channel, out)
+    }
+
+    /// Takes the next stdout line without its LF, reading the pipe at most once.
+    /// A failure leaves every byte for a later read.
+    pub(crate) fn step_duplex_read_line(&mut self, max: usize) -> Result<LineStep, RunError> {
+        let readahead = &mut self.stdout_readahead;
+        let end = memchr::memchr(b'\n', &readahead.bytes[readahead.scanned..]).map(|at| readahead.scanned + at);
+        if end.unwrap_or(readahead.bytes.len()) > max {
+            return Err(RunError::new("capture-limit", format!("the stdout line exceeds {max} bytes")));
+        }
+        if let Some(end) = end {
+            let mut line: Vec<u8> = readahead.bytes.drain(..=end).collect();
+            line.pop();
+            readahead.scanned = 0;
+            return Ok(LineStep::Line(line));
+        }
+        readahead.scanned = readahead.bytes.len();
+        let mut chunk = [0; 16384];
+        match self.step_duplex_pipe_read(DuplexOutput::Stdout, &mut chunk)? {
+            PipeStep::Progress(count) => {
+                self.stdout_readahead.bytes.extend_from_slice(&chunk[..count]);
+                Ok(LineStep::More)
+            }
+            PipeStep::Pending => Ok(LineStep::Pending),
+            PipeStep::Eof if self.stdout_readahead.bytes.is_empty() => Ok(LineStep::Eof),
+            PipeStep::Eof => Err(RunError::new("io", "stdout ended inside a line")),
+        }
+    }
+
+    fn step_duplex_pipe_read(&mut self, channel: DuplexOutput, out: &mut [u8]) -> Result<PipeStep, RunError> {
+        let reader = match channel {
+            DuplexOutput::Stdout => self.child.stdout.as_ref().map(AsFd::as_fd),
+            DuplexOutput::Stderr => self.child.stderr.as_ref().map(AsFd::as_fd),
+        };
+        let Some(reader) = reader else { return Ok(PipeStep::Eof) };
+        match rio::read(reader, out) {
+            Ok(0) => {
+                self.close_duplex_output(channel);
+                Ok(PipeStep::Eof)
+            }
+            Ok(count) => Ok(PipeStep::Progress(count)),
+            Err(rio::Errno::AGAIN | rio::Errno::INTR) => Ok(PipeStep::Pending),
+            Err(error) => Err(RunError::new("io", error.to_string())),
+        }
+    }
+
+    fn close_duplex_output(&mut self, channel: DuplexOutput) {
+        match channel {
+            DuplexOutput::Stdout => self.child.stdout = None,
+            DuplexOutput::Stderr => self.child.stderr = None,
+        }
+    }
+
+    fn discard_duplex_output(&mut self) -> bool {
+        let mut scratch = [0; 16384];
+        let mut advanced = false;
+        for channel in [DuplexOutput::Stdout, DuplexOutput::Stderr] {
+            match self.step_duplex_read(channel, &mut scratch) {
+                Ok(PipeStep::Progress(_)) => advanced = true,
+                Ok(PipeStep::Pending | PipeStep::Eof) => {}
+                Err(_) => self.close_duplex_output(channel),
+            }
+        }
+        advanced
+    }
+}
+
 pub(crate) fn spawn_managed_with_cancellation(
     invocation: &ProcessInvocation,
     options: SpawnManagedOptions,
@@ -2171,6 +2330,8 @@ fn spawn_managed_inner(
         cgroup,
         input,
         input_error: None,
+        duplex: false,
+        stdout_readahead: StdoutReadahead::default(),
         accepted_exit_codes: invocation.accepted_exit_codes,
     };
     if stream {
@@ -3250,6 +3411,9 @@ pub fn wait_managed(
     policy: &mut dyn CancellationPolicy,
 ) -> Result<(ChildWaitOutcome, Option<Cancellation>), RunError> {
     policy.before_shared_stdio();
+    if child.duplex {
+        child.close_duplex_stdin();
+    }
     let mut cancellation = None;
     let mut exit_fd: Option<Option<OwnedFd>> = None;
     loop {
@@ -3289,6 +3453,9 @@ pub fn wait_managed(
             return Err(RunError::new("timeout", "process timed out").with_status(status));
         }
         check_cancellation(child.process_group(), &mut cancellation, policy);
+        if child.duplex && child.discard_duplex_output() {
+            continue;
+        }
         let exit_fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.pid));
         await_child_exit(exit_fd.iter(), WAIT_POLL);
     }
@@ -3855,6 +4022,13 @@ impl PipelineJob {
             }
             observed_stop |= self.wait_group_event()?;
         }
+    }
+
+    /// Collects the stages that ended while the job was suspended, without
+    /// waiting, and reports whether every stage has terminated.
+    pub fn poll_terminated(&mut self) -> Result<bool, RunError> {
+        self.collect_ready_events()?;
+        Ok(self.stages.iter().all(|stage| job_stage_terminated(&stage.outcome)))
     }
 
     /// The setup failures of the stages that never started, in pipeline order.

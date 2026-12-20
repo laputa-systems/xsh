@@ -114,3 +114,21 @@ optional-runtime-null-result	-	-	-	31
 pure refused() -> Result[Int] { assert false; Ok(0) }
 pure choose(input: Result[Int]?) -> Int { guard let item = input else { return 31 }; item ?? 19 }
 choose(null)
+
+pattern-catch-all-while-int	check.irrefutable-pattern-condition	-	-	-
+while let _ = 1 { break }
+
+pattern-catch-all-list-rest	check.irrefutable-pattern-condition	-	-	-
+if let [..tail] = [1] { let _ = tail }
+
+pattern-catch-all-while-optional	-	item	Int	-
+pure choose(input: Int?) -> Int { while let item = input { return item }; 0 }
+
+defer-break-cannot-target-outer-loop	check.defer-control-flow	-	-	-
+proc bad() [] { while true { defer { break }; break } }
+
+defer-continue-cannot-target-outer-loop	check.defer-control-flow	-	-	-
+proc bad() [] { while true { defer { continue }; break } }
+
+defer-break-targets-inner-loop	-	-	-	-
+proc fine() [] { defer { while true { break } } }

@@ -9,9 +9,9 @@ use crate::modules::api_spec;
 use crate::modules::net::{NetAgent, NetAgentKey, NetPoolOptions, NetRuntimeOwner};
 use crate::runtime::process::{
     CancellationDecision, CancellationPolicy, ManagedChild, ProcessGroup, ProcessSegmentStatus,
-    ProcessSegmentStatusKind, ProcessStatus, ProcessStatusKind, SignalHandlerGuard, cancel_managed,
-    install_hook_signal_handler, path_bytes, release_to_reaper, signal_snapshot,
-    TimedChildIdentity,
+    ProcessSegmentStatusKind, ProcessStatus, ProcessStatusKind, SignalHandlerGuard, SignalSnapshot,
+    TimedChildIdentity, cancel_managed, install_hook_signal_handler, path_bytes, release_to_reaper,
+    signal_snapshot,
 };
 use crate::runtime::signal::{
     HookSignal, hook_signal_from_number, normalize_hook_signal, signal_rejection_message,
@@ -970,6 +970,7 @@ struct EvaluatorSignalState {
     hook_running: bool,
     primary_forwarded: bool,
     escalated_traced: bool,
+    escalation_serviced: bool,
     shutdown_status: Option<u8>,
     shutdown_force: bool,
     shutdown_complete: bool,
@@ -2090,6 +2091,7 @@ enum LoweredType {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Status,
     Path,
@@ -2103,6 +2105,7 @@ enum LoweredType {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
     Stream,
     Function(CallableKind),
     SchemeCallable,
@@ -2630,6 +2633,7 @@ enum LoweredValue {
     Bytes(Arc<[u8]>),
     BytesView(LoweredBytesView),
     Digest(Box<DigestValue>),
+    FsTree(crate::runtime::value::FsTreeValue),
     Regex(Box<RegexValue>),
     Status(Box<ProcessStatus>),
     Path(PathValue),
@@ -2998,6 +3002,7 @@ impl PartialEq for LoweredValue {
             (Self::BytesView(left), Self::Bytes(right)) => left.as_slice() == right.as_ref(),
             (Self::BytesView(left), Self::BytesView(right)) => left.as_slice() == right.as_slice(),
             (Self::Digest(left), Self::Digest(right)) => left == right,
+            (Self::FsTree(left), Self::FsTree(right)) => left == right,
             (Self::Regex(left), Self::Regex(right)) => left == right,
             (Self::Status(left), Self::Status(right)) => left == right,
             (Self::Path(left), Self::Path(right)) => left == right,
@@ -3501,6 +3506,7 @@ impl LoweredValue {
             Self::Bytes(value) => Value::Bytes(value.to_vec()),
             Self::BytesView(value) => Value::Bytes(value.as_slice().to_vec()),
             Self::Digest(value) => Value::Digest(value),
+            Self::FsTree(value) => Value::FsTree(value),
             Self::Regex(value) => Value::Regex(*value),
             Self::Status(value) => Value::Status(*value),
             Self::Path(value) => Value::Path(value),
@@ -3622,6 +3628,11 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "squeeze",
     "matches",
     "captures",
+    "summary",
+    "nodes",
+    "children",
+    "ancestors",
+    "removal",
     "parse_int",
     "parse_int_decimal",
     "parse_uint",
@@ -3931,7 +3942,8 @@ pub struct Evaluator {
     // error it is reported for.
     pending_traceback: Option<Traceback>,
     unix_next_pid: i64,
-    host_capabilities: Vec<Option<OwnedHostCapability>>,
+    host_capabilities: BTreeMap<usize, OwnedHostCapability>,
+    next_host_capability: usize,
     resource_owner: Arc<()>,
     net_runtime: Option<NetRuntimeOwner>,
     net_agents: FxHashMap<NetAgentKey, NetAgent>,
@@ -4438,7 +4450,6 @@ impl OwnedHostCounts {
 /// belongs to the live slot, so aliases cannot disagree about their lifetime.
 struct OwnedHostCapability { owner_scope: u64, value: HostCapability }
 
-// Root payloads are larger than files; keep released capability slots compact.
 enum HostCapability { Root(Box<FsRootHandle>), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
 
 #[derive(Clone)]
@@ -4604,7 +4615,8 @@ impl Evaluator {
             call_stack: Vec::new(),
             pending_traceback: None,
             unix_next_pid: 1000,
-            host_capabilities: Vec::new(),
+            host_capabilities: BTreeMap::new(),
+            next_host_capability: 0,
             resource_owner: Arc::new(()),
             net_runtime: None,
             net_agents: FxHashMap::default(),
@@ -5095,7 +5107,8 @@ impl Evaluator {
             call_stack: Vec::new(),
             pending_traceback: None,
             unix_next_pid: 1000,
-            host_capabilities: Vec::new(),
+            host_capabilities: BTreeMap::new(),
+            next_host_capability: 0,
             resource_owner: Arc::new(()),
             net_runtime: None,
             net_agents: FxHashMap::default(),
@@ -5193,8 +5206,18 @@ impl Evaluator {
     }
 
     pub(super) fn blocking_wait_abort(&self, span: Span) -> Result<(), RuntimeError> {
-        let escalated =
-            self.signal_state.shutdown_complete && signal_snapshot().escalation.is_some();
+        if !self.signal_state.shutdown_complete {
+            return Ok(());
+        }
+        self.blocking_wait_abort_from_snapshot(span, signal_snapshot())
+    }
+
+    fn blocking_wait_abort_from_snapshot(
+        &self,
+        span: Span,
+        snapshot: SignalSnapshot,
+    ) -> Result<(), RuntimeError> {
+        let escalated = self.signal_state.shutdown_complete && snapshot.escalation.is_some();
         if escalated || self.shutting_down() {
             return Err(self.shutdown_abort_error(span));
         }
@@ -5325,6 +5348,28 @@ impl Evaluator {
         Err(error)
     }
 
+    /// How long a wait that began at `since` may block before it services
+    /// signals again. The longer it has waited, the less often it looks, so an
+    /// idle program is seldom woken. A deadline keeps the short interval.
+    pub(super) fn idle_wait(&self, since: Instant) -> Duration {
+        use crate::runtime::process::{IDLE_WAIT_POLL, WAIT_POLL};
+        if self.within_deadlines.is_empty() {
+            (since.elapsed() / 8).clamp(WAIT_POLL, IDLE_WAIT_POLL)
+        } else {
+            WAIT_POLL
+        }
+    }
+
+    /// [`Self::idle_wait`] for a parallel worker. A deadline or a child fed by
+    /// this evaluator needs attention sooner.
+    pub(super) fn worker_wait(&self, since: Instant) -> Duration {
+        if self.process_handles.is_empty() && self.within_deadlines.is_empty() {
+            self.idle_wait(since)
+        } else {
+            Duration::from_millis(1)
+        }
+    }
+
     fn enter_cleanup_action(&mut self) -> CleanupShield {
         self.cleanup_depth += 1;
         CleanupShield(std::mem::take(&mut self.within_deadlines))
@@ -5446,12 +5491,7 @@ impl Evaluator {
         };
         let primary = hook_signal_from_number(primary_number);
         if let Some(escalation_number) = snapshot.escalation {
-            let escalation = hook_signal_from_number(escalation_number);
-            self.trace_signal_escalate(&primary, &escalation, span);
-            self.kill_active_process_groups();
-            let _ = self.cancel_net_jobs_for_signal(span);
-            self.signal_state.shutdown_status = Some(default_signal_status(&primary));
-            self.signal_state.shutdown_complete = true;
+            self.service_signal_escalation(&primary, escalation_number, span);
             return Ok(());
         }
 
@@ -5578,6 +5618,16 @@ impl Evaluator {
                 }
             }
         }
+    }
+
+    fn service_signal_escalation(&mut self, primary: &HookSignal, escalation: i32, span: Span) {
+        let escalation = hook_signal_from_number(escalation);
+        self.trace_signal_escalate(primary, &escalation, span);
+        self.kill_active_process_groups();
+        let _ = self.cancel_net_jobs_for_signal(span);
+        self.signal_state.shutdown_status = Some(default_signal_status(primary));
+        self.signal_state.shutdown_complete = true;
+        self.signal_state.escalation_serviced = true;
     }
 
     fn execute_signal_hook(&mut self, hook: &RegisteredSignalHook) -> Result<Flow, RuntimeError> {
@@ -8387,12 +8437,14 @@ impl Evaluator {
     fn push_host_capability(&mut self, value: HostCapability) -> i64 {
         let owner_scope = self.current_scope_id();
         self.register_owned_resource(owner_scope, ResourceKind::Capability);
-        self.host_capabilities.push(Some(OwnedHostCapability { owner_scope, value }));
-        self.host_capabilities.len() as i64
+        let index = self.next_host_capability;
+        self.next_host_capability += 1;
+        self.host_capabilities.insert(index, OwnedHostCapability { owner_scope, value });
+        self.next_host_capability as i64
     }
 
     fn take_host_capability(&mut self, index: usize) -> Option<HostCapability> {
-        let owned = self.host_capabilities.get_mut(index)?.take()?;
+        let owned = self.host_capabilities.remove(&index)?;
         self.forget_owned_resource(owned.owner_scope, ResourceKind::Capability);
         Some(owned.value)
     }
@@ -8449,10 +8501,10 @@ impl Evaluator {
 
     fn release_owned_capabilities(&mut self, scope: u64) {
         if self.owned_resource_count(scope, ResourceKind::Capability) == 0 { return; }
-        for index in (0..self.host_capabilities.len()).rev() {
-            if self.host_capabilities[index].as_ref().is_some_and(|live| live.owner_scope == scope)
-                && let Some(HostCapability::Lock(file)) = self.take_host_capability(index)
-            { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
+        let owned: Vec<usize> = self.host_capabilities.iter().rev()
+            .filter(|(_, live)| live.owner_scope == scope).map(|(index, _)| *index).collect();
+        for index in owned {
+            if let Some(HostCapability::Lock(file)) = self.take_host_capability(index) { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
         }
         for _ in crate::modules::ssh::take_scope(&self.resource_owner, scope) {
             self.forget_owned_resource(scope, ResourceKind::Capability);
@@ -8547,7 +8599,7 @@ impl Evaluator {
         let owner = match resource {
             OwnedHostResource::Process(id) => self.process_handles.get(&id).map(|live| live.owner_scope),
             OwnedHostResource::Net(id) => self.net_jobs.get(&id).map(|live| live.owner_scope),
-            OwnedHostResource::Capability(index) => self.host_capabilities.get(index).and_then(Option::as_ref).map(|live| live.owner_scope),
+            OwnedHostResource::Capability(index) => self.host_capabilities.get(&index).map(|live| live.owner_scope),
             OwnedHostResource::Ssh(id) => crate::modules::ssh::owner_scope(id, &self.resource_owner),
         };
         let Some(owner) = owner else { return; };
@@ -8555,7 +8607,7 @@ impl Evaluator {
         let kind = match resource {
             OwnedHostResource::Process(id) => { self.process_handles.get_mut(&id).expect("live owner checked").owner_scope = target; ResourceKind::Activity }
             OwnedHostResource::Net(id) => { self.net_jobs.get_mut(&id).expect("live owner checked").owner_scope = target; ResourceKind::Activity }
-            OwnedHostResource::Capability(index) => { self.host_capabilities[index].as_mut().expect("live owner checked").owner_scope = target; ResourceKind::Capability }
+            OwnedHostResource::Capability(index) => { self.host_capabilities.get_mut(&index).expect("live owner checked").owner_scope = target; ResourceKind::Capability }
             OwnedHostResource::Ssh(id) => { crate::modules::ssh::transfer(id, &self.resource_owner, target); ResourceKind::Capability }
         };
         self.forget_owned_resource(owner, kind);
@@ -10012,13 +10064,13 @@ fn append_path_component(prefix: &[u8], component: &[u8]) -> Vec<u8> {
     output
 }
 
-fn component_has_glob_meta(component: &[u8]) -> bool {
+pub(crate) fn component_has_glob_meta(component: &[u8]) -> bool {
     component
         .iter()
         .any(|byte| matches!(byte, b'*' | b'?' | b'['))
 }
 
-fn glob_component_matches(pattern: &[u8], name: &[u8]) -> bool {
+pub(crate) fn glob_component_matches(pattern: &[u8], name: &[u8]) -> bool {
     glob_component_matches_inner(pattern, name)
 }
 
@@ -10960,10 +11012,7 @@ mod capture_transfer_tests {
             }
             if let Some((capability_index, expected_scope)) = self.expected_capability_scope {
                 assert_eq!(
-                    evaluator.host_capabilities[capability_index]
-                        .as_ref()
-                        .expect("captured capability remains live")
-                        .owner_scope,
+                    evaluator.host_capabilities[&capability_index].owner_scope,
                     expected_scope
                 );
             }
@@ -11024,7 +11073,7 @@ mod capture_transfer_tests {
         assert_eq!(evaluator.owned_streams[&outer_id].owner_scope, root_scope);
         assert!(evaluator.pending_stream_captures.is_empty());
         assert_eq!(evaluator.owned_streams[&inner_id].owner_scope, root_scope);
-        assert_eq!(evaluator.host_capabilities[0].as_ref().unwrap().owner_scope, root_scope);
+        assert_eq!(evaluator.host_capabilities[&0].owner_scope, root_scope);
         *self_stream.lock().expect("test stream holder") = None;
         evaluator.exit_owned_host_scope(child_scope).unwrap();
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
@@ -11151,18 +11200,12 @@ mod capture_transfer_tests {
         let foreign_scope = foreign_evaluator.owned_streams[&foreign_owner.id].owner_scope;
         evaluator.transfer_owned_host_resources_in_stream(&foreign_stream, root_scope);
         assert_eq!(
-            evaluator.host_capabilities[foreign_capability]
-                .as_ref()
-                .unwrap()
-                .owner_scope,
+            evaluator.host_capabilities[&foreign_capability].owner_scope,
             root_scope
         );
         assert_eq!(foreign_evaluator.owned_streams[&foreign_owner.id].owner_scope, foreign_scope);
         assert_eq!(
-            evaluator.host_capabilities[foreign_capture_capability]
-                .as_ref()
-                .unwrap()
-                .owner_scope,
+            evaluator.host_capabilities[&foreign_capture_capability].owner_scope,
             child_scope
         );
 
@@ -11173,15 +11216,38 @@ mod capture_transfer_tests {
         });
         evaluator.transfer_owned_host_resources_in_stream(&missing_stream, root_scope);
         assert_eq!(
-            evaluator.host_capabilities[missing_capability]
-                .as_ref()
-                .unwrap()
-                .owner_scope,
+            evaluator.host_capabilities[&missing_capability].owner_scope,
             root_scope
         );
         assert_eq!(missing_stream.owner().unwrap().id, u64::MAX);
         assert_eq!(evaluator.current_scope_id(), child_scope);
         evaluator.exit_owned_host_scope(child_scope).unwrap();
+    }
+
+    #[test]
+    fn closed_capabilities_leave_no_entry_and_no_reusable_identity() {
+        use crate::modules::net_socket::NetSocket;
+        let mut evaluator = Evaluator::new(Vec::new());
+        let scope = evaluator.current_scope_id();
+        let open = |evaluator: &mut Evaluator| {
+            let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+            evaluator.push_host_capability(HostCapability::Socket(NetSocket::Udp(socket))) as usize - 1
+        };
+        let kept = open(&mut evaluator);
+        let mut closed = BTreeSet::new();
+        for _ in 0..1000 {
+            let index = open(&mut evaluator);
+            assert!(evaluator.take_host_capability(index).is_some());
+            assert!(closed.insert(index), "identity {index} was given out twice");
+            assert_eq!(evaluator.host_capabilities.len(), 1);
+        }
+        let fresh = open(&mut evaluator);
+        for index in closed {
+            assert!(evaluator.take_host_capability(index).is_none());
+        }
+        assert!(evaluator.host_capabilities.keys().eq([&kept, &fresh]));
+        evaluator.release_owned_capabilities(scope);
+        assert!(evaluator.host_capabilities.is_empty());
     }
 
     #[test]
@@ -11224,7 +11290,7 @@ mod capture_transfer_tests {
         assert_eq!(error.kind, "stream-capture-active");
         assert_eq!(evaluator.current_scope_id(), root_scope);
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
-        assert!(evaluator.host_capabilities[0].is_none());
+        assert!(!evaluator.host_capabilities.contains_key(&0));
         assert_eq!(evaluator.owned_streams[&owner_id].owner_scope, root_scope);
         drop(guard);
         assert!(evaluator.finish_owned_resources().is_none());
@@ -11272,7 +11338,7 @@ mod capture_transfer_tests {
         assert_eq!(error.kind, "stream-state");
         assert_eq!(evaluator.current_scope_id(), root_scope);
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
-        assert!(evaluator.host_capabilities[0].is_none());
+        assert!(!evaluator.host_capabilities.contains_key(&0));
         assert!(!evaluator.owned_scope_counts.contains_key(&child_scope));
     }
 }

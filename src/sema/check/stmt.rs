@@ -1686,7 +1686,7 @@ fn expression_cardinality_uncached(
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }
@@ -2166,7 +2166,7 @@ fn expr_control_flow_inner(
         | ArenaExprKind::Run(_)
         | ArenaExprKind::Spawn(_)
         | ArenaExprKind::Wait(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::ValueBlock(_)
         | ArenaExprKind::ErrorContext { .. } => eager_expr_children_control_flow(arena, id, facts),
@@ -5154,7 +5154,7 @@ impl Checker {
         self.publish_parameter_types(arena, def);
         for (index, (name, span, ty, schema)) in param_types.into_iter().enumerate() {
             let mut binding = Binding::new(ty, false);
-            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index);
+            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index, matches!(binding.ty, Type::Any));
             binding.schemas = super::BindingSchemaFacts { expectation: schema.clone(), origin: schema };
             self.define(name, binding, span);
         }
@@ -5360,7 +5360,7 @@ impl Checker {
         for (index, (name, span, ty, schema)) in param_types.into_iter().enumerate() {
             let mut binding = Binding::new(ty, false);
             binding.schemas = super::BindingSchemaFacts { expectation: schema.clone(), origin: schema };
-            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index);
+            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index, matches!(binding.ty, Type::Any));
             self.define(name, binding, span);
         }
         self.check_value_block_arena(arena, source, def.body, &Type::Unit);
@@ -5756,7 +5756,7 @@ impl Checker {
             | ArenaExprKind::Spawn(_)
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -6898,7 +6898,7 @@ impl Checker {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -7183,7 +7183,7 @@ impl Checker {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Loop { .. }
@@ -8033,7 +8033,7 @@ impl Checker {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -8161,7 +8161,7 @@ pub(super) fn tail_expr_uses_result_context_arena(arena: &ArenaProgram, expr: Ex
         | ArenaExprKind::Spawn(_)
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }
@@ -8323,7 +8323,7 @@ fn statement_tail_needs_value_context_arena(arena: &ArenaProgram, expr: ExprId) 
         | ArenaExprKind::Spawn(_)
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { schema: Some(_), .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { schema: Some(_), .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }

@@ -191,7 +191,7 @@ def stageSchema : List TagSchema := [
   ⟨"Fold", 14, .stage, [.word .slot, .word .slot, .word .expr, .block true (.many (.word .stmt)), .word .expr]⟩,
   ⟨"ReduceBy", 15, .stage, [.word .slot, .block true (.many (.word .stmt)), .word .expr, .choice [0, 1, 2] [.seq [], .seq [], .seq []], .choice [0, 1] [.seq [], .word .expr]]⟩,
   ⟨"ReduceByConfigured", 16, .stage, [.word .slot, .block true (.many (.word .stmt)), .word .expr, .word .expr]⟩,
-  ⟨"ParMap", 17, .stage, [.word .slot, .choice [0, 1] [.seq [], .word .expr], .word .expr]⟩,
+  ⟨"ParMap", 17, .stage, [.word .slot, .choice [0, 1] [.seq [], .word .expr], .word .expr, .choice [0, 1] [.seq [], .seq []]]⟩,
   ⟨"ParMapBlock", 18, .stage, [.word .slot, .block true (.many (.word .stmt)), .choice [0, 1] [.seq [], .word .expr], .word .expr]⟩,
   ⟨"ParMapFlatMapReduceBy", 19, .stage, [.word .slot, .choice [0, 1] [.seq [], .block true (.many (.word .stmt))], .choice [0, 1] [.seq [], .word .expr], .word .expr, .choice [0, 1] [.seq [], .seq []], .word .slot, .block true (.many (.word .stmt)), .word .expr, .choice [0, 1, 2] [.seq [], .seq [], .seq []]]⟩,
   ⟨"Tee", 20, .stage, [.word .slot, .block true (.many (.word .stmt))]⟩,

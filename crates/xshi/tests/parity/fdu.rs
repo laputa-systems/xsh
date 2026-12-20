@@ -115,7 +115,8 @@ fn delete_confirmation_shows_root_and_entry_counts_and_leaves_unconfirmed_marks(
             sh.keys(key::TAB);
             sh.keys(key::CTRL_R);
             sh.wait_screen_contains("Permanently delete 1 item (3 entries,");
-            sh.frame("confirm");
+            sh.frame_rows_containing("confirm", "Permanently delete");
+            sh.frame_rows_containing("marked", "Marked 1 item");
             sh.keys(key::ESC);
             sh.wait_until_absent("Permanently delete");
             sh.frame("cancelled");

@@ -468,6 +468,7 @@ impl Checker {
             Type::TcpListener => Some(MethodReceiver::TcpListener),
             Type::TcpConnection => Some(MethodReceiver::TcpConnection),
             Type::UdpSocket => Some(MethodReceiver::UdpSocket),
+            Type::HttpStream => Some(MethodReceiver::HttpStream),
             _ => None,
         };
         if let Some(receiver) = socket_receiver {
@@ -521,6 +522,21 @@ impl Checker {
                 source,
                 call_source.clone(),
                 MethodReceiver::Digest,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
+        if base_ty == Type::FsTree {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                MethodReceiver::FsTree,
                 name,
                 args,
                 span,

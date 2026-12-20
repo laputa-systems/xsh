@@ -1,0 +1,127 @@
+== frame loaded cursor=7,28
+|testuser@<HOST> ~ $ cd project
+|denv: loading .envrc
+|denv: loading .env
+|denv: +DENV_OPTIONAL +DENV_SEEN
+|testuser@<HOST> ~/project $ echo $DENV_SEEN
+|first
+|
+|testuser@<HOST> ~/project $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+== frame blocked cursor=15,30
+|testuser@<HOST> ~ $ cd project
+|denv: loading .envrc
+|denv: loading .env
+|denv: +DENV_OPTIONAL +DENV_SEEN
+|testuser@<HOST> ~/project $ echo $DENV_SEEN
+|first
+|
+|testuser@<HOST> ~/project $ echo DENV_OPTIONAL=second > .env
+|
+|testuser@<HOST> ~/project $ denv reload
+|denv: <HOME>/project/.env is blocked. Run `denv allow` to trust it.
+|denv: -DENV_OPTIONAL -DENV_SEEN
+|testuser@<HOST> ~/project * $ echo =$DENV_SEEN=
+|==
+|
+|testuser@<HOST> ~/project * $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 denv
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0  *
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@15 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0  *
+== frame reapproved cursor=23,28
+|denv: loading .envrc
+|denv: loading .env
+|denv: +DENV_OPTIONAL +DENV_SEEN
+|testuser@<HOST> ~/project $ echo $DENV_SEEN
+|first
+|
+|testuser@<HOST> ~/project $ echo DENV_OPTIONAL=second > .env
+|
+|testuser@<HOST> ~/project $ denv reload
+|denv: <HOME>/project/.env is blocked. Run `denv allow` to trust it.
+|denv: -DENV_OPTIONAL -DENV_SEEN
+|testuser@<HOST> ~/project * $ echo =$DENV_SEEN=
+|==
+|
+|testuser@<HOST> ~/project * $ denv allow
+|denv: allowed <HOME>/project/.envrc
+|denv: allowed <HOME>/project/.env
+|denv: loading .envrc
+|denv: loading .env
+|denv: +DENV_OPTIONAL +DENV_SEEN
+|testuser@<HOST> ~/project $ echo $DENV_SEEN
+|second
+|
+|testuser@<HOST> ~/project $
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 denv
+@11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@11 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0  *
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0  *
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 denv
+@20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+== frame other_path cursor=23,30
+|denv: -DENV_OPTIONAL -DENV_SEEN
+|testuser@<HOST> ~/project * $ echo =$DENV_SEEN=
+|==
+|
+|testuser@<HOST> ~/project * $ denv allow
+|denv: allowed <HOME>/project/.envrc
+|denv: allowed <HOME>/project/.env
+|denv: loading .envrc
+|denv: loading .env
+|denv: +DENV_OPTIONAL +DENV_SEEN
+|testuser@<HOST> ~/project $ echo $DENV_SEEN
+|second
+|
+|testuser@<HOST> ~/project $ echo 'dotenv_if_exists ../other || true' > .envrc
+|
+|testuser@<HOST> ~/project $ denv allow
+|denv: allowed <HOME>/project/.envrc
+|denv: allowed <HOME>/project/.env
+|denv: loading .envrc
+|denv: loading .env
+|denv: dotenv_if_exists only accepts the discovered .env
+|denv: .envrc rejected: dotenv_if_exists only accepts the discovered .env
+|denv: -DENV_OPTIONAL -DENV_SEEN
+|testuser@<HOST> ~/project * $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@1 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0  *
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0  *
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 denv
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@13 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@13 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'dotenv_if_exists ../other || true'
+@13 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 denv
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/project
+@23 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0  *

@@ -1321,7 +1321,7 @@ fn link_plain_type(ty: &Type) -> bool {
     if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::EnvPathList
         | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
         | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
-        | Type::TcpListener | Type::TcpConnection | Type::UdpSocket) || ty.contains_inference() || ty.contains_recovery() {
+        | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream) || ty.contains_inference() || ty.contains_recovery() {
         return false;
     }
     let mut plain = true;
@@ -7578,6 +7578,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::Str => Type::Str,
         LoweredType::Bytes => Type::Bytes,
         LoweredType::Digest => Type::Digest,
+        LoweredType::FsTree => Type::FsTree,
         LoweredType::Regex => Type::Regex,
         LoweredType::Status => Type::Status,
         LoweredType::Path => Type::Path,
@@ -7591,6 +7592,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::TcpListener => Type::TcpListener,
         LoweredType::TcpConnection => Type::TcpConnection,
         LoweredType::UdpSocket => Type::UdpSocket,
+        LoweredType::HttpStream => Type::HttpStream,
         LoweredType::Stream => Type::Stream(Box::new(Type::Any)),
         LoweredType::Function(kind) => Type::Function(kind),
         LoweredType::SchemeCallable => return None,
@@ -7716,6 +7718,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::Str => LoweredType::Str,
         Type::Bytes => LoweredType::Bytes,
         Type::Digest => LoweredType::Digest,
+        Type::FsTree => LoweredType::FsTree,
         Type::Regex => LoweredType::Regex,
         Type::Status => LoweredType::Status,
         Type::Path => LoweredType::Path,
@@ -7729,6 +7732,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::TcpListener => LoweredType::TcpListener,
         Type::TcpConnection => LoweredType::TcpConnection,
         Type::UdpSocket => LoweredType::UdpSocket,
+        Type::HttpStream => LoweredType::HttpStream,
         Type::Stream(_) => LoweredType::Stream,
         Type::Set(_) => LoweredType::Set,
         Type::Function(kind) => LoweredType::Function(*kind),
@@ -9759,7 +9763,7 @@ impl<'a> FullDecoder<'a> {
     fn slot_holds_plain_data(&self, slot: usize) -> Result<bool, IrVerifyError> {
         fn plain(ty: &Type) -> bool {
             match ty {
-                Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest
+                Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree
                 | Type::Path => true,
                 Type::List(item) | Type::Set(item) | Type::Optional(item) => plain(item),
                 Type::Map(key, value) => plain(key) && plain(value),
@@ -10554,7 +10558,7 @@ impl<'a> FullDecoder<'a> {
         let instruction_range = self.store.driver_instruction_range(step_index)?;
         let owner = driver_owner(step_index)
             .map_err(|_| IrVerifyError::new("binding writer owner is invalid"))?;
-        let decoder = FullDecoder {
+        let mut decoder = FullDecoder {
             unavailable_slot: None,
             store: self.store,
             owner,
@@ -10577,6 +10581,7 @@ impl<'a> FullDecoder<'a> {
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
+        if let Some(prefix) = &self.producer_prefix { prefix.share_owner_structure(&mut decoder)?; }
         let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
         match step.tag {
             FullDriverTag::Let => {
@@ -12571,9 +12576,7 @@ impl<'a> FullDecoder<'a> {
             CheckedValueBlockResult::Unit => Err(IrVerifyError::new(
                 "checked value block without a tail has an incompatible type",
             )),
-            CheckedValueBlockResult::DoesNotComplete => Err(IrVerifyError::new(
-                "checked value block has no value tail",
-            )),
+            CheckedValueBlockResult::DoesNotComplete => Ok(()),
         }
     }
 
@@ -12811,7 +12814,7 @@ impl<'a> FullDecoder<'a> {
         for arm in &mut arms {
             let (pattern, guard, value) = arm?;
             let value = value.raw() as usize;
-            arm_values.push(value);
+            arm_values.push((pattern.raw(), guard.is_some(), value));
             match self.checked_pattern_view(pattern.raw())? {
                 schema::PatternView::Literal(literal)
                     if literal.materialize()? == LoweredValue::Null && guard.is_none() =>
@@ -12852,8 +12855,16 @@ impl<'a> FullDecoder<'a> {
                 expected,
             );
         }
-        for value in arm_values {
-            self.checked_expression_matches_type(value, expected)?;
+        let mut subject_type = self.derive_checked_expression_type(subject as usize)?;
+        for (pattern, guarded, value) in arm_values {
+            let bound_type = match self.expression_view(value)? {
+                schema::ExprView::Param(slot) => self.checked_pattern_bound_type(pattern, slot, subject_type.as_ref())?,
+                _ => None,
+            };
+            if bound_type.is_none_or(|bound| !self.checked_type_fits(&bound, expected)) {
+                self.checked_expression_matches_type(value, expected)?;
+            }
+            subject_type = self.subject_after_arm(pattern, guarded, subject_type)?;
         }
         Ok(())
     }
@@ -13044,6 +13055,12 @@ impl<'a> FullDecoder<'a> {
             {
                 return self.immutable_callable_matches_type(instruction, slot, expected);
             }
+            if actual.is_none()
+                && let Some(prefix) = &self.producer_prefix
+                && let Some(subject) = prefix.immutable_match_subject(self, instruction, slot)?
+            {
+                return self.checked_expression_matches_type(subject, expected);
+            }
             return Err(IrVerifyError::new(
                 "checked callable expression slot disagrees with its expected type",
             ));
@@ -13169,6 +13186,15 @@ impl<'a> FullDecoder<'a> {
                         "checked null expression has an incompatible expected type",
                     ))
                 }
+            }
+            schema::ExprView::List(values) => {
+                let Type::List(item) = expected else {
+                    return Err(IrVerifyError::new("checked list literal has a non-list expected type"));
+                };
+                for value in values {
+                    self.checked_expression_matches_type(value?.raw() as usize, item)?;
+                }
+                Ok(())
             }
             // An empty map has no entries from which to infer key or value types.
             schema::ExprView::EmptyMap => {
@@ -13360,7 +13386,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::PathFmtString { .. }
             | schema::ExprView::Glob { .. }
             | schema::ExprView::RecordUpdate { .. }
-            | schema::ExprView::List(_)
             | schema::ExprView::ListBuild(_)
             | schema::ExprView::Range { .. }
             | schema::ExprView::Tag { .. }
@@ -14244,19 +14269,14 @@ impl<'a> FullDecoder<'a> {
             let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false); };
             let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
             let Some(Type::Callable(export)) = module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type) else { return Ok(false); };
-            // A typed proc parameter with no effect annotation can receive an
-            // export with known effects. Prove the signature from that export.
-            let contextual_proc = module.exact
-                && callable.kind == crate::sema::types::CallableKind::Proc
-                && matches!(callable.sig.effects.contract(), crate::sema::effects::EffectContract::Unknown)
-                && export.kind == callable.kind
-                && export.sig.params == callable.sig.params
-                && export.sig.return_ty == callable.sig.return_ty;
+            // A destination callable type may allow more effects than the export
+            // declares. Prove that the export itself fits that destination.
+            let contextual = module.exact && self.store.semantic.callable_type_fits(&export, callable);
             return Ok(match registered {
-                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual_proc),
+                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual),
                 // An interned export signature gives the field a full callable
                 // type. Verify that signature against the same module export.
-                Type::Callable(source) => contextual_proc && *source == export,
+                Type::Callable(source) => contextual && *source == export,
                 _ => false,
             });
         }
@@ -15117,7 +15137,7 @@ impl<'a> FullDecoder<'a> {
                 if fact.function_ref().is_some() {
                     return Err(IrVerifyError::new("prepared constant fact carries unrelated contract evidence"));
                 }
-                verify_schemes::ensure_substitution_type(&ty)?;
+                verify_schemes::ensure_closed_type(&ty)?;
                 let mut budget = constant_budget.borrow_mut();
                 let budget = budget.get_or_insert_with(|| verify_schemes::SchemeInstantiationBudget::for_prepared_constants(self.store, self.prepared_constant_work.get()));
                 self.verify_prepared_constant_type(value, &ty, &mut |amount| budget.charge(amount))?;
@@ -18949,6 +18969,13 @@ impl<'a> FullDecoder<'a> {
         Ok(match stage {
             S::Where { .. } | S::WhereBlock { .. } | S::SortBy { .. } | S::UniqueBy { .. }
             | S::Tee { .. } | S::Take(_) | S::Drop(_) | S::Repeat { .. } | S::Sort { .. } | S::Shuffle { .. } => stream(item),
+            S::ParMap { value, settle: true, .. } => {
+                let item = expression_type(value.raw() as usize)?;
+                if item.as_ref().is_some_and(|item| !item.is_result()) {
+                    return Err(IrVerifyError::new("settled par-map item is not a Result"));
+                }
+                stream(item)
+            }
             S::Map { value, .. } | S::MapBlock { value, .. } | S::ParMap { value, .. } | S::ParMapBlock { value, .. } => stream(expression_type(value.raw() as usize)?),
             S::FlatMap { value, .. } | S::FlatMapBlock { value, .. } => stream(expression_type(value.raw() as usize)?.and_then(|ty| ty.iteration_item_type())),
             S::TextLines => stream(Some(Type::Str)),
@@ -22305,7 +22332,7 @@ impl FullVerifier {
                 if fact.function_ref().is_some() {
                     return Err(IrVerifyError::new("prepared constant fact carries unrelated contract evidence"));
                 }
-                verify_schemes::ensure_substitution_type(ty)?;
+                verify_schemes::ensure_closed_type(ty)?;
             }
             if (structured_error != (store.tags[instruction] == FullTag::ExprError))
                 && !(structured_error && generic_call_result)
@@ -24446,7 +24473,7 @@ lowered_value_schema! {
         Self::OmittedArgument => {
             return Err(IrBuildError::format("omitted_argument_literal", None, 0, 0));
         },
-        Self::Digest(_)
+        Self::Digest(_) | Self::FsTree(_)
         | Self::Status(_)
         | Self::EnvPathList(_)
         | Self::FsEntry(_)
@@ -26032,6 +26059,7 @@ pipeline_stage_schema! {
         slot: usize,
         jobs: Option<BuildExprId>,
         value: BuildExprId,
+        settle: bool,
     };
     ParMapBlock struct {
         slot: usize,
@@ -39823,6 +39851,7 @@ for _ in range(2) {
                 slot: 12,
                 jobs: Some(expression(1)),
                 value: expression(0),
+                settle: true,
             },
             LoweredPipelineStage::ParMapBlock {
                 slot: 13,
@@ -62799,6 +62828,7 @@ proc local() [env, error] -> Int {
             (LoweredType::Str, Type::Str),
             (LoweredType::Bytes, Type::Bytes),
             (LoweredType::Digest, Type::Digest),
+            (LoweredType::FsTree, Type::FsTree),
             (LoweredType::Regex, Type::Regex),
             (LoweredType::Status, Type::Status),
             (LoweredType::Path, Type::Path),

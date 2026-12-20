@@ -1157,14 +1157,16 @@ fn signal_storm_runner_sigkill_runs_no_cleanup_and_leaves_owned_groups_running()
     let pid = child.id() as i32;
     let started = Instant::now();
     let mut owned = Vec::new();
+    let mut groups = Vec::new();
     while started.elapsed() < EXIT_CAP {
-        owned = live_tagged_processes(&tag).into_iter().filter(|(found, _)| *found != pid).collect();
-        if markers_dir.join("ready").exists() && owned.len() == 3 {
+        owned = live_tagged_processes(&tag).into_iter().filter(|(found, _)| *found != pid).collect::<Vec<_>>();
+        groups = owned.iter().map(|(found, _)| process_group(*found)).collect();
+        let grouped = groups.iter().all(|group| group.is_some_and(|group| group != pid));
+        if markers_dir.join("ready").exists() && owned.len() == 3 && grouped {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let groups: Vec<_> = owned.iter().map(|(found, _)| process_group(*found)).collect();
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }

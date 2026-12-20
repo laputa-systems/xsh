@@ -15,6 +15,15 @@ use crate::syntax::arena::{
 };
 use xsh_registry::types::BuiltinTypeName;
 
+// The generic producer requires the entire payload to fit one error domain.
+// Ordinary assignability asks a different question of an un-narrowed union.
+pub(super) fn producer_error_domain_fits(actual: &Type, domain: &Type) -> bool {
+    match actual.unvalidated() {
+        Type::Union(members) => members.iter().all(|member| producer_error_domain_fits(member, domain)),
+        actual => actual.matches_expected(domain),
+    }
+}
+
 /// The `.require(T)` spelling of a target type a dynamic-boundary fix can
 /// name. Structural records, nominal errors, handles, and callables have no
 /// spelling that is independent of the declaration in scope, so they get none.
@@ -169,6 +178,7 @@ impl Checker {
             }
         }
         self.propagating_error_spans.insert(span);
+        self.record_producer_propagation(&err, span);
         let inferring = self.inferred_returns.is_some()
             && self.boundary.current_return == Some(super::ReturnContext::Function(Type::Unknown));
         if inferring {
@@ -316,6 +326,17 @@ impl Checker {
         }
     }
 
+    fn record_producer_propagation(&mut self, error: &Type, span: Span) {
+        if matches!(self.boundary.current_return, Some(super::ReturnContext::Producer))
+            && let Some(owner) = self.boundary.effect_owner
+        {
+            let errors = self.producer_propagations.entry(owner).or_default().entry(span).or_default();
+            if !errors.contains(error) {
+                errors.push(error.clone());
+            }
+        }
+    }
+
     fn record_statement_propagation_context(
         &mut self,
         error: &Type,
@@ -373,6 +394,7 @@ impl Checker {
         };
         self.require_effect(Effect::Error, span, subject);
         if self.boundary.retry_attempt_depth == 0 {
+            self.record_producer_propagation(error, span);
             self.record_statement_propagation_context(error, span);
             return;
         }

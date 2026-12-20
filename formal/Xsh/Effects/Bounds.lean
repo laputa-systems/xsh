@@ -293,6 +293,11 @@ def admissibleDeclaration (file : ModuleOrder.FileProblem n) (owner : Fin n) : D
   | .declared promise => acceptsDeclaration file owner promise
   | .inferred | .unrestricted => true
 
+/-- The retry form itself adds Time exactly when it has a written delay.
+    Effects of evaluating the delays and the attempt body are separate. -/
+def retryDelayRequirement (delayCount : Nat) : EffectBound n :=
+  .known (.finite (Xsh.Core.EffectSet.ofList (if delayCount == 0 then [] else [.time])))
+
 end Xsh.Semantics.Effects.Bounds
 
 namespace Xsh.Effects.Bounds

@@ -357,7 +357,7 @@ impl Analyzer<'_> {
                     | ArenaExprKind::ValuePipelineCall { .. }
                     | ArenaExprKind::Pipeline { .. }
                     | ArenaExprKind::StructuredPipeline { .. }
-                    | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                    | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                     | ArenaExprKind::Convert { .. }
             ) {
                 return None;
@@ -377,6 +377,7 @@ impl Analyzer<'_> {
             Type::TcpListener => ManagedResource::TcpListener,
             Type::TcpConnection => ManagedResource::TcpConnection,
             Type::UdpSocket => ManagedResource::UdpSocket,
+            Type::HttpStream => ManagedResource::HttpStream,
             _ => return None,
         };
         if resource == ManagedResource::Stream {
@@ -742,7 +743,7 @@ impl Analyzer<'_> {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Retry { .. }

@@ -88,3 +88,54 @@ test test_crypto_ed25519_rejects_malformed_keys_and_lengths {
     "crypto-ed25519-public-key",
   )
 }
+
+type HmacVector = {key: Bytes, message: Bytes, tag: Str}
+
+pure rfc4231_vectors() -> Result[List[HmacVector]] {
+  let long_key = b"\xaa".repeat(131)?
+  Ok([
+    {key: b"\x0b".repeat(20)?, message: b"Hi There", tag: "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"},
+    {key: b"Jefe", message: b"what do ya want for nothing?", tag: "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"},
+    {key: b"\xaa".repeat(20)?, message: b"\xdd".repeat(50)?, tag: "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"},
+    {
+      key: b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19",
+      message: b"\xcd".repeat(50)?,
+      tag: "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+    },
+    {
+      key: long_key,
+      message: b"Test Using Larger Than Block-Size Key - Hash Key First",
+      tag: "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+    },
+    {
+      key: long_key,
+      message: b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+      tag: "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+    },
+  ])
+}
+
+test test_crypto_hmac_sha256_matches_rfc4231 {
+  for vector in rfc4231_vectors()? {
+    let tag = crypto.hmac_sha256(vector.key, vector.message)?
+    assert tag.hex() == vector.tag
+    assert crypto.hmac_sha256_verify(key: vector.key, message: vector.message, tag: tag.base64().base64_decode()?)?
+  }
+  assert crypto.hmac_sha256(b"", b"")? != hash.sha256(b"")
+}
+
+test test_crypto_hmac_sha256_verify_refuses_any_other_tag {
+  let key = b"\x0c".repeat(20)?
+  let message = b"Test With Truncation"
+  let tag = crypto.hmac_sha256(key, message)?.base64().base64_decode()?
+  # RFC 4231 case 5 publishes only the first 16 bytes of this tag.
+  assert tag[..16].hex() == "a3b6167473100ee06e0c796c2955552b"
+  assert crypto.hmac_sha256_verify(key, message, tag)?
+  assert !crypto.hmac_sha256_verify(key, message, tag[..16])?
+  assert !crypto.hmac_sha256_verify(key, message, b"")?
+  assert !crypto.hmac_sha256_verify(key, message, bytes.concat([tag, b"\x00"]))?
+  assert !crypto.hmac_sha256_verify(key, message, bytes.concat([b"\x00", tag[1..]]))?
+  assert !crypto.hmac_sha256_verify(key, message, bytes.concat([tag[..31], b"\x00"]))?
+  assert !crypto.hmac_sha256_verify(b"other", message, tag)?
+  assert !crypto.hmac_sha256_verify(key, b"other", tag)?
+}

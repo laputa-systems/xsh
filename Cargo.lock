@@ -554,6 +554,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fz"
+version = "0.1.0"
+source = "git+https://github.com/laputa-systems/fz?rev=da1b2ff6aebe2705318f77cb9c82d52460ae6989#da1b2ff6aebe2705318f77cb9c82d52460ae6989"
+dependencies = [
+ "laputa-rustix",
+ "libc",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2652,6 +2661,7 @@ dependencies = [
  "walkdir",
  "xsh-allocator",
  "xsh-archive",
+ "xsh-fs",
  "xsh-net",
  "xsh-registry",
  "xsh-root",
@@ -2691,6 +2701,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "xsh-fs"
+version = "0.0.1"
+dependencies = [
+ "crossbeam-deque",
+ "laputa-rustix",
+ "libc",
+ "rustc-hash",
+ "tempfile",
+]
+
+[[package]]
 name = "xsh-fuzz"
 version = "0.0.1"
 dependencies = [
@@ -2714,6 +2735,7 @@ dependencies = [
  "h12tiny-client",
  "http",
  "http-body-util",
+ "httparse",
  "laputa-async-executor",
  "laputa-async-io",
  "laputa-async-net",
@@ -2752,6 +2774,7 @@ dependencies = [
 name = "xshi"
 version = "0.0.1"
 dependencies = [
+ "fz",
  "laputa-ptytest",
  "laputa-rustix",
  "libc",
@@ -2760,6 +2783,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "xsh",
+ "xsh-fs",
  "xsh-root",
 ]
 

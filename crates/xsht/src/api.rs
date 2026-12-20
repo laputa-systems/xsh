@@ -879,6 +879,7 @@ fn module_signature(module: &str, function: &str, signature: &ModuleFnSig) -> St
     });
     let params = match signature.binding {
         xsh::api::ImplBinding::Schema(_) => format!("{params}, T"),
+        xsh::api::ImplBinding::TypeConstant => "T".to_string(),
         _ => params,
     };
     format!(
@@ -939,6 +940,7 @@ fn render_type(ty: &Type) -> String {
         Type::Str => "Str".to_string(),
         Type::Bytes => "Bytes".to_string(),
         Type::Digest => "Digest".to_string(),
+        Type::FsTree => "FsTree".to_string(),
         Type::Regex => "Regex".to_string(),
         Type::Path => "Path".to_string(),
         Type::List(inner) => format!("List[{}]", render_type(inner)),
@@ -988,6 +990,7 @@ fn render_type(ty: &Type) -> String {
         Type::TcpListener => "TcpListener".to_string(),
         Type::TcpConnection => "TcpConnection".to_string(),
         Type::UdpSocket => "UdpSocket".to_string(),
+        Type::HttpStream => "HttpStream".to_string(),
         Type::Unit => "Unit".to_string(),
         Type::Tag(name) => name.to_string(),
         Type::Optional(inner) => format!("{}?", render_type(inner)),

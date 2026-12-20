@@ -19,6 +19,7 @@ pub fn associated_module_functions(
         MethodReceiver::TcpListener => &[("net", "listen")],
         MethodReceiver::TcpConnection => &[("net", "connect")],
         MethodReceiver::UdpSocket => &[("net", "udp_bind")],
+        MethodReceiver::HttpStream => &[("net", "open")],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -45,6 +46,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::Bytes => "Bytes",
         MethodReceiver::Status => "Status",
         MethodReceiver::Digest => "Digest",
+        MethodReceiver::FsTree => "FsTree",
         MethodReceiver::Regex => "Regex",
         MethodReceiver::ProcessHandle => "ProcessHandle",
         MethodReceiver::NetJob => "NetJob",
@@ -53,6 +55,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
         MethodReceiver::UdpSocket => "UdpSocket",
+        MethodReceiver::HttpStream => "HttpStream",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -117,8 +120,8 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "compression" => ("Bounded compression of files or standard streams.", "Null paths select standard input and output; named destinations are created exclusively unless overwrite is true."),
         "crypto" => (
-            "Ed25519 signature verification.",
-            "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures.",
+            "Ed25519 signature verification and HMAC-SHA256.",
+            "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures. HMAC tags cover raw message bytes.",
         ),
         "locale" => ("Locale numeric and month metadata.", "Reads an explicit locale without changing process or thread locale. Bytes retain their encoding. musl uses a committed GNU libc metadata projection with exact supported names and aliases; other targets query installed native locales. Unavailable names return errors. This does not provide collation or character classes."),
         "numeric" => ("Native C long double text conversion.", "Uses an isolated C locale and the target C long double precision and range; values never pass through XSH Float."),
@@ -132,7 +135,7 @@ fn module_docs(module: &str) -> ApiDocs {
             "ELF file-format inspection and dynamic dependency metadata.",
             "",
         ),
-        "random" => ("Non-cryptographic pseudorandom bytes.", ""),
+        "random" => ("Cryptographic and non-cryptographic random bytes.", "Use random.secure_bytes for keys, tokens and other secrets, and random.bytes for test data."),
         "env" => (
             "Environment variable and PATH manipulation.",
             "Environment changes are explicit values or lexical overlays.",
@@ -367,6 +370,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "utf8", "dynamic"],
         )),
+        ("json", "schema") => Some((
+            "Derives the JSON Schema 2020-12 document of a checked type.",
+            "The operand is a type, named as in value.require(T), and the result is constant data. A value from json.decode satisfies the schema exactly when its require(T) succeeds, so unknown record fields are allowed, an optional field may be null or absent, and a constructor default does not make a field optional. JSON Schema ignores how a number is written: require rejects 2.0 for Int and 1 for Float although the schema accepts them; Union[Int, Float] accepts every number in both. A type that no decoded value satisfies, such as Path, Bytes, Duration, a handle, a callable or a map without Str keys, is check.json-compatible.",
+            &["json", "schema", "validation"],
+        )),
         ("json", "write") => Some((
             "Writes one JSON-compatible value to a path.",
             "Uses json.encode formatting (pretty, ensure_ascii, spaced and field_order). Unsupported values fail before writing.",
@@ -458,9 +466,24 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "scan") => Some((
-            "Streams one size-annotated record per directory entry, children before their directory's done record.",
-            "Names, kinds, allocated and apparent sizes, modification times, link counts, mount-boundary and directory-alias exclusions, read errors, and exact root-relative omitted paths are reported without following symbolic links. An entry record whose done flag is false names one entry; a done record closes the directory whose index it repeats. The scan holds at most one open directory and the sorted names of the directories on the current path, so a large tree is consumed incrementally. exclude defaults to an empty list and one_file_system to true. A directory iteration failure keeps the entries read before it; that directory and its ancestors report their first recorded read error.",
-            &["filesystem", "scan", "streaming", "sizes"],
+            "Reads a whole directory tree into an FsTree with the totals of each subtree.",
+            "The methods of FsTree read the entries, which are named by an integer identifier; the root is 0 and has path as its name, and the identifier of an entry is larger than that of its directory. A directory's apparent and allocated bytes and its descendants count cover everything below it, not the directory itself; a file with several links counts at each one. A mount point or a directory seen before is listed but not entered. The error of an entry says why it could not be read in full, and the scan continues. Symbolic links are listed and never followed below path. exclude names exact paths relative to path, which are left out with everything below them. The directory is read in parallel. The tree is held in memory, in a compact form that does not grow the heap of the script, does not follow later changes, and can be neither stored nor sent to another process.",
+            &["filesystem", "scan", "sizes"],
+        )),
+        ("fs", "remove_scanned") => Some((
+            "Removes entries of a scanned tree for good and returns the tree without them.",
+            "It removes what FsTree.removal reports for the same entries. Each directory is opened without following symbolic links and must be the one that was scanned, but a file replaced since then is removed. A directory that gained an entry stays. A failure is counted, failure holds the first one, and the removal goes on; in the returned tree the directories above a failure are stale and the totals leave out what was removed. The given tree does not change. A stop signal ends the removal with a canceled error, after which the tree no longer matches the filesystem.",
+            &["filesystem", "scan", "remove"],
+        )),
+        ("fs", "discover") => Some((
+            "Finds entries by name below a directory, in byte order, without looking inside the ones it finds.",
+            "Each pattern matches one whole entry name with the *, ? and [...] of Path.glob; unlike Path.glob, * also matches a leading dot. An entry matching names is returned and not entered, even when skip also matches it. A directory matching skip is not entered unless keep matches it too; a skip pattern that starts with / applies only directly inside path. Hidden and ignored entries are searched, symbolic links are returned but never followed, and one_file_system, true by default, keeps the search on path's filesystem. A directory that cannot be read is returned with its error set, and the search continues; an unreadable path fails the call. A stop signal ends the search with a canceled error, and one captured by unix.signal_setup stays pending for unix.take_signals. Only names and kinds are read, so use fs.stat on a result for anything else.",
+            &["filesystem", "search", "names"],
+        )),
+        ("fs", "tree_is_stale") => Some((
+            "Tells whether everything in a directory tree is old and ordinary enough to delete.",
+            "True when the directory and every entry below it belong to uid, were last modified and last changed before before_ns, in nanoseconds since the Unix epoch, are on the directory's filesystem, and are directories, regular files or symbolic links, and no entry below it has a name matching without. Each pattern matches one whole entry name with the *, ? and [...] of Path.glob, and * also matches a leading dot. The check stops at the first entry that fails, and an entry that vanishes meanwhile fails. Symbolic links are never followed; a path that is not itself a directory is an error, and so is a directory that cannot be read when no other entry failed first. An Ok(true) describes the tree as it was read: nothing stops a later change.",
+            &["filesystem", "cleanup", "age"],
         )),
         ("fs", "install" | "install_as") => Some((
             "Installs a file with explicit destination and mode policy.",
@@ -471,6 +494,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Starts a typed command in the background and returns its pid record.",
             "The command's stdin, stdout, and stderr redirections apply; a stream it does not redirect is connected to /dev/null. A redirection that cannot be opened is an error and the command does not start. The record's command is the target and its argv is the vector the child received, argv[0] first. The returned pid record does not carry lexical ownership. The child is released to the background reaper; use the spawn language form when a scope must own a ProcessHandle. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
             &["process", "ownership", "handle"],
+        )),
+        ("process", "spawn_duplex") => Some((
+            "Starts an owned local command with a live stdin pipe and two separate output pipes.",
+            "The positive lifetime is an absolute deadline measured from launch and checked by pipe operations and ordinary wait, not by a background timer. Scope cleanup or cancellation reaps the direct child even if the script makes no further pipe calls. Redirections, detaching, and command timeouts are not accepted. Read any wanted output before ordinary wait, which half-closes stdin and discards unread output. Wait-any, wait-ready and wait-timeout do not accept a duplex handle.",
+            &["process", "ownership", "stdio"],
         )),
         ("process", "wait") => Some((
             "Waits for one or more owned process handles.",
@@ -521,6 +549,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Verifies a detached RFC 8032 Ed25519 signature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them.",
             "Uses the PureEd25519 variant and passes message bytes unchanged, without text decoding or prehashing. public_key must be 32 bytes and signature must be 64 bytes. A valid signature returns Ok(true); a well-sized invalid signature returns Ok(false). Malformed lengths, invalid public-key encodings, and provider failures return Err with kinds crypto-ed25519-public-key-length, crypto-ed25519-signature-length, crypto-ed25519-public-key, and crypto-ed25519-provider respectively. Missing CPU features return crypto-ed25519-hardware, naming the feature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them. The operation has no host effects.",
             &["crypto", "ed25519", "verification", "signature"],
+        )),
+        ("crypto", "hmac_sha256") => Some((
+            "Calculates the HMAC-SHA256 tag of a message as a Digest.",
+            "The tag is the RFC 2104 HMAC over the bytes unchanged. A key of any length is accepted; 32 random bytes suit most uses. Check a received tag with crypto.hmac_sha256_verify, because comparing digests with == takes time that depends on where they differ. Missing CPU features return crypto-hmac-hardware, naming the feature.",
+            &["crypto", "hmac", "sha256", "signature"],
+        )),
+        ("crypto", "hmac_sha256_verify") => Some((
+            "Checks a received HMAC-SHA256 tag in constant time.",
+            "Returns Ok(true) only when tag is the whole 32-byte tag of message under key. A different, truncated or longer tag returns Ok(false); the time taken does not reveal where a 32-byte tag differs. Missing CPU features return crypto-hmac-hardware, naming the feature.",
+            &["crypto", "hmac", "sha256", "verification", "constant-time"],
         )),
         ("sqlite", "open") => Some((
             "Opens a file database in the current working-directory scope.",
@@ -582,6 +620,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Pure: reads no files, makes no connection and changes no trust settings. Every PEM certificate must decode and be accepted by the TLS root store. Empty bundles, raw DER, malformed certificates, nested or unknown PEM markers and non-certificate PEM sections fail with NetError.TrustStore. UTF-8 explanatory text without control characters is allowed outside PEM sections. Every certificate section is validated. Validation checks bundle structure, not certificate dates, revocation, hostname or trustworthiness.",
             &["net", "tls", "certificate", "trust", "validation"],
         )),
+        ("net", "parse_request_head") => Some((
+            "Parses the head of an HTTP/1.1 request from the bytes a server has received.",
+            "Pure. Returns null while the head is incomplete, so a server receives more bytes and passes the whole buffer again. A complete head has method, target and version (HTTP/1.1 or HTTP/1.0) as sent, headers in the order received with repeats kept and the space around each value removed, and consumed, the length of the head with its blank line: the body starts at bytes[consumed..]. Body framing, Host and every other header stay the caller's to interpret. NetError.MalformedHead is a head no further bytes can repair, such as a folded header line, space before a colon, a control byte, or a byte outside ASCII in the target or a header value. NetError.HeadTooLarge is a head over 64 KiB or 128 headers; check the buffer's length to enforce a lower limit.",
+            &["net", "http", "server", "parse", "headers"],
+        )),
         ("net", "request") => Some((
             "Performs one structured HTTP request; timeouts must be positive.",
             "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin. With fail_status: true a final response whose status is outside 2xx fails with NetError.Status before its body is read, so max_body_bytes cannot replace the status error with a body-limit failure. A body larger than max_body_bytes (default 10 MiB) fails with NetError.Other unless truncate_body: true is set: the body is then cut at the limit, the connection is closed rather than read to its end, and the response keeps its status and headers and reports truncated: true (false on every other response). truncate_body belongs to net.request, net.request_many and net.start; net.download and net.upload do not take it. A supplied User-Agent header replaces the default whatever the case of its name. A response's url is the URL the request was submitted with, effective_url the URL it came from after redirects, and redirect_count how many redirects were followed. A body of exactly max_body_bytes bytes is not truncated.",
@@ -591,6 +634,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Starts an owned HTTP request and returns its NetJob handle.",
             "The handle is evaluator-owned and must be consumed with wait or cancel; transport work never executes XSH code.",
             &["net", "http", "ownership", "job"],
+        )),
+        ("net", "open") => Some((
+            "Sends an HTTP request and returns once the response head arrives, leaving the body to be read.",
+            "Takes the request record of net.request and follows redirects the same way; the returned HttpStream carries status, reason, headers, url, effective_url and redirect_count. timeout bounds the whole exchange, the body included, so leave it out for a response with no set end; headers_timeout and body_idle_timeout bound the wait for the head and for each part of the body. max_body_bytes applies only when given, and a longer body then fails with NetError.Other after the bytes before the limit; truncate_body is refused. The request uses HTTP/1.1. An evaluator holds at most 16 open responses, and another net.open then fails with NetError.Other; each par-map worker has its own. The scope that receives the response closes it, as does response.close().",
+            &["net", "http", "stream", "ownership"],
         )),
         ("net", "download_at") => Some((
             "Streams an atomic download to a relative file in an open FsRoot.",
@@ -674,13 +722,28 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("bytes", "pack_le" | "pack_be") => Some((
             "Packs an integer into fixed-width little- or big-endian bytes.",
-            "The requested width and signedness determine the representation; values that do not fit return an error.",
+            "Accepts nonnegative Int values that fit in 1, 2, 4, or 8 bytes. Use pack_signed for signed fields.",
             &["bytes", "encoding", "endian"],
         )),
         ("bytes", "unpack_le" | "unpack_be") => Some((
             "Unpacks fixed-width little- or big-endian bytes into an integer.",
-            "The input length must match the requested width and the selected signedness is explicit.",
+            "Reads 1, 2, or 4 bytes as unsigned and 8 bytes as signed from offset. Use unpack_signed to sign-extend smaller fields.",
             &["bytes", "decoding", "endian"],
+        )),
+        ("bytes", "pack_signed") => Some((
+            "Encodes a signed integer as two's complement.",
+            "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
+            &["bytes", "encoding", "integer", "endian"],
+        )),
+        ("bytes", "unpack_signed") => Some((
+            "Reads a two's complement integer from a byte offset.",
+            "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. The whole field must fit within data.",
+            &["bytes", "decoding", "integer", "endian"],
+        )),
+        ("bytes", "pack_float") => Some((
+            "Encodes a floating-point value as binary bytes.",
+            "Choose binary16, bfloat16, binary32, or binary64 and little or big endian. Rounds to nearest with ties to even, preserves signed zero, overflows to signed infinity, and emits a canonical positive quiet NaN.",
+            &["bytes", "encoding", "float", "endian"],
         )),
         ("bytes", "unpack_float") => Some((
             "Decodes a floating-point value from binary bytes.",
@@ -767,6 +830,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Returns `count` non-cryptographic pseudorandom bytes. Not suitable for keys, tokens or other secrets.",
             "A negative count returns an error; zero returns empty bytes. Requires the env effect.",
             &["random", "bytes"],
+        )),
+        ("random", "secure_bytes") => Some((
+            "Returns `count` bytes from the operating system's cryptographic random source.",
+            "Suitable for keys, tokens, nonces and secret file names. Uses getrandom(2) on Linux, which waits until the kernel source is seeded, and getentropy on macOS. Fails rather than using a weaker source. A negative count returns an error; zero returns empty bytes. Requires the env effect.",
+            &["random", "bytes", "secure", "token", "key"],
         )),
         ("env", "get") => Some((
             "Reads one environment variable as text.",
@@ -1707,6 +1775,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("unix", "connect_stream") => Some(("Connects a Unix stream socket before a deadline.", "Returns a nonblocking close-on-exec descriptor owned by the caller, who must close it with unix.close_fd. The timeout bounds connection establishment; use polling to bound subsequent I/O. The path is a filesystem socket path. Linux and macOS only; timeout is a finite Duration. Shutdown interrupts a pending connection and releases its descriptor. A listener whose backlog is full keeps a Linux connection waiting until the deadline (Timeout); macOS refuses it at once (HostIo, ECONNREFUSED).", &["unix", "net"])),
         ("unix", "read_fd") => Some(("Reads one bounded chunk from a descriptor.", "max_bytes must be positive. A single descriptor read returns short reads as they occur and empty bytes at EOF, without read-ahead; EINTR retries and host errors retain errno.", &["unix", "io"])),
         ("unix", "write_fd") => Some(("Writes one chunk to a descriptor.", "Returns the number of bytes written, which may be less than data.len(); callers must handle short writes. EINTR retries and host errors retain errno.", &["unix", "io"])),
+        ("unix", "write_all_fd") => Some(("Writes all of data to a descriptor.", "Retries short writes and EINTR, and waits while a nonblocking descriptor is full. Calls for one descriptor number in one process run one at a time, so records written by par-map workers do not interleave. After an error part of data may have been written. Host errors retain errno.", &["unix", "io"])),
         ("unix", "seek_fd") => Some(("Moves a descriptor relative to its start, current position, or end.", "whence defaults to start; current and end permit negative offsets. The resulting position must be nonnegative and representable by Int. Only seekable descriptors succeed; EINTR retries and host errors retain errno.", &["unix", "io", "file"])),
         ("unix", "poll_fd") => Some((
             "Waits for descriptor readiness and reports terminal conditions.",
@@ -2937,6 +3006,31 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Formatting preserves the digest bytes and does not add a verification step.",
             &["hash", "digest", "base64"],
         )),
+        ("FsTree", "summary") => Some((
+            "Counts the entries of a scanned tree and what the scan left out.",
+            "entries counts what is still in the tree below its root. unread counts entries the scan could not read, mounts the directories on another filesystem or mount, and aliases the directories reached a second time; the totals of the directories above leave out their contents.",
+            &["filesystem", "scan", "sizes"],
+        )),
+        ("FsTree", "nodes") => Some((
+            "Reads the entries of a scanned tree with the given identifiers, in the given order.",
+            "The root is entry 0. apparent and allocated are bytes and, for a directory, add up everything below it; descendants counts what is below it. modified is in seconds since the Unix epoch. kind is root, dir, file, symlink or other. state is complete, incomplete when the scan left something out, mount or alias for a directory that was not entered, stale when a removal below it failed, or removed. error is the first reason the entry could not be read. An identifier the tree does not have is an error, like a list index out of range.",
+            &["filesystem", "scan", "sizes"],
+        )),
+        ("FsTree", "children") => Some((
+            "Lists the identifiers of the entries directly inside a scanned directory, sorted.",
+            "by is name, in byte order, or allocated, apparent or modified, with the largest or newest first and equal ones by name. A filter keeps the names that contain it, ignoring case. Removed entries are left out.",
+            &["filesystem", "scan", "sorting"],
+        )),
+        ("FsTree", "ancestors") => Some((
+            "Lists the identifiers of the directories above a scanned entry, nearest first.",
+            "The last one is the root, entry 0, which has none above it.",
+            &["filesystem", "scan", "path"],
+        )),
+        ("FsTree", "removal") => Some((
+            "Tells what fs.remove_scanned would do with the given entries.",
+            "entries counts what would be removed, directories and everything below them included, and apparent and allocated are its bytes. An entry is removed only when the scan read it in full, and a directory only when everything in it is removed. skipped lists what stays, with one directory standing for everything below it when all of that stays. The root, a repeated entry and one below another given entry add nothing.",
+            &["filesystem", "scan", "remove", "preview"],
+        )),
         ("Regex", "matches") => Some((
             "Tests whether a regex matches text.",
             "The compiled expression is reused without changing the input text.",
@@ -2956,6 +3050,26 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Replaces regex matches in text.",
             "Replacement syntax follows the regex method contract and returns a new string. The replacement takes the required label with:; passing it by position is rejected with check.named-arg.",
             &["regex", "replace"],
+        )),
+        ("ProcessHandle", "write_stdin") => Some((
+            "Writes up to 65536 bytes to a live duplex child's stdin and returns the number written.",
+            "Short writes are successful; retry the remaining suffix. A zero-length input returns zero and does not close stdin. A closed pipe is an error and the two output pipes may still be read. An optional shorter timeout limits this operation without consuming the handle; zero polls once. The child lifetime still applies.",
+            &["process", "stdio", "bytes", "ownership"],
+        )),
+        ("ProcessHandle", "read_stdout" | "read_stderr") => Some((
+            "Reads between one byte and max_bytes from one owned duplex output pipe, or returns null at EOF.",
+            "max_bytes must be between 1 and 65536. A short read is not EOF. An optional shorter timeout limits this operation without consuming the handle; zero polls once. A timeout or pipe error is not EOF. The child lifetime still applies.",
+            &["process", "stdio", "bytes", "ownership"],
+        )),
+        ("ProcessHandle", "read_stdout_line") => Some((
+            "Reads one LF-terminated line from an owned duplex stdout pipe without its LF, or returns null at EOF.",
+            "max_bytes bounds the line without its LF and must be positive. A longer line fails with ProcessError.CaptureLimit, and output that ends inside a line with ProcessError.Io. Bytes read past the line stay with the handle, and no failure loses any: the next read_stdout_line or read_stdout starts with them. A CR before the LF is part of the line. An optional shorter timeout limits this operation without consuming the handle; zero takes only what has arrived. The child lifetime still applies.",
+            &["process", "stdio", "bytes", "line", "ownership"],
+        )),
+        ("ProcessHandle", "close_stdin") => Some((
+            "Half-closes stdin on a live duplex child without closing either output pipe.",
+            "Repeated calls on the same live duplex handle succeed. Read any final output and wait to reap the child.",
+            &["process", "stdio", "ownership"],
         )),
         ("ProcessHandle", "cancel") => Some((
             "Requests cancellation of an owned process handle.",
@@ -2982,14 +3096,24 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "A second close fails with NetError.Io.",
             &["net", "udp", "ownership", "cleanup"],
         )),
+        ("HttpStream", "read") => Some((
+            "Reads the next bytes of the response body, or null at its end.",
+            "Waits until some bytes arrive and returns at most max_bytes of them without waiting for more; chunked framing is removed. max_bytes must be positive; one call returns at most 1 MiB. timeout bounds this wait only: it fails with NetError.Timeout, loses no bytes, and the response can be read again. A body the server cut short, or that a limit of the request ended, fails with a NetError after the bytes that arrived before it.",
+            &["net", "http", "stream", "read"],
+        )),
+        ("HttpStream", "close") => Some((
+            "Abandons the response and closes its connection.",
+            "A connection with an unread body is closed, not returned to the pool. A second close fails with NetError.Io.",
+            &["net", "http", "stream", "cleanup"],
+        )),
         ("TcpListener", "accept") => Some((
             "Waits for the next connection and returns it as an owned TcpConnection.",
-            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait.",
-            &["net", "tcp", "server"],
+            "Without timeout the call waits until a connection arrives; with one it fails with NetError.Timeout, and a zero timeout takes only a connection that is already waiting. A signal, cancellation or an enclosing within block ends the wait. par-map workers may accept on one listener at the same time; each connection goes to one worker, which owns it, and a connection cannot be used from another worker. Closing the listener ends every waiting accept with NetError.Io.",
+            &["net", "tcp", "server", "parallel"],
         )),
         ("TcpListener", "close") => Some((
             "Closes the listening socket.",
-            "Connections already accepted stay open. A second close fails with NetError.Io.",
+            "Connections already accepted stay open. A par-map worker may close a listener its caller opened, which closes it for every worker. A second close fails with NetError.Io.",
             &["net", "tcp", "ownership", "cleanup"],
         )),
         ("TcpConnection", "recv") => Some((

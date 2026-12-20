@@ -147,6 +147,69 @@ mod deadline_tests {
     use super::*;
 
     #[test]
+    fn materialized_table_collection_polls_before_first_and_between_chunks() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for stop_at in [1_usize, 2, 3] {
+            let mut input = (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter();
+            let mut polls = 0;
+            let mut deadline = None;
+            let error = indexed_collect_materialized_table_rows(&mut input, || {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            }).err().expect("deadline must stop table collection");
+            assert_eq!(polls, stop_at);
+            assert_eq!(input.len(), 2049 - (stop_at - 1) * 1024);
+            assert_eq!(error.within, deadline);
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline.expect("poll opened the deadline"));
+        }
+        for count in [0_usize, 1, 1024, 1025, 2049] {
+            let mut input = (0..count as i64).map(LoweredValue::Int).collect::<Vec<_>>().into_iter();
+            let mut polls = 0;
+            let records = indexed_collect_materialized_table_rows(&mut input, || {
+                polls += 1;
+                Ok(())
+            }).unwrap();
+            assert_eq!(polls, count.div_ceil(1024));
+            assert_eq!(records.len(), count);
+            assert!(records.iter().enumerate().all(|(index, value)| {
+                matches!(value, LoweredValue::Int(number) if *number == index as i64)
+            }));
+        }
+    }
+
+    #[test]
+    fn materialized_table_deadline_leaves_stdout_unchanged() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let input = || LoweredValue::List(vec![LoweredValue::Record(Arc::new(btree_map(vec![
+            (Arc::from("value"), LoweredValue::Int(17)),
+        ])))]);
+        for columns in [None, Some(vec!["value".to_string()])] {
+            let mut evaluator = Evaluator::new(Vec::new());
+            evaluator.stdout.extend_from_slice(b"before\n");
+            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+            let result = indexed_table_print(&mut evaluator, input(), columns.clone(), span);
+            let error = result.err().expect("expired table deadline must fail before output");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            assert_eq!(evaluator.stdout.as_slice(), b"before\n");
+            evaluator.close_within_deadline(deadline);
+
+            let deadline = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
+            indexed_table_print(&mut evaluator, input(), columns.clone(), span).unwrap();
+            evaluator.close_within_deadline(deadline);
+            let mut ordinary = Evaluator::new(Vec::new());
+            ordinary.stdout.extend_from_slice(b"before\n");
+            indexed_table_print(&mut ordinary, input(), columns, span).unwrap();
+            assert_eq!(evaluator.stdout, ordinary.stdout);
+        }
+    }
+
+    #[test]
     fn materialized_bytes_chunks_polls_before_first_and_between_chunks() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         let mut evaluator = Evaluator::new(Vec::new());
@@ -1001,6 +1064,7 @@ pub(super) struct ParMapCallback {
     pub(super) slot: usize,
     pub(super) body: Option<u32>,
     pub(super) value: u32,
+    pub(super) settle: bool,
 }
 
 pub(super) struct IndexedWorkListInput {
@@ -1035,12 +1099,12 @@ pub(super) fn indexed_work_list_input(
         .stage_view(stage.instruction)
         .map_err(|error| indexed_error(error, span))?
     {
-        StageView::ParMap { slot, jobs, value } => (
-            ParMapCallback { slot, body: None, value: value.raw() },
+        StageView::ParMap { slot, jobs, value, settle } => (
+            ParMapCallback { slot, body: None, value: value.raw(), settle },
             jobs.map(|jobs| jobs.raw()),
         ),
         StageView::ParMapBlock { slot, body, jobs, value } => (
-            ParMapCallback { slot, body: Some(body.block_id()), value: value.raw() },
+            ParMapCallback { slot, body: Some(body.block_id()), value: value.raw(), settle: false },
             jobs.map(|jobs| jobs.raw()),
         ),
         _ => return Ok(None),
@@ -1187,9 +1251,7 @@ struct IndexedReduceByStage {
 }
 
 struct IndexedParMapStage {
-    slot: usize,
-    body: Option<u32>,
-    value: u32,
+    callback: ParMapCallback,
     flatten: Option<bool>,
     reduce: Option<(usize, u32, u32, ReduceByOp)>,
     inputs: Option<Vec<LoweredValue>>,
@@ -1500,14 +1562,12 @@ impl IndexedMaterializedStage {
                     awaiting_value: false,
                 });
             }
-            StageView::ParMap { slot, jobs, value } => {
+            StageView::ParMap { slot, jobs, value, settle } => {
                 if let Some(jobs) = jobs {
                     arguments.push(jobs.raw());
                 }
                 par_map = Some(IndexedParMapStage {
-                    slot,
-                    body: None,
-                    value: value.raw(),
+                    callback: ParMapCallback { slot, body: None, value: value.raw(), settle },
                     flatten: None,
                     reduce: None,
                     inputs: None,
@@ -1523,9 +1583,12 @@ impl IndexedMaterializedStage {
                     arguments.push(jobs.raw());
                 }
                 par_map = Some(IndexedParMapStage {
-                    slot,
-                    body: Some(body.block_id()),
-                    value: value.raw(),
+                    callback: ParMapCallback {
+                        slot,
+                        body: Some(body.block_id()),
+                        value: value.raw(),
+                        settle: false,
+                    },
                     flatten: None,
                     reduce: None,
                     inputs: None,
@@ -1551,9 +1614,12 @@ impl IndexedMaterializedStage {
                     arguments.push(jobs.raw());
                 }
                 par_map = Some(IndexedParMapStage {
-                    slot,
-                    body: body.map(|body| body.block_id()),
-                    value: value.raw(),
+                    callback: ParMapCallback {
+                        slot,
+                        body: body.map(|body| body.block_id()),
+                        value: value.raw(),
+                        settle: false,
+                    },
                     flatten: Some(flatten),
                     reduce: Some((reduce_item_slot, reduce_body.block_id(), reduce_value.raw(), op)),
                     inputs: None,
@@ -1665,6 +1731,7 @@ impl IndexedMaterializedStage {
         &mut self,
         evaluator: &mut Evaluator,
         execution: &FullExecution<'_>,
+        applications: &crate::runtime::eval::indexed::full::PreparedInvocationBindings,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedMaterializedStep, RuntimeError> {
         if self.awaiting_argument {
@@ -1732,7 +1799,7 @@ impl IndexedMaterializedStage {
             return self.next_reduce(evaluator, slots);
         }
         if self.par_map.is_some() {
-            return self.next_par_map(evaluator, execution, slots);
+            return self.next_par_map(evaluator, execution, applications, slots);
         }
         if self.tag == FullStageTag::BytesChunks
             && self.argument_position == 0
@@ -2075,13 +2142,14 @@ impl IndexedMaterializedStage {
         &mut self,
         evaluator: &mut Evaluator,
         execution: &FullExecution<'_>,
+        applications: &crate::runtime::eval::indexed::full::PreparedInvocationBindings,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedMaterializedStep, RuntimeError> {
         let par_map = self.par_map.as_mut().expect("par-map state remains active");
         if par_map.awaiting_body {
             par_map.awaiting_body = false;
             par_map.awaiting_value = true;
-            return Ok(IndexedMaterializedStep::Expr(par_map.value));
+            return Ok(IndexedMaterializedStep::Expr(par_map.callback.value));
         }
         if par_map.awaiting_value {
             par_map.awaiting_value = false;
@@ -2092,12 +2160,12 @@ impl IndexedMaterializedStage {
             {
                 ControlFlow::Continue(value) => value,
                 ControlFlow::Break(value) => {
-                    slots[par_map.slot] = LoweredValue::Unit;
+                    slots[par_map.callback.slot] = LoweredValue::Unit;
                     par_map.active_item = None;
                     return Ok(IndexedMaterializedStep::Break(value));
                 }
             };
-            slots[par_map.slot] = LoweredValue::Unit;
+            slots[par_map.callback.slot] = LoweredValue::Unit;
             let (item_index, _) = par_map.active_item.take().expect("par-map item is active");
             if evaluator.trace_enabled {
                 evaluator.trace_lowered_parallel_job(
@@ -2117,6 +2185,7 @@ impl IndexedMaterializedStage {
             par_map.inputs = Some(evaluator.lowered_pipeline_input_items(input, self.span)?);
             let item_count = par_map.inputs.as_ref().expect("par-map input collected").len();
             if par_map.flatten.is_some()
+                || par_map.callback.settle
                 || jobs > 1 && item_count > 1
             {
                 let inputs = par_map.inputs.take().expect("par-map input was collected");
@@ -2129,15 +2198,14 @@ impl IndexedMaterializedStage {
                     } else {
                         evaluator.eval_indexed_par_map_flat_map_reduce_by(
                             execution,
-                            par_map.body,
-                            par_map.value,
+                            applications,
+                            par_map.callback,
                             flatten,
                             reduce_slot,
                             reduce_body,
                             reduce_value,
                             op,
                             slots,
-                            par_map.slot,
                             inputs,
                             jobs,
                             self.span,
@@ -2149,10 +2217,9 @@ impl IndexedMaterializedStage {
                     } else {
                         evaluator.eval_indexed_par_map_parallel(
                             execution,
-                            par_map.body,
-                            par_map.value,
+                            applications,
+                            par_map.callback,
                             slots,
-                            par_map.slot,
                             inputs,
                             jobs,
                             self.span,
@@ -2195,7 +2262,7 @@ impl IndexedMaterializedStage {
             .get_mut(item_index)
             .map(|item| std::mem::replace(item, LoweredValue::Unit))
             .expect("par-map item index is in bounds");
-        slots[par_map.slot] = item;
+        slots[par_map.callback.slot] = item;
         par_map.active_item = Some((item_index, evaluator.enter_par_map_item()));
         if evaluator.trace_enabled {
             evaluator.trace_lowered_parallel_job(
@@ -2206,12 +2273,12 @@ impl IndexedMaterializedStage {
                 self.span,
             );
         }
-        if let Some(body) = par_map.body {
+        if let Some(body) = par_map.callback.body {
             par_map.awaiting_body = true;
             Ok(IndexedMaterializedStep::Block(body))
         } else {
             par_map.awaiting_value = true;
-            Ok(IndexedMaterializedStep::Expr(par_map.value))
+            Ok(IndexedMaterializedStep::Expr(par_map.callback.value))
         }
     }
 
@@ -2621,6 +2688,18 @@ impl IndexedMaterializedStage {
     }
 }
 
+fn indexed_collect_materialized_table_rows(
+    items: &mut std::vec::IntoIter<LoweredValue>,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<Vec<LoweredValue>, RuntimeError> {
+    let mut records = Vec::new();
+    while !items.as_slice().is_empty() {
+        poll()?;
+        records.extend(items.by_ref().take(1024));
+    }
+    Ok(records)
+}
+
 pub(super) fn indexed_table_print(
     evaluator: &mut Evaluator,
     input: LoweredValue,
@@ -2628,13 +2707,20 @@ pub(super) fn indexed_table_print(
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-    let collected = (|| -> Result<Vec<LoweredValue>, RuntimeError> {
-        let mut records = Vec::new();
-        while let Some(item) = items.next(evaluator, span)? {
-            records.push(item);
+    let poll_materialized = matches!(&items, IndexedPipelineItems::Materialized(_))
+        && !evaluator.within_deadlines.is_empty();
+    let collected = match &mut items {
+        IndexedPipelineItems::Materialized(input) if poll_materialized => {
+            indexed_collect_materialized_table_rows(input, || evaluator.check_within_deadline(span))
         }
-        Ok(records)
-    })();
+        _ => (|| -> Result<Vec<LoweredValue>, RuntimeError> {
+            let mut records = Vec::new();
+            while let Some(item) = items.next(evaluator, span)? {
+                records.push(item);
+            }
+            Ok(records)
+        })(),
+    };
     let close = items.cancel(evaluator, span);
     let collected = match collected {
         Ok(records) => {
@@ -2646,6 +2732,9 @@ pub(super) fn indexed_table_print(
             return Err(error);
         }
     };
+    if poll_materialized {
+        evaluator.check_within_deadline(span)?;
+    }
     let records = lowered_pipeline_record_list(&LoweredValue::List(collected), span)?;
     let columns = columns.unwrap_or_else(|| {
         let mut seen = std::collections::BTreeSet::new();
@@ -2692,7 +2781,13 @@ pub(super) fn indexed_table_print(
         .collect::<Vec<_>>();
     let mut output = String::new();
     let width = crate::terminal::table::terminal_table_width_for_stdout(20, 120);
+    if poll_materialized {
+        evaluator.check_within_deadline(span)?;
+    }
     crate::terminal::table::render_text_table(&table_columns, &rows, width, &mut output);
+    if poll_materialized {
+        evaluator.check_within_deadline(span)?;
+    }
     evaluator.stdout.extend_from_slice(output.as_bytes());
     Ok(LoweredValue::Unit)
 }
@@ -3359,11 +3454,12 @@ impl IndexedStageEngine {
         &mut self,
         evaluator: &mut Evaluator,
         execution: &FullExecution<'_>,
+        applications: &crate::runtime::eval::indexed::full::PreparedInvocationBindings,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedStageStep, RuntimeError> {
         loop {
             if let Some(materialized) = &mut self.materialized {
-                match materialized.next_frame(evaluator, execution, slots)? {
+                match materialized.next_frame(evaluator, execution, applications, slots)? {
                     IndexedMaterializedStep::Expr(expression) => {
                         return Ok(IndexedStageStep::Expr(expression));
                     }

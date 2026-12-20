@@ -42,6 +42,9 @@ fn run_on_interactive_evaluator_stack<R: Send>(work: impl FnOnce() -> R + Send) 
 }
 
 pub fn main() -> ExitCode {
+    if let Some(status) = interactive::run_worker() {
+        return ExitCode::from(status as u8);
+    }
     let login_shell = login_shell_argv0();
     let args: Vec<String> = match std::env::args_os()
         .skip(1)

@@ -4,6 +4,48 @@ use gates
 use test_workflows
 use unix
 
+test test_native_prebuilt_checks_the_plan_and_all_executables { |ctx|
+  let root = test.temp_dir(ctx, name: "native-product-receipt")?
+  let workflow = fixtures.linux_context(root, "verification")?
+  let profile = test_workflows.Verification
+  let dir = test_workflows.product_path(workflow, profile, test_workflows.Xsh).parent()
+  dir.mkdir()
+  let plan = test_workflows.plan_directory(workflow)
+  plan.mkdir()
+  let repo = root.display()
+  run git -C $repo init --quiet
+  run git -C $repo -c user.name=fixture -c "user.email=fixture@example.invalid" commit --allow-empty --message=fixture --quiet
+  json.write(plan / "native-ids.json", ["example.xsh::first"])
+  for name in ["xsh", "xsht", "xshi", "xsh-test-helper"] {
+    (dir / name).write(f"fixture {name}", mode: 0o755)
+  }
+  let receipt = plan / "native-products.json"
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  let saved = test_workflows.native_product_receipt(workflow, profile)?
+  json.write(receipt, saved)
+  test_workflows.check_native_products(workflow, profile)
+  assert saved.products.len() == 4
+  json.write(receipt, {...saved, target: "wrong-target"})
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  json.write(receipt, {...saved, profile: "wrong-profile"})
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  json.write(receipt, saved)
+  json.write(plan / "native-ids.json", ["example.xsh::changed"])
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  json.write(plan / "native-ids.json", ["example.xsh::first"])
+  for name in ["xsh", "xsht", "xshi", "xsh-test-helper"] {
+    let product = dir / name
+    product.write("different bytes")
+    assert test_workflows.check_native_products(workflow, profile) is Err(_), name
+    product.remove()
+    assert test_workflows.check_native_products(workflow, profile) is Err(_), name
+    product.write(f"fixture {name}", mode: 0o755)
+  }
+  test_workflows.check_native_products(workflow, profile)
+  run git -C $repo -c user.name=fixture -c "user.email=fixture@example.invalid" commit --allow-empty --message=next --quiet
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+}
+
 test test_linux_root_native_tests_use_the_host_identity_and_home { |ctx|
   if system.uname()?.sysname != "Linux" or unix.id()?.euid != 0 {
     test.skip("requires a root Linux test process")
@@ -280,6 +322,7 @@ test test_ci_test_part_names_select_one_half_and_reject_unknown_names {
   assert test_workflows.test_part("build") is Err(_)
   assert test_workflows.test_part("rust") == Ok(test_workflows.Rust)
   assert test_workflows.test_part("native") == Ok(test_workflows.Native)
+  assert test_workflows.test_part("native-prebuilt") == Ok(test_workflows.NativePrebuilt)
   assert test_workflows.test_part("Native") is Err(_)
   assert test_workflows.test_part("") is Err(_)
 }

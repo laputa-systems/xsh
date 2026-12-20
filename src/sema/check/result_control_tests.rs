@@ -1,5 +1,5 @@
 use super::Checker;
-use crate::diagnostic::Severity;
+use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::source::{SourceId, Span};
 use crate::syntax::parser::Parser;
 
@@ -38,5 +38,27 @@ fn production_matches_lean_result_control_typing() {
             });
             assert_eq!(actual_type.as_deref(), Some(*expected_type), "{label}: {expression}");
         }
+    }
+}
+
+#[test]
+fn generic_stream_propagation_checks_its_resolved_error_domain() {
+    for (body, expected) in [
+        ("stream samples(unused, status: Result[Unit, Int]) [error] -> Stream[Int] { let _ = unused; let _ = status?; yield 1 }\n", Some(DiagnosticCode::CheckTryError)),
+        ("stream samples(unused, ready: Result[Bool, Int]) [error] -> Stream[Int] { let _ = unused; if ready { yield 1 }; yield 2 }\n", Some(DiagnosticCode::CheckTryError)),
+        ("stream samples(unused, batch: Result[List[Int], Int]) [error] -> Stream[Int] { let _ = unused; for sample in batch { yield sample } }\n", Some(DiagnosticCode::CheckTryError)),
+        ("stream samples(unused, status: Result[Unit, Str]) [error] -> Stream[Int] { let _ = unused; let _ = status?; yield 1 }\n", None),
+        ("error SampleError = Failed(message: Str)\nstream samples(unused, status: Result[Unit, SampleError]) [error] -> Stream[Int] { let _ = unused; let _ = status?; yield 1 }\n", None),
+        ("error SampleError = Failed(message: Str)\nerror OtherError = Broken(message: Str)\nstream samples(unused, status: Result[Unit, Union[SampleError, OtherError]]) [error] -> Stream[Int] { let _ = unused; let _ = status?; yield 1 }\n", None),
+        ("error SampleError = Failed(message: Str)\nstream samples(unused, status: Result[Unit, Union[SampleError, Str]]) [error] -> Stream[Int] { let _ = unused; let _ = status?; yield 1 }\n", Some(DiagnosticCode::CheckTryError)),
+        ("stream samples(unused, status: Result[Unit, Int]) [error] -> Stream[Int] { let _ = unused; let _ = try { status? }; yield 1 }\n", None),
+    ] {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), body);
+        assert!(parsed.diagnostics.is_empty(), "{body}: {:?}", parsed.diagnostics);
+        let checked = Checker::check_arena(&parsed.arena, body);
+        let errors = checked.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| diagnostic.code.expect("checker error without a code"))
+            .collect::<Vec<_>>();
+        assert_eq!(errors, expected.into_iter().collect::<Vec<_>>(), "{body}: {:?}", checked.diagnostics);
     }
 }

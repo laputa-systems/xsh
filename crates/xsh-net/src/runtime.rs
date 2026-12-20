@@ -4,6 +4,7 @@
 //! does not know about XSH values, source spans, scopes, signal hooks, or trace
 //! buffers; those remain in the evaluator that owns this runtime.
 
+use super::response_stream::{self, ResponseChannel, ResponseStream};
 use super::{NetAgent, NetDownload, NetError, NetRequest, NetResponse, NetResult, NetUpload};
 use async_executor::{Executor, Task};
 use async_io::{Async, Timer};
@@ -23,6 +24,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_ACTIVE_TRANSPORT: usize = 32;
 const MAX_PENDING_TRANSPORT: usize = 128;
+/// Open responses hold a transport slot until their reader is done, so they may
+/// take only half of the slots and never starve ordinary requests.
+const MAX_OPEN_RESPONSES: usize = MAX_ACTIVE_TRANSPORT / 2;
 const MAX_FILE_WORKERS: usize = 2;
 const MAX_QUEUED_FILE_OPERATIONS: usize = 32;
 const DRIVER_OPEN: u8 = 0;
@@ -59,6 +63,7 @@ struct RuntimeInner {
     queued: AtomicUsize,
     next_operation_id: AtomicU64,
     terminals: Mutex<BTreeMap<u64, Arc<TerminalCompletion>>>,
+    open_responses: Arc<()>,
     file_lane: Mutex<Option<FileLane>>,
     #[cfg(test)]
     file_lane_stall: Mutex<Option<FileLaneStall>>,
@@ -106,6 +111,7 @@ pub enum NetProtocol {
 
 enum NetTransport {
     Request(NetRequest),
+    Open(NetRequest, Arc<ResponseChannel>),
     Download(NetDownload),
     RootedDownload(NetDownload, Arc<super::rooted_download::RootedDownload>, Sender<FinalizeCommand>),
     Upload(NetUpload),
@@ -137,6 +143,7 @@ enum FinalizeCommand {
 }
 
 struct TerminalCompletion {
+    response: Option<Arc<ResponseChannel>>,
     rooted: Option<(Arc<super::rooted_download::RootedDownload>, Sender<FinalizeCommand>)>,
     id: u64,
     runtime: Weak<RuntimeInner>,
@@ -243,6 +250,7 @@ impl NetRuntimeOwner {
                     queued: AtomicUsize::new(0),
                     next_operation_id: AtomicU64::new(1),
                     terminals: Mutex::new(BTreeMap::new()),
+                    open_responses: Arc::new(()),
                     file_lane: Mutex::new(None),
                     #[cfg(test)]
                     file_lane_stall: Mutex::new(None),
@@ -268,6 +276,21 @@ impl NetRuntimeOwner {
         protocol: NetProtocol,
     ) -> NetResult<NetOperation> {
         self.submit(agent, protocol, NetTransport::Request(request))
+    }
+
+    /// Submits a request whose body the caller reads while it arrives.
+    pub fn open_response(&mut self, agent: NetAgent, request: NetRequest) -> NetResult<ResponseStream> {
+        let permit = Arc::clone(&self.runtime.inner.open_responses);
+        if Arc::strong_count(&permit) > MAX_OPEN_RESPONSES + 1 {
+            return Err(NetError::new(
+                "net-overload",
+                format!("{MAX_OPEN_RESPONSES} responses are already open"),
+            ));
+        }
+        let channel = Arc::new(ResponseChannel::default());
+        let transport = NetTransport::Open(request, Arc::clone(&channel));
+        let operation = self.submit(agent, NetProtocol::Http1, transport)?;
+        Ok(ResponseStream::new(operation, channel, permit))
     }
 
     pub fn submit_download(
@@ -422,6 +445,10 @@ impl NetRuntime {
         let id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = bounded(1);
         let terminal = Arc::new(TerminalCompletion {
+            response: match &transport {
+                NetTransport::Open(_, channel) => Some(Arc::clone(channel)),
+                _ => None,
+            },
             rooted: match &transport {
                 NetTransport::RootedDownload(_, output, sender) => Some((output.clone(), sender.clone())),
                 _ => None,
@@ -674,6 +701,9 @@ impl TerminalCompletion {
     }
 
     fn deliver(&self, result: NetResult<NetResponse>) {
+        if let Some(response) = &self.response {
+            response.finish(result.as_ref().map(|_| ()).map_err(Clone::clone));
+        }
         let bytes = result
             .as_ref()
             .ok()
@@ -883,6 +913,9 @@ async fn driver_loop(runtime: NetRuntime, reader: Async<UnixStream>) {
     // owned by the driver so a successful operation cannot retain the runtime
     // through a detached timer until its original timeout would have elapsed.
     let mut deadlines: BTreeMap<u64, Task<()>> = BTreeMap::new();
+    // Each holds a transport, which holds the runtime and its executor. One left
+    // behind at shutdown would keep all of them and the connection open.
+    let mut canceling: Vec<Task<()>> = Vec::new();
     loop {
         while let Some(command) = runtime.pop_command() {
             match command {
@@ -944,13 +977,10 @@ async fn driver_loop(runtime: NetRuntime, reader: Async<UnixStream>) {
                                 "network operation canceled during file preparation",
                             )));
                         }
-                        runtime
-                            .inner
-                            .executor
-                            .spawn(async move {
-                                task.cancel().await;
-                            })
-                            .detach();
+                        canceling.retain(|task| !task.is_finished());
+                        canceling.push(runtime.inner.executor.spawn(async move {
+                            task.cancel().await;
+                        }));
                     } else if let Some(index) =
                         pending.iter().position(|operation| operation.id == id)
                     {
@@ -968,7 +998,8 @@ async fn driver_loop(runtime: NetRuntime, reader: Async<UnixStream>) {
                             .lock()
                             .ok()
                             .and_then(|terminals| terminals.get(&id).cloned());
-                        runtime
+                        canceling.retain(|task| !task.is_finished());
+                        canceling.push(runtime
                             .inner
                             .executor
                             .spawn(async move {
@@ -979,8 +1010,7 @@ async fn driver_loop(runtime: NetRuntime, reader: Async<UnixStream>) {
                                         "network operation canceled",
                                     )));
                                 }
-                            })
-                            .detach();
+                            }));
                     }
                 }
                 DriverCommand::DeadlineExpired(id) => {
@@ -998,13 +1028,10 @@ async fn driver_loop(runtime: NetRuntime, reader: Async<UnixStream>) {
                         {
                             terminal.complete(Err(total_timeout_error()));
                         }
-                        runtime
-                            .inner
-                            .executor
-                            .spawn(async move {
-                                task.cancel().await;
-                            })
-                            .detach();
+                        canceling.retain(|task| !task.is_finished());
+                        canceling.push(runtime.inner.executor.spawn(async move {
+                            task.cancel().await;
+                        }));
                     } else if let Some(index) =
                         pending.iter().position(|operation| operation.id == id)
                     {
@@ -1049,6 +1076,9 @@ async fn driver_loop(runtime: NetRuntime, reader: Async<UnixStream>) {
                                 "network runtime shut down",
                             )));
                         }
+                    }
+                    for task in std::mem::take(&mut canceling) {
+                        task.await;
                     }
                     runtime.inner.state.store(DRIVER_STOPPED, Ordering::Release);
                     return;
@@ -1139,7 +1169,7 @@ async fn prepare_transport(
 ) -> NetResult<()> {
     let total_timeout = transport_total_timeout(&operation.transport);
     let replacement = match &mut operation.transport {
-        NetTransport::Request(request) => {
+        NetTransport::Request(request) | NetTransport::Open(request, _) => {
             if let super::NetBody::File(path) = &request.body {
                 let path = path.clone();
                 let terminal = Arc::clone(&operation.terminal);
@@ -1191,7 +1221,7 @@ async fn prepare_transport(
 
 fn transport_total_timeout(transport: &NetTransport) -> Option<Duration> {
     match transport {
-        NetTransport::Request(request) => request.timeout,
+        NetTransport::Request(request) | NetTransport::Open(request, _) => request.timeout,
         NetTransport::Download(download) | NetTransport::RootedDownload(download, _, _) | NetTransport::PreparedDownload(download, _) => {
             download.timeout
         }
@@ -1216,6 +1246,9 @@ async fn run_transport(
                 operation.accepted_at,
             )
             .await
+        }
+        NetTransport::Open(request, channel) => {
+            response_stream::run_open(&operation.agent, request, &channel, operation.accepted_at).await
         }
         NetTransport::Download(_) | NetTransport::Upload(_) => Err(NetError::new(
             "net-runtime",

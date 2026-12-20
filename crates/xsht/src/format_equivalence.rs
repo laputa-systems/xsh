@@ -988,6 +988,10 @@ impl CanonicalWriter<'_> {
             ArenaExprKind::CodecSchema { kind, format, input, schema } => {
                 self.put(kind.name()); self.put(";"); self.expr(*format); self.expr(*input); self.ty(*schema);
             }
+            ArenaExprKind::JsonSchema(schema) => {
+                self.put("json_schema;");
+                self.ty(*schema);
+            }
             ArenaExprKind::Require { value, schema, unknown_fields } => {
                 self.put(unknown_fields.method());
                 self.put(";");

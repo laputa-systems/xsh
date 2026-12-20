@@ -11,8 +11,7 @@ Related documents:
 - `docs/DESIGN.md` records the design principles, stream performance advice and
   what XSH leaves out on purpose; it is not a contract.
 - `docs/SPEC-INTERACTIVE.md` is the contract for the interactive shell `xshi`.
-  Its interactive implementation requires the `laputa-asterinas` feature of
-  the `xshi` crate. It does not change how `.xsh` files parse, check, or run.
+  It does not change how `.xsh` files parse, check, or run.
 - `xsht api` lists the standard modules, methods and records with full
   signatures and details (`xsht api summary` lists every module).
   `xsht help COMMAND` prints command help and `xsht lint --list` the lint
@@ -591,7 +590,7 @@ literal configuration data (`lint.prefer-const`).
 | `Bytes` | arbitrary bytes |
 | `Path` | native path bytes without NUL |
 | `RelPath` | a `Path` that is not absolute and never climbs above where it starts (4.13) |
-| `Regex`, `Digest` | compiled regex; typed hash digest |
+| `Regex`, `Digest`, `FsTree` | compiled regex; typed hash digest; scanned directory tree |
 | `List[T]`, `Map[K, V]`, `Stream[T]` | collections |
 | `NonEmpty[T]` | a `List[T]` that holds at least one element (4.13) |
 | `Set[T]` | distinct elements of one key type, in key order (4.5) |
@@ -1299,8 +1298,9 @@ response, `Status` a response that `fail_status` turned into a failure,
 `Redirect` a redirect that was not followed (more than `redirects` of them, or
 none naming a `Location`), `Unsupported` a scheme or method the module does not
 send, `Write` a failure on the destination file (it implements `HostIo`), `Io`
-a failure on an established connection, and `Other` the rest, such as a
-malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
+a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
+request head that `net.parse_request_head` refuses, and `Other` the rest, such
+as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
 
 `ArchiveError` is the family of failures the `archive` module returns. Every
 variant carries `message`, `format: archive.Format?`, `entry: Path?` (the raw
@@ -1339,7 +1339,8 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   paths are created as files. Final symlinks are refused.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
-- `Regex` and `Digest` are immutable values with methods.
+- `Regex`, `Digest` and `FsTree` are immutable values with methods. An `FsTree`
+  is the index that `fs.scan` builds; it has no serialized or printed form.
 
 Handles are values that alias one live host resource; see 11.8 for ownership.
 
@@ -1674,7 +1675,7 @@ Two forms establish a concrete type:
 - `value.require(T)` checks a value against a type and returns `Result[T]`.
   Records are checked recursively, including inside lists, maps, and optional
   slots, and the result is published only if the whole value passes. Extra
-  fields are kept. A `T?` field must still be present (it may be `null`).
+  fields are kept. An absent `T?` field becomes `null`.
   Defaults are never filled in, and Str-backed enum slots are converted from
   their wire strings. String-keyed maps can become records. A `Map[Str, V]`
   slot accepts records (including decoded JSON objects and TOML tables) as
@@ -1704,12 +1705,15 @@ path. Stripping occurs before the resulting value's refinement is
 tested once. A failed alternative or whole validation publishes no partial
 result and does not mutate its source.
 
-No policy fills missing fields, including nullable fields and fields with
-constructor defaults. All three operations retain the existing container
-admission and schema-directed wire conversion rules. Choosing a field policy
-does not change which containers a slot admits. JSON encoding writes the
-resulting runtime fields: preserved unknown fields are encoded, stripped
-fields are absent, and encoding never reapplies constructor defaults.
+`require` and `require_exact` bind an absent `T?` record field to `null`.
+`require_stripped` still requires the field to be supplied, even if its value
+is `null`. All three reject absent nonnullable fields and do not apply
+constructor defaults. These rules are checked by the
+[Lean validation model](../formal/Xsh/Validation/Core/Require.lean) and
+[native record tests](../tests/xsh/record-exactness.xsh). Container admission
+and schema-directed wire conversion do not change with the field policy.
+JSON encoding writes the resulting runtime fields, including completed nulls
+and preserved unknown fields, and does not reapply defaults.
 
 ```xsh
 type Config = {name: Str}
@@ -5005,7 +5009,7 @@ whole pipeline, which must be grouped (`check.ambiguous-grouping`).
 ### 13.2 Laziness
 
 Live sources produce items on demand: `fs.walk`, `fs.files`, `fs.dirs`,
-`fs.children`, `fs.scan`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
+`fs.children`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
 `List.to_queue()`, and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
 
 Bare `range(end)` and `range(start, end)` return `Stream[Int]` values that produce
@@ -5124,7 +5128,8 @@ Stage options are ordinary named arguments: `par-map(jobs: 8)`,
 `sort-by(desc: true) .size`, `batch(count: 100, max_bytes: 65536)`,
 `take(10)`. They evaluate once, in written order, when the stage starts, never
 per item. `jobs`, `batch` limits, and chunk sizes must be positive; `take`,
-`drop`, and `repeat` accept zero. `batch` needs at least one limit, closes a
+`drop`, and `repeat` accept zero. `settle` must be a literal, because it
+decides the stage's item type (`check.stream-settle`). `batch` needs at least one limit, closes a
 batch at the first limit reached, and keeps a final short batch.
 `batch(max_argv: true)` sizes batches to fit an argv.
 Count-only batches preserve arbitrary item values. Byte-bounded and
@@ -5178,6 +5183,28 @@ When the stage is given up from outside, by cancellation, a `within` deadline
 (10.4), or the script shutting down, every item still running is stopped the
 same way and the stage then fails with the reason it was given up.
 
+`par-map(settle: true)` contains the failure of an item. The item yields its
+`Err` and the stage goes on: the items still running are not stopped, and the
+later items start. So the stage's items are `Result[T]`, where `T` is the type
+of the callback's value, `Unit` included, and the error type is `Error`:
+
+```xsh
+{{.spec.settled_par_map.source}}
+```
+
+Every failure of an item listed above is contained, runtime failures included,
+which `try` does not capture. The `Err` carries the original error. Runaway
+recursion is contained too, since the limit on open calls reports it as a
+runtime failure. A callback that itself returns a `Result` value keeps it, as
+in `try`: the item is `Ok(Err(e))`, not `Err(e)`. The failed item's
+`defer` and `errdefer` actions run and the resources it opened are released
+before its worker takes another item, which starts with the working directory,
+environment and bindings the stage started with. A write to a captured binding
+still does not happen; its `par-map-captured-write` is the item's `Err`.
+`exit`, a `return` that is not an `Err`, `break`, `continue`,
+cancellation, a `within` deadline around the stage, and shutdown still end
+the stage. `settle: false` is the default.
+
 A queue is a `Stream` that `List.to_queue()` starts with the list's items and
 that `queue.push(item)` extends. Pulls take the oldest item. A pull that finds
 the queue empty ends it, and a `push` to an ended queue, or to any stream that
@@ -5195,7 +5222,8 @@ workers free up, and the loop ends when the queue is empty and no item is
 running. An item starts with the bindings as they are when it starts. Its
 callback follows the rules above and also cannot push to the queue
 (`par-map-captured-write`), so only the body decides what runs next. An item
-that returns an `Err` value is a result like any other. An item that fails, or
+that returns an `Err` value is a result like any other, and so is the `Err` of
+an item that fails under `settle: true`. Any other item that fails, or
 leaves its callback by a flow, ends the loop as it ends the eager stage, once
 the loop reaches it in completion order; results that finished before it have
 already run the body. A `break`, `return`, or failure in the body, a `within`
@@ -5205,7 +5233,8 @@ Any other source, a pipeline with more stages, or a `par-map` that is not
 consumed by a `for` loop keeps the eager stage. `par-map`
 followed by `reduce-by`, with or without an identity `flat-map` between them,
 runs as one stage that reduces on the workers; it stops and reports as
-`par-map` does. Every other stage runs serially. `each`,
+`par-map` does. With `settle: true` the two stay separate stages, and the
+reduction reads every `Result` in input order. Every other stage runs serially. `each`,
 `group-by`, and `count` reject `jobs:`.
 
 `sort` and `sort-by` are stable. They order `Int`, `Str`, `Bool`, and `Path`
@@ -5270,6 +5299,23 @@ a validation boundary does not drop data. `json.encode_lines` and
 Both apply the codec sequence limits of 1,000,000 items and 128 MiB of total
 encoded output. They build the complete output before returning or writing;
 an encoding failure produces no partial text and leaves the destination intact.
+
+`json.schema(T)` is the JSON Schema 2020-12 document of `T` as a `Map[Any]`:
+
+```xsh
+type SearchArgs = {query: Str, limit: Int? = null}
+assert json.encode(json.schema(SearchArgs)["properties"])? == r"""{"limit":{"type":["integer","null"]},"query":{"type":"string"}}"""
+assert json.schema(SearchArgs)["required"] == ["query"]
+```
+
+It is derived from the type `.require(T)` checks and evaluated before the script
+runs. A value from `json.decode` satisfies the document exactly when
+`.require(T)` accepts it, so unknown fields are allowed, only a `T?` field is
+optional, and a constructor default is not part of the document. The one
+exception is number spelling, which JSON Schema does not see: `.require` rejects
+`2.0` for `Int` and `1` for `Float`, and `Union[Int, Float]` accepts both. A type
+no decoded value satisfies, such as `Path`, `Duration`, an ordinary enum or a
+handle, is `check.json-compatible`.
 
 Not every temporary value needs a schema. A record literal is already typed:
 

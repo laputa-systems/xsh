@@ -136,6 +136,18 @@ pure has_any_byte(data: Bytes, targets: List[Int]) -> Bool {
 
 pure decode(data: Bytes, kind: Str, ignore: Bool) -> Result[Decoded] {
   let chars = if kind == "z85" { Z85 } else if kind == "base58" { B58 } else { alphabet(kind) }
+  # Decode ASCII bytes directly instead of allocating a one-byte UTF-8 string per symbol.
+  let alphabet_bytes = bytes.from_text(chars)
+  var symbols: List[Int] = [-1 for _ in range(256)]
+  for value in range(alphabet_bytes.len()) {
+    let code = alphabet_bytes.byte_at(value) ?? 0
+    symbols[code] = value
+    if kind == "base16" and code >= 65 and code <= 70 { symbols[code + 32] = value }
+  }
+  decode_with_symbols(data, kind, ignore, symbols)
+}
+
+pure decode_with_symbols(data: Bytes, kind: Str, ignore: Bool, symbols: List[Int]) -> Result[Decoded] {
   # GNU rejects a base64url input that contains the standard alphabet's '+' or '/'
   # before it decodes any of it. The check covers the whole input, which is GNU's
   # behavior for inputs within one read block. With --ignore-garbage those bytes
@@ -155,18 +167,16 @@ pure decode(data: Bytes, kind: Str, ignore: Bool) -> Result[Decoded] {
         pads += 1
         continue
       }
-      let char = bytes.from_ints([byte])?.utf8() ?? ""
-      let symbol = if kind == "base16" { char.upper() } else { char }
-      let value: Int? = if symbol == "" { null } else { chars.find(symbol) }
-      if value == null {
+      let value = symbols[byte]
+      if value < 0 {
         continue when ignore
         valid = false
         break
       }
       if padded {
-        let prefix = decode(data[0..position], kind, ignore)?
+        let prefix = decode_with_symbols(data[0..position], kind, ignore, symbols)?
         return Ok(prefix) unless prefix.valid
-        let suffix = decode(data[position..], kind, ignore)?
+        let suffix = decode_with_symbols(data[position..], kind, ignore, symbols)?
         return Ok({data: bytes.concat([prefix.data, suffix.data]), valid: suffix.valid})
       }
       yield value

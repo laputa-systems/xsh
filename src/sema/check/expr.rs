@@ -201,7 +201,7 @@ impl Checker {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Loop { .. }
@@ -253,6 +253,7 @@ impl Checker {
             | ArenaExprKind::ErrorContext { .. }
             | ArenaExprKind::ContextScope { .. }
             | ArenaExprKind::TempDirScope { .. }
+            | ArenaExprKind::JsonSchema(_)
             | ArenaExprKind::ResourceScope { .. } => None,
         }
     }
@@ -1429,6 +1430,17 @@ impl Checker {
                 if self.boundary.in_pure && !signature.pure { self.error(expr.span, "effectful codec input is not allowed in pure functions", DiagnosticCode::CheckPureEffect); }
                 Type::Result(Box::new(ty), Box::new(Type::Error))
             }
+            ArenaExprKind::JsonSchema(schema) => {
+                let ty = self.type_from_arena(arena, *schema);
+                if self.lookup(Name::intern("json")).is_some() {
+                    self.error(expr.span, "`json` names a local binding here, so `json.schema` does not reach the standard module; rename the binding", DiagnosticCode::CheckRequireTarget);
+                } else if !ty.contains_recovery()
+                    && let Err(missing) = crate::sema::json_schema::json_schema(&ty, &self.wire_enums)
+                {
+                    self.error(arena.arena.type_expr_span(*schema), &missing.message(), DiagnosticCode::CheckJsonCompatible);
+                }
+                crate::sema::json_schema::document_type()
+            }
             ArenaExprKind::Require { value, schema, .. } => {
                 self.requirement_targets.remove(&expr.span);
                 self.requirement_expected_targets.remove(&expr.span);
@@ -2220,7 +2232,7 @@ impl Checker {
         if matches!(
             expected,
             Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
-                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket)
+                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream)
         ) {
             for field in fields {
                 match &field.kind {
@@ -2837,6 +2849,7 @@ impl Checker {
     ) -> Type {
         let (expected_ok, expected_error) = match expected {
             Some(Type::Result(ok, error)) => (Some(ok.as_ref()), Some(error.as_ref())),
+            _ if self.settled_captures.contains(&span) => (None, Some(&Type::Error)),
             _ => (None, None),
         };
         self.push_scope();
@@ -4215,6 +4228,8 @@ impl Checker {
             Type::TcpConnection => xsh_registry::records::tcp_connection_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::UdpSocket => xsh_registry::records::udp_socket_fields().get(name)
+                .map(crate::modules::signature::convert_type),
+            Type::HttpStream => xsh_registry::records::http_stream_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::FsLock => xsh_registry::records::fs_lock_fields().get(name)
                 .map(crate::modules::signature::convert_type),

@@ -13,7 +13,7 @@ abbrev Ty := ValueType String
 
 inductive Diagnostic where
   | assertCondition | assertMessage | dynamicBoundary | effectViolation
-  | tryResult | tryContext | tryError
+  | tryResult | tryContext | tryError | retryPattern
   | resultFallback | fallbackBlockResult | fallbackBlockParams | typeMismatch
   deriving DecidableEq, Repr
 
@@ -25,6 +25,7 @@ def Diagnostic.code : Diagnostic → String
   | .tryResult => "check.try-result"
   | .tryContext => "check.try-context"
   | .tryError => "check.try-error"
+  | .retryPattern => "check.retry-pattern"
   | .resultFallback => "check.result-fallback"
   | .fallbackBlockResult => "check.fallback-block-result"
   | .fallbackBlockParams => "check.fallback-block-params"
@@ -155,5 +156,67 @@ theorem concrete_result_control_verdicts :
       (.result (.primitive .integer) (.errorFamily "LocalError"))).diagnostics = [] ∧
     (checkQuestion (.pureFunction (some (.errorFamily "OtherError")))
       (.result (.primitive .integer) (.errorFamily "LocalError"))).diagnostics = [.tryError] := by decide +kernel
+
+/-- The type of an ordinary checked retry after its attempt and error boundary
+    are checked. This does not infer or join the attempt's error type. -/
+def retryResultType (attemptError tail : Ty) : Ty :=
+  match tail with
+  | .result .. => tail
+  | _ => .result tail attemptError
+
+theorem retry_result_tail_keeps_its_types (attemptError success failure : Ty) :
+    retryResultType attemptError (.result success failure) = .result success failure := rfl
+
+theorem retry_plain_tail_uses_attempt_error (attemptError tail : Ty)
+    (plain : ∀ success failure, tail ≠ .result success failure) :
+    retryResultType attemptError tail = .result tail attemptError := by
+  cases tail <;> try rfl
+  exact (plain _ _ rfl).elim
+
+/-- A checked try capture adds an outer Result even when its ordinary tail
+    is itself a Result value. The boundary's error type is already checked. -/
+def captureResultType (boundaryError tail : Ty) : Ty :=
+  .result tail boundaryError
+
+theorem capture_result_type (boundaryError tail : Ty) :
+    captureResultType boundaryError tail = .result tail boundaryError := rfl
+
+theorem capture_and_retry_result_tail_types (boundaryError success failure : Ty) :
+    captureResultType boundaryError (.result success failure) =
+      .result (.result success failure) boundaryError ∧
+    retryResultType boundaryError (.result success failure) =
+      .result success failure := ⟨rfl, rfl⟩
+
+mutual
+  /-- The retry selector's shape check, independent of ordinary pattern
+      typing and non-binding checks. Report each forbidden outer node; only
+      groups and alternatives are traversed by this pass. -/
+  def retrySelectionDiagnostics : Xsh.Syntax.Pattern → List Diagnostic
+    | .group inner => retrySelectionDiagnostics inner
+    | .alternation members => retrySelectionMembers members
+    | .literal _ | .record _ _ | .list _ _ | .tuple _ | .constructor _ _ =>
+      [.retryPattern]
+    | _ => []
+
+  def retrySelectionMembers : List Xsh.Syntax.Pattern → List Diagnostic
+    | [] => []
+    | member :: rest => retrySelectionDiagnostics member ++ retrySelectionMembers rest
+end
+
+theorem retry_selection_group_preserves_findings (inner : Xsh.Syntax.Pattern) :
+    retrySelectionDiagnostics (.group inner) = retrySelectionDiagnostics inner := rfl
+
+theorem retry_selection_members_append (first second : List Xsh.Syntax.Pattern) :
+    retrySelectionMembers (first ++ second) =
+      retrySelectionMembers first ++ retrySelectionMembers second := by
+  induction first with
+  | nil => rfl
+  | cons head tail ih => simp [retrySelectionMembers, ih, List.append_assoc]
+
+theorem retry_selection_alternation_preserves_multiplicity (first second : List Xsh.Syntax.Pattern) :
+    retrySelectionDiagnostics (.alternation (first ++ second)) =
+      retrySelectionDiagnostics (.alternation first) ++
+      retrySelectionDiagnostics (.alternation second) :=
+  retry_selection_members_append first second
 
 end Xsh.Typing.ResultControl

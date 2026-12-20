@@ -1,6 +1,7 @@
+use super::super::super::lowered_ops::{is_string_keyed_record, published_map};
 use super::{
     Arc, AssignOp, ExprView, FullExecution, FullTag, LoweredTypeCheck, LoweredValue, MapKey,
-    ResolvedAssignStep, RuntimeError, Span, indexed_error,
+    Name, ResolvedAssignStep, RuntimeError, Span, indexed_error,
     indexed_value, lowered_assign_value, lowered_map_literal_key, lowered_record_field,
     lowered_record_field_value, ValueView, value_matches_static_type,
 };
@@ -159,6 +160,15 @@ pub(super) fn apply_indexed_path_assignment(
                         .with_span(span)
                 })?
             }
+            (ResolvedAssignStep::Map(MapKey::Str(key)), record) if is_string_keyed_record(record) => {
+                if position + 1 == path.len() && op == AssignOp::Set {
+                    break;
+                }
+                lowered_record_field(record, Name::intern(key)).ok_or_else(|| {
+                    RuntimeError::new("map-missing", format!("map has no key {:?}", MapKey::Str(key.clone())))
+                        .with_span(span)
+                })?
+            }
             (ResolvedAssignStep::List(index), LoweredValue::Map(map)) => {
                 super::super::super::lowered_ops::require_lowered_map_key_domain(
                     map,
@@ -229,6 +239,9 @@ pub(super) fn apply_indexed_path_assignment(
                 super::super::super::lowered_ops::lowered_record_field_mut(selected, *name, span)?
             }
             ResolvedAssignStep::Map(key) => {
+                if is_string_keyed_record(selected) {
+                    *selected = published_map(std::mem::replace(selected, LoweredValue::Unit));
+                }
                 let LoweredValue::Map(map) = selected else {
                     unreachable!("validated map path")
                 };

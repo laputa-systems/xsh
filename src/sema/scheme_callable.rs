@@ -263,11 +263,11 @@ impl SchemeCallableRebaser {
             if depth < super::constraints::MAX_TYPE_DEPTH && matches!(ty,
                 Type::BuiltinParameter(_) | Type::Inference(_) | Type::Any | Type::Unknown | Type::Invalid
                 | Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration
-                | Type::Str | Type::Bytes | Type::Digest | Type::Regex | Type::Path | Type::ErasedRecord
+                | Type::Str | Type::Bytes | Type::Digest | Type::FsTree | Type::Regex | Type::Path | Type::ErasedRecord
                 | Type::DynamicModule | Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_)
                 | Type::ErrorVariant { .. } | Type::ErrorFacet(_) | Type::ProcessError | Type::Function(_)
                 | Type::Command | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock
-                | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::Unit | Type::Tag(_))
+                | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Unit | Type::Tag(_))
             { return; }
             match self.ty_at_depth(ty, source, depth + 1) {
                 Ok(mapped) => *ty = mapped,

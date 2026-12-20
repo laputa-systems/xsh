@@ -7,11 +7,11 @@ This is the single plan for this repository: all current and future work, and th
 **Owner direction, 2026-12-19: shared filesystem engine, next after ish merges.**
 One native filesystem engine in XSH serves `xshi`, usr's `sweep` and Laputa. It ranks
 above new language features and is an approved exception to the feature freeze below.
-**Started 2026-12-19: FS-0 is done.** ish's
-[lean fast deletion campaign](https://github.com/joshuarli/ish/blob/master/docs/roadmap.md#campaign-lean-fast-deletion-approved-2026-12-19)
-merged on 2026-12-19. The donor is ish `9a1c3db257a4a8d61a365105efff226e6fcee041`. Next:
-FS-1 of the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19). [FS-0](#fs-0-profile) shows
-that `sweep` spent most of its time on Git checks; usr has since fixed those.
+**Done 2026-12-20: FS-0 to FS-4**, with the donor ish `ea84f3e`. `crates/xsh-fs` serves
+`fs.scan`, `fs.discover`, `fs.tree_is_stale`, `Path.remove()`, `fdu` and `sweep`, and is
+[qualified on XFS](#xfs). Every release carries the real `xshi` for macOS and Linux musl. The
+[campaign](#campaign-shared-filesystem-engine-approved-2026-12-19) is closed, and `xshi` copies and
+moves through its crash journal on [macOS](#xshi-on-macos) as on Linux.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
@@ -1793,19 +1793,19 @@ exactly the same language:
 
 ### Goal and state
 
-FS-0 is done; the donor revision is pinned in **Status**. Make one Rust filesystem engine own
-traversal, metadata observation and deletion, with `xshi`, `fdu`, `fs.scan`, `fs.walk`,
-`Path.remove()` and usr's `sweep` as thin consumers. Policy, orchestration and terminal UI stay
-in XSH. Consolidate the existing implementations instead of adding another.
+Closed on 2026-12-20; the donor revision is pinned in **Status**. The goal was to make one Rust filesystem
+engine own traversal, metadata observation and deletion, with `xshi`, `fdu`, `fs.scan`,
+`Path.remove()` and usr's `sweep` as thin consumers, and policy, orchestration and terminal UI in
+XSH.
 
 | Component | At approval | Direction |
 |---|---|---|
-| `fs.scan` | sequential native traversal, one record per entry | parallel, batched, compact native index |
-| `fs.walk` | general streaming traversal | the same traversal machinery |
-| `Path.remove()` | sequential descriptor-relative deletion | the shared deletion engine |
-| `core/lib/fdu_scan.xsh` | builds a tree in XSH from records | consume the native index |
-| `core/lib/fdu_delete.xsh` | deletion planning in XSH | the shared deletion engine |
-| `crates/xshi/src/interactive/rmrf.rs` | separate scan and retirement | the shared engine |
+| `fs.scan` | sequential native traversal, one record per entry | done: the engine's index, returned as one list |
+| `fs.walk` | general streaming traversal | stays: it streams lazily and needs the `ignore` crate's gitignore rules, so the engine would replace nothing |
+| `Path.remove()` | sequential descriptor-relative deletion | done: the shared deletion engine |
+| `core/lib/fdu_scan.xsh` | builds a tree in XSH from records | done: converts the nodes of `fs.scan` |
+| `core/lib/fdu_delete.xsh` | deletion planning in XSH | stays: the plan skips single entries, which tree removal does not |
+| `crates/xshi/src/interactive/rmrf.rs` | separate scan and retirement | stays while it is journaled, since the shared remover cannot resume after a crash |
 
 The donor is ish: its compact tree arena, bulk metadata enumeration (`getattrlistbulk` on macOS,
 `getdents64` with selective metadata on Linux), parallel scanner and deletion paths.
@@ -1817,13 +1817,12 @@ FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
 | ID | Priority | Work | Prerequisites | Acceptance |
 |---|---|---|---|---|
 | FS-0 | done | Profile `sweep` by phase on the owner's Mac. | none | [Recorded below](#fs-0-profile) |
-| FS-1 | P0 | Port the traversal and deletion mechanisms. | FS-0 | Scanner and deletion match or beat the pinned ish on the same fixtures |
-| FS-2 | P0 | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged |
-| FS-3 | P1 | Refresh `xshi` parity from `c30a151` to the pinned ish, porting missing behavior and tests. | none; may run beside FS-1 | Live differential parity and qualified native builds |
-| FS-4 | P1 | Move `fdu`, `rmrf`, `fs.scan`, `fs.walk` and suitable removal callers. | FS-1 | Superseded implementations are deleted |
+| FS-1 | done | Port the scanner, pruned discovery and the deletion mechanism into `crates/xsh-fs`. | FS-0 | [Recorded below](#fs-1-deletion) |
+| FS-2 | done | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged. [A full run is recorded below](#full-sweep) |
+| FS-3 | done | Refresh `xshi` parity from `c30a151` to `90ba1f58d3fd`. Every Linux scenario matches a live ish; [the record](rfc/xshi-ish-catchup.md#resumption-on-2026-12-20) lists what differs. | none | `cargo test -p xshi --test parity` with `XSHI_PARITY_ISH_BIN` |
+| FS-4 | done | Hold a scanned tree in the engine behind `FsTree`, and plan and delete there. | FS-1 | [Recorded below](#fs-4-fdu): peak memory within 1.25× of ish on a million entries |
 
-The predicate covers owner, mount, modification and change times, rejected names and entry kinds.
-Its API is open. Consumers may stream, test or index, but share one traversal engine.
+Consumers may stream, test or index, but share one traversal engine.
 
 ### FS-0 profile
 
@@ -1856,19 +1855,153 @@ What follows for FS-2:
 3. The native tree predicate and deletion matter after a long gap between sweeps, not on a routine
    run.
 
-### Targets
+### FS-2 predicate
 
-Goals to verify, not established results. Measure on native Apple Silicon and Linux musl, then
-qualify on Asterinas.
+`fs.tree_is_stale` covers owner, mount, modification and change times, rejected names and entry kinds.
+It is discovery with a `stat` per entry, two workers per tree. Against `sweep`'s XSH version, warm, on
+the M1 Max with APFS on 2026-12-19, with the same answers:
+
+| Tree | Entries | XSH version | `fs.tree_is_stale` |
+|---|---:|---:|---:|
+| `node_modules` | 36,045 | 592–601 ms | 90 ms |
+| `node_modules` | 13,344 | 231–232 ms | 35–36 ms |
+| Cargo `target` | 8,914 | 191–193 ms | 37–39 ms |
+| `node_modules` | 4,195 | 60–61 ms | 8 ms |
+
+### FS-4 `fdu`
+
+`fs.scan` returns an `FsTree`: one immutable value that holds the engine's index, 64 bytes and a name
+per entry. A script reads it through batched queries (`summary`, `nodes`, `children`, `ancestors`,
+`removal`) that return only the rows it asks for. `fs.remove_scanned` deletes chosen entries with two
+workers and returns the updated tree, which shares unchanged chunks with the old one. `FsTree` is a
+type of its own, like `Digest`, not a general native-object mechanism.
+
+On 2026-12-20 on the M1 Max, APFS, a tree of 1,001,010 entries, peak footprint / resident memory:
+
+| Operation | XSH | ish | Footprint ratio |
+|---|---:|---:|---:|
+| Delete everything through the browser | 175 / 197 MB, 84.8 s | 141 / 150 MB, 88.9 s | 1.24 |
+| `fdu --summary` | 110 / 131 MB, 2.4–2.7 s | 3 MB, 2.3 s | – |
+
+ish's summary streams and keeps no tree. An XSH applet starts at about 35 MB, and the node list in
+XSH values cost about 2.3 KB per entry. After a browser scan macOS reports 115 MB for XSH and 61 MB
+for ish, but it leaves out the pages that `realloc` moved: the same arrays allocated up front take
+106 MB in ish. On Linux musl (ARM64 VM, XFS), the browser with 1,001,001 entries peaks at 120 and
+126 MB for XSH and 108 and 101 MB for ish, 1.18 times as much.
+
+### FS-1 deletion
+
+`Path.remove()` and temporary-directory cleanup remove trees with two workers (one on [XFS](#xfs)), through open
+directories, in inode order and without `fsync`. Trees under a few hundred entries stay on the calling
+thread. Measured on 2026-12-19 on the M1 Max, APFS, 30,000 entries, on a busy host:
+
+| Tree | Engine / `rm -rf`, wall | `Path.remove()` before | After |
+|---|---:|---:|---:|
+| Flat | 0.66× | 2.61 s | 1.82 s |
+| Wide | 0.69× | 1.82 s | 1.34 s |
+| Mixed | 0.75× | not measured | 1.63 s |
+| Deep | 0.58× | 2.40 s | 1.44 s |
+
+The pinned ish took 1.58, 1.39, 1.86 and 1.52 s, so XSH is 15% slower on the flat tree and faster on
+the others. On ext4 the engine took 0.45–0.64× the time of `rm -rf`, but that host was running out of
+PIDs, so remeasure before relying on it. Reproduce with
+`cargo run --release -p xsh-fs --example remove_bench SHAPE ENTRIES ROUNDS`.
+
+### XFS
+
+Qualified on 2026-12-20 with static musl builds in a disposable ARM64 Alpine VM, never on a shared
+host:
+
+- The `fs` and `path` stdlib tests pass: 208 as root, and 143 of the `fs` tests as an ordinary user.
+- `fs.discover` returns what `fd` returns, in 4–12 ms against 12–15 ms. `fs.tree_is_stale` gives the
+  right answers.
+- `xfs_repair -n` finds nothing after the deletions.
+
+Two bugs were found and fixed. `fs.copy_file` with `sparse: "never"` kept the holes, because XFS
+shares extents. Deletion took up to 3.5 times as long as `rm -rf`, because two threads that unlink on
+XFS wait for each other in the kernel; the engine now uses one worker there. Time relative to
+`rm -rf`, 40,000 entries on an in-memory disk, median of 8 alternating rounds:
+
+| Tree | Two workers | One worker |
+|---|---:|---:|
+| Wide | 1.67× | 0.87× |
+| Flat | 3.50× | 0.93× |
+| Mixed | 3.30× | 0.97× |
+
+In a container whose overlay sits on XFS, the engine sees overlayfs and still uses two.
+
+### Full `sweep`
+
+Timed on 2026-12-20 on the M1 Max on disposable copies of a fixture: 30 repositories to collect, 90
+stale caches, 221,000 files, and npm, uv and Go caches. The host was busy, with loads up to 40.
+
+| `sweep` | Runs | Wall |
+|---|---:|---|
+| Before the engine | 6 | 43–87 s, median 63 s |
+| With the engine | 6 | 39–65 s, median 54 s |
+
+Deleting the caches takes 19–48 s of a run and dominates it. Git GC takes 4–11 s for 30 repositories,
+and npm and uv together 3–10 s. Nested worker concurrency did not show up as a cost. `lsof` runs once
+per four caches; usr #254 cuts it from 0.39 to 0.28 s. A preview of the owner's home went from 34.0 to
+14.1 s, so the 2× target is met for a preview and not for a full run.
+
+### `xshi` on macOS
+
+Done 2026-12-20: `cp`, `mv`, `rsync` and `rmrf` use the same journaled engine as on Linux, and all
+373 macOS parity scenarios match ish. Retiring ish there needs the owner's decision. One gap remains
+on both systems: ish's newest `rmrf` journals a batch in one `.group` record, which `xshi` does not
+read. It refuses that directory and keeps every file until ish recovers it.
+
+`xshi -c` refuses control flow and functions, which `ish -c` accepts through its POSIX engine. That
+is deliberate: `xshi` does not get a second shell evaluator.
+
+### Targets
 
 | Workload | Target |
 |---|---|
 | Metadata traversal | match or beat the pinned ish scanner |
-| Pruned discovery | match or beat `fd` |
+| Pruned discovery | beat `fd` on equivalent discovery workloads, with no greater CPU cost |
 | Stale-tree validation | at least 3× faster than `sweep` at FS-0 |
 | Recursive deletion | beat native `rm -rf` on representative development trees |
 | `sweep` end to end | at least 2× faster on representative home-directory fixtures |
 | `xshi` `fdu` | match the pinned ish in behavior and throughput |
+
+### `fd` retirement gate (owner direction, 2026-12-19)
+
+Native pruned discovery is the first FS-1 deliverable. It beats `fd` on APFS and ext4:
+
+| Home directory, `sweep`'s rules, 4 workers | Entries | Matches | Wall, XSH / `fd` | CPU, XSH / `fd` | Peak memory, XSH / `fd` |
+|---|---:|---:|---:|---:|---:|
+| M1 Max, APFS | 4.10 million | 836 | 9.09 / 10.46 s | 32.5 / 37.7 s | 3 / 25 MB |
+| Ryzen 9950X, ext4, static musl | 7.52 million | 1,652 | 0.92 / 2.67 s | 3.6 / 10.6 s | 1 / 109 MB |
+
+These are medians of five alternating rounds on 2026-12-19 with warm caches, on hosts that were also
+running other work. The results were byte-identical. Reproduce the XSH side with
+`cargo run --release -p xsh-fs --example discover_bench PATH 4 cost`. The 1.5× goal is met on ext4 but
+not on APFS, where about three quarters of the time is the kernel opening 502,000 directories at
+about 30 µs each; bulk attribute listing, inode order, more workers and `searchfs` were all slower
+or no better. [XFS](#xfs) is measured separately; do that only in a disposable VM, because
+benchmarks on a test XFS mount exhausted a shared host's PIDs. Through the public `fs.discover`, with
+process startup included, the same APFS home took 7.61 against 8.84 s, 30.0 against 34.8 s of CPU and
+22 against 31 MB.
+
+**Owner decision, 2026-12-19: managed `fd` stays installed.** First-party callers still move to
+`fs.discover`. The gate below applies if removal is reconsidered.
+
+Once XSH beats `fd`, retire the
+external `fd` dependency rather than keep two traversal engines. Qualify the exact
+options and semantics used by `sweep` first: roots, pruning, ignore/hidden policy,
+name/type matching, symlinks, mount boundaries, raw filenames and errors. Compare
+identical result sets and equivalent work on native APFS and Linux musl (XFS and
+ext4), with wall time, total CPU, peak memory and visited-entry counts. The real
+4.29-million-entry home-directory discovery fixture is the primary macOS gate.
+Target at least 1.5× faster wall time and no greater CPU than `fd`, as a stretch
+beyond the required measured win. Do not force index materialization for discovery.
+
+Consume the qualified native discovery in usr immediately; audit other first-party
+fleet `fd` callers and migrate them incrementally. Remove managed `fd` installation
+and lock entries only after all required callers and supported hosts qualify; do not
+reimplement unused `fd` features or remove a user's independently installed tools.
 
 ### Boundaries
 

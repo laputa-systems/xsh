@@ -1,0 +1,269 @@
+== frame redirected cursor=3,20
+|testuser@<HOST> ~ $ pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame piped cursor=6,20
+|testuser@<HOST> ~ $ pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk worker | true
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 true
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame substituted cursor=9,20
+|testuser@<HOST> ~ $ pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk worker | true
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ echo "$(pk worker)" >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 true
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(pk worker)"
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame dynamic cursor=13,20
+|testuser@<HOST> ~ $ pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk worker | true
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ echo "$(pk worker)" >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ set target pk; $target worker >refused
+|<SHELL>: 1:23: pk changes shell state or needs the ish process, so it requires a sta
+|tically named whole-line command
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 true
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(pk worker)"
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame wrapped cursor=16,20
+|testuser@<HOST> ~ $ pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk worker | true
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ echo "$(pk worker)" >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ set target pk; $target worker >refused
+|<SHELL>: 1:23: pk changes shell state or needs the ish process, so it requires a sta
+|tically named whole-line command
+|
+|testuser@<HOST> ~ $ command pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 true
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(pk worker)"
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@13 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@16 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame no_query cursor=23,20
+|testuser@<HOST> ~ $ pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk worker | true
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ echo "$(pk worker)" >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ set target pk; $target worker >refused
+|<SHELL>: 1:23: pk changes shell state or needs the ish process, so it requires a sta
+|tically named whole-line command
+|
+|testuser@<HOST> ~ $ command pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk
+|pk: provide a process query or --port PORT
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 true
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(pk worker)"
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@13 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@16 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@23 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame bad_port cursor=23,20
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ set target pk; $target worker >refused
+|<SHELL>: 1:23: pk changes shell state or needs the ish process, so it requires a sta
+|tically named whole-line command
+|
+|testuser@<HOST> ~ $ command pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk
+|pk: provide a process query or --port PORT
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $ pk -p 0
+|pk: port must be decimal from 1 to 65535
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $
+@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@16 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@23 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame help cursor=23,20
+|
+|testuser@<HOST> ~ $ command pk worker >refused
+|<SHELL>: pk changes shell state or needs the ish process, so it must be the only com
+|mand on its line
+|testuser@<HOST> ~ $ pk
+|pk: provide a process query or --port PORT
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $ pk -p 0
+|pk: port must be decimal from 1 to 65535
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $ pk --help
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|testuser@<HOST> ~ $
+@1 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@1 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@11 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@18 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame unknown_option cursor=23,20
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $ pk -p 0
+|pk: port must be decimal from 1 to 65535
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $ pk --help
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|testuser@<HOST> ~ $ pk --unknown
+|pk: unknown option; use -- before an option-looking query
+|Usage: pk [-9|--force] [-p|--port PORT] [--] [query...]
+|Select your processes and send TERM (or KILL with -9). A query or TCP port is re
+|quired.
+|Down enters results; Space marks; Enter accepts; Escape or Ctrl+C cancels.
+|
+|testuser@<HOST> ~ $
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@11 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 pk
+@23 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== effect home
+|.config
+|.local

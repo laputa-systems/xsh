@@ -342,6 +342,22 @@ use settings
 export pure tune(s: settings.Settings) -> settings.Settings { s }
 """
 
+test test_generic_list_helper_checks_module_at_argument_boundary { |ctx|
+  let root = test.temp_dir(ctx, name: "module-generic-list-contract")?
+  fp"{root}/plugin.xsh".write("##! Plugin.\n## A value.\nexport pure value() -> Int { 7 }\n")
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let helper = "use plugin\npure wrap(x) { [x] }\n"
+  let good = helper + "type C = module { export pure value() -> Int }\n"
+  let wrong = helper + "type C = module { export pure value() -> Str }\n"
+  for call in ["wrap(plugin)", "wrap(x: plugin)"] {
+    let source = f"let ms: List[C] = {call}\nprint ms[0].value()\n"
+    let output = test.expect(ctx, good + source, status: 0, env: vars)?
+    assert output.stdout == "7\n", output.stdout
+    test.expect(ctx, wrong + source, status: 2, stderr: ["check.type-mismatch"], env: vars)?
+  }
+  test.expect(ctx, good + "let stored = wrap(plugin)\nlet ms: List[C] = stored\n", status: 2, stderr: ["check.type-mismatch"], env: vars)?
+}
+
 test test_map_collects_modules_at_the_declared_contract { |ctx|
   let root = test.temp_dir(ctx, name: "module-map-contract")?
   fp"{root}/plugin.xsh".write("##! Plugin.\n## A value.\nexport pure value() -> Int { 7 }\n")
@@ -406,6 +422,7 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
     "pure id(x) { x }\nlet m: C = id(tuner)",
     "pure id(x) { x }\nproc need(m: C) -> Int { 1 }\nlet n = need(id(tuner))",
     "pure id(x) { x }\nlet ms: List[C] = [id(tuner)]",
+    "pure wrap(x) { [x] }\nlet ms: List[C] = wrap(tuner)",
     "pure field(r) { r.m }\nlet m: C = field({m: tuner})",
     "type Box[T] = {item: T}\nlet b: Box[C] = {item: tuner}",
     "type Box[T] = {item: T}\npure boxed(x) -> Box[C] { {item: x} }\nlet b = boxed(tuner)",

@@ -2855,7 +2855,7 @@ fn verify_body_expression(
         schema::ExprView::PreparedConstant(value) => {
             budget.charge_scheme_clone(ty)?;
             let expected = ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("generic prepared constant has no closed contract"))?;
-            ensure_substitution_type(&expected)?;
+            ensure_closed_type(&expected)?;
             decoder.verify_prepared_constant_type(value, &expected, &mut |amount| constant_budget.charge(amount))?;
             ty.clone()
         }
@@ -6523,6 +6523,7 @@ fn runtime_complete_check_type(
         | Type::Str
         | Type::Bytes
         | Type::Digest
+        | Type::FsTree
         | Type::Regex
         | Type::Path
         | Type::ErasedRecord
@@ -6542,6 +6543,7 @@ fn runtime_complete_check_type(
         | Type::TcpListener
         | Type::TcpConnection
         | Type::UdpSocket
+        | Type::HttpStream
         | Type::Unit
         => true,
         Type::Optional(_) if source == Some(&Type::Null) => true,

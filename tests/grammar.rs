@@ -524,6 +524,31 @@ fn typed_codec_calls_require_ordered_values_and_a_trailing_type() {
 }
 
 #[test]
+fn json_schema_calls_take_exactly_one_type() {
+    for source in [
+        "let schema = json.schema(Int)\n",
+        "let schema = json.schema(List[Map[Str, Union[Int, Float]]]?)\n",
+        "let schema = json . schema (\nNonEmpty[Args]\n)\n",
+        "let kind = json.schema(m.Args)[\"type\"]\n",
+        "print json.schema(Args)\n",
+        "run --timeout=json.schema(Args) true\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    for source in [
+        "let schema = json.schema()\n",
+        "let schema = json.schema(1)\n",
+        "let schema = json.schema(\"Int\")\n",
+        "let schema = json.schema(Int,)\n",
+        "let schema = json.schema(Int, Str)\n",
+        "let schema = json.schema(ty: Int)\n",
+        "run --timeout=json.schema(1) true\n",
+    ] {
+        assert_parser_and_grammar_agree(source, false);
+    }
+}
+
+#[test]
 fn spawned_run_dispatch_does_not_capture_a_run_value_pipeline() {
     assert_parser_and_grammar_agree("let job = spawn run true ?\n", true);
     assert_parser_and_grammar_agree("1 + spawn run true ? |> unique-by() {}\n", false);
@@ -1256,6 +1281,13 @@ fn line_continuation_spellings_come_from_the_operator_table() {
         !spellings.contains(&"-") && !spellings.contains(&"/"),
         "a line starting with `-` or `/` begins a statement"
     );
+}
+
+#[test]
+fn qualified_constructor_patterns_accept_multiple_arguments() {
+    assert_parser_and_grammar_agree("match v { pair.Both(a, b) => a + b }\n", true);
+    assert_parser_and_grammar_agree("if v is pair.Both(_, 2,) { f() }\n", true);
+    assert_parser_and_grammar_agree("if v is pair.Both(_, , 2) { f() }\n", false);
 }
 
 /// A target-typed `.Name` pattern is accepted inside patterns and after `is`,

@@ -536,7 +536,7 @@ export proc commands(settings: Config, name: Str, out: Path) -> Result[List[List
     ]
     argv += ["--fast"] when name == "legacy-fast"
     return Ok(
-      [[@argv, "--", "cargo", "bench", "-p", "xshi", "--bench", "bench", "--features", "benchmark,laputa-asterinas"]],
+      [[@argv, "--", "cargo", "bench", "-p", "xshi", "--bench", "bench", "--features", "benchmark"]],
     )
   }
 

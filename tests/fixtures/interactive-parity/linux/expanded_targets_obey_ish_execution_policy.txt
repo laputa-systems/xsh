@@ -5,6 +5,7 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame status cursor=6,20
 |testuser@<HOST> ~ $ set TARGET eval; $TARGET /usr/bin/touch eval-marker
@@ -16,6 +17,7 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -32,10 +34,12 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame status cursor=12,20
 |testuser@<HOST> ~ $ set TARGET eval; $TARGET /usr/bin/touch eval-marker
@@ -53,10 +57,12 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -79,14 +85,17 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @15 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame status cursor=18,20
 |testuser@<HOST> ~ $ set TARGET eval; $TARGET /usr/bin/touch eval-marker
@@ -110,14 +119,17 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @15 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -147,18 +159,23 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @15 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@18 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
 @22 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame status cursor=23,20
 |
@@ -189,14 +206,18 @@
 @1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@16 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
 @20 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -227,18 +248,24 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
 @16 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @19 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @19 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@20 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame redirection_refused cursor=23,20
 |<SHELL>: 1:22: .: builtin is not available
@@ -269,12 +296,18 @@
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@13 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@16 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@16 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @20 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -305,16 +338,24 @@
 |testuser@<HOST> ~ $
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @13 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@13 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@13 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @17 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@20 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame nested_absent cursor=23,20
 |testuser@<HOST> ~ $ test -e eval-marker -o -e source-marker -o -e dot-marker -o
@@ -343,16 +384,26 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@1 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@11 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @20 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@20 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame exit_target_status cursor=23,20
 |<SHELL>: 1:25: eval: builtin is not available
@@ -383,12 +434,19 @@
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@14 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@17 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @20 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -419,16 +477,26 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@3 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @15 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@18 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
 @20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 test
+@20 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

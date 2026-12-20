@@ -124,6 +124,11 @@ fn host(error: io::Error, span: Span) -> RuntimeError {
     RuntimeError::host("unix-daemon", &error).with_span(span)
 }
 
+/// Whether a captured signal is waiting for `take`.
+pub(crate) fn captured_signal_pending() -> bool {
+    ACTIVE.load(Ordering::Acquire) && PENDING.load(Ordering::Acquire) != 0
+}
+
 pub(crate) fn signal_setup(names: &[String], span: Span) -> Result<SignalCapture, RuntimeError> {
     let mut guard = SignalCapture::install(names, span)?;
     let mask = signal_mask(&guard.signals);

@@ -69,6 +69,7 @@ inductive MethodReceiver where
   | bytes
   | status
   | digest
+  | fsTree
   | regex
   | processHandle
   | netJob
@@ -80,6 +81,7 @@ inductive MethodReceiver where
   | tcpListener
   | tcpConnection
   | udpSocket
+  | httpStream
   deriving DecidableEq, Repr
 
 /-- One row of the method-call table. -/
@@ -97,7 +99,7 @@ def moduleCallRows : List ModuleCallRow := [
     linuxOnly := false, effects := [.fs] },
   { modules := ["io"], functions := .any, linuxOnly := false, effects := [.io] },
   { modules := ["tui"], functions := .named ["read_secret"], linuxOnly := false, effects := [.io] },
-  { modules := ["net"], functions := .named ["validate_root_bundle"], linuxOnly := false, effects := [] },
+  { modules := ["net"], functions := .named ["validate_root_bundle", "parse_request_head"], linuxOnly := false, effects := [] },
   { modules := ["net", "dns"], functions := .any, linuxOnly := false, effects := [.net] },
   { modules := ["env", "random"], functions := .any, linuxOnly := false, effects := [.env] },
   { modules := ["error"], functions := .any, linuxOnly := false, effects := [.error] },
@@ -117,7 +119,7 @@ def moduleCallRows : List ModuleCallRow := [
       "link_down", "set_ipv4_address", "flush_ipv4_addresses", "add_default_ipv4_route",
       "del_default_ipv4_route"],
     linuxOnly := false, effects := [.process, .net] },
-  { modules := ["unix"], functions := .named ["connect_stream", "read_fd", "write_fd", "notify_ready", "poll_fds"],
+  { modules := ["unix"], functions := .named ["connect_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"],
     linuxOnly := false, effects := [.process, .net] },
   { modules := ["process", "unix", "linux"], functions := .any, linuxOnly := false, effects := [.process] },
   { modules := ["codec"], functions := .named ["read", "read_as", "read_all", "write"], linuxOnly := false,
@@ -133,7 +135,7 @@ def methodRows : List MethodRow := [
   { receivers := [.path], impureOnly := true, effects := [.fs] },
   { receivers := [.envPathList], impureOnly := false, effects := [.env] },
   { receivers := [.processHandle], impureOnly := false, effects := [.process] },
-  { receivers := [.netJob, .tcpListener, .tcpConnection, .udpSocket], impureOnly := false, effects := [.net] },
+  { receivers := [.netJob, .tcpListener, .tcpConnection, .udpSocket, .httpStream], impureOnly := false, effects := [.net] },
   { receivers := [.fsRoot, .sqliteDb], impureOnly := false, effects := [.fs] }
 ]
 
@@ -263,7 +265,7 @@ theorem method_effects_follow_the_receiver :
       methodEffects .processHandle true = [.process] ∧ methodEffects .netJob false = [.net] ∧
       methodEffects .fsRoot true = [.fs] ∧ methodEffects .sqliteDb false = [.fs] ∧
       methodEffects .tcpListener true = [.net] ∧ methodEffects .tcpConnection true = [.net] ∧
-      methodEffects .udpSocket true = [.net] ∧
+      methodEffects .udpSocket true = [.net] ∧ methodEffects .httpStream true = [.net] ∧
       methodEffects .str false = [] := by
   decide +kernel
 

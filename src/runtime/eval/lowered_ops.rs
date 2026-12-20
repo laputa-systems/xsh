@@ -1119,6 +1119,21 @@ pub(super) fn lowered_assign_value(
     }
 }
 
+pub(super) fn is_string_keyed_record(value: &LoweredValue) -> bool {
+    matches!(value, LoweredValue::Record(_) | LoweredValue::RecordVec(_))
+}
+
+pub(super) fn published_map(value: LoweredValue) -> LoweredValue {
+    let entries = match value {
+        LoweredValue::Record(fields) => fields.iter()
+            .map(|(name, value)| (MapKey::Str(Arc::clone(name)), value.clone())).collect(),
+        LoweredValue::RecordVec(fields) => fields.iter()
+            .map(|(name, value)| (MapKey::Str(name.to_string().into()), value.clone())).collect(),
+        value => return value,
+    };
+    LoweredValue::Map(Arc::new(entries))
+}
+
 pub(super) fn lowered_return_value(
     kind: LoweredReturnKind,
     value: LoweredValue,
@@ -1148,6 +1163,13 @@ pub(super) fn lowered_return_value(
         (LoweredReturnKind::Result(kind), value) if lowered_value_matches(kind, &value) => {
             Ok(LoweredValue::ResultOk(Box::new(value)))
         }
+        (LoweredReturnKind::Plain(LoweredType::Map), value) if is_string_keyed_record(&value) => Ok(published_map(value)),
+        (LoweredReturnKind::Result(LoweredType::Map), LoweredValue::ResultOk(value)) if is_string_keyed_record(&value) => {
+            Ok(LoweredValue::ResultOk(Box::new(published_map(*value))))
+        }
+        (LoweredReturnKind::Result(LoweredType::Map), value) if is_string_keyed_record(&value) => {
+            Ok(LoweredValue::ResultOk(Box::new(published_map(value))))
+        }
         _ => Err(RuntimeError::new("type-error", "lowered return type mismatch").with_span(span)),
     }
 }
@@ -1163,7 +1185,7 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
         return kind == callable.kind();
     }
     if let LoweredValue::NetSocket(socket) = value {
-        return kind == LoweredType::Any || kind == socket_lowered_type(socket.endpoint);
+        return kind == LoweredType::Any || kind == socket_lowered_type(&socket.endpoint);
     }
     matches!(
         (kind, value),
@@ -1179,6 +1201,7 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
             | (LoweredType::Bytes, LoweredValue::Bytes(_))
             | (LoweredType::Bytes, LoweredValue::BytesView(_))
             | (LoweredType::Digest, LoweredValue::Digest(_))
+            | (LoweredType::FsTree, LoweredValue::FsTree(_))
             | (LoweredType::Regex, LoweredValue::Regex(_))
             | (LoweredType::Status, LoweredValue::Status(_))
             | (LoweredType::Path, LoweredValue::Path(_))
@@ -1210,14 +1233,15 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
 
 impl NetEndpoint {
     /// The readable fields of a socket value.
-    pub(super) fn field(self, name: &str) -> Option<LoweredValue> {
+    pub(super) fn field(&self, name: &str) -> Option<LoweredValue> {
         let (address, part) = match self {
-            Self::TcpListener { local } | Self::UdpSocket { local } => (local, name),
+            Self::TcpListener { local, .. } | Self::UdpSocket { local } => (local, name),
             Self::TcpConnection { local, peer } => match name.split_once('_')? {
                 ("local", part) => (local, part),
                 ("peer", part) => (peer, part),
                 _ => return None,
             },
+            Self::HttpStream { head } => return head.get(name).and_then(lowered_value_from_runtime_any),
         };
         match part {
             "host" => Some(LoweredValue::Str(address.ip().to_string().into())),
@@ -1227,11 +1251,12 @@ impl NetEndpoint {
     }
 }
 
-fn socket_lowered_type(endpoint: NetEndpoint) -> LoweredType {
+fn socket_lowered_type(endpoint: &NetEndpoint) -> LoweredType {
     match endpoint {
         NetEndpoint::TcpListener { .. } => LoweredType::TcpListener,
         NetEndpoint::TcpConnection { .. } => LoweredType::TcpConnection,
         NetEndpoint::UdpSocket { .. } => LoweredType::UdpSocket,
+        NetEndpoint::HttpStream { .. } => LoweredType::HttpStream,
     }
 }
 
@@ -1246,6 +1271,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::Str => "Str",
         LoweredType::Bytes => "Bytes",
         LoweredType::Digest => "Digest",
+        LoweredType::FsTree => "FsTree",
         LoweredType::Regex => "Regex",
         LoweredType::Status => "Status",
         LoweredType::Path => "Path",
@@ -1259,6 +1285,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::TcpListener => "TcpListener",
         LoweredType::TcpConnection => "TcpConnection",
         LoweredType::UdpSocket => "UdpSocket",
+        LoweredType::HttpStream => "HttpStream",
         LoweredType::Stream => "Stream",
         LoweredType::Function(kind) => kind.value_type_name(),
         LoweredType::SchemeCallable => "callable",
@@ -1292,6 +1319,7 @@ pub(super) fn lowered_value_from_runtime(value: &Value, kind: LoweredType) -> Op
             Some(LoweredValue::Bytes(value.as_slice().into()))
         }
         (LoweredType::Digest, Value::Digest(value)) => Some(LoweredValue::Digest(value.clone())),
+        (LoweredType::FsTree, Value::FsTree(value)) => Some(LoweredValue::FsTree(value.clone())),
         (LoweredType::Regex, Value::Regex(value)) => {
             Some(LoweredValue::Regex(Box::new(value.clone())))
         }
@@ -1310,7 +1338,7 @@ pub(super) fn lowered_value_from_runtime(value: &Value, kind: LoweredType) -> Op
         (LoweredType::FsLock, Value::FsLock(value)) => Some(LoweredValue::FsLock(value.clone())),
         (LoweredType::SshSession, Value::SshSession(value)) => Some(LoweredValue::SshSession(*value)),
         (LoweredType::SqliteDb, Value::SqliteDb(value)) => Some(LoweredValue::SqliteDb(value.clone())),
-        (kind, Value::NetSocket(value)) if kind == socket_lowered_type(value.endpoint) => Some(LoweredValue::NetSocket(value.clone())),
+        (kind, Value::NetSocket(value)) if kind == socket_lowered_type(&value.endpoint) => Some(LoweredValue::NetSocket(value.clone())),
         (LoweredType::Stream, Value::Stream(value)) => Some(LoweredValue::Stream(value.clone())),
         (LoweredType::Function(kind), Value::Callable(value)) if kind == value.kind() => Some(LoweredValue::Callable(value.clone())),
         (LoweredType::SchemeCallable, Value::Callable(value)) if value.instance().is_some_and(|instance| matches!(instance.state, super::PreparedCallableState::SchemeValue(_))) => Some(LoweredValue::Callable(value.clone())),
@@ -1355,6 +1383,7 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
         Value::Str(value) => Some(LoweredValue::Str(value.clone())),
         Value::Bytes(value) => Some(LoweredValue::Bytes(value.as_slice().into())),
         Value::Digest(value) => Some(LoweredValue::Digest(value.clone())),
+        Value::FsTree(value) => Some(LoweredValue::FsTree(value.clone())),
         Value::Regex(value) => Some(LoweredValue::Regex(Box::new(value.clone()))),
         Value::Status(value) => Some(LoweredValue::Status(Box::new(value.clone()))),
         Value::Path(value) => Some(LoweredValue::Path(value.clone())),
@@ -1467,7 +1496,7 @@ pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) 
         (_, LoweredValue::ResultOk(value)) if kind != LoweredType::Result => lowered_binding_for_kind(value, kind),
         (_, LoweredValue::Error(error)) => lowered_value_from_runtime(error, kind),
         (_, LoweredValue::Null) => Some(LoweredValue::Null),
-        (_, LoweredValue::NetSocket(socket)) if kind == socket_lowered_type(socket.endpoint) => Some(value.clone()),
+        (_, LoweredValue::NetSocket(socket)) if kind == socket_lowered_type(&socket.endpoint) => Some(value.clone()),
         (LoweredType::Unit, LoweredValue::Unit)
         | (LoweredType::Int, LoweredValue::Int(_))
         | (LoweredType::Float, LoweredValue::Float(_))
@@ -1476,6 +1505,7 @@ pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) 
         | (LoweredType::Str, LoweredValue::Str(_) | LoweredValue::StrView(_))
         | (LoweredType::Bytes, LoweredValue::Bytes(_) | LoweredValue::BytesView(_))
         | (LoweredType::Digest, LoweredValue::Digest(_))
+        | (LoweredType::FsTree, LoweredValue::FsTree(_))
         | (LoweredType::Regex, LoweredValue::Regex(_))
         | (LoweredType::Status, LoweredValue::Status(_))
         | (LoweredType::Path, LoweredValue::Path(_))
@@ -1657,10 +1687,10 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
     use crate::modules::MethodReceiver as Domain;
     matches!(
         domain,
-        Domain::Str | Domain::Bytes | Domain::Int | Domain::Float | Domain::Path | Domain::RelPath | Domain::Digest
+        Domain::Str | Domain::Bytes | Domain::Int | Domain::Float | Domain::Path | Domain::RelPath | Domain::Digest | Domain::FsTree
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
             | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::SqliteDb
-            | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket
+            | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket | Domain::HttpStream
     )
 }
 
@@ -1690,6 +1720,10 @@ fn lowered_canonical_registered_method_value(
         Domain::Digest => {
             let LoweredValue::Digest(value) = receiver else { unreachable!("verified digest method receiver") };
             lowered_digest_method_value(value, name, args, span)
+        }
+        Domain::FsTree => {
+            let LoweredValue::FsTree(value) = receiver else { unreachable!("verified tree method receiver") };
+            lowered_fs_tree_method_value(&value, name, &args, span)
         }
         Domain::Regex => {
             let LoweredValue::Regex(value) = receiver else { unreachable!("verified regex method receiver") };
@@ -1738,6 +1772,11 @@ pub(super) fn lowered_method_value(
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let receiver = receiver.materialize_list();
+    let receiver = if is_string_keyed_record(&receiver) && !matches!(name, "len" | "get" | "keys") {
+        published_map(receiver)
+    } else {
+        receiver
+    };
     let receiver_type = receiver.type_name();
     if matches!(receiver, LoweredValue::Str(_) | LoweredValue::StrView(_)) {
         return lowered_str_method_value(&receiver, name, args, span)
@@ -1754,6 +1793,7 @@ pub(super) fn lowered_method_value(
         LoweredValue::Int(value) => lowered_int_method_value(value, name, args, span),
         LoweredValue::Float(value) => lowered_float_method_value(value, name, args, span),
         LoweredValue::Digest(digest) => lowered_digest_method_value(digest, name, args, span),
+        LoweredValue::FsTree(tree) => lowered_fs_tree_method_value(&tree, name, &args, span),
         LoweredValue::Regex(regex) => lowered_regex_method_value(*regex, name, args, span),
         LoweredValue::Status(status) => lowered_status_method_value(*status, name, args, span),
         LoweredValue::Path(path) => lowered_path_method_value(path, name, args, span),
@@ -2650,6 +2690,29 @@ pub(super) fn lowered_digest_method_value(
                 .with_span(span),
         ),
     }
+}
+
+fn lowered_fs_tree_method_value(
+    tree: &crate::runtime::value::FsTreeValue,
+    name: &str,
+    args: &[LoweredValue],
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let value = match (name, args) {
+        ("summary", []) => tree.summary(),
+        ("nodes", [ids]) => tree.nodes(&super::lowered_run::lowered_int_list_arg(Some(ids.clone()), name, span)?, span)?,
+        ("removal", [ids]) => tree.removal(&super::lowered_run::lowered_int_list_arg(Some(ids.clone()), name, span)?, span)?,
+        ("ancestors", [LoweredValue::Int(id)]) => tree.ancestors(*id, span)?,
+        ("children", [LoweredValue::Int(id), by, filter @ ..]) if filter.len() <= 1 => {
+            let filter = filter.first().map(|filter| lowered_str_arg(filter, name, span)).transpose()?;
+            tree.children(*id, lowered_str_arg(by, name, span)?, filter.unwrap_or(""), span)?
+        }
+        _ => {
+            return Err(RuntimeError::new("unsupported-call", "unsupported lowered FsTree method").with_span(span));
+        }
+    };
+    lowered_value_from_runtime_any(&value)
+        .ok_or_else(|| RuntimeError::new("type-error", "FsTree produced an unsupported value").with_span(span))
 }
 
 const MAX_CACHED_REGEX_CAPTURE_GROUPS: usize = 64;

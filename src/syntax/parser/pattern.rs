@@ -485,15 +485,7 @@ impl<'a> Parser<'a> {
                     let family_or_variant =
                         self.expect_ident("expected error variant after `.`")?;
                     if self.consume(TokenKindMatch::LParen).is_some() {
-                        let arg = if self.at(TokenKindMatch::RParen) {
-                            None
-                        } else {
-                            Some(self.parse_pattern_arena_only(arena)?.0)
-                        };
-                        self.expect(
-                            TokenKindMatch::RParen,
-                            "expected `)` after constructor pattern",
-                        );
+                        let arg = self.parse_constructor_pattern_args_arena_only(arena)?;
                         let span = self.span(span.start(), self.previous_end());
                         return Some((
                             arena.push_pattern_constructor(

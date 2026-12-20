@@ -4,7 +4,7 @@ use super::path;
 use std::path::{Path, PathBuf};
 
 const FDU_HELP: &str =
-    "Usage: {name} [--apparent] [-x PATH | --exclude PATH]... [--summary] [--read-only] [PATH]\nBrowse disk usage in a terminal.";
+    "Usage: {name} [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes. Concurrent replacements may be deleted.";
 
 const ALIAS_HELP: &str =
     "Usage: {name} [NAME [COMMAND...]]\nDefine an alias, or list aliases when NAME is omitted.";
@@ -58,6 +58,7 @@ enum Help {
     Copy,
     Move,
     Sync,
+    Fuzzy,
 }
 
 impl Help {
@@ -67,6 +68,7 @@ impl Help {
             Self::Copy => super::fs_command::help(super::fs_command::FileOperation::Copy),
             Self::Move => super::fs_command::help(super::fs_command::FileOperation::Move),
             Self::Sync => super::sync_command::help(),
+            Self::Fuzzy => fz::cli::worker_help().replace("in ish", "in xshi"),
         }
     }
 }
@@ -100,6 +102,14 @@ const SHELL_BUILTINS: &[Builtin] = &[
     Builtin {
         name: "fdu",
         help: Help::Text(FDU_HELP),
+    },
+    Builtin {
+        name: "fz",
+        help: Help::Fuzzy,
+    },
+    Builtin {
+        name: "pk",
+        help: Help::Text(super::pk::HELP),
     },
     Builtin {
         name: "denv",
@@ -318,6 +328,7 @@ pub(super) fn is_refused_builtin(name: &str) -> bool {
             | "wait"
             | "trap"
             | "umask"
+            | "ulimit"
             | "getopts"
     )
 }
@@ -338,7 +349,7 @@ pub(super) fn strip_quotes_for_lookup(word: &str) -> &str {
 pub(super) fn run_fdu(args: &[String], stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> i32 {
     use std::io::Write as _;
     let Some(script) = resolve_core_script("fdu") else {
-        writeln!(stderr, "xshi: fdu: cannot find core/fdu.xsh").ok();
+        writeln!(stderr, "xshi: fdu: cannot find the core scripts; unpack the release's core archive in PREFIX/lib/xsh, where xshi is in PREFIX/bin").ok();
         return 1;
     };
     let options = xsh::execution::script::RunOptions {
@@ -352,21 +363,24 @@ pub(super) fn run_fdu(args: &[String], stdout: &mut Vec<u8>, stderr: &mut Vec<u8
     i32::from(output.status)
 }
 
+/// Finds a core script in a source tree, where it is `NAME.xsh`, or in an unpacked core archive,
+/// where it is `NAME`.
 fn resolve_core_script(name: &str) -> Option<PathBuf> {
-    let file = format!("{name}.xsh");
+    let source = format!("{name}.xsh");
     let executable = std::env::current_exe().ok()?;
     let installed = executable
         .parent()
         .and_then(Path::parent)
-        .map(|prefix| prefix.join("lib/xsh/core").join(&file));
+        .map(|prefix| prefix.join("lib/xsh/core"));
     installed
         .into_iter()
         .chain(
             executable
                 .ancestors()
                 .skip(1)
-                .map(|base| base.join("core").join(&file)),
+                .map(|base| base.join("core")),
         )
+        .flat_map(|core| [core.join(&source), core.join(name)])
         .find(|candidate| candidate.is_file())
 }
 

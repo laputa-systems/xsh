@@ -61,7 +61,7 @@ pub(crate) enum ConstantRecordOrigin<'a> {
 }
 
 impl ConstantRecord {
-    fn structural(fields: BTreeMap<Name, LiteralConstant>) -> Self { Self { fields, constructor: None } }
+    pub(super) fn structural(fields: BTreeMap<Name, LiteralConstant>) -> Self { Self { fields, constructor: None } }
 
     pub(crate) fn constructor_origin(&self) -> ConstantRecordOrigin<'_> {
         match &self.constructor {
@@ -417,7 +417,7 @@ impl LiteralConstant {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4137,7 +4137,7 @@ impl ConstantPreparation<'_> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4555,6 +4555,7 @@ enum ValueClass {
     Text,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     List,
     Fields,
@@ -4575,6 +4576,7 @@ enum ValueClass {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
     SshSession,
     SqliteDb,
 }
@@ -4611,6 +4613,7 @@ fn value_classes(ty: &Type) -> Option<Vec<ValueClass>> {
         Type::Str | Type::Path => ValueClass::Text,
         Type::Bytes => ValueClass::Bytes,
         Type::Digest => ValueClass::Digest,
+        Type::FsTree => ValueClass::FsTree,
         Type::Regex => ValueClass::Regex,
         Type::List(_) => ValueClass::List,
         Type::Map(_, _) | Type::Record(_) | Type::ErasedRecord => ValueClass::Fields,
@@ -4632,6 +4635,7 @@ fn value_classes(ty: &Type) -> Option<Vec<ValueClass>> {
         Type::TcpListener => ValueClass::TcpListener,
         Type::TcpConnection => ValueClass::TcpConnection,
         Type::UdpSocket => ValueClass::UdpSocket,
+        Type::HttpStream => ValueClass::HttpStream,
         Type::SshSession => ValueClass::SshSession,
         Type::SqliteDb => ValueClass::SqliteDb,
         Type::EnvPathList => ValueClass::EnvPathList,

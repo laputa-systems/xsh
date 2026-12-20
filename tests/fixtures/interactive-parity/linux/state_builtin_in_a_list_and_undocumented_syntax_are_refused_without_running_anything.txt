@@ -4,6 +4,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame fg_list cursor=4,20
 |testuser@<HOST> ~ $ z nothing; echo ran$((1+1))
@@ -13,8 +15,12 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame background cursor=6,20
 |testuser@<HOST> ~ $ z nothing; echo ran$((1+1))
@@ -26,10 +32,16 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame if cursor=8,20
 |testuser@<HOST> ~ $ z nothing; echo ran$((1+1))
@@ -43,12 +55,22 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame for cursor=10,20
 |testuser@<HOST> ~ $ z nothing; echo ran$((1+1))
@@ -64,14 +86,28 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 for
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 do
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 done
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame case cursor=12,20
 |testuser@<HOST> ~ $ z nothing; echo ran$((1+1))
@@ -89,16 +125,34 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 for
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 do
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 done
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 case
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 )
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;;
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 esac
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame function cursor=14,20
 |testuser@<HOST> ~ $ z nothing; echo ran$((1+1))
@@ -118,18 +172,39 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 for
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 do
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 done
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 case
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 )
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;;
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 esac
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 f()
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 {
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 }
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame eval cursor=16,20
 |testuser@<HOST> ~ $ z nothing; echo ran$((1+1))
@@ -151,18 +226,39 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 for
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 do
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 done
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 case
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 )
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;;
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 esac
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 f()
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 {
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 }
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 eval
 @16 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -188,18 +284,39 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 for
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 do
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 done
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 case
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 )
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;;
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 esac
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 f()
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 {
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 }
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 eval
 @16 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -229,18 +346,39 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 z
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 for
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 do
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@8 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 done
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 case
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 )
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;;
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 esac
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 f()
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 {
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@12 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 }
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @14 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 eval
 @16 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -275,16 +413,35 @@
 |testuser@<HOST> ~ $
 @1 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@1 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &&
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sleep
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 &
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 if
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 then
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fi
 @7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 for
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 do
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 done
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 case
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 )
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;;
+@9 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 esac
 @11 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @11 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 f()
+@11 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 {
+@11 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@11 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 }
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 eval
 @15 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -293,4 +450,8 @@
 @17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @19 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @19 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@19 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@19 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@19 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@19 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

@@ -811,6 +811,46 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "pack_signed",
+            sig(
+                vec![
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::BytesPackSigned,
+            ),
+        ),
+        (
+            "unpack_signed",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Int),
+                true,
+                RuntimeOp::BytesUnpackSigned,
+            ),
+        ),
+        (
+            "pack_float",
+            sig(
+                vec![
+                    param("value", Type::Float),
+                    param("format", Type::Str),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::BytesPackFloat,
+            ),
+        ),
+        (
             "unpack_float",
             sig(
                 vec![
@@ -1085,19 +1125,39 @@ fn compression_module() -> ModuleSig {
 }
 
 fn crypto_module() -> ModuleSig {
-    module_sig(vec![(
-        "ed25519_verify",
-        sig(
-            vec![
-                param("message", Type::Bytes),
-                param("public_key", Type::Bytes),
-                param("signature", Type::Bytes),
-            ],
-            result(Type::Bool),
-            true,
-            RuntimeOp::CryptoEd25519Verify,
+    module_sig(vec![
+        (
+            "ed25519_verify",
+            sig(
+                vec![
+                    param("message", Type::Bytes),
+                    param("public_key", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoEd25519Verify,
+            ),
         ),
-    )])
+        (
+            "hmac_sha256",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Digest),
+                true,
+                RuntimeOp::CryptoHmacSha256,
+            ),
+        ),
+        (
+            "hmac_sha256_verify",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes), param("tag", Type::Bytes)],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoHmacSha256Verify,
+            ),
+        ),
+    ])
 }
 
 fn shlex_module() -> ModuleSig {
@@ -1192,6 +1252,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "parse_request_head",
+            sig(
+                vec![param("bytes", Type::Bytes)],
+                net_result(Type::Optional(Box::new(crate::records::net_request_head_type()))),
+                true,
+                RuntimeOp::NetParseRequestHead,
+            ),
+        ),
+        (
             "request",
             sig(
                 vec![param("request", Type::Record(BTreeMap::new()))],
@@ -1207,6 +1276,15 @@ fn net_module() -> ModuleSig {
                 result(Type::NetJob),
                 false,
                 RuntimeOp::NetStart,
+            ),
+        ),
+        (
+            "open",
+            sig(
+                vec![param("request", Type::Record(BTreeMap::new()))],
+                net_result(Type::HttpStream),
+                false,
+                RuntimeOp::NetOpen,
             ),
         ),
         (
@@ -1410,7 +1488,10 @@ fn ssh_module() -> ModuleSig {
 }
 
 fn random_module() -> ModuleSig {
-    module_sig(vec![("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes))])
+    module_sig(vec![
+        ("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes)),
+        ("secure_bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomSecureBytes)),
+    ])
 }
 
 fn env_module() -> ModuleSig {
@@ -1511,21 +1592,21 @@ fn env_module() -> ModuleSig {
     ])
 }
 
-fn fs_scan_entry_type() -> Type {
+fn fs_found_type() -> Type {
     Type::Record(BTreeMap::from([
-        ("allocated".to_owned(), Type::Int),
-        ("apparent".to_owned(), Type::Int),
-        ("done".to_owned(), Type::Bool),
         ("error".to_owned(), Type::Optional(Box::new(Type::Str))),
-        ("index".to_owned(), Type::Int),
         ("kind".to_owned(), Type::Str),
-        ("modified".to_owned(), Type::Optional(Box::new(Type::Int))),
-        ("name".to_owned(), Type::Bytes),
-        ("nlink".to_owned(), Type::Int),
-        ("omitted".to_owned(), Type::Bool),
-        ("parent".to_owned(), Type::Int),
         ("path".to_owned(), Type::Path),
-        ("state".to_owned(), Type::Str),
+    ]))
+}
+
+fn fs_removed_type() -> Type {
+    Type::Record(BTreeMap::from([
+        ("failed".to_owned(), Type::Int),
+        ("failure".to_owned(), Type::Optional(Box::new(Type::Str))),
+        ("removed".to_owned(), Type::Int),
+        ("skipped".to_owned(), Type::Int),
+        ("tree".to_owned(), Type::FsTree),
     ]))
 }
 
@@ -1606,11 +1687,48 @@ fn fs_module() -> ModuleSig {
                 vec![
                     param("path", Type::Path),
                     default_param("exclude", Type::List(Box::new(Type::Path))),
-                    default_param("one_file_system", Type::Bool),
                 ],
-                result(Type::Stream(Box::new(fs_scan_entry_type()))),
+                result(Type::FsTree),
                 false,
                 RuntimeOp::FsScan,
+            ),
+        ),
+        (
+            "remove_scanned",
+            sig(
+                vec![param("tree", Type::FsTree), param("nodes", Type::List(Box::new(Type::Int)))],
+                result(fs_removed_type()),
+                false,
+                RuntimeOp::FsRemoveScanned,
+            ),
+        ),
+        (
+            "discover",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    param("names", Type::List(Box::new(Type::Str))),
+                    default_param("skip", Type::List(Box::new(Type::Str))),
+                    default_param("keep", Type::List(Box::new(Type::Str))),
+                    default_param("one_file_system", Type::Bool),
+                ],
+                result(Type::List(Box::new(fs_found_type()))),
+                false,
+                RuntimeOp::FsDiscover,
+            ),
+        ),
+        (
+            "tree_is_stale",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    param("before_ns", Type::Int),
+                    param("uid", Type::Int),
+                    default_param("without", Type::List(Box::new(Type::Str))),
+                ],
+                result(Type::Bool),
+                false,
+                RuntimeOp::FsTreeIsStale,
             ),
         ),
         (
@@ -2425,7 +2543,10 @@ fn declared_keys_sig(op: RuntimeOp, path_item: Type) -> ModuleFnSig {
 }
 
 fn json_module() -> ModuleSig {
+    let mut schema = sig(vec![], Type::Map(Box::new(Type::Str), Box::new(Type::Any)), true, RuntimeOp::JsonSchema);
+    schema.binding = ImplBinding::TypeConstant;
     module_sig(vec![
+        ("schema", schema),
         ("declared_keys", declared_keys_sig(RuntimeOp::JsonDeclaredKeys, Type::Union(vec![Type::Str, Type::Int]))),
         (
             "decode",
@@ -3269,6 +3390,7 @@ fn unix_module() -> ModuleSig {
         ("connect_stream", sig(vec![param("path", Type::Path), param("timeout", Type::Duration)], result(Type::Int), false, RuntimeOp::UnixConnectStream)),
         ("read_fd", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int)], result(Type::Bytes), false, RuntimeOp::UnixReadFd)),
         ("write_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteFd)),
+        ("write_all_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Unit), false, RuntimeOp::UnixWriteAllFd)),
         ("seek_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), default_param("whence", Type::Str)], result(Type::Int), false, RuntimeOp::UnixSeekFd)),
         ("fadvise", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("length", Type::Int), param("advice", Type::Str)], result(Type::Unit), false, RuntimeOp::UnixFadvise)),
 
@@ -4065,6 +4187,15 @@ fn process_module() -> ModuleSig {
                 result(spawn_record_type()),
                 false,
                 RuntimeOp::ProcessSpawn,
+            ),
+        ),
+        (
+            "spawn_duplex",
+            sig(
+                vec![param("command", Type::Command), param("lifetime", Type::Duration)],
+                Type::Result(Box::new(Type::ProcessHandle), Box::new(Type::ProcessError)),
+                false,
+                RuntimeOp::ProcessSpawnDuplex,
             ),
         ),
         (

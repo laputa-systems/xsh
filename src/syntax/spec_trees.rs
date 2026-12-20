@@ -1139,6 +1139,7 @@ impl Exporter<'_> {
             ArenaExprKind::Try(value) => app(".tryExpr", [self.expr(value)]),
             ArenaExprKind::Capture(block) => app(".capture", [self.block(block)]),
             ArenaExprKind::CodecSchema { .. } => self.unsupported(span, "a codec schema call"),
+            ArenaExprKind::JsonSchema(_) => self.unsupported(span, "a JSON Schema call"),
             ArenaExprKind::Require {
                 value,
                 schema,
@@ -1344,10 +1345,15 @@ impl Exporter<'_> {
     fn stream_stage(&mut self, stage: &ArenaStreamStage) -> Term {
         let kind = atom(stream_stage_kind(stage.kind));
         let arguments = self.call_args(stage.args);
-        let block = stage.block.map(|block| {
-            let parameters = self.block_param_names(block);
+        let block = self.arena.written_callback(stage).map(|callback| {
+            let parameters = self
+                .arena
+                .block_params(callback.params)
+                .iter()
+                .map(|param| param.name)
+                .collect::<Vec<_>>();
             let parameters = list(parameters.into_iter().map(|name| self.name(name)));
-            tuple([parameters, self.block_statements(block)])
+            tuple([parameters, self.block_statements(callback.body)])
         });
         app(".stream", [kind, arguments, option(block)])
     }

@@ -1,14 +1,16 @@
+use crate::runtime::eval::{LoweredSharedState, TracebackFrame};
 use super::pipeline::{ParMapWorkerOwnership, WorkerOutput, par_map_item_failed};
 use super::serial_pipeline::ParMapCallback;
 use super::{
     Arc, Evaluator, FullExecution, LoweredValue, ParMapItemOutcome, RuntimeError, Span,
     StmtFlow, StreamValue, TraceKind, Traceback, lowered_value_from_runtime_any,
 };
+use crate::runtime::eval::indexed::full::PreparedInvocationBindings;
 use crate::trace::TraceEvent;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 impl Evaluator {
     pub(in crate::runtime::eval) fn eval_lowered_queue_method(
@@ -97,21 +99,47 @@ struct WorkListCompletion {
     ownership: ParMapWorkerOwnership,
 }
 
-struct RunningItem {
+/// One item handed to a worker, with what its evaluator starts from.
+struct WorkListJob {
     item_index: usize,
-    worker: JoinHandle<WorkListCompletion>,
+    shared: Arc<LoweredSharedState>,
+    slots: Vec<LoweredValue>,
+    item: LoweredValue,
+    call_stack: Vec<TracebackFrame>,
+    tracing: bool,
+    trace_limit: Option<usize>,
 }
+
+/// What every worker of one list needs for any item.
+struct WorkListTask {
+    execution: FullExecution<'static>,
+    applications: PreparedInvocationBindings,
+    callback: ParMapCallback,
+    span: Span,
+    stopped: Arc<AtomicBool>,
+    abandoned: Arc<AtomicBool>,
+}
+
+/// A thread that runs one item at a time until its job channel closes.
+struct Worker {
+    jobs: mpsc::Sender<WorkListJob>,
+    thread: JoinHandle<()>,
+}
+
+type Finished = (usize, std::thread::Result<WorkListCompletion>);
 
 pub(super) struct WorkList {
     queue: StreamValue,
     callback: ParMapCallback,
     execution: FullExecution<'static>,
+    applications: PreparedInvocationBindings,
     jobs: usize,
     span: Span,
     dispatched: usize,
-    running: Vec<RunningItem>,
-    finished: mpsc::Receiver<usize>,
-    notify: mpsc::SyncSender<usize>,
+    workers: Vec<Worker>,
+    idle: Vec<usize>,
+    finished: mpsc::Receiver<Finished>,
+    notify: mpsc::Sender<Finished>,
     stopped: Arc<AtomicBool>,
     abandoned: Arc<AtomicBool>,
 }
@@ -121,23 +149,30 @@ impl WorkList {
         queue: StreamValue,
         callback: ParMapCallback,
         execution: FullExecution<'static>,
+        applications: PreparedInvocationBindings,
         jobs: usize,
         span: Span,
     ) -> Self {
-        let (notify, finished) = mpsc::sync_channel(jobs);
+        let (notify, finished) = mpsc::channel();
         Self {
             queue,
             callback,
             execution,
+            applications,
             jobs,
             span,
             dispatched: 0,
-            running: Vec::with_capacity(jobs),
+            workers: Vec::new(),
+            idle: Vec::new(),
             finished,
             notify,
             stopped: Arc::new(AtomicBool::new(false)),
             abandoned: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn running(&self) -> usize {
+        self.workers.len() - self.idle.len()
     }
 
     pub(super) fn queue(&self) -> &StreamValue {
@@ -157,7 +192,7 @@ impl WorkList {
             self.abandon(evaluator);
             return Err(error);
         }
-        if self.running.is_empty() {
+        if self.running() == 0 {
             self.queue.next_live(self.span)?;
             return Ok(WorkListStep::Drained);
         }
@@ -173,7 +208,7 @@ impl WorkList {
             let ParMapItemOutcome { result, flow, traceback, interrupted } =
                 self.adopt(evaluator, completion);
             if interrupted && (result.is_err() || flow.is_some()) {
-                if self.running.is_empty() {
+                if self.running() == 0 {
                     return Err(RuntimeError::new(
                         "par-map",
                         "an item was stopped without a failure",
@@ -208,8 +243,10 @@ impl WorkList {
     fn join(&mut self, evaluator: &mut Evaluator) {
         self.stopped.store(true, Ordering::Relaxed);
         let mut panic = None;
-        for item in std::mem::take(&mut self.running) {
-            match item.worker.join() {
+        while self.running() > 0 {
+            let (worker, completion) = self.finished.recv().expect("the work list holds a sender");
+            self.idle.push(worker);
+            match completion {
                 Ok(completion) => {
                     self.adopt(evaluator, completion);
                 }
@@ -226,7 +263,7 @@ impl WorkList {
 
     fn dispatch(&mut self, evaluator: &mut Evaluator, slots: &[LoweredValue]) -> Result<(), RuntimeError> {
         let mut shared = None;
-        while self.running.len() < self.jobs && !self.stopped.load(Ordering::Relaxed) {
+        while self.running() < self.jobs && !self.stopped.load(Ordering::Relaxed) {
             let Some(item) = self.queue.queue_take(self.span)? else {
                 break;
             };
@@ -238,99 +275,70 @@ impl WorkList {
                 .with_span(self.span)
             })?;
             let shared = shared.get_or_insert_with(|| evaluator.lowered_shared_state());
-            let worker = self.spawn(evaluator, Arc::clone(shared), slots.to_vec(), item)?;
-            self.running.push(RunningItem { item_index: self.dispatched, worker });
+            let worker = match self.idle.pop() {
+                Some(worker) => worker,
+                None => self.spawn()?,
+            };
+            let job = WorkListJob {
+                item_index: self.dispatched,
+                shared: Arc::clone(shared),
+                slots: slots.to_vec(),
+                item,
+                call_stack: evaluator.call_stack.clone(),
+                tracing: evaluator.trace_enabled,
+                trace_limit: evaluator.trace_limit,
+            };
+            self.workers[worker].jobs.send(job).expect("a worker runs until its list is dropped");
             self.dispatched += 1;
         }
         Ok(())
     }
 
-    fn spawn(
-        &self,
-        evaluator: &Evaluator,
-        shared: Arc<crate::runtime::eval::LoweredSharedState>,
-        mut slots: Vec<LoweredValue>,
-        item: LoweredValue,
-    ) -> Result<JoinHandle<WorkListCompletion>, RuntimeError> {
-        let item_index = self.dispatched;
+    /// Start a worker, which counts as running until it is sent an item.
+    fn spawn(&mut self) -> Result<usize, RuntimeError> {
+        let worker = self.workers.len();
         let symbols = self.execution.program().symbol_owner().clone();
-        let execution = self.execution.thread_local();
-        let callback = self.callback;
-        let span = self.span;
-        let call_stack = evaluator.call_stack.clone();
-        let tracing = evaluator.trace_enabled;
-        let trace_limit = evaluator.trace_limit;
-        let stopped = Arc::clone(&self.stopped);
-        let abandoned = Arc::clone(&self.abandoned);
+        let task = WorkListTask {
+            execution: self.execution.thread_local(),
+            applications: self.applications.clone(),
+            callback: self.callback,
+            span: self.span,
+            stopped: Arc::clone(&self.stopped),
+            abandoned: Arc::clone(&self.abandoned),
+        };
         let notify = self.notify.clone();
-        std::thread::Builder::new()
+        let (jobs, next) = mpsc::channel::<WorkListJob>();
+        let thread = std::thread::Builder::new()
             .stack_size(super::super::super::debug_test_eval_stack_size(12 * 1024 * 1024))
             .spawn(move || {
                 let _symbols = symbols.enter();
-                let mut worker = Evaluator::new_lowered_worker(&shared);
-                worker.obey_stage_abandonment(Arc::clone(&abandoned));
-                worker.call_stack = call_stack;
-                worker.trace_enabled = tracing;
-                worker.trace_limit = trace_limit;
-                if tracing {
-                    worker.trace_lowered_parallel_job(TraceKind::ParallelJobStart, "par-map", item_index, None, span);
+                for job in next {
+                    let completion = std::panic::catch_unwind(AssertUnwindSafe(|| task.perform(job)));
+                    if notify.send((worker, completion)).is_err() {
+                        break;
+                    }
                 }
-                let result = worker.eval_indexed_par_map_item(
-                    &execution,
-                    callback.body,
-                    callback.value,
-                    &mut slots,
-                    callback.slot,
-                    item,
-                    span,
-                );
-                if tracing {
-                    worker.trace_lowered_parallel_job(TraceKind::ParallelJobEnd, "par-map", item_index, None, span);
-                }
-                let flow = worker.pending_value_block_flow.take();
-                let traceback = worker.pending_traceback.take();
-                let interrupted = worker.take_stage_stop_observed();
-                if result.is_err() || flow.is_some() {
-                    stopped.store(true, Ordering::Relaxed);
-                }
-                if par_map_item_failed(&result, flow.as_ref()) {
-                    abandoned.store(true, Ordering::Relaxed);
-                }
-                if let Some(error) = worker.finish_owned_resources() {
-                    worker.report_cleanup_error(&error, span);
-                }
-                let completion = WorkListCompletion {
-                    item_index,
-                    outcome: ParMapItemOutcome { result, flow, traceback, interrupted },
-                    output: WorkerOutput::take(&mut worker),
-                    trace: (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
-                    ownership: ParMapWorkerOwnership::capture(&worker),
-                };
-                // A full or closed channel only delays the owner, which also
-                // polls for finished workers.
-                let _ = notify.try_send(item_index);
-                completion
             })
             .map_err(|error| {
                 RuntimeError::new("par-map", format!("could not start a worker: {error}"))
-                    .with_span(span)
-            })
+                    .with_span(self.span)
+            })?;
+        self.workers.push(Worker { jobs, thread });
+        Ok(worker)
     }
 
     fn receive(&mut self, evaluator: &mut Evaluator) -> Result<WorkListCompletion, RuntimeError> {
+        let since = std::time::Instant::now();
         loop {
-            let finished = match self.finished.recv_timeout(Duration::from_millis(1)) {
-                Ok(item_index) => self.running.iter().position(|item| item.item_index == item_index),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.running.iter().position(|item| item.worker.is_finished())
+            match self.finished.recv_timeout(evaluator.worker_wait(since)) {
+                Ok((worker, completion)) => {
+                    self.idle.push(worker);
+                    return Ok(completion.unwrap_or_else(|payload| std::panic::resume_unwind(payload)));
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     unreachable!("the work list holds a sender")
                 }
-            };
-            if let Some(position) = finished {
-                let item = self.running.swap_remove(position);
-                return Ok(item.worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload)));
             }
             evaluator.service_pending_signal(self.span)?;
             if evaluator.shutting_down() {
@@ -355,12 +363,60 @@ impl WorkList {
     }
 }
 
+impl WorkListTask {
+    fn perform(&self, job: WorkListJob) -> WorkListCompletion {
+        let WorkListJob { item_index, shared, mut slots, item, call_stack, tracing, trace_limit } = job;
+        let mut worker = Evaluator::new_lowered_worker(&shared);
+        worker.obey_stage_abandonment(Arc::clone(&self.abandoned));
+        worker.call_stack = call_stack;
+        worker.trace_enabled = tracing;
+        worker.trace_limit = trace_limit;
+        if tracing {
+            worker.trace_lowered_parallel_job(TraceKind::ParallelJobStart, "par-map", item_index, None, self.span);
+        }
+        let result = worker.eval_indexed_par_map_item(
+            &self.execution,
+            &self.applications,
+            self.callback,
+            &mut slots,
+            item,
+            self.span,
+        );
+        if tracing {
+            worker.trace_lowered_parallel_job(TraceKind::ParallelJobEnd, "par-map", item_index, None, self.span);
+        }
+        let flow = worker.pending_value_block_flow.take();
+        let traceback = worker.pending_traceback.take();
+        let interrupted = worker.take_stage_stop_observed();
+        if result.is_err() || flow.is_some() {
+            self.stopped.store(true, Ordering::Relaxed);
+        }
+        if par_map_item_failed(&result, flow.as_ref()) {
+            self.abandoned.store(true, Ordering::Relaxed);
+        }
+        if let Some(error) = worker.finish_owned_resources() {
+            worker.report_cleanup_error(&error, self.span);
+        }
+        WorkListCompletion {
+            item_index,
+            outcome: ParMapItemOutcome { result, flow, traceback, interrupted },
+            output: WorkerOutput::take(&mut worker),
+            trace: (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
+            ownership: ParMapWorkerOwnership::capture(&worker),
+        }
+    }
+}
+
 impl Drop for WorkList {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
         self.abandoned.store(true, Ordering::Relaxed);
-        for item in self.running.drain(..) {
-            if let Err(panic) = item.worker.join()
+        for Worker { jobs, thread } in self.workers.drain(..) {
+            drop(jobs);
+            let _ = thread.join();
+        }
+        for (_, completion) in self.finished.try_iter() {
+            if let Err(panic) = completion
                 && !std::thread::panicking()
             {
                 std::panic::resume_unwind(panic);

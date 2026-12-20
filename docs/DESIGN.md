@@ -307,6 +307,9 @@ Measurements behind it are in [`dev/performance/`](../dev/performance/README.md)
   push ready items to a queue and loop over `queue |> par-map`: a work list
   refills a worker as soon as it is free, where repeated list `par-map`
   batches wait for their slowest item.
+- When one bad item must not stop the rest, use `par-map(settle: true)` and
+  match each `Result`. `try` inside the callback does not capture a runtime
+  failure.
 - Prefer builtin methods inside stage blocks to small helper functions; each
   user call has a cost per item.
 

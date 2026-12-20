@@ -223,26 +223,35 @@ impl LineBuffer {
     }
 
     pub fn move_word_left(&mut self) {
-        // Skip whitespace, then skip non-whitespace
-        while self.cursor > 0 && self.char_before_cursor().is_some_and(|c| c.is_whitespace()) {
+        while self.cursor > 0 && self.char_before_cursor().is_some_and(is_shell_word_space) {
             self.cursor = self.prev_char_boundary();
         }
-        while self.cursor > 0
-            && self
-                .char_before_cursor()
-                .is_some_and(|c| !c.is_whitespace())
-        {
-            self.cursor = self.prev_char_boundary();
+        if self.cursor == 0 {
+            return;
+        }
+        if self.char_before_cursor().is_some_and(is_shell_word_separator) {
+            while self.cursor > 0 && self.char_before_cursor().is_some_and(is_shell_word_separator) {
+                self.cursor = self.prev_char_boundary();
+            }
+        } else {
+            while self.cursor > 0 && self.char_before_cursor().is_some_and(is_shell_word_char) {
+                self.cursor = self.prev_char_boundary();
+            }
         }
     }
 
     pub fn move_word_right(&mut self) {
         let len = self.buf.len();
-        // Skip non-whitespace, then skip whitespace
-        while self.cursor < len && self.char_at_cursor().is_some_and(|c| !c.is_whitespace()) {
-            self.cursor = self.next_char_boundary();
+        if self.cursor < len && self.char_at_cursor().is_some_and(is_shell_word_char) {
+            while self.cursor < len && self.char_at_cursor().is_some_and(is_shell_word_char) {
+                self.cursor = self.next_char_boundary();
+            }
+        } else if self.cursor < len && self.char_at_cursor().is_some_and(is_shell_word_separator) {
+            while self.cursor < len && self.char_at_cursor().is_some_and(is_shell_word_separator) {
+                self.cursor = self.next_char_boundary();
+            }
         }
-        while self.cursor < len && self.char_at_cursor().is_some_and(|c| c.is_whitespace()) {
+        while self.cursor < len && self.char_at_cursor().is_some_and(is_shell_word_space) {
             self.cursor = self.next_char_boundary();
         }
     }
@@ -267,38 +276,33 @@ impl LineBuffer {
     /// Move cursor up one line, preserving column position.
     /// Returns false if already on the first line.
     pub fn move_line_up(&mut self) -> bool {
-        // Find start of current line
         let cur_line_start = match self.buf[..self.cursor].rfind('\n') {
             Some(i) => i + 1,
-            None => return false, // already on first line
+            None => return false,
         };
-        let col = self.cursor - cur_line_start;
+        let col = str_width(&self.buf[cur_line_start..self.cursor]);
 
-        // Find start of previous line
         let prev_line_start = self.buf[..cur_line_start - 1]
             .rfind('\n')
             .map(|i| i + 1)
             .unwrap_or(0);
-        let prev_line_len = (cur_line_start - 1) - prev_line_start;
-
-        self.cursor = prev_line_start + col.min(prev_line_len);
+        self.cursor =
+            prev_line_start + offset_at_column(&self.buf[prev_line_start..cur_line_start - 1], col);
         true
     }
 
     /// Move cursor down one line, preserving column position.
     /// Returns false if already on the last line.
     pub fn move_line_down(&mut self) -> bool {
-        // Find start of current line
         let cur_line_start = self.buf[..self.cursor]
             .rfind('\n')
             .map(|i| i + 1)
             .unwrap_or(0);
-        let col = self.cursor - cur_line_start;
+        let col = str_width(&self.buf[cur_line_start..self.cursor]);
 
-        // Find end of current line (\n position)
         let cur_line_end = match self.buf[self.cursor..].find('\n') {
             Some(i) => self.cursor + i,
-            None => return false, // already on last line
+            None => return false,
         };
 
         let next_line_start = cur_line_end + 1;
@@ -306,9 +310,8 @@ impl LineBuffer {
             .find('\n')
             .map(|i| next_line_start + i)
             .unwrap_or(self.buf.len());
-        let next_line_len = next_line_end - next_line_start;
-
-        self.cursor = next_line_start + col.min(next_line_len);
+        self.cursor =
+            next_line_start + offset_at_column(&self.buf[next_line_start..next_line_end], col);
         true
     }
 
@@ -439,8 +442,44 @@ impl LineBuffer {
 }
 
 /// Display width of a string in terminal columns.
+fn offset_at_column(line: &str, col: usize) -> usize {
+    let mut width = 0;
+    for (i, c) in line.char_indices() {
+        if width >= col {
+            return i;
+        }
+        width += char_width(c);
+    }
+    line.len()
+}
+
+fn is_shell_word_space(c: char) -> bool {
+    c.is_whitespace()
+}
+
+fn is_shell_word_separator(c: char) -> bool {
+    c == '/'
+}
+
+fn is_shell_word_char(c: char) -> bool {
+    !is_shell_word_space(c) && !is_shell_word_separator(c)
+}
+
+/// What the terminal shows for `c`: control characters never reach it.
+pub fn display_char(c: char) -> char {
+    if c.is_control() { '\u{FFFD}' } else { c }
+}
+
 pub fn str_width(s: &str) -> usize {
-    s.chars().map(char_width).sum()
+    let mut width = 0;
+    let mut after_joiner = false;
+    for c in s.chars() {
+        if !after_joiner {
+            width += char_width(c);
+        }
+        after_joiner = c == '\u{200D}';
+    }
+    width
 }
 
 /// Display width of a character in terminal columns.

@@ -82,17 +82,17 @@ impl Evaluator {
             }
             _ => None,
         };
-        let Some(index) = index.filter(|index| *index < self.host_capabilities.len()) else {
+        let Some(index) = index else {
             return Ok(ControlFlow::Continue(lowered_result_err_value(sqlite::closed(operation, span))));
         };
         if op == RuntimeOp::SqliteClose || op == RuntimeOp::SqliteCloseIfOpen {
-            let Some(owned) = self.host_capabilities[index].take() else {
+            let Some(owned) = self.host_capabilities.remove(&index) else {
                 return Ok(ControlFlow::Continue(if op == RuntimeOp::SqliteCloseIfOpen {
                     lowered_result_ok(LoweredValue::Unit)
                 } else { lowered_result_err_value(sqlite::closed(operation, span)) }));
             };
             let super::super::HostCapability::Sqlite(database) = owned.value else {
-                self.host_capabilities[index] = Some(owned);
+                self.host_capabilities.insert(index, owned);
                 return Ok(ControlFlow::Continue(lowered_result_err_value(sqlite::closed(operation, span))));
             };
             return Ok(ControlFlow::Continue(match database.close() {
@@ -101,7 +101,7 @@ impl Evaluator {
                     lowered_result_ok(LoweredValue::Unit)
                 }
                 Err((database, error)) => {
-                    self.host_capabilities[index] = Some(super::super::OwnedHostCapability {
+                    self.host_capabilities.insert(index, super::super::OwnedHostCapability {
                         owner_scope: owned.owner_scope, value: super::super::HostCapability::Sqlite(database),
                     });
                     lowered_result_err_value(sqlite::failure(operation, Error::Engine(error), span))
@@ -132,7 +132,7 @@ impl Evaluator {
         let pending_primary = crate::runtime::process::signal_snapshot().primary.is_some();
         #[cfg(feature = "native-tests")]
         let test_cancel = if self.signal_state.test_cancel_delivered { None } else { self.test_cancellation.clone() };
-        let Some(super::super::OwnedHostCapability { value: super::super::HostCapability::Sqlite(database), .. }) = self.host_capabilities[index].as_mut() else {
+        let Some(super::super::OwnedHostCapability { value: super::super::HostCapability::Sqlite(database), .. }) = self.host_capabilities.get_mut(&index) else {
             return Ok(ControlFlow::Continue(lowered_result_err_value(sqlite::closed(operation, span))));
         };
         let result = (|| {

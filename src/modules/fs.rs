@@ -72,15 +72,21 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use xsh_fs::remove::{Access, empty_directory};
 use xsh_root::{OpenOptions as RootOpenOptions, Root};
 
 mod prims;
 mod control;
 mod meta;
+mod discover;
 mod scan;
+mod stale;
 mod transfer;
 mod xattr;
-pub(crate) use scan::scan_filesystem;
+pub(crate) use discover::{Search, discover_filesystem};
+pub use scan::FsTreeValue;
+pub(crate) use scan::{remove_scanned, scan_filesystem};
+pub(crate) use stale::tree_is_stale;
 pub(crate) use control::{access, path_limits, rename_exchange, sync_path};
 pub(crate) use xattr::{xattr_get, xattr_list, xattr_remove, xattr_set};
 pub(crate) use prims::chmod as chmod_path;
@@ -2326,7 +2332,7 @@ fn remove_path_with_policy_unnamed(
     span: Span,
 ) -> Result<(), RuntimeError> {
     let result = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_dir() && recursive => remove_tree(&path),
+        Ok(metadata) if metadata.is_dir() && recursive => xsh_fs::remove::remove_tree(&path),
         Ok(metadata) if metadata.is_dir() => std::fs::remove_dir(&path),
         Ok(_) => std::fs::remove_file(&path),
         Err(error) if missing_ok && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -2340,15 +2346,6 @@ const OPEN_TREE_DIRECTORY: rfs::OFlags = rfs::OFlags::RDONLY
     .union(rfs::OFlags::NOFOLLOW)
     .union(rfs::OFlags::CLOEXEC);
 
-fn remove_tree(path: &Path) -> std::io::Result<()> {
-    let root = std::fs::File::from(
-        rfs::openat(CWD, path, OPEN_TREE_DIRECTORY, rfs::Mode::empty())
-            .map_err(std::io::Error::from)?,
-    );
-    empty_directory_tree(root, false)?;
-    std::fs::remove_dir(path)
-}
-
 fn file_identity(stat: &rfs::Stat) -> (u64, u64) {
     #[cfg(target_os = "linux")]
     let device = stat.st_dev;
@@ -2356,181 +2353,6 @@ fn file_identity(stat: &rfs::Stat) -> (u64, u64) {
     #[cfg(not(target_os = "linux"))]
     let device = u64::from(stat.st_dev.cast_unsigned());
     (device, stat.st_ino)
-}
-
-/// Empties the directory open as `root` without recursion and with a constant
-/// number of descriptors open, so neither the thread stack, RLIMIT_NOFILE, nor
-/// PATH_MAX bounds the depth (a standard recursive removal holds one
-/// descriptor per level). Each level is entered with `openat`, and an emptied
-/// directory is left by reopening `..` and requiring it to be the directory
-/// that was entered from, so a tree rearranged mid-walk fails instead of
-/// removing something outside it. The first error stops the walk.
-///
-/// With `grant_owner_access`, a subdirectory the owner cannot list or empty is
-/// given owner read, write, and search permission before it is entered. The
-/// change goes through the descriptor, or through a no-follow handle on the
-/// entry itself when the directory cannot be opened, so only directories inside
-/// the tree are touched.
-fn empty_directory_tree(root: std::fs::File, grant_owner_access: bool) -> std::io::Result<()> {
-    struct Level {
-        name: OsString,
-        identity: (u64, u64),
-        subdirectories: Vec<OsString>,
-    }
-
-    const OPEN_DIRECTORY: rfs::OFlags = OPEN_TREE_DIRECTORY;
-
-    const OWNER_ACCESS: u32 = 0o700;
-
-    fn open_level(
-        parent: &std::fs::File,
-        name: &std::ffi::OsStr,
-    ) -> std::io::Result<(std::fs::File, (u64, u64))> {
-        let directory = std::fs::File::from(
-            rfs::openat(parent, name, OPEN_DIRECTORY, rfs::Mode::empty())
-                .map_err(std::io::Error::from)?,
-        );
-        let stat = rfs::fstat(&directory).map_err(std::io::Error::from)?;
-        Ok((directory, file_identity(&stat)))
-    }
-
-    fn open_level_granting_access(
-        parent: &std::fs::File,
-        name: &std::ffi::OsStr,
-    ) -> std::io::Result<(std::fs::File, (u64, u64))> {
-        let grant =
-            |mode: rfs::RawMode| rfs::Mode::from_raw_mode(mode | OWNER_ACCESS as rfs::RawMode);
-        match rfs::openat(parent, name, OPEN_DIRECTORY, rfs::Mode::empty()) {
-            Ok(directory) => {
-                let directory = std::fs::File::from(directory);
-                let stat = rfs::fstat(&directory).map_err(std::io::Error::from)?;
-                if stat.st_mode as u32 & OWNER_ACCESS != OWNER_ACCESS {
-                    rfs::fchmod(&directory, grant(stat.st_mode as rfs::RawMode))
-                        .map_err(std::io::Error::from)?;
-                }
-                Ok((directory, file_identity(&stat)))
-            }
-            Err(rustix::io::Errno::ACCESS) => {
-                // Linux fchmodat rejects AT_SYMLINK_NOFOLLOW; pin the directory
-                // with O_PATH | O_DIRECTORY | O_NOFOLLOW and chmod via /proc/self/fd.
-                #[cfg(target_os = "linux")]
-                let stat = {
-                    let path_fd = rfs::openat(
-                        parent,
-                        name,
-                        rfs::OFlags::PATH
-                            | rfs::OFlags::DIRECTORY
-                            | rfs::OFlags::NOFOLLOW
-                            | rfs::OFlags::CLOEXEC,
-                        rfs::Mode::empty(),
-                    )
-                    .map_err(std::io::Error::from)?;
-                    let stat = rfs::fstat(&path_fd).map_err(std::io::Error::from)?;
-                    let proc_path = format!("/proc/self/fd/{}", path_fd.as_raw_fd());
-                    rfs::chmodat(
-                        CWD,
-                        proc_path.as_str(),
-                        grant(stat.st_mode as rfs::RawMode),
-                        AtFlags::empty(),
-                    )
-                    .map_err(std::io::Error::from)?;
-                    stat
-                };
-                #[cfg(not(target_os = "linux"))]
-                let stat = {
-                    let stat = rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-                        .map_err(std::io::Error::from)?;
-                    if rfs::FileType::from_raw_mode(stat.st_mode as _) != rfs::FileType::Directory {
-                        return Err(std::io::Error::from(rustix::io::Errno::ACCESS));
-                    }
-                    rfs::chmodat(
-                        parent,
-                        name,
-                        grant(stat.st_mode as rfs::RawMode),
-                        AtFlags::SYMLINK_NOFOLLOW,
-                    )
-                    .map_err(std::io::Error::from)?;
-                    stat
-                };
-                let (directory, identity) = open_level(parent, name)?;
-                if identity != file_identity(&stat) {
-                    return Err(std::io::Error::other(
-                        "directory tree changed while it was being removed",
-                    ));
-                }
-                Ok((directory, identity))
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    // Unlinks everything that is not a directory and returns the directories
-    // still to be emptied. Linux reports EISDIR for unlink on a directory;
-    // other systems report EPERM, so that case is confirmed with a stat.
-    fn empty_files(directory: &std::fs::File) -> std::io::Result<Vec<OsString>> {
-        let mut entries = RootDirectoryEntries::open(directory)?;
-        let mut subdirectories = Vec::new();
-        while let Some(entry) = entries.read() {
-            let name = entry?;
-            if name.as_bytes() == b"." || name.as_bytes() == b".." {
-                continue;
-            }
-            match rfs::unlinkat(directory, &name, AtFlags::empty()) {
-                Ok(()) => {}
-                Err(rustix::io::Errno::ISDIR) => subdirectories.push(name),
-                Err(rustix::io::Errno::PERM) => {
-                    let stat = rfs::statat(directory, &name, AtFlags::SYMLINK_NOFOLLOW)
-                        .map_err(std::io::Error::from)?;
-                    if rfs::FileType::from_raw_mode(stat.st_mode as _) == rfs::FileType::Directory {
-                        subdirectories.push(name);
-                    } else {
-                        return Err(std::io::Error::from(rustix::io::Errno::PERM));
-                    }
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(subdirectories)
-    }
-
-    let stat = rfs::fstat(&root).map_err(std::io::Error::from)?;
-    let mut current = root;
-    let mut levels = vec![Level {
-        name: OsString::new(),
-        identity: file_identity(&stat),
-        subdirectories: empty_files(&current)?,
-    }];
-    loop {
-        let top = levels.last_mut().expect("the root level stays until the end");
-        if let Some(name) = top.subdirectories.pop() {
-            let (child, identity) = if grant_owner_access {
-                open_level_granting_access(&current, &name)?
-            } else {
-                open_level(&current, &name)?
-            };
-            levels.push(Level {
-                name,
-                identity,
-                subdirectories: empty_files(&child)?,
-            });
-            current = child;
-            continue;
-        }
-        let emptied = levels.pop().expect("a level was just inspected");
-        let Some(parent_level) = levels.last() else {
-            return Ok(());
-        };
-        let (parent, identity) = open_level(&current, std::ffi::OsStr::new(".."))?;
-        if identity != parent_level.identity {
-            return Err(std::io::Error::other(
-                "directory tree changed while it was being removed",
-            ));
-        }
-        drop(current);
-        rfs::unlinkat(&parent, &emptied.name, AtFlags::REMOVEDIR)
-            .map_err(std::io::Error::from)?;
-        current = parent;
-    }
 }
 
 /// A temporary directory owned through the descriptor it was opened as.
@@ -2644,7 +2466,7 @@ impl TempRoot {
                 "temporary root was moved or replaced; its directory was left in place",
             ));
         };
-        empty_directory_tree(self.root.open_readable_dir(".")?, true)?;
+        empty_directory(self.root.open_readable_dir(".")?.into(), Access::GrantOwner)?;
         rfs::unlinkat(&parent, &self.name, AtFlags::REMOVEDIR).map_err(std::io::Error::from)
     }
 

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 546
+Next: 551
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -51,7 +51,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Runtime performance
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; `dev/performance/abstraction/inline-{a,b}.xsh`
-- **Problem:** A scalar helper call still costs far more than the inline expression; the 1.25x helper/inline target is unmet. Lane 90 (item 17, `perf/lane90-call-rows`, landed at `a8af81e72`) runs an assigned procedure call as a driver `Call` row in place instead of handing the statement to frames, but the call itself still goes through frames' call machinery. `perf stat -e instructions:u` on the "assign a procedure call" loop, verification profile, at the end of lane 90 round 2 (`3b4f49ced`): 11,078 to 10,716 instructions per iteration (-3.3%) against base `4b3a975b5`; not remeasured at `a8af81e72`. Earlier cycle counts (2026-11-24, master `e343441e1`): `inline-a` 1.595e9 instructions and 0.541e9 cycles, `inline-b` 5.530e9 and 1.907e9, so a helper call cost about 19.7k instructions over the inline loop body. The helper body `value * 2 + 1` lowers to the generic `ExprBinary` (scheduled, never in-place) while the inline assignment lowers to typed `IntBinary`: no expression tag carries a typed integer value, so a function's value or return position cannot use the typed operand path; a function-level "reads only slots" flag to skip caller publication never fires for that reason and was dropped. Boxing frame continuations (2026-11-24, `258b41f75` and follow-up) cut `inline-a` cycles 19.4% and `inline-b` 11.9% with memcpy from 15.6% to 2.5% of self cycles; the inline path gained more, so the helper/inline cycle ratio rose from 1.77x to 1.94x. A worker attempt at a typed value form (parked on `lane/typed-tail` at `c697e30c3`) fails `slot_past_the_owner_is_rejected` and `absent_driver_location_is_rejected` in `Certificate.lean` and 42 `runtime::eval` tests.
+- **Problem:** A scalar helper call still costs far more than the inline expression; the 1.25x helper/inline target is unmet. Lane 90 (item 17, `perf/lane90-call-rows`, landed at `a8af81e72`) runs an assigned procedure call as a driver `Call` row in place instead of handing the statement to frames, but the call itself still goes through frames' call machinery. `perf stat -e instructions:u` on the "assign a procedure call" loop, verification profile, at the end of lane 90 round 2 (`3b4f49ced`): 11,078 to 10,716 instructions per iteration (-3.3%) against base `4b3a975b5`; not remeasured at `a8af81e72`. Earlier cycle counts (2026-11-24, master `e343441e1`): `inline-a` 1.595e9 instructions and 0.541e9 cycles, `inline-b` 5.530e9 and 1.907e9, so a helper call cost about 19.7k instructions over the inline loop body. The helper body `value * 2 + 1` lowers to the generic `ExprBinary` (scheduled, never in-place) while the inline assignment lowers to typed `IntBinary`: no expression tag carries a typed integer value, so a function's value or return position cannot use the typed operand path; a function-level "reads only slots" flag to skip caller publication never fires for that reason and was dropped. Boxing frame continuations (2026-11-24, `258b41f75` and follow-up) cut `inline-a` cycles 19.4% and `inline-b` 11.9% with memcpy from 15.6% to 2.5% of self cycles; the inline path gained more, so the helper/inline cycle ratio rose from 1.77x to 1.94x. The gap widens tenfold once a parameter or result is not a scalar (2026-12-20, macOS arm64, `/usr/bin/time -l` instructions over a loop minus the empty loop): `Int -> Int` costs about 750 instructions a call, and the same body taking or returning a `Str`, `Map`, `Any`, record or `Result` about 10,000, in the same module or another; a `match` on an `Any` value adds about 9,000 and a record constructor costs 12,700. The profile is flat. A JSON-RPC server (laputa-systems/xmcp) spends 1.3 M instructions on one small request this way and uses 3 to 7 times the CPU of the TypeScript SDK on Node.js, so boxed calls now matter more than scalar ones. A worker attempt at a typed value form (parked on `lane/typed-tail` at `c697e30c3`) fails `slot_past_the_owner_is_rejected` and `absent_driver_location_is_rejected` in `Certificate.lean` and 42 `runtime::eval` tests.
 - **Recommendation:** Add a typed integer and boolean value form for expression positions (a value or return statement, or an argument) so helper bodies over typed parameters lower to the typed in-place operands, updating the in-place proof and its formal model; then skip caller publication around calls whose bodies read only slots. Compare interleaved cycle counts on the abstraction suite and preserve call, pruning and traceback behavior.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
@@ -253,6 +253,33 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `match try { run.status --timeout=5s sh -c "exit 3" } { Ok(built) => print f"ok={built.ok}"; Err(error) => ... }` passes `xsht check`, but `xsh` fails with `missing-field: ok` at `built.ok`: the try block's value is Unit at runtime, not the Status the checker typed. Checked code fails at runtime; binding the status with `let` first works around it.
 - **Recommendation:** Make the try block yield its tail `run.status` value (or reject it in check), and add the repro as a native test covering run.status, run.capture and plain expressions as try tails.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-550 · P3 · A method called on a list comprehension can fail to lower
+
+- **Area:** Runtime, lowering
+- **Where:** `src/runtime/eval/indexed/full.rs` ("checked method has no exact receiver type")
+- **Problem:** `let items = [k for k in range(3)].to_queue()` passes `xsht check` and then stops at run time with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: checked method has no exact receiver type`. The same comprehension works when it is bound to a name first, and `[k for k in range(3)].len()` works as written.
+- **Recommendation:** Record the element type the checker found for a comprehension receiver, so that a generic method such as `to_queue` lowers from it. Test each generic list method on a comprehension receiver.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
+
+- **Area:** Allocator, platform policy
+- **Where:** crates/xsh-allocator/os/windows.rs (486 lines); os/mod.rs; os/unix.rs and os/tls.rs FreeBSD and Android branches; arena.rs Windows branches
+- **Problem:** The 2026-12-20 allocator audit found 19 `target_os` branches for Windows, FreeBSD and Android plus a whole Windows backend, inherited from the Bun donor. Under the [platform policy](docs/ARCHITECTURE.md#platform-policy) those platforms are unclassified: no code paths. Nothing ships them; they only add review and build surface.
+- **Recommendation:** Delete the Windows backend and the FreeBSD and Android branches, keep Linux and the thin Darwin path, and note the removal in PROVENANCE.md.
+- **Fix with:** delete
+- **Effort:** S
+
+### XSH-548 · P3 · Allocator page-geometry tests run only on x86-64 Linux
+
+- **Area:** Allocator, tests
+- **Where:** crates/xsh-allocator/arena.rs purge and record-page tests; crates/xsh-allocator/tests/allocator.rs (`cfg(all(target_os = "linux", target_arch = "x86_64"))`)
+- **Problem:** Page size is read at run time (AT_PAGESZ, sysconf), as the platform policy requires, but the tests that exercise purge and page records are gated to x86-64, so 16 KiB and 64 KiB arm64 Linux kernels are unproven. arm64 Linux is Tier 1.
+- **Recommendation:** Make the gate `target_os = "linux"` and run them in the hosted arm64 Linux job; add one 16 KiB or 64 KiB page kernel run when a host with one is available.
+- **Fix with:** none
 - **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
@@ -506,15 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
-
-- **Area:** checker
-- **Where:** src/sema (local inference of a `var` reassigned in a loop from a `match` whose arms read `Record.get` and `List[Any]` items)
-- **Problem:** `pure get(value: Any, keys: List[Str]) -> Any { var current: Any = value; for key in keys { current = match current { record is Record => record.get(key) ?? null; entries is List[Any] => { let index = key.parse_int() ?? -1; if index >= 0 and index < entries.len() { entries[index] } else { null } }; else => null } }; current }` (one statement per `;`) takes 9.6 s to check and then fails with `check.local-inference: type exceeds the supported nesting depth`, although `current` is declared `Any`. A test file with a few callers of such a function did not finish checking in four minutes. Moving the `match` into a helper with an explicit `-> Any` result checks in milliseconds; `formal/tests/scripts/test-check-inventory.xsh` (`get` and `step`) does that.
-- **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
 
 - **Area:** Runtime, stdlib JSON
@@ -523,15 +541,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Decide whether a decoded object is a `Map[Any]`. If it is, make assignment and `remove` work on it; if it is not, make `is Map[Any]` false for it and add a `Record` update (`with`/`without`). Add a native test that edits a decoded document.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
-
-### XSH-433 · P3 · `require_exact` treats an optional field as required
-
-- **Area:** Stdlib, schema
-- **Where:** `require_exact` record schema checking
-- **Problem:** With `type R = { a: Int, b: Str? }`, `json.decode("{\"a\": 1}")?.require_exact(R)?` fails with "missing required field b". `.require(R)` has the same defect (seen porting niceforge scripts on release 50bcdcc5). A missing key for a `T?` field should read as null, as Python's `dict.get` readers assume.
-- **Recommendation:** Accept a missing key for a field whose type is optional (binding null), keep rejecting unknown keys, and add a native test for both.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
@@ -623,24 +632,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-535 · P3 · `lint.unused-local` flags a parameter used only as a `< input` redirect
-
-- **Area:** Lint
-- **Where:** lint.unused-local read tracking for redirect operands; repro on release 50bcdcc5
-- **Problem:** In `proc feed(input: Path) -> Result[Int] { run cat < input\n Ok(0) }`, `xsht lint` warns `unused local variable input`, although the redirect reads it and the script runs. Scripts must suppress or restructure correct code.
-- **Recommendation:** Count a bare redirect operand as a read of the binding, with a lint test.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-536 · P3 · No cryptographic random source
-
-- **Area:** Stdlib
-- **Where:** `random.bytes` (documented as non-cryptographic); niceforge scripts/dogfood-ci.mjs uses crypto.randomBytes for tokens
-- **Problem:** XSH has no CSPRNG, so scripts that mint tokens, nonces or secret file names (niceforge's dogfood-ci.mjs) cannot be ported without shelling out to another tool.
-- **Recommendation:** Add `random.secure_bytes(n)` backed by getrandom(2) on Linux and getentropy on macOS, failing rather than falling back.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process
@@ -667,6 +658,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add `stdin: .Inherit` (or accept the parent's stdin) to process.command_argv, honored by spawn and spawn_process_group, with a test.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-546 · P3 · Stdlib calls rebuild tables and temporaries on every call; mime lookup rebuilds its built-in table per extension
+
+- **Area:** Stdlib modules · Runtime values
+- **Where:** `src/modules/mime.rs` (`mime_table`, `builtin_table`, `insert_entry`, `lookup_path`); `src/modules/shlex.rs` (`quote_word`, `join`); `src/runtime/value.rs` (`unique_sorted_fields`, `RecordMap::from`); `src/runtime/eval/lowered_ops.rs` (`lowered_record_from_runtime`)
+- **Problem:** `mime_table()` rebuilds the whole built-in table for each lookup and each suffix `lookup_path` tries, cloning every extension and MIME string. In the `mime_batch` development workload this accounts for 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions. `shlex.join` allocates a `String` per word plus reallocations and an intermediate `Vec<String>`. Small records built through `RecordMap::from` take two `Vec` round trips each. LLVM and Forge builds of the same source make exactly the same number of allocations, so no compiler change removes them. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
+- **Recommendation:** Build the static built-in table once (a lazily initialized table) and keep reading `/etc/mime.types` per lookup so the host-overlay semantics stay; borrow the matched entry instead of cloning it, and iterate `lookup_path` suffixes over slices. Make `shlex.join` write into one buffer and borrow safe words. Acceptance: same outputs on the stdlib-port workloads and the mime/shlex tests, fewer allocations and retired instructions on `mime_batch`, `quote_batch` and `cli_repeated_parse` measured as in the evidence document.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-549 · P4 · The allocator's Darwin branch is unshipped and unqualified
+
+- **Area:** Allocator, macOS
+- **Where:** crates/xsh-allocator/os/tls.rs (`#[thread_local]` first use); thread.rs exit destructor; os/unix.rs `__ulock_wait`/`__ulock_wake` declared `safe`, `purge` using MADV_FREE instead of MADV_FREE_REUSABLE when `purge_decommits` is off
+- **Problem:** macOS products use the system allocator (docs/RELENG.md#allocator), so the Darwin code has never run in a product. The audit found re-entrant TLS first use, a TLS write from the exit destructor and private SPI marked `safe` as unproven. Tier 2 correctness defects are still defects if the branch is ever enabled.
+- **Recommendation:** Before selecting xsh-allocator on macOS, run `cargo test -p xsh-allocator` on macOS arm64 and fix or remove each item; until then keep the system allocator there. Waits for the owner's Mac.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
@@ -837,15 +846,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-371 · P4 · A list built by `map` at a module contract type is refused as `expected List[Module], found List[Module]`
-
-- **Area:** Sema, modules
-- **Where:** expectation of a `map` callback result against a `List[Contract]` annotation in `src/sema/check`
-- **Problem:** `type C = module { export pure value() -> Int }; use plugin; let ms: List[C] = [1] |> map { plugin }` is refused with `check.type-mismatch` `expected List[Module], found List[Module]`, though `plugin` exports `value() -> Int` and `let ms: List[C] = [plugin]` is accepted. The contract names no schema. Base `a8af81e72` behaves the same. The same holds for a generalized helper that builds a list, `pure wrap(x) { [x] }; let ms: List[C] = wrap(tuner)` (`inferred types disagree`, `expected List[Module], found List[Module]`), so such helpers are refused for honest modules too; no wrong-schema module gets through them.
-- **Recommendation:** Check the callback's result against the list's item type as a list literal's items are, so the module's exact type meets the contract. Failing test first in `tests/xsh/module-contract-types.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
 
 - **Area:** Modules, prepared cache
@@ -918,15 +918,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-422 · P4 · A held FsLock cannot read or write the file it locks
-
-- **Area:** stdlib, filesystem
-- **Where:** `fs.lock` and `FsLock` (only `path` and `shared` are readable); `mark_cleanup_unresolved` in `dev/leases.xsh`
-- **Problem:** The util-linux lease writes its cleanup fence into the lease file it holds. Python wrote through the locked descriptor (`os.pwrite`, `os.ftruncate`, `os.fsync`), so the text always reached the locked inode. XSH can only write by path, which opens the name again; if the name were replaced after the lock was taken, the fence would go to the new file while the old inode stays locked. The port checks the device and inode after it locks, but cannot close the window before the write.
-- **Recommendation:** Give `FsLock` positional write, truncate and sync methods that act on its descriptor, or let `bytes.write_at` and `Path.truncate` take a held `FsLock`. Then make `mark_cleanup_unresolved` write through the lock.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-464 · P4 · A module cannot find files beside itself
 
 - **Area:** stdlib process, modules
@@ -954,30 +945,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
-### XSH-474 · P4 · dev/performance retains Python only as an independent core benchmark comparator
-
-- **Area:** dev tooling · performance harnesses
-- **Where:** `dev/performance/core_reference.py` and `dev/performance/core_bench.xsh`
-- **Problem:** `core_reference.py` holds the standard-library Python rows that `core_bench --comparators` measures XSH against. Python is the subject of the measurement, not glue; the harness also uses `python3 -I` to record the interpreter version. The other Python file was a byte-checked excerpt of Laputa's former `bench/scenario.py` used by the matrix mutant tests. XSH PR #589 ported that fixture to `oracle_mutants/service_oracle.xsh`; `matrix.xsh` now checks it against Laputa's native `bench/scenario_lib.xsh`.
-- **Recommendation:** Keep the independent Python reference workload and version probe for as long as the comparator set includes Python. Revisit both together if that comparator is retired.
-- **Fix with:** dead-code-archaeology
-- **Effort:** S
-
 ### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
 
 - **Area:** stdlib · process
 - **Where:** `dev/performance/consolidation_harness.xsh` (`max_rss_bytes`, `resource_scope`); `Status.usage()`; `bench/consolidation/README.md`
 - **Problem:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified. Progress: #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
 - **Recommendation:** Demonstrate an equivalent child peak using a high-RSS launcher, a small child, and a child that touches a large allocation. Compare against the existing dedicated Linux samples before removing the wrapper. Keep the original CPU and output/effect checks; neither raw wait RSS nor aggregate tree memory is a substitute.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
-### XSH-491 · P4 · A TCP listener leaves HTTP fixture scripts to parse requests by hand
-
-- **Area:** stdlib net
-- **Where:** `xsht api module:net`, `tests/xsh/stdlib/net_sockets.xsh`
-- **Problem:** net.listen accepts TCP connections and net.request is a client. Porting a node:http createServer fixture needs request framing and response writing even for a loopback test.
-- **Recommendation:** Identify the minimal HTTP fixture operations shared by existing loopback tests and expose a bounded helper. Test fragmented requests and oversized headers with a local client.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 
@@ -995,7 +968,8 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** Tests, provider independence
 - **Where:** `core/tests/test-gnu-chown.xsh`, `core/tests/test-dhcp-reference.xsh`, `core/tests/test-ping.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-uu-rm.xsh`, `core/tests/support/util_linux.xsh`, `tests/xsh/stdlib/fs_write_mode.xsh`
 - **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root in that full run. A separate x86-64 Linux PATH control with its [matched static pair](https://github.com/joshuarli/crabc/actions/runs/50409147603/artifacts/17277307506) and XSH fixture source at `2c893a79` exercised the missing-tool branch on both providers. All four combinations (missing dnsmasq or tcpdump, Crabc or stock musl) reported the same skip reason and named only the missing tool on captured stderr.
-- **Recommendation:** Exercise the remaining fixed reasons under the same missing-capability conditions with each provider, and vary the relevant host details where practical. Verify that each reason stays fixed and any captured stderr still distinguishes the conditions.
+- **Progress:** Twelve additional x86-64 Linux cells used the same matched static pair and private kernel namespaces. Missing IPv6 loopback produced the same reason and bound-address detail for ping and tracepath; two private group databases produced one chown skip reason with two distinct group names/counts; the absent mountpoint and namei references shared one reason with the missing command named on stderr. Every case selected exactly one intentional skip in the native lifecycle stream.
+- **Recommendation:** Qualify the IPv4 address and unavailable UDP-family branches and the two filesystem-dependent reasons (directory nesting limit and stripped mode bits) under matched provider conditions. Keep the skip reason fixed and verify the captured diagnostic where the fixture emits one.
 - **Fix with:** none
 - **Effort:** S
 

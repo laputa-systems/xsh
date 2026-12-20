@@ -1,5 +1,9 @@
+use bench.codemode.harness_xsh.bindings
+use bench.codemode.harness_xsh.luna
 use bench.codemode.harness_xsh.model
+use bench.codemode.harness_xsh.prompts
 use bench.codemode.harness_xsh.session
+use bench.codemode.harness_xsh.tasks
 
 pure letters(letter: Str, count: Int) -> Str {
   [letter for _ in range(count)].join("")
@@ -93,4 +97,32 @@ test a_tool_result_is_clipped_at_twelve_thousand_characters { |_|
   assert session.clip(short) == short
   let long = letters("y", 12001)
   assert session.clip(long) == letters("y", 12000) + "\n[output truncated]"
+}
+
+test shared_prompt_fences_preserve_the_normalized_declaration_bytes { |_|
+  let service = bindings.Service(capabilities: [], types: [
+    bindings.Alias(name: "Example", doc: "Keep\x1c\x1f inside the declaration block",
+      type: bindings.Rendered(xsh: "Str\x1c\x1f", ts: "string", schema: "\"Str\"")),
+  ])
+  let directory = fp"."
+  let task = tasks.Task(id: "declaration-boundary", directory:, split: .Dev, track: .Shared,
+    description: "Read a fixture.", xsh_api: [], ts_modules: [], service:)
+  let xsh_declarations = bindings.xsh_declarations(service)
+  let ts_declarations = bindings.ts_declarations(service)
+  # The producer removes Python-only whitespace at EOF, not inside the block.
+  assert xsh_declarations.ends_with("export type Example = Str\n")
+  assert ts_declarations.ends_with("export type Example = string;\n")
+  assert "Keep\x1c\x1f inside the declaration block" in xsh_declarations
+  assert "Keep\x1c\x1f inside the declaration block" in ts_declarations
+
+  let xsh_facts = prompts.xsh_facts(task, "")
+  let ts_facts = prompts.ts_facts(task)
+  let xsh_prompt = prompts.initial_prompt(task, .Xsh, null, xsh_facts)
+  let ts_prompt = prompts.initial_prompt(task, .Ts, null, ts_facts)
+  let condition = prompts.Condition(.XshBaseline, .Xsh, null)
+  let session_prompt = session.session_prompt(directory, task, condition)?
+  # Compare the entire block, including the single LF before the closing fence.
+  assert "\x60\x60\x60xsh\n" + xsh_declarations + "\x60\x60\x60\n" in xsh_prompt
+  assert "\x60\x60\x60ts\n" + ts_declarations + "\x60\x60\x60\n" in ts_prompt
+  assert "\x60\x60\x60text\n" + xsh_declarations + "\x60\x60\x60\n" in session_prompt
 }

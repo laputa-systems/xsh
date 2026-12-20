@@ -361,7 +361,7 @@ fn binding_power(kind: &ArenaExprKind) -> u8 {
         | ArenaExprKind::Index { .. }
         | ArenaExprKind::Slice { .. }
         | ArenaExprKind::Try(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. } => POSTFIX,
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. } => POSTFIX,
     }
 }
 
@@ -440,13 +440,14 @@ pub fn inline_stage_expr(
     ) {
         return None;
     }
-    let block = arena.block(stage.block?);
+    let callback = arena.written_callback(stage)?;
+    let block = arena.block(callback.body);
     let mut statements = arena.stmt_ids(block.statements);
     let (Some(statement), None) = (statements.next(), statements.next()) else {
         return None;
     };
     match arena.stmt(statement).kind {
-        ArenaStmtKind::Expr(expr) if block.params.is_empty() && reads_inline(arena, expr) => {
+        ArenaStmtKind::Expr(expr) if callback.params.is_empty() && reads_inline(arena, expr) => {
             Some(expr)
         }
         _ => None,
@@ -499,7 +500,7 @@ fn reads_inline(arena: &AstArena, expr: ExprId) -> bool {
             | ArenaExprKind::Run(_)
             | ArenaExprKind::Spawn(_)
             | ArenaExprKind::Wait(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Capture(_)
             | ArenaExprKind::Collect { .. }
@@ -745,7 +746,7 @@ pub fn needs_parens(arena: &AstArena, source: &str, expr: ExprId, context: Conte
                     kind,
                     ArenaExprKind::Try(_)
                         | ArenaExprKind::NullSafeField { .. }
-                        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                         | ArenaExprKind::Index { guarded: true, .. }
                         | ArenaExprKind::Slice { guarded: true, .. }
                 )
@@ -960,7 +961,7 @@ fn lead_needs_parens(arena: &AstArena, kind: &ArenaExprKind, lead: Lead, context
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Retry { .. }
@@ -1187,6 +1188,7 @@ pub fn child_context(arena: &AstArena, parent: ExprId, context: Context, child: 
         | ArenaExprKind::Loop { .. }
         | ArenaExprKind::Retry { .. }
         | ArenaExprKind::ValueBlock(_)
+        | ArenaExprKind::JsonSchema(_)
         | ArenaExprKind::ContextScope { .. } => open(Follow::CLOSE),
     }
 }
@@ -1267,6 +1269,7 @@ fn for_each_operand(arena: &AstArena, parent: ExprId, mut visit: impl FnMut(Expr
         | ArenaExprKind::ErrorContext { .. }
         | ArenaExprKind::ContextScope { .. }
         | ArenaExprKind::TempDirScope { .. }
+        | ArenaExprKind::JsonSchema(_)
         | ArenaExprKind::ResourceScope { .. } => {}
     }
 }
@@ -1326,7 +1329,7 @@ pub fn for_each_child(arena: &AstArena, parent: ExprId, mut visit: impl FnMut(Ex
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }
