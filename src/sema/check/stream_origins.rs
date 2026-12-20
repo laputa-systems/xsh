@@ -1911,7 +1911,7 @@ impl Checker {
 fn type_may_carry_stream_origin(ty: &Type) -> bool {
     match ty {
         Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes
-        | Type::Digest | Type::Regex | Type::Path | Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_)
+        | Type::Digest | Type::FsTree | Type::Regex | Type::Path | Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_)
         | Type::ErrorVariant { .. } | Type::ErrorFacet(_) | Type::ProcessError | Type::Command | Type::ProcessHandle
         | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Unit => false,
         Type::List(item) | Type::Set(item) | Type::Optional(item) => type_may_carry_stream_origin(item),

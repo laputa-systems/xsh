@@ -53,6 +53,7 @@ impl Type {
                 | Self::Str
                 | Self::Bytes
                 | Self::Digest
+                | Self::FsTree
                 | Self::Regex
                 | Self::Path
                 | Self::Status

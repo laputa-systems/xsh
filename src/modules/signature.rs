@@ -526,6 +526,7 @@ pub(crate) fn method_receiver_for_type(ty: &Type) -> Option<MethodReceiver> {
         Type::UdpSocket => MethodReceiver::UdpSocket,
         Type::HttpStream => MethodReceiver::HttpStream,
         Type::Digest => MethodReceiver::Digest,
+        Type::FsTree => MethodReceiver::FsTree,
         Type::Regex => MethodReceiver::Regex,
         _ => return None,
     })
@@ -989,6 +990,7 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         xsh_registry::types::Type::Str => Type::Str,
         xsh_registry::types::Type::Bytes => Type::Bytes,
         xsh_registry::types::Type::Digest => Type::Digest,
+        xsh_registry::types::Type::FsTree => Type::FsTree,
         xsh_registry::types::Type::Regex => Type::Regex,
         xsh_registry::types::Type::Path => Type::Path,
         xsh_registry::types::Type::List(inner) => Type::List(Box::new(convert_type(inner))),

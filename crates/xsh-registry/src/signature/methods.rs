@@ -1675,6 +1675,40 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::FsTree,
+            methods: method_map(vec![
+                method("summary", Vec::new(), fs_tree_summary_type(), Value, RuntimeOp::FsTreeSummary),
+                method(
+                    "nodes",
+                    vec![param("ids", Type::List(Box::new(Type::Int)))],
+                    Type::List(Box::new(fs_tree_node_type())),
+                    Value,
+                    RuntimeOp::FsTreeNodes,
+                ),
+                method(
+                    "children",
+                    vec![param("id", Type::Int), param("by", Type::Str), default_param("filter", Type::Str)],
+                    Type::List(Box::new(Type::Int)),
+                    Value,
+                    RuntimeOp::FsTreeChildren,
+                ),
+                method(
+                    "ancestors",
+                    vec![param("id", Type::Int)],
+                    Type::List(Box::new(Type::Int)),
+                    Value,
+                    RuntimeOp::FsTreeAncestors,
+                ),
+                method(
+                    "removal",
+                    vec![param("ids", Type::List(Box::new(Type::Int)))],
+                    fs_tree_removal_type(),
+                    Value,
+                    RuntimeOp::FsTreeRemoval,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::Regex,
             methods: method_map(vec![
                 method(
@@ -1881,6 +1915,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     MethodReceiver::Bytes => Some(Type::Bytes),
                     MethodReceiver::Status => Some(Type::Status),
                     MethodReceiver::Digest => Some(Type::Digest),
+                    MethodReceiver::FsTree => Some(Type::FsTree),
                     MethodReceiver::Regex => Some(Type::Regex),
                     MethodReceiver::ProcessHandle => Some(Type::ProcessHandle),
                     MethodReceiver::NetJob => Some(Type::NetJob),
@@ -1895,6 +1930,33 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
         }
     }
     receivers
+}
+
+fn int_record(names: &[&str]) -> std::collections::BTreeMap<String, Type> {
+    names.iter().map(|&name| (name.to_owned(), Type::Int)).collect()
+}
+
+fn fs_tree_summary_type() -> Type {
+    Type::Record(int_record(&["aliases", "entries", "mounts", "unread"]))
+}
+
+fn fs_tree_removal_type() -> Type {
+    let mut fields = int_record(&["allocated", "apparent", "entries"]);
+    fields.insert("skipped".to_owned(), Type::List(Box::new(Type::Int)));
+    Type::Record(fields)
+}
+
+fn fs_tree_node_type() -> Type {
+    let mut fields = int_record(&["allocated", "apparent", "descendants", "id", "nlink"]);
+    fields.extend([
+        ("error".to_owned(), Type::Optional(Box::new(Type::Str))),
+        ("kind".to_owned(), Type::Str),
+        ("modified".to_owned(), Type::Optional(Box::new(Type::Int))),
+        ("name".to_owned(), Type::Bytes),
+        ("parent".to_owned(), Type::Optional(Box::new(Type::Int))),
+        ("state".to_owned(), Type::Str),
+    ]);
+    Type::Record(fields)
 }
 
 fn fs_root_command() -> (&'static str, MethodSig) {

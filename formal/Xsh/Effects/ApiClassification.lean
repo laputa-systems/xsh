@@ -69,6 +69,7 @@ inductive MethodReceiver where
   | bytes
   | status
   | digest
+  | fsTree
   | regex
   | processHandle
   | netJob

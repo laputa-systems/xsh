@@ -160,6 +160,7 @@ impl Checker {
                 "Duration" => Type::Duration,
                 "Bytes" => Type::Bytes,
                 "Digest" => Type::Digest,
+                "FsTree" => Type::FsTree,
                 "Regex" => Type::Regex,
                 _ => return None,
             };

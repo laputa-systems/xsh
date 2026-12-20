@@ -6523,6 +6523,7 @@ fn runtime_complete_check_type(
         | Type::Str
         | Type::Bytes
         | Type::Digest
+        | Type::FsTree
         | Type::Regex
         | Type::Path
         | Type::ErasedRecord

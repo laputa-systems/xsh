@@ -1098,7 +1098,9 @@ fn transfer(
         }
     }
     let virtual_source = metadata.is_file() && virtual_source(input).map_err(host)?;
-    if !metadata.is_file() || len == 0 || virtual_source || options.sparse == Policy::Always {
+    // On XFS and btrfs `copy_file_range` shares the extents, holes included.
+    let fill_holes = options.sparse == Policy::Never && metadata.blocks() * 512 < len;
+    if !metadata.is_file() || len == 0 || virtual_source || fill_holes || options.sparse == Policy::Always {
         #[cfg(not(target_os = "linux"))]
         let (prefix, method) = (0, METHOD_USER);
         #[cfg(target_os = "linux")]

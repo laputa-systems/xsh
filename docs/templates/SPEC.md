@@ -591,7 +591,7 @@ literal configuration data (`lint.prefer-const`).
 | `Bytes` | arbitrary bytes |
 | `Path` | native path bytes without NUL |
 | `RelPath` | a `Path` that is not absolute and never climbs above where it starts (4.13) |
-| `Regex`, `Digest` | compiled regex; typed hash digest |
+| `Regex`, `Digest`, `FsTree` | compiled regex; typed hash digest; scanned directory tree |
 | `List[T]`, `Map[K, V]`, `Stream[T]` | collections |
 | `NonEmpty[T]` | a `List[T]` that holds at least one element (4.13) |
 | `Set[T]` | distinct elements of one key type, in key order (4.5) |
@@ -1340,7 +1340,8 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   paths are created as files. Final symlinks are refused.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
-- `Regex` and `Digest` are immutable values with methods.
+- `Regex`, `Digest` and `FsTree` are immutable values with methods. An `FsTree`
+  is the index that `fs.scan` builds; it has no serialized or printed form.
 
 Handles are values that alias one live host resource; see 11.8 for ownership.
 
