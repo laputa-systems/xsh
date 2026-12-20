@@ -614,15 +614,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-535 · P3 · `lint.unused-local` flags a parameter used only as a `< input` redirect
-
-- **Area:** Lint
-- **Where:** lint.unused-local read tracking for redirect operands; repro on release 50bcdcc5
-- **Problem:** In `proc feed(input: Path) -> Result[Int] { run cat < input\n Ok(0) }`, `xsht lint` warns `unused local variable input`, although the redirect reads it and the script runs. Scripts must suppress or restructure correct code.
-- **Recommendation:** Count a bare redirect operand as a read of the binding, with a lint test.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-536 · P3 · No cryptographic random source
 
 - **Area:** Stdlib

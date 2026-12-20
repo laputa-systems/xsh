@@ -275,6 +275,57 @@ for entry in entries {
   assert second.status.exited_with(0), second.stderr
 }
 
+test test_prefer_inferred_variant_fix_keeps_the_dot_in_imported_calls { |ctx|
+  let root = test.temp_dir(ctx, name: "inferred-imported-variant-lint")?
+  fp"{root}/boot.xsh".write_atomic("""##! Boot choices.
+
+## Firmware paths.
+export type FirmwareFiles = {kernel: Path}
+
+## Boot source.
+export enum Boot { Direct, Firmware(FirmwareFiles) }
+
+## Echo the selection.
+export pure pick(boot: Boot) -> Boot { boot }
+""")
+  let candidate = fp"{root}/main.xsh"
+  let source = r"""use boot
+let firmware = boot.FirmwareFiles(kernel: p"vmlinuz")
+let unconstrained = boot.Firmware(firmware)
+let chosen = boot.pick(boot.Firmware(firmware))
+let named = boot.pick(boot: boot.Firmware(firmware))
+assert chosen == named
+assert chosen == unconstrained
+"""
+  candidate.write_atomic(source)
+  let before = run.capture --text "xsht" check $candidate
+  assert before.status.exited_with(0), before.stderr
+  let linted = run.capture --text "xsht" lint --only lint.prefer-inferred-variant $candidate
+  assert linted.status.exited_with(1), linted.stderr
+  assert linted.stderr.split("help: select `.Firmware` from the expected type\n").len() == 3, linted.stderr
+
+  let fixing = run.capture --text "xsht" lint --fix --only lint.prefer-inferred-variant $candidate
+  assert fixing.status.exited_with(0), fixing.stderr
+  let fixed = candidate.read_text()?
+  assert fixed == source.replace(
+    "boot.pick(boot.Firmware(firmware))", with: "boot.pick(.Firmware(firmware))",
+  ).replace("boot: boot.Firmware(firmware)", with: "boot: .Firmware(firmware)"), fixed
+  let checked = run.capture --text "xsht" check $candidate
+  assert checked.status.exited_with(0), checked.stderr
+  let ran = run.capture --text "xsh" $candidate
+  assert ran.status.exited_with(0), ran.stderr
+  let again = run.capture --text "xsht" lint --only lint.prefer-inferred-variant $candidate
+  assert again.status.exited_with(0), again.stderr
+
+  let invalid = fp"{root}/no-dot.xsh"
+  invalid.write_atomic(fixed.replace("pick(.Firmware(firmware))", with: "pick(Firmware(firmware))").replace(
+    "boot: .Firmware(firmware)", with: "boot: Firmware(firmware)",
+  ))
+  let rejected = run.capture --text "xsht" check $invalid
+  assert rejected.status.exited_with(2), rejected.stderr
+  assert "err[check.unresolved-call]: unresolved pure function call `Firmware`" in rejected.stderr, rejected.stderr
+}
+
 test test_prefer_inferred_variant_fix_rechecks_equality_after_propagation { |ctx|
   let root = test.temp_dir(ctx, name: "inferred-variant-after-propagation")?
   fp"{root}/kinds.xsh".write_atomic("""##! Kinds.
