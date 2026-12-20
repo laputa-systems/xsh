@@ -4530,7 +4530,7 @@ fn checked_storage_value(
     if let Some(checked) = super::require::require_module_contract(evaluator, value, &check.ty, "$", span) {
         return checked;
     }
-    if !value_matches_static_type(ValueView::Lowered(value), &check.ty) {
+    if !evaluator.checked_storage_record.accepts(value, &check.ty) {
         return Err(RuntimeError::new(
             "type-error",
             if check.ty.has_unsigned_constraint() {
@@ -4709,6 +4709,27 @@ enum CheckedRecord {
     Map(std::sync::Weak<BTreeMap<MapKey, LoweredValue>>),
 }
 
+#[derive(Default)]
+pub(super) struct CheckedStorageRecord(std::sync::Mutex<Option<(Type, Option<CheckedRecord>)>>);
+
+impl CheckedStorageRecord {
+    fn accepts(&self, value: &LoweredValue, expected: &Type) -> bool {
+        let shared = match value {
+            LoweredValue::Record(fields) => Arc::strong_count(fields) > 1,
+            LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
+            _ => false,
+        };
+        let check = || value_matches_static_type(ValueView::Lowered(value), expected);
+        if !shared || !matches!(expected, Type::Record(_)) { return check(); }
+        let Ok(mut slot) = self.0.try_lock() else { return check(); };
+        if slot.as_ref().is_none_or(|(ty, _)| ty != expected) {
+            *slot = Some((expected.clone(), None));
+        }
+        let (_, previous) = slot.as_mut().expect("initialized record slot");
+        CheckedRecord::accepts_shared(previous, value, expected)
+    }
+}
+
 impl CheckedRecordArguments {
     fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
         let check = || value_matches_static_type(ValueView::Lowered(value), expected);
@@ -4722,6 +4743,12 @@ impl CheckedRecordArguments {
         if !shared { return check(); }
         let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
         let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
+        CheckedRecord::accepts_shared(&mut previous, value, expected)
+    }
+}
+
+impl CheckedRecord {
+    fn accepts_shared(previous: &mut Option<Self>, value: &LoweredValue, expected: &Type) -> bool {
         match (previous.as_ref(), value) {
             (Some(CheckedRecord::Named(prior)), LoweredValue::Record(fields))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
@@ -4740,7 +4767,7 @@ impl CheckedRecordArguments {
         };
         let accepted = match extension {
             Some((suffix, item)) => suffix.iter().all(|value| value_matches_static_type(ValueView::Lowered(value), item)),
-            None => check(),
+            None => value_matches_static_type(ValueView::Lowered(value), expected),
         };
         if !accepted { return false; }
         *previous = match value {
@@ -9453,6 +9480,32 @@ impl Evaluator {
 mod record_binding_tests {
     use super::*;
     use crate::runtime::eval::LoweredCompFields;
+
+    #[test]
+    fn storage_rechecks_shared_records_on_contract_change_and_write() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let cache = CheckedStorageRecord::default();
+            let name = Name::intern("count");
+            let unsigned = Type::Record(BTreeMap::from([(name, Type::UInt)]).into());
+            let signed = Type::Record(BTreeMap::from([(name, Type::Int)]).into());
+            let mut fields = Arc::new(vec![(name, LoweredValue::Int(-1))]);
+            let check = |fields, ty| cache.accepts(&LoweredValue::RecordVec(fields), ty);
+            assert!(check(Arc::clone(&fields), &signed));
+            assert!(!check(Arc::clone(&fields), &unsigned));
+            Arc::make_mut(&mut fields)[0].1 = LoweredValue::Int(1);
+            assert!(check(Arc::clone(&fields), &unsigned));
+            assert_eq!(Arc::strong_count(&fields), 1);
+            assert_eq!(Arc::weak_count(&fields), 1);
+            let saved = Arc::clone(&fields);
+            Arc::make_mut(&mut fields)[0].1 = LoweredValue::Int(-2);
+            assert!(!check(Arc::clone(&fields), &unsigned));
+            assert!(check(Arc::clone(&saved), &unsigned));
+            let mut sole = saved;
+            Arc::make_mut(&mut sole)[0].1 = LoweredValue::Int(-3);
+            assert!(!check(Arc::clone(&sole), &unsigned));
+            assert!(check(sole, &signed));
+        });
+    }
 
     #[test]
     fn map_parameter_rechecks_edits_without_retaining_the_map() {
