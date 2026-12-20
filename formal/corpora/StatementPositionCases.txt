@@ -119,3 +119,11 @@ run true
 status-run	-	-
 run.status true
 0
+
+plain-run-failure	-	3
+run false
+7
+
+status-run-failure	-	7
+run.status false
+7
