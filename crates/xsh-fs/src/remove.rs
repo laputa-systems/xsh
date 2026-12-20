@@ -19,6 +19,8 @@ const WORKERS: usize = 2;
 /// Removals before a second thread is worth starting.
 const ENTRIES_ALONE: usize = 256;
 const NAMES_PER_TASK: usize = 512;
+/// Names held before a listing pauses to unlink them, which bounds the memory for a huge directory.
+const MOST_NAMES: usize = 1 << 18;
 /// Ancestors that a worker keeps open. It reopens the others through `..`.
 const MOST_OPEN: usize = 32;
 
@@ -29,8 +31,8 @@ const MOST_OPEN: usize = 32;
 ///
 /// # Errors
 ///
-/// Returns the first error and stops, leaving whatever was not removed yet. A directory that moved
-/// while the walk was inside it is an error, so nothing outside the tree is removed.
+/// Returns the first error and starts no more work, leaving whatever was not removed yet. A directory
+/// that moves while the walk is inside it is an error, but may lose its entries first.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
     let root = retry(|| rustix::fs::open(path, DIRECTORY_FLAGS, Mode::empty()))?;
     empty_directory(root, Access::AsFound)?;
@@ -206,23 +208,36 @@ impl Walk {
         let mut names = Names { bytes: Vec::new(), order: Vec::new() };
         let mut directories = Vec::new();
         let current = worker.open.back().expect("a worker is inside a directory").1.as_fd();
-        let mut too_long = false;
+        let mut removed = 0;
+        let mut failure = None;
         for_each_name(current, &mut worker.listing, |name, kind, inode| {
+            if failure.is_some() {
+                return;
+            }
             if kind == FileType::Directory {
                 directories.push(name.into());
-            } else if let Ok(start) = u32::try_from(names.bytes.len()) {
-                names.order.push((inode, start));
-                names.bytes.extend_from_slice(name.to_bytes_with_nul());
-            } else {
-                too_long = true;
+                return;
+            }
+            let start = u32::try_from(names.bytes.len()).expect("MOST_NAMES names are shorter than 4 GiB");
+            names.order.push((inode, start));
+            names.bytes.extend_from_slice(name.to_bytes_with_nul());
+            if names.order.len() == MOST_NAMES {
+                names.order.sort_unstable();
+                match unlink_all(current, &names, 0..MOST_NAMES) {
+                    Ok(mut found) => directories.append(&mut found),
+                    Err(error) => failure = Some(error),
+                }
+                removed += MOST_NAMES;
+                names.order.clear();
+                names.bytes.clear();
             }
         })?;
-        if too_long {
-            return Err(io::Error::other("directory holds more than 4 GiB of names"));
+        if let Some(error) = failure {
+            return Err(error);
         }
         names.order.sort_unstable();
         let count = names.order.len();
-        worker.removed += count + directories.len();
+        worker.removed += removed + count + directories.len();
         let mut chunks = Vec::new();
         if count <= NAMES_PER_TASK {
             directories.append(&mut unlink_all(current, &names, 0..count)?);
