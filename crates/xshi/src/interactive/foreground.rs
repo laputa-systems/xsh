@@ -7,10 +7,13 @@
 //! thread, and draws a delayed, rate-limited progress line on the terminal.
 
 use std::io::{self, IsTerminal as _, Write as _};
+use std::os::fd::BorrowedFd;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags};
+use rustix::io::Errno;
 use rustix::termios::{self, LocalModes, OptionalActions, Termios};
 use xsh_root::transfer::Cancellation;
 
@@ -251,6 +254,41 @@ impl Drop for TerminalMode {
     }
 }
 
+fn read_confirmation(
+    stdin: BorrowedFd<'_>,
+    cancellation: &Cancellation,
+    mut poll: impl FnMut(),
+) -> io::Result<bool> {
+    let timeout = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: 50_000_000,
+    };
+    let mut first = None;
+    loop {
+        poll();
+        if cancellation.is_cancelled() {
+            return Ok(false);
+        }
+        let mut polled = [PollFd::new(&stdin, PollFlags::IN)];
+        match rustix::event::poll(&mut polled, Some(&timeout)) {
+            Ok(0) | Err(Errno::INTR) => continue,
+            Ok(_) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let mut byte = [0u8; 1];
+        match rustix::io::read(stdin, &mut byte) {
+            Ok(0) => return Ok(false),
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => {
+                first.get_or_insert(byte[0]);
+            }
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(first.is_some_and(|byte| byte.eq_ignore_ascii_case(&b'y')))
+}
+
 /// The foreground state of one native file command.
 pub(super) struct Foreground {
     cancellation: Cancellation,
@@ -388,6 +426,19 @@ impl Foreground {
         })
     }
 
+    /// Asks a yes-or-no question on the terminal. Anything but an answer
+    /// starting with `y` declines, as do end of input and cancellation.
+    pub(super) fn confirm(&mut self, prompt: &str) -> io::Result<bool> {
+        self.clear_progress()?;
+        write!(io::stderr(), "{prompt}")?;
+        io::stderr().flush()?;
+        let cancellation = self.cancellation.clone();
+        let answer = read_confirmation(rustix::stdio::stdin(), &cancellation, || self.poll());
+        self.note_activity();
+        let _ = writeln!(io::stderr());
+        answer
+    }
+
     /// Records that the operation advanced, for the stalled-work report.
     pub(super) fn note_activity(&mut self) {
         self.last_activity = Instant::now();
@@ -494,5 +545,39 @@ impl Foreground {
 impl Drop for Foreground {
     fn drop(&mut self) {
         let _ = self.clear_progress();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsFd as _;
+
+    use super::*;
+
+    #[test]
+    fn only_an_answer_starting_with_y_confirms() {
+        for (input, expected) in [
+            ("y\n", true),
+            ("Yes\n", true),
+            ("n\n", false),
+            ("\n", false),
+            ("y", false),
+            ("", false),
+        ] {
+            let (reader, mut writer) = io::pipe().expect("open a pipe");
+            writer.write_all(input.as_bytes()).expect("write the answer");
+            drop(writer);
+            let answer = read_confirmation(reader.as_fd(), &Cancellation::default(), || {})
+                .expect("read the answer");
+            assert_eq!(answer, expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn cancellation_declines_without_an_answer() {
+        let (reader, _writer) = io::pipe().expect("open a pipe");
+        let cancellation = Cancellation::default();
+        cancellation.cancel();
+        assert!(!read_confirmation(reader.as_fd(), &cancellation, || {}).expect("decline"));
     }
 }

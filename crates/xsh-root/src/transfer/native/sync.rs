@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 
 use super::{
-    DIRECTORY_FLAGS, READ_FILE_FLAGS, WRITE_NEW_FLAGS, capture, copy_data, observe, observe_fd,
+    DIRECTORY_FLAGS, READ_FILE_FLAGS, capture, fill_file, host, observe, observe_fd,
     require_unchanged, sync_fd,
 };
 use crate::FileKind;
@@ -214,14 +214,8 @@ impl SyncSession<'_> {
                             return Ok(());
                         }
                         remove_destination_entry(destination_parent, destination_name, replaced)?;
-                        fs::mkdirat(
-                            destination_parent,
-                            destination_name,
-                            Mode::from_raw_mode(0o700),
-                        )?;
-                        let created = observe(destination_parent, destination_name)?;
                         let destination_directory =
-                            open_directory_at(destination_parent, destination_name, created)?;
+                            host::create_directory(destination_parent, destination_name)?;
                         self.sync_contents_at(
                             source_directory.as_fd(),
                             destination_directory.as_fd(),
@@ -241,14 +235,8 @@ impl SyncSession<'_> {
                         if self.options.dry_run {
                             return Ok(());
                         }
-                        fs::mkdirat(
-                            destination_parent,
-                            destination_name,
-                            Mode::from_raw_mode(0o700),
-                        )?;
-                        let created = observe(destination_parent, destination_name)?;
                         let destination_directory =
-                            open_directory_at(destination_parent, destination_name, created)?;
+                            host::create_directory(destination_parent, destination_name)?;
                         self.sync_contents_at(
                             source_directory.as_fd(),
                             destination_directory.as_fd(),
@@ -540,18 +528,16 @@ fn copy_staged(
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     )
     .into_bytes());
-    let destination = fs::openat(
-        destination_parent,
-        &temp,
-        WRITE_NEW_FLAGS,
-        Mode::from_raw_mode(0o600),
-    )?;
+    let (destination, cloned) =
+        host::create_file(source.as_fd(), destination_parent, &temp, &metadata)?;
     let mut published = false;
     let result = (|| {
-        let stats = copy_data(
+        let stats = fill_file(
             source.as_fd(),
             destination.as_fd(),
+            cloned,
             observed.size,
+            &metadata,
             buffer,
             cancellation,
         )?;

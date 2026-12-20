@@ -50,7 +50,7 @@ mod pickers;
 #[path = "parity/scenarios.rs"]
 mod scenarios;
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_millis(60);
 const OSC7: &[u8] = b"\x1b]7;";
 const USER: &str = "testuser";

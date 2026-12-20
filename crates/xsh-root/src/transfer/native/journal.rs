@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -12,7 +12,7 @@ use crate::transfer::{
     Ancestor, Boundary, EntryIdentity, Publication, Removal, RemovalError, Retirement,
 };
 
-use super::{MountIdentity, directory_state, observation_from_stat};
+use super::{MountIdentity, directory_state, host, observation_from_stat};
 
 const PREFIX: &[u8] = b".fdu-quarantine-v2-";
 const MAGIC: &[u8] = b"fdu quarantine\0\x02";
@@ -265,11 +265,6 @@ fn put_identity(bytes: &mut Vec<u8>, identity: EntryIdentity) {
     bytes.push(crate::transfer::kind_code(identity.kind));
 }
 
-fn put_mount(bytes: &mut Vec<u8>, mount: MountIdentity) {
-    bytes.extend_from_slice(&mount.device.to_le_bytes());
-    bytes.extend_from_slice(&mount.mount_id.to_le_bytes());
-}
-
 fn put_name(bytes: &mut Vec<u8>, name: &OsStr) -> io::Result<()> {
     crate::transfer::validate_name(name.as_bytes())?;
     bytes.extend_from_slice(
@@ -298,12 +293,6 @@ fn take_identity(bytes: &mut &[u8]) -> io::Result<EntryIdentity> {
         inode,
         kind: take_kind(bytes)?,
     })
-}
-
-fn take_mount(bytes: &mut &[u8]) -> io::Result<MountIdentity> {
-    let device = u64::from_le_bytes(take(bytes, 8)?.try_into().unwrap());
-    let mount_id = u64::from_le_bytes(take(bytes, 8)?.try_into().unwrap());
-    Ok(MountIdentity { device, mount_id })
 }
 
 fn take_name(bytes: &mut &[u8]) -> io::Result<OsString> {
@@ -546,7 +535,7 @@ fn lock(root: BorrowedFd<'_>) -> io::Result<RootLock> {
     })
 }
 
-fn validate_directory(fd: BorrowedFd<'_>) -> io::Result<()> {
+pub(super) fn validate_directory(fd: BorrowedFd<'_>) -> io::Result<()> {
     let stat = retry(|| fs::fstat(fd))?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory
         || stat.st_uid != euid()
@@ -613,8 +602,7 @@ fn recover(root: BorrowedFd<'_>) -> io::Result<bool> {
             take_file_identity(&mut data).map_err(|error| retained(&name, None, error))?;
         let uid = u32::from_le_bytes(take(&mut data, 4)?.try_into().unwrap());
         let session = take_file_identity(&mut data)?;
-        let recorded_mount = take_mount(&mut data)?;
-        if recorded_mount != mount {
+        if data != host::mount_record(root)? {
             return Err(retained(&name, None, invalid("quarantine mount identity changed")));
         }
         if uid != euid() || session != directory_state(directory.as_fd())?.0 {
@@ -625,13 +613,12 @@ fn recover(root: BorrowedFd<'_>) -> io::Result<bool> {
             ));
         }
         if recorded_root != root_identity
-            || !data.is_empty()
             || directory_state(directory.as_fd())?.1 != mount
         {
             return Err(retained(
                 &name,
                 None,
-                invalid("quarantine root identity, format, or mount changed"),
+                invalid("quarantine root identity or mount changed"),
             ));
         }
         recover_directory(root, directory.as_fd(), &name, &mount)?;
@@ -784,31 +771,13 @@ fn create_session_directory(
     ))
 }
 
-fn open_created_directory(root: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
-    let held = retry(|| {
-        fs::openat(
-            root,
-            name,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-    })?;
-    validate_directory(held.as_fd())?;
-    let path = format!("/proc/self/fd/{}", held.as_raw_fd());
-    retry(|| fs::chmodat(root, path.as_str(), Mode::RWXU, AtFlags::empty()))?;
-    let directory = retry(|| fs::openat(&held, c".", DIRECTORY_FLAGS, Mode::empty()))?;
-    if directory_state(directory.as_fd())?.0 != directory_state(held.as_fd())?.0 {
-        return Err(invalid("session identity changed while opening"));
-    }
-    Ok(directory)
-}
-
 impl Session {
     /// Locks `root`, recovers any prior journal there, and creates a new
     /// session directory.
     ///
     /// A root with recovered state fails so the caller rescans before acting.
     pub fn start(root: BorrowedFd<'_>) -> io::Result<Self> {
+        host::check_creation_mask().map_err(start_failure)?;
         let root_lock = lock(root)?;
         if recover(root_lock.as_fd())? {
             return Err(io::Error::other(
@@ -819,7 +788,7 @@ impl Session {
         let active_root = ActiveRoot::register(directory_state(root_lock.as_fd())?.0);
         let name = create_session_directory(root_lock.as_fd(), random_bytes)?;
         let initiated = (|| -> io::Result<OwnedFd> {
-            let directory = open_created_directory(root_lock.as_fd(), &name)?;
+            let directory = host::open_private_directory(root_lock.as_fd(), &name)?;
             (|| {
                 fs::fchmod(&directory, Mode::RWXU)?;
                 validate_directory(directory.as_fd())?;
@@ -832,7 +801,7 @@ impl Session {
                 put_file_identity(&mut header, directory_state(root_lock.as_fd())?.0);
                 header.extend_from_slice(&euid().to_le_bytes());
                 put_file_identity(&mut header, session_identity);
-                put_mount(&mut header, mount);
+                header.extend_from_slice(&host::mount_record(root_lock.as_fd())?);
                 publish(
                     directory.as_fd(),
                     OsStr::new("pending-header"),
