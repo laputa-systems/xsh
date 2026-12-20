@@ -326,9 +326,10 @@ test test_api_enum_query_without_a_match_is_missing {
 }
 
 test test_api_typed_codec_renders_schema_operands_separately_from_values {
-  let text = api(["api:codec.decode_as", "api:codec.read_as"])?
+  let text = api(["api:codec.decode_as", "api:codec.read_as", "api:json.schema"])?
   assert "codec.decode_as(format: Str, text: Str, T) -> Result[T, Error]" in text, text
   assert "codec.read_as(format: Str, path: Path, T) -> Result[T, Error]" in text, text
+  assert "json.schema(T) -> Map[Any]" in text, text
   assert "T: Any" not in text, text
 }
 

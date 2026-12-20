@@ -2097,7 +2097,7 @@ Two forms establish a concrete type:
 - `value.require(T)` checks a value against a type and returns `Result[T]`.
   Records are checked recursively, including inside lists, maps, and optional
   slots, and the result is published only if the whole value passes. Extra
-  fields are kept. A `T?` field must still be present (it may be `null`).
+  fields are kept. An absent `T?` field becomes `null`.
   Defaults are never filled in, and Str-backed enum slots are converted from
   their wire strings. String-keyed maps can become records. A `Map[Str, V]`
   slot accepts records (including decoded JSON objects and TOML tables) as
@@ -6164,6 +6164,23 @@ a validation boundary does not drop data. `json.encode_lines` and
 Both apply the codec sequence limits of 1,000,000 items and 128 MiB of total
 encoded output. They build the complete output before returning or writing;
 an encoding failure produces no partial text and leaves the destination intact.
+
+`json.schema(T)` is the JSON Schema 2020-12 document of `T` as a `Map[Any]`:
+
+```xsh
+type SearchArgs = {query: Str, limit: Int? = null}
+assert json.encode(json.schema(SearchArgs)["properties"])? == r"""{"limit":{"type":["integer","null"]},"query":{"type":"string"}}"""
+assert json.schema(SearchArgs)["required"] == ["query"]
+```
+
+It is derived from the type `.require(T)` checks and evaluated before the script
+runs. A value from `json.decode` satisfies the document exactly when
+`.require(T)` accepts it, so unknown fields are allowed, only a `T?` field is
+optional, and a constructor default is not part of the document. The one
+exception is number spelling, which JSON Schema does not see: `.require` rejects
+`2.0` for `Int` and `1` for `Float`, and `Union[Int, Float]` accepts both. A type
+no decoded value satisfies, such as `Path`, `Duration`, an ordinary enum or a
+handle, is `check.json-compatible`.
 
 Not every temporary value needs a schema. A record literal is already typed:
 

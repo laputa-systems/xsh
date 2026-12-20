@@ -2462,7 +2462,10 @@ fn declared_keys_sig(op: RuntimeOp, path_item: Type) -> ModuleFnSig {
 }
 
 fn json_module() -> ModuleSig {
+    let mut schema = sig(vec![], Type::Map(Box::new(Type::Str), Box::new(Type::Any)), true, RuntimeOp::JsonSchema);
+    schema.binding = ImplBinding::TypeConstant;
     module_sig(vec![
+        ("schema", schema),
         ("declared_keys", declared_keys_sig(RuntimeOp::JsonDeclaredKeys, Type::Union(vec![Type::Str, Type::Int]))),
         (
             "decode",

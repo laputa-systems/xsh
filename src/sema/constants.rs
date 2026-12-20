@@ -61,7 +61,7 @@ pub(crate) enum ConstantRecordOrigin<'a> {
 }
 
 impl ConstantRecord {
-    fn structural(fields: BTreeMap<Name, LiteralConstant>) -> Self { Self { fields, constructor: None } }
+    pub(super) fn structural(fields: BTreeMap<Name, LiteralConstant>) -> Self { Self { fields, constructor: None } }
 
     pub(crate) fn constructor_origin(&self) -> ConstantRecordOrigin<'_> {
         match &self.constructor {
@@ -417,7 +417,7 @@ impl LiteralConstant {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4137,7 +4137,7 @@ impl ConstantPreparation<'_> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }

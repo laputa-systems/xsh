@@ -838,7 +838,7 @@ impl ScopeChecker<'_> {
             | ArenaExprKind::Run(_) | ArenaExprKind::Spawn(_)
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_) | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. }
             | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(_)
             | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. }

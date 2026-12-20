@@ -357,7 +357,7 @@ impl Analyzer<'_> {
                     | ArenaExprKind::ValuePipelineCall { .. }
                     | ArenaExprKind::Pipeline { .. }
                     | ArenaExprKind::StructuredPipeline { .. }
-                    | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                    | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                     | ArenaExprKind::Convert { .. }
             ) {
                 return None;
@@ -742,7 +742,7 @@ impl Analyzer<'_> {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Retry { .. }

@@ -388,7 +388,7 @@ fn match_expr_structural(
         | ArenaExprKind::If { .. }
         | ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. }
         | ArenaExprKind::Run(_) | ArenaExprKind::Spawn(_) | ArenaExprKind::Wait(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::TempDirScope { .. } => false,
     }
 }
@@ -835,7 +835,7 @@ fn build_replacement_text(
         | ArenaExprKind::Index { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::EnvString(_)
         | ArenaExprKind::EnvPathList | ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. }
         | ArenaExprKind::Run(_) | ArenaExprKind::Spawn(_) | ArenaExprKind::Wait(_)
-        | ArenaExprKind::Capture(_) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::Capture(_) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. }
         | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => {
             let text = pattern_source.get(expr.span.start()..expr.span.end())?;

@@ -201,7 +201,7 @@ impl Checker {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Loop { .. }
@@ -253,6 +253,7 @@ impl Checker {
             | ArenaExprKind::ErrorContext { .. }
             | ArenaExprKind::ContextScope { .. }
             | ArenaExprKind::TempDirScope { .. }
+            | ArenaExprKind::JsonSchema(_)
             | ArenaExprKind::ResourceScope { .. } => None,
         }
     }
@@ -1428,6 +1429,17 @@ impl Checker {
                 for effect in signature.effects { self.require_effect(effect.clone(), expr.span, "typed codec input"); }
                 if self.boundary.in_pure && !signature.pure { self.error(expr.span, "effectful codec input is not allowed in pure functions", DiagnosticCode::CheckPureEffect); }
                 Type::Result(Box::new(ty), Box::new(Type::Error))
+            }
+            ArenaExprKind::JsonSchema(schema) => {
+                let ty = self.type_from_arena(arena, *schema);
+                if self.lookup(Name::intern("json")).is_some() {
+                    self.error(expr.span, "`json` names a local binding here, so `json.schema` does not reach the standard module; rename the binding", DiagnosticCode::CheckRequireTarget);
+                } else if !ty.contains_recovery()
+                    && let Err(missing) = crate::sema::json_schema::json_schema(&ty, &self.wire_enums)
+                {
+                    self.error(arena.arena.type_expr_span(*schema), &missing.message(), DiagnosticCode::CheckJsonCompatible);
+                }
+                crate::sema::json_schema::document_type()
             }
             ArenaExprKind::Require { value, schema, .. } => {
                 self.requirement_targets.remove(&expr.span);

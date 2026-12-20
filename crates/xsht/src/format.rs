@@ -2959,6 +2959,11 @@ impl<'a> Writer<'a> {
                 self.write_expr(*input, child(*input), output); output.push_str(", ");
                 self.write_type(*schema, output); output.push(')');
             }
+            ArenaExprKind::JsonSchema(schema) => {
+                output.push_str("json.schema(");
+                self.write_type(*schema, output);
+                output.push(')');
+            }
             ArenaExprKind::Require { value, schema, unknown_fields } => {
                 let start = output.len();
                 self.write_expr(*value, child(*value), output);
@@ -4891,7 +4896,7 @@ impl<'a> Writer<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4949,7 +4954,7 @@ impl<'a> Writer<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }

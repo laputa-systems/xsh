@@ -1113,13 +1113,8 @@ impl<'a> Parser<'a> {
                 && self.matches_terms(grammar::PostfixForm::Call.lead(command_arg_root), left.span.end())
             {
                 self.bump();
-                if let ArenaExprKind::Field { base, name } = arena.expr_kind(left.id)
-                    && matches!(arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "codec")
-                    && let Some(kind) = xsh_registry::signature::CodecSchemaIntrinsic::parse(&name.as_str())
-                {
-                    let (format, input, schema) = self.parse_codec_schema_args(arena, kind)?;
-                    let span = self.span(left.span.start(), self.previous_end());
-                    left = ArenaOnlyExpr { id: arena.push_codec_schema_expr(kind, format, input, schema, span), span, bare_ident: None };
+                if let Some(id) = self.parse_schema_intrinsic(arena, left)? {
+                    left = ArenaOnlyExpr { id, span: self.span(left.span.start(), self.previous_end()), bare_ident: None };
                     continue;
                 }
                 let args = self.parse_call_args_arena_only(arena);
@@ -2490,6 +2485,28 @@ impl<'a> Parser<'a> {
         Some(arena.push_comp_qualifiers(qualifiers))
     }
 
+    fn parse_schema_intrinsic(&mut self, arena: &mut ArenaProgramBuilder<'_>, callee: ArenaOnlyExpr) -> Option<Option<ExprId>> {
+        let ArenaExprKind::Field { base, name } = arena.expr_kind(callee.id) else { return Some(None) };
+        let ArenaExprKind::Ident(module) = arena.expr_kind(base) else { return Some(None) };
+        if module == "codec" && let Some(kind) = xsh_registry::signature::CodecSchemaIntrinsic::parse(&name.as_str()) {
+            let (format, input, schema) = self.parse_codec_schema_args(arena, kind)?;
+            let span = self.span(callee.span.start(), self.previous_end());
+            return Some(Some(arena.push_codec_schema_expr(kind, format, input, schema, span)));
+        }
+        if module == "json" && name == "schema" {
+            let schema = self.in_nested_group(|parser| {
+                parser.skip_call_argument_trivia();
+                let schema = parser.parse_type_expr(arena)?;
+                parser.skip_call_argument_trivia();
+                parser.expect(TokenKindMatch::RParen, "expected `)` after the schema type");
+                Some(schema)
+            })?;
+            let span = self.span(callee.span.start(), self.previous_end());
+            return Some(Some(arena.push_json_schema_expr(schema, span)));
+        }
+        Some(None)
+    }
+
     fn parse_codec_schema_args(&mut self, arena: &mut ArenaProgramBuilder<'_>, kind: xsh_registry::signature::CodecSchemaIntrinsic) -> Option<(ExprId, ExprId, crate::syntax::arena::TypeExprId)> {
         self.in_nested_group(|parser| {
             let mut values = [None, None];
@@ -3271,13 +3288,8 @@ impl<'a> Parser<'a> {
                     bare_ident: None,
                 };
             } else if self.consume(TokenKindMatch::LParen).is_some() {
-                if let ArenaExprKind::Field { base, name } = arena.expr_kind(left.id)
-                    && matches!(arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "codec")
-                    && let Some(kind) = xsh_registry::signature::CodecSchemaIntrinsic::parse(&name.as_str())
-                {
-                    let (format, input, schema) = self.parse_codec_schema_args(arena, kind)?;
-                    let span = self.span(left.span.start(), self.previous_end());
-                    left = ArenaOnlyExpr { id: arena.push_codec_schema_expr(kind, format, input, schema, span), span, bare_ident: None };
+                if let Some(id) = self.parse_schema_intrinsic(arena, left)? {
+                    left = ArenaOnlyExpr { id, span: self.span(left.span.start(), self.previous_end()), bare_ident: None };
                     continue;
                 }
                 let args = self.parse_call_args_arena_only(arena);
