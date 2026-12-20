@@ -13174,6 +13174,15 @@ impl<'a> FullDecoder<'a> {
                     ))
                 }
             }
+            schema::ExprView::List(values) => {
+                let Type::List(item) = expected else {
+                    return Err(IrVerifyError::new("checked list literal has a non-list expected type"));
+                };
+                for value in values {
+                    self.checked_expression_matches_type(value?.raw() as usize, item)?;
+                }
+                Ok(())
+            }
             // An empty map has no entries from which to infer key or value types.
             schema::ExprView::EmptyMap => {
                 if matches!(expected, Type::Map(_, _)) {
@@ -13364,7 +13373,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::PathFmtString { .. }
             | schema::ExprView::Glob { .. }
             | schema::ExprView::RecordUpdate { .. }
-            | schema::ExprView::List(_)
             | schema::ExprView::ListBuild(_)
             | schema::ExprView::Range { .. }
             | schema::ExprView::Tag { .. }

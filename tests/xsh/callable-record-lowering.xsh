@@ -1,0 +1,30 @@
+let prelude = r"""type Call = {name: Str}
+type Handler = proc(call: Call) [io, error] -> Result[Str, Error]
+type Watch = proc(uri: Str) [io, error] -> Result[Unit, Error]
+type Complete = proc(value: Str) [io, error] -> Result[List[Str], Error]
+type Tool = {name: Str, handler: Handler, complete: Complete? = null}
+type Server = {tools: List[Tool] = [], watch: Watch? = null}
+proc echo(call: Call) -> Result[Str, Error] { Ok(call.name) }
+proc finish(value: Str) -> Result[List[Str], Error] { Ok([value]) }
+proc see(uri: Str) -> Result[Unit, Error] { print f"saw {uri}" }
+"""
+
+proc expect_lines(ctx: TestContext, source: Str, lines: List[Str]) [fs, process, error] {
+  let result = test.run_xsh(ctx, prelude + source)?
+  assert result.status == 0, source + result.stderr
+  assert result.stdout.lines() == lines, source
+}
+
+test test_omitted_callable_list_field_uses_its_default { |ctx|
+  expect_lines(ctx, r"""proc count(server: Server) -> Int { server.tools.len() }
+let server = Server()
+print ${count(server)} ${server.watch == null}
+""", ["0 true"])?
+  expect_lines(ctx, r"""type Slots = {name: Str, handlers: List[Handler?] = [null, null], by_name: Map[Handler] = {}}
+let name = "a" + "b"
+let empty = Slots(name:)
+let filled = Slots(name:, handlers: [echo, null, echo], by_name: {echo: echo})
+print ${empty.handlers.len()} ${empty.by_name.len()}
+print ${filled.handlers.len()} ${filled.by_name.len()}
+""", ["2 0", "3 1"])?
+}
