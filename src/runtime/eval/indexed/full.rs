@@ -14268,19 +14268,14 @@ impl<'a> FullDecoder<'a> {
             let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false); };
             let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
             let Some(Type::Callable(export)) = module.exports.get(&name).and_then(ModuleExportType::static_callable_value_type) else { return Ok(false); };
-            // A typed proc parameter with no effect annotation can receive an
-            // export with known effects. Prove the signature from that export.
-            let contextual_proc = module.exact
-                && callable.kind == crate::sema::types::CallableKind::Proc
-                && matches!(callable.sig.effects.contract(), crate::sema::effects::EffectContract::Unknown)
-                && export.kind == callable.kind
-                && export.sig.params == callable.sig.params
-                && export.sig.return_ty == callable.sig.return_ty;
+            // A destination callable type may allow more effects than the export
+            // declares. Prove that the export itself fits that destination.
+            let contextual = module.exact && self.store.semantic.callable_type_fits(&export, callable);
             return Ok(match registered {
-                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual_proc),
+                Type::Function(kind) => *kind == callable.kind && (export == *callable || contextual),
                 // An interned export signature gives the field a full callable
                 // type. Verify that signature against the same module export.
-                Type::Callable(source) => contextual_proc && *source == export,
+                Type::Callable(source) => contextual && *source == export,
                 _ => false,
             });
         }

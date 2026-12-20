@@ -87,3 +87,31 @@ print (find(tools, "a")?)
 print (find(tools, "b")?)
 """, ["a", "none"])?
 }
+
+test test_imported_proc_with_fewer_effects_fills_a_callable_field { |ctx|
+  let modules = test.temp_dir(ctx, name: "callable-record-effects")?
+  fp"{modules}/contract.xsh".write("""##! Callable contract.
+## Sizes text and may read the clock or environment.
+export type Size = proc(text: Str) [env, time, error] -> Result[Int, Error]
+""")
+  fp"{modules}/sizes.xsh".write("""##! Implementations.
+## Declares fewer effects than the contract.
+export proc few(text: Str) [env, error] -> Result[Int, Error] { Ok(text.byte_len()) }
+## Declares an effect the contract does not allow.
+export proc many(text: Str) [env, net, error] -> Result[Int, Error] { Ok(text.byte_len()) }
+""")
+  let source = r"""use contract
+use sizes
+type World = {size: contract.Size}
+let world = World(size: sizes.few)
+print f"{world.size("abc")?}"
+"""
+  let accepted = test.run_xsh(ctx, source, env: {XSH_MODULE_PATH: modules})?
+  assert accepted.status == 0, accepted.stderr
+  assert accepted.stdout == "3\n"
+
+  let rejected = test.run_xsh(ctx, source.replace("sizes.few", with: "sizes.many"), env: {XSH_MODULE_PATH: modules})?
+  assert rejected.status == 2
+  assert rejected.stdout == ""
+  assert "err[check.callable-mismatch]" in rejected.stderr, rejected.stderr
+}
