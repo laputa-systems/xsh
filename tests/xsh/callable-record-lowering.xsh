@@ -125,3 +125,55 @@ proc completes(server: Server) -> Bool { server.tools |> any .complete != null }
 print ${completes(server)} ${completes(Server())}
 """, ["true false", "1 a", "true false"])?
 }
+
+test test_callable_records_are_used_from_top_level_statements { |ctx|
+  expect_lines(ctx, r"""proc names(server: Server) -> List[Str] { [tool.name for tool in server.tools] }
+let server = Server(tools: [Tool(name: "a", handler: echo), Tool(name: "b", handler: echo)], watch: see)
+print ${server.tools.len()} ${names(server).join(",")}
+for tool in server.tools {
+  let handler = tool.handler
+  print (handler(Call(name: tool.name))?)
+}
+let sizes = ["x", "y"] |> par-map(jobs: 2) { |_| names(server).len() } |> collect
+print ${sizes.len()}
+""", ["2 a,b", "a", "b", "2"])?
+}
+
+test test_optional_callable_fields_compare_and_bind_inline { |ctx|
+  expect_lines(ctx, r"""type Gate = {name: Str, watch: Watch? = null}
+type Holder = {gate: Gate}
+proc notify(holder: Holder) [io, error] -> Result[Unit, Error] {
+  if holder.gate.watch != null { print "watched" }
+  if let watch = holder.gate.watch { watch("inner")? } else { print "unwatched" }
+}
+let watched = Gate(name: "g", watch: see)
+if watched.watch != null { print "top" }
+if let watch = watched.watch { watch("top")? }
+notify(Holder(gate: watched))?
+notify(Holder(gate: Gate(name: "g")))?
+""", ["top", "saw top", "watched", "saw inner", "unwatched"])?
+}
+
+test test_optional_resource_fields_bind_inline { |ctx|
+  expect_lines(ctx, r"""type Connection = {name: Str, child: ProcessHandle?, root: FsRoot?}
+proc stop(connection: Connection) [process, fs, io, error] -> Result[Unit, Error] {
+  if let child = connection.child {
+    let status = wait child ?
+    print ${status.exited_with(0)}
+  } else { print "no child" }
+  if let root = connection.root { print (root.read_text(p"marker")?) }
+}
+proc start() [process, fs, io, error] -> Result[Unit, Error] {
+  let child = spawn run true ?
+  stop(Connection(name: "child", child:, root: null))?
+}
+start()?
+let root = fs.tempdir()?
+root.write(p"marker", "kept")?
+let held = Connection(name: "root", child: null, root:)
+if held.child == null { print "top" }
+if let found = held.root { print (found.read_text(p"marker")?) }
+stop(held)?
+root.close()?
+""", ["true", "top", "kept", "no child", "kept"])?
+}
