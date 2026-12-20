@@ -249,6 +249,7 @@ pub enum RuntimeOp {
     FsDirs,
     FsChildren,
     FsScan,
+    FsDiscover,
     FsDu,
     FsMetadata,
     FsFilesystemStats,
