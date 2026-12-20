@@ -21,6 +21,51 @@ and its invariants. [`DESIGN.md`](DESIGN.md) explains syntax choices;
 [`TESTING.md`](TESTING.md) owns build and test procedures; `xsht help COMMAND`,
 `xsht help config` and [`XSHT-FMT.md`](XSHT-FMT.md) own tool behavior.
 
+## Platform policy
+
+XSH targets the Linux ABI on amd64 and arm64, with musl as its production
+baseline and Crabc as its strategic native libc. Linux and Asterinas constitute
+its primary optimization domain. Other platforms may be supported incidentally
+but must not constrain Tier 1 architecture, performance or implementation
+decisions.
+
+| Tier | Platforms | Standing |
+| --- | --- | --- |
+| 1 | Linux amd64 and arm64 (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) | Qualified. Design, optimization and release decisions are made here. |
+| 1, strategic target | Asterinas amd64; AArch64 later | Part of the optimization domain through the Linux ABI, but not yet qualified. It becomes a qualified platform when an XSH product passes its suite on Asterinas; until then, no claim of support. |
+| 2 | macOS arm64 | Supported incidentally. macOS amd64 builds only as a side effect. |
+| none | everything else | Unclassified: no code paths, CI or support. A Tier 3 is defined only when a concrete platform and consumer exist. |
+
+| C library | Standing |
+| --- | --- |
+| Crabc | Strategic native libc. Linux `dist` products link it ([C library](RELENG.md#c-library)). |
+| musl | Production baseline and fallback. Tests, CI and every non-`dist` Linux build link it. |
+| libSystem | Tier 2, macOS only. |
+| glibc | Out of scope. A static musl binary that runs on a glibc host is Tier 1 Linux, not glibc support. |
+
+What the tiers decide:
+
+- **Tier 2 has no architectural veto.** Where Linux and Darwin differ, the
+  Linux backend uses the best Linux mechanism, and Darwin gets a thin backend
+  behind a narrow boundary at the OS seam. The shared core stays
+  platform-neutral only where that costs Tier 1 nothing.
+- **Page size is a runtime value.** Linux arm64 runs 4 KiB, 16 KiB and 64 KiB
+  pages and Apple silicon 16 KiB; no code assumes 4 KiB.
+- **Tier 1 measurements decide.** macOS benchmarks are never authoritative,
+  and a Darwin performance regression does not block a release.
+- **Correctness has no tier.** Undefined behavior, memory unsafety or a wrong
+  result on Tier 2 is a defect, never excused as incidental.
+
+Out of bounds: a generalized portability framework for Tier 2; a slower Tier 1
+algorithm chosen for portability; competing implementations kept indefinitely,
+allocators included; glibc work; Tier 3 work before a concrete platform exists.
+
+The allocator is the first subsystem held to this boundary: one shared core, a
+Linux backend free to use `mmap`, `mremap`, `madvise`, rseq, huge pages and
+address-space reservation, and a thin Darwin backend. The same rule governs
+threading, async I/O, process spawning, filesystem traversal, JIT and AOT
+compilation, executable loading and sandboxing.
+
 ## Packages
 
 The Cargo workspace and its members are listed in `Cargo.toml`. Put a Rust
