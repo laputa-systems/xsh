@@ -197,7 +197,6 @@ pub fn run_with_options(options: RunOptions) -> i32 {
 
     loop {
         session.history.sync();
-        reap_interactive_job(&mut session, &mut stderr);
         let command = if options.require_tty {
             match repl::read_line(&mut session, &mut ui, &mut reader) {
                 ReadResult::Line(command) => command,
@@ -2323,28 +2322,18 @@ fn execute_fg_builtin(session: &mut Session, _args: &[String]) -> CommandOutput 
             policy_refused: false,
         };
     };
-    if let InteractiveJobProcess::Single(child) = &mut job.process {
-        match poll_managed(child) {
-            Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => {
-                let stderr = text_bytes(format!(
-                    "xshi: completed: {} (pid={}, {})\n",
-                    job.command,
-                    child.pid,
-                    process_status_label(&status)
-                ));
-                return status_command_output(status, stderr);
-            }
-            Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => {}
-            Err(error) => {
-                return CommandOutput {
-                    status: 1,
-                    stdout: Vec::new(),
-                    stderr: text_bytes(format!("xshi: fg: {}\n", error.message)),
-                    process_status: Some(ProcessStatus::exited(1)),
-                    history_source: None,
-                    policy_refused: false,
-                };
-            }
+    match completed_job_status(&mut job) {
+        Ok(Some(status)) => return status_command_output(status, Vec::new()),
+        Ok(None) => {}
+        Err(error) => {
+            return CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: text_bytes(format!("xshi: fg: cannot inspect job: {}\n", error.message)),
+                process_status: Some(ProcessStatus::exited(1)),
+                history_source: None,
+                policy_refused: false,
+            };
         }
     }
 
@@ -2412,6 +2401,19 @@ fn resume_job(job: &mut InteractiveJob) {
     match &mut job.process {
         InteractiveJobProcess::Single(_) => group.signal(libc::SIGCONT),
         InteractiveJobProcess::Pipeline(pipeline) => pipeline.resume(),
+    }
+}
+
+/// The status of a suspended job that has already ended, without waiting.
+fn completed_job_status(job: &mut InteractiveJob) -> Result<Option<ProcessStatus>, RunError> {
+    match &mut job.process {
+        InteractiveJobProcess::Single(child) => Ok(match poll_managed(child)? {
+            ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => Some(status),
+            ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning => None,
+        }),
+        InteractiveJobProcess::Pipeline(pipeline) => {
+            Ok(pipeline.poll_terminated()?.then(|| pipeline.status()))
+        }
     }
 }
 
@@ -2693,44 +2695,6 @@ fn read_shebang_interpreter(path: &Path) -> Option<String> {
     let text = String::from_utf8_lossy(line);
     let interpreter = text.split_whitespace().next()?;
     Some(interpreter.to_string())
-}
-
-fn reap_interactive_job(session: &mut Session, stderr: &mut dyn Write) {
-    let Some(job) = session.job.as_mut() else {
-        return;
-    };
-    // Only a single child has a nonblocking waiter; a suspended pipeline has
-    // no running stage to observe, so `fg` reports its state instead.
-    let InteractiveJobProcess::Single(child) = &mut job.process else {
-        return;
-    };
-    match poll_managed(child) {
-        Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => {}
-        Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => {
-            let command = job.command.clone();
-            let pid = child.pid;
-            let label = process_status_label(&status);
-            let _ = writeln!(stderr, "xshi: completed: {command} (pid={pid}, {label})");
-            session.job = None;
-        }
-        Err(error) => {
-            let command = job.command.clone();
-            let _ = writeln!(
-                stderr,
-                "xshi: job wait failed for {command}: {}",
-                error.message
-            );
-            session.job = None;
-        }
-    }
-}
-
-fn process_status_label(status: &ProcessStatus) -> String {
-    match status.kind {
-        ProcessStatusKind::Exit => format!("exit={}", status.code.unwrap_or(1)),
-        ProcessStatusKind::Signal => format!("signal={}", status.code.unwrap_or(0)),
-        ProcessStatusKind::Exec => "exec-failure".to_string(),
-    }
 }
 
 fn terminal_attrs() -> Option<Termios> {

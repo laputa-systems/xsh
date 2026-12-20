@@ -3857,6 +3857,13 @@ impl PipelineJob {
         }
     }
 
+    /// Collects the stages that ended while the job was suspended, without
+    /// waiting, and reports whether every stage has terminated.
+    pub fn poll_terminated(&mut self) -> Result<bool, RunError> {
+        self.collect_ready_events()?;
+        Ok(self.stages.iter().all(|stage| job_stage_terminated(&stage.outcome)))
+    }
+
     /// The setup failures of the stages that never started, in pipeline order.
     pub fn refusals(&self) -> impl Iterator<Item = &ProcessSegmentStatus> {
         self.stages
