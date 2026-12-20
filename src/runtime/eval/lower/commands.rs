@@ -196,15 +196,15 @@ fn lowered_run_binding_type(kind: RunKind) -> Option<LoweredType> {
     })
 }
 
-pub(super) fn arena_run_has_tail_value(
+pub(super) fn arena_run_tail_kind(
     arena: &AstArena,
     id: crate::syntax::arena::RunFormId,
-) -> bool {
+) -> Option<RunKind> {
     let run = arena.run_form(id);
-    arena.run_segments(run.segments).first().is_some_and(|head| {
-        lowered_run_capture_type(head.kind).is_some()
-            || matches!(head.kind, RunKind::Status) && !run.propagate
-    })
+    let head = arena.run_segments(run.segments).first()?;
+    (lowered_run_capture_type(head.kind).is_some()
+        || matches!(head.kind, RunKind::Status) && !run.propagate)
+        .then_some(head.kind)
 }
 
 fn lowered_arena_run_status_type(

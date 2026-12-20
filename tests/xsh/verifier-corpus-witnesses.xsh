@@ -295,6 +295,27 @@ test test_capture_tail_keeps_other_run_and_value_paths {
   assert asserting_status is Err(_)
 }
 
+test test_generic_capture_may_end_in_a_status_run { |ctx|
+  let ran = test.expect(
+    ctx,
+    r"""proc statuses(input) [process] {
+  let captured = try { run.status sh -c "exit 3" }
+  let correct = if let Ok(status) = captured {
+    ! status.ok and status.exited_with(3)
+  } else { false }
+  {value: input, correct}
+}
+let word = statuses("arg")
+let number = statuses(2)
+print ${word.value} ${word.correct} ${number.value} ${number.correct}
+""",
+    status: 0,
+  )?
+  assert ran.stdout == "arg true 2 true
+", ran.stdout
+  assert ran.stderr == "", ran.stderr
+}
+
 test test_pipeline_over_an_empty_list_literal_has_no_items {
   let none = [] |> map(twice)
   assert none.is_empty()

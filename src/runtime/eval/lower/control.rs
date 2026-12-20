@@ -1,7 +1,7 @@
 use super::{
     ArenaCommand, ArenaExprKind, ArenaExprOrRun, ArenaStmtKind, AssignOp, BlockId, BuildExprId, BuildExprRow,
     DeferKind, BuildPatternRow, BuildStmtId, BuildStmtRow, CompactLowerConstructProbe, ExprId, FxHashMap,
-    LoweredValue, Name, RuntimeOp, SlotScope, Span, StmtId, Type, arena_run_has_tail_value,
+    LoweredValue, Name, RuntimeOp, SlotScope, Span, StmtId, Type, arena_run_tail_kind,
     cleanup_lowered_pattern_slots,
 };
 
@@ -1628,9 +1628,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let ArenaCommand::Run(run) = command.command else {
                     return None;
                 };
-                if !arena_run_has_tail_value(&self.program.arena, run) {
-                    return None;
-                }
+                arena_run_tail_kind(&self.program.arena, run)?;
                 self.lower_run_binding_value(run, slots, current_function, item_slot)
             }
             ArenaStmtKind::If {
