@@ -252,11 +252,12 @@ fn pick(picker: &mut fz::Picker) -> io::Result<fz::Outcome> {
     let mut reader = InputReader::new(signal::init());
     let _raw = term::RawMode::enable()?;
     let mut output = io::stdout().lock();
-    let result = choose(picker, &mut reader, &mut output);
-    picker.clear(&mut output)?;
-    output.write_all(b"\x1b[0m\x1b[?25h")?;
-    output.flush()?;
-    result
+    let outcome = choose(picker, &mut reader, &mut output);
+    let cleared = picker.clear(&mut output);
+    let shown = output.write_all(b"\x1b[0m\x1b[?25h").and_then(|()| output.flush());
+    let outcome = outcome?;
+    cleared.and(shown)?;
+    Ok(outcome)
 }
 
 fn choose(picker: &mut fz::Picker, reader: &mut InputReader, output: &mut impl Write) -> io::Result<fz::Outcome> {

@@ -2327,6 +2327,7 @@ fn execute_fg_builtin(session: &mut Session, _args: &[String]) -> CommandOutput 
         Ok(Some(status)) => return status_command_output(status, Vec::new()),
         Ok(None) => {}
         Err(error) => {
+            session.job = Some(job);
             return CommandOutput {
                 status: 1,
                 stdout: Vec::new(),
