@@ -82,6 +82,7 @@ struct TypeId(u32);
 
 #[derive(Clone, Copy, Debug)]
 struct TypeFlags {
+    module: bool,
     inference: bool,
     deep: bool,
 }
@@ -113,7 +114,7 @@ impl TypeTable {
         };
         if let Some(index) = scalar {
             if let Some(id) = self.scalars[index] { return id; }
-            let flags = TypeFlags { inference: false, deep: false };
+            let flags = TypeFlags { module: false, inference: false, deep: false };
             let id = TypeId(u32::try_from(self.entries.len()).expect("type table overflow"));
             self.entries.push((ty, flags));
             self.scalars[index] = Some(id);
@@ -132,14 +133,44 @@ impl TypeTable {
         }
         ty.for_each_child(|child| std::mem::discriminant(child).hash(&mut hasher));
         let hash = hasher.finish();
-        if let Some(id) = self.by_hash.get(&hash).and_then(|ids| ids.iter().copied().find(|&id| self.get(id) == &ty)) { return id; }
+        if let Some(id) = self.by_hash.get(&hash).and_then(|ids| ids.iter().copied().find(|&id| {
+            let stored = self.get(id);
+            stored == &ty && (!self.flags(id).module || same_module_origins(stored, &ty))
+        })) { return id; }
         let summary = ty.summary();
-        let flags = TypeFlags { inference: summary.inference, deep: summary.walk_height > crate::sema::constraints::MAX_TYPE_DEPTH };
+        let flags = TypeFlags { module: summary.module, inference: summary.inference, deep: summary.walk_height > crate::sema::constraints::MAX_TYPE_DEPTH };
         let id = TypeId(u32::try_from(self.entries.len()).expect("type table overflow"));
         self.entries.push((ty, flags));
         self.by_hash.entry(hash).or_default().push(id);
         id
     }
+}
+
+/// The caller has compared the structural types. Fact pooling must also keep
+/// the origin of every module node: the checker still needs the import or
+/// declaration identity even though type equality and images don't use it.
+fn same_module_origins(left: &super::Type, right: &super::Type) -> bool {
+    use super::Type;
+    use crate::sema::types::Composite;
+    let mut left_nodes: smallvec::SmallVec<[&Type; 8]> = smallvec::smallvec![left];
+    let mut right_nodes: smallvec::SmallVec<[&Type; 8]> = smallvec::smallvec![right];
+    while let Some(left) = left_nodes.pop() {
+        let Some(right) = right_nodes.pop() else { return false; };
+        if std::ptr::eq(left, right) || !left.summary().module { continue; }
+        match (left, right) {
+            (Type::Module(a), Type::Module(b)) => {
+                if Composite::ptr_eq(a, b) { continue; }
+                if a.origin != b.origin { return false; }
+            }
+            (Type::Record(a), Type::Record(b)) if Composite::ptr_eq(a, b) => continue,
+            (Type::Callable(a), Type::Callable(b)) if Composite::ptr_eq(a, b) => continue,
+            _ => {}
+        }
+        left.for_each_child(|child| left_nodes.push(child));
+        right.for_each_child(|child| right_nodes.push(child));
+        if left_nodes.len() != right_nodes.len() { return false; }
+    }
+    right_nodes.is_empty()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -408,6 +439,37 @@ mod tests {
         assert!(table.flags(deep).deep && !table.flags(deep).inference);
         let shallow = table.intern(Type::List(Box::new(Type::Int)));
         assert!(!table.flags(shallow).deep);
+    }
+
+    #[test]
+    fn structurally_equal_facts_keep_each_module_origin() {
+        use crate::sema::types::{ModuleOrigin, ModuleType, Type};
+        use crate::symbol::{Name, SymbolOwner};
+        SymbolOwner::new().with_current(|| {
+            let module = |origin| Type::Module(ModuleType::exact(Default::default()).with_origin(origin).into());
+            let first = ModuleOrigin::Static(Name::intern("first"));
+            let second = ModuleOrigin::Static(Name::intern("second"));
+            let origins = [ModuleOrigin::Unknown, first, second];
+            let mut table = TypeTable::default();
+            let mut plain = None;
+            let mut ids = Vec::new();
+            for origin in origins {
+                let value = module(origin.clone());
+                let previous = plain.get_or_insert_with(|| value.clone());
+                assert_eq!(*previous, value, "origin doesn't change language type equality");
+                let id = table.intern(value);
+                assert!(!ids.contains(&id));
+                assert!(matches!(table.get(id), Type::Module(module) if module.origin == origin));
+                assert_eq!(table.intern(module(origin.clone())), id);
+                let nested = Type::List(Box::new(module(origin.clone())));
+                let nested_id = table.intern(nested.clone());
+                assert!(!ids.contains(&nested_id));
+                assert!(matches!(table.get(nested_id), Type::List(item)
+                    if matches!(item.as_ref(), Type::Module(module) if module.origin == origin)));
+                assert_eq!(table.intern(nested), nested_id);
+                ids.extend([id, nested_id]);
+            }
+        });
     }
 
     #[test]

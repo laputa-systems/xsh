@@ -615,7 +615,7 @@ test test_contract_meets_another_where_its_text_guarantees_it { |ctx|
 }
 
 
-test test_annotated_module_return_checks_the_selected_if_branch { |ctx|
+test test_annotated_module_return_keeps_each_static_import_origin { |ctx|
   let root = test.temp_dir(ctx, name: "contract-module-return-join")?
   fp"{root}/settings.xsh".write("##! Settings.\n## Plain settings.\nexport type Bare = {name: Str, level: Int}\n")
   let first = """##! First tuner.
@@ -642,6 +642,10 @@ pure pick(b: Bool) -> C { if b { bound } else { second } }
 print level(pick(true))
 print level(pick(false))
 """
+  let single_tail = """
+pure pick() -> C { second }
+print level(pick())
+"""
   let binding = """
 pure pick(b: Bool) -> C { if b { bound } else { let selected: C = second; selected } }
 print level(pick(true))
@@ -658,6 +662,7 @@ print level(pick(false))
 """
   let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
   assert test.expect(ctx, declaration + direct, status: 0, env:)?.stdout == "1\n2\n"
+  assert test.expect(ctx, declaration + single_tail, status: 0, env:)?.stdout == "2\n"
   assert test.expect(ctx, declaration + binding, status: 0, env:)?.stdout == "1\n2\n"
   assert test.expect(ctx, declaration + joined, status: 0, env:)?.stdout == "1\n"
   test.expect(ctx, declaration + wrong, status: 2, stderr: ["check.type-mismatch"], env:)?

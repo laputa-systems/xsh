@@ -22,12 +22,7 @@ pub(super) enum ScopeLoweringDomain<'a> {
 pub(super) enum CollectYieldKind { Item, List }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum TailBlockPurpose {
-    CheckedPosition,
-    ProcCompletion,
-    CheckedModuleReturn(super::TypeExprId),
-    CheckedModuleBranch(super::TypeExprId),
-}
+pub(super) enum TailBlockPurpose { CheckedPosition, ProcCompletion }
 
 impl TailBlockPurpose {
     pub(super) fn completes_control(self, arena: &crate::syntax::arena::AstArena, tail: StmtId) -> bool {
@@ -97,16 +92,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let tail_span = self.program.arena.stmt_span(tail);
         let tail = match self.program.arena.stmt_kind(tail) {
             ArenaStmtKind::Expr(expr) => {
-                let value = self.lower_expr(expr, slots, current_function, item_slot)?;
-                let value = if matches!(purpose, TailBlockPurpose::CheckedModuleBranch(_)) {
-                    let actual = self.checked_expr_type(expr);
-                    self.lower_module_return_branch(value, actual.as_ref(), tail_span, purpose)?
-                } else { value };
                 push_build_row!(
                     self,
                     stmt,
                     BuildStmtRow::Return {
-                        value,
+                        value: self.lower_expr(expr, slots, current_function, item_slot)?,
                     }
                 )
             }
@@ -122,11 +112,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaStmtKind::TailBareIdent(name) => {
                 let value = self.lower_bare_ident_stmt(tail, name, slots)?;
-                let value = if matches!(purpose, TailBlockPurpose::CheckedModuleBranch(_)) {
-                    let actual = self.bodies.resolved_bindings.at(tail_span, name)
-                        .and_then(|binding| slots.binding_type(binding));
-                    self.lower_module_return_branch(value, actual, tail_span, purpose)?
-                } else { value };
                 push_build_row!(self, stmt, BuildStmtRow::Return { value })
             }
             ArenaStmtKind::If {
@@ -544,31 +529,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         ))
     }
 
-    fn lower_module_return_branch(
-        &mut self,
-        value: BuildExprId,
-        actual: Option<&Type>,
-        span: Span,
-        purpose: TailBlockPurpose,
-    ) -> Option<BuildExprId> {
-        let TailBlockPurpose::CheckedModuleBranch(annotation) = purpose else {
-            return Some(value);
-        };
-        let Some(Type::Module(actual)) = actual else { return Some(value); };
-        let expected = self.canonical_checked_type_annotation(annotation)?;
-        let Type::Module(contract) = &expected else { return None; };
-        if !matches!(actual.origin, crate::sema::types::ModuleOrigin::Static(_))
-            || contract == actual
-            || !contract.unmet_by(actual).is_empty()
-        {
-            return Some(value);
-        }
-        // Use the same checked storage conversion as an annotated local.
-        // The imported producer retains its own type and module identity.
-        self.lower_binding_storage_value(Some(annotation), Some(&expected),
-            Some(super::LoweredType::Module), value, span)
-    }
-
     fn lower_tail_if_stmt(
         &mut self,
         branches: crate::syntax::arena::ArenaRange,
@@ -578,10 +538,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         item_slot: Option<usize>,
         purpose: TailBlockPurpose,
     ) -> Option<BuildStmtId> {
-        let purpose = match purpose {
-            TailBlockPurpose::CheckedModuleReturn(annotation) => TailBlockPurpose::CheckedModuleBranch(annotation),
-            purpose => purpose,
-        };
         let branches = self.program.arena.if_branches(branches).to_vec();
         let mut lowered = Vec::with_capacity(branches.len());
         for branch in &branches {
