@@ -5139,13 +5139,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         StreamStageKind::Any => LoweredPipelineStage::Any { slot, predicate: value },
                         StreamStageKind::All => LoweredPipelineStage::All { slot, predicate: value },
                         StreamStageKind::ParMap | StreamStageKind::SortBy => {
+                            let settle = self.program.arena.settled_capture(&stage).is_some();
                             let mut configuration = Vec::new();
                             let entry = self.bodies.argument_bindings.get(&self.program.arena.span(stage.span))?.callable_entry;
                             let arguments = self.program.arena.call_args(stage.args).iter().enumerate().filter(|(index, _)| Some(*index) != entry).map(|(_, argument)| argument.clone()).collect::<Vec<_>>();
                             let arguments = self.lower_scheme_source_arguments(expression, &arguments, None, slots, current_function, facts, visited, lowered_types, &mut configuration)?;
-                            let configured = match arguments.as_slice() {
-                                [] => None,
-                                [argument] if self.bodies.argument_bindings.get(&self.program.arena.span(stage.span))?.argument_slots.as_slice() == [0] => {
+                            let argument_slots = &self.bodies.argument_bindings.get(&self.program.arena.span(stage.span))?.argument_slots;
+                            let configured = match arguments.iter().zip(argument_slots).find(|(_, slot)| **slot == 0) {
+                                None => None,
+                                Some((argument, _)) => {
                                     let jobs = argument.lowered?;
                                     let ty = lowered_types.get(&jobs)?.clone();
                                     configuration.push(push_build_row!(self, stmt, BuildStmtRow::Value { value: jobs }));
@@ -5153,11 +5155,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     lowered_types.insert(jobs, ty);
                                     Some(jobs)
                                 }
-                                _ => return self.block_scheme_lowering_expr(expression),
                             };
                             if stage.kind == StreamStageKind::ParMap {
                                 item_type = result;
-                                LoweredPipelineStage::ParMap { slot, jobs: configured, value }
+                                LoweredPipelineStage::ParMap { slot, jobs: configured, value, settle }
                             } else { LoweredPipelineStage::SortBy { slot, key: value, descending: configured } }
                         }
                         StreamStageKind::GroupBy => {

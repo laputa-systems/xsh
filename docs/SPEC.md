@@ -6002,7 +6002,8 @@ Stage options are ordinary named arguments: `par-map(jobs: 8)`,
 `sort-by(desc: true) .size`, `batch(count: 100, max_bytes: 65536)`,
 `take(10)`. They evaluate once, in written order, when the stage starts, never
 per item. `jobs`, `batch` limits, and chunk sizes must be positive; `take`,
-`drop`, and `repeat` accept zero. `batch` needs at least one limit, closes a
+`drop`, and `repeat` accept zero. `settle` must be a literal, because it
+decides the stage's item type (`check.stream-settle`). `batch` needs at least one limit, closes a
 batch at the first limit reached, and keeps a final short batch.
 `batch(max_argv: true)` sizes batches to fit an argv.
 Count-only batches preserve arbitrary item values. Byte-bounded and
@@ -6056,6 +6057,37 @@ When the stage is given up from outside, by cancellation, a `within` deadline
 (10.4), or the script shutting down, every item still running is stopped the
 same way and the stage then fails with the reason it was given up.
 
+`par-map(settle: true)` contains the failure of an item. The item yields its
+`Err` and the stage goes on: the items still running are not stopped, and the
+later items start. So the stage's items are `Result[T]`, where `T` is the type
+of the callback's value, `Unit` included, and the error type is `Error`:
+
+```xsh
+let rates = [4, 0, 2] |> par-map(jobs: 2, settle: true) { |count| 100 / count }
+
+for rate in rates {
+  match rate {
+    Ok(value) => print f"rate {value}"
+    Err(failure) => print f"failed: {failure.message}"
+  }
+}
+
+assert rates[2]? == 50
+```
+
+Every failure of an item listed above is contained, runtime failures included,
+which `try` does not capture. The `Err` carries the original error. Runaway
+recursion is contained too, since the limit on open calls reports it as a
+runtime failure. A callback that itself returns a `Result` value keeps it, as
+in `try`: the item is `Ok(Err(e))`, not `Err(e)`. The failed item's
+`defer` and `errdefer` actions run and the resources it opened are released
+before its worker takes another item, which starts with the working directory,
+environment and bindings the stage started with. A write to a captured binding
+still does not happen; its `par-map-captured-write` is the item's `Err`.
+`exit`, a `return` that is not an `Err`, `break`, `continue`,
+cancellation, a `within` deadline around the stage, and shutdown still end
+the stage. `settle: false` is the default.
+
 A queue is a `Stream` that `List.to_queue()` starts with the list's items and
 that `queue.push(item)` extends. Pulls take the oldest item. A pull that finds
 the queue empty ends it, and a `push` to an ended queue, or to any stream that
@@ -6083,7 +6115,8 @@ workers free up, and the loop ends when the queue is empty and no item is
 running. An item starts with the bindings as they are when it starts. Its
 callback follows the rules above and also cannot push to the queue
 (`par-map-captured-write`), so only the body decides what runs next. An item
-that returns an `Err` value is a result like any other. An item that fails, or
+that returns an `Err` value is a result like any other, and so is the `Err` of
+an item that fails under `settle: true`. Any other item that fails, or
 leaves its callback by a flow, ends the loop as it ends the eager stage, once
 the loop reaches it in completion order; results that finished before it have
 already run the body. A `break`, `return`, or failure in the body, a `within`
@@ -6093,7 +6126,8 @@ Any other source, a pipeline with more stages, or a `par-map` that is not
 consumed by a `for` loop keeps the eager stage. `par-map`
 followed by `reduce-by`, with or without an identity `flat-map` between them,
 runs as one stage that reduces on the workers; it stops and reports as
-`par-map` does. Every other stage runs serially. `each`,
+`par-map` does. With `settle: true` the two stay separate stages, and the
+reduction reads every `Result` in input order. Every other stage runs serially. `each`,
 `group-by`, and `count` reject `jobs:`.
 
 `sort` and `sort-by` are stable. They order `Int`, `Str`, `Bool`, and `Path`

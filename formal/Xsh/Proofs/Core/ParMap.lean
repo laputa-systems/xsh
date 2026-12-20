@@ -702,6 +702,83 @@ theorem par_bound (inputs : List Input)
     exact no_start_after_stop step stopped
 
 
+/-- A settled callback. `contained` is false for a failure that is not the item's own: an
+`exit`, an enclosing deadline, and a shutdown. An item the stage stopped is not settled. -/
+def settle (contained : Error → Bool) (callback : Input → Bool → ItemOutcome Value Error Control)
+    (input : Input) (stopped : Bool) : ItemOutcome (Except Error Value) Error Control :=
+  match callback input stopped with
+  | .value value => .value (.ok value)
+  | .failure error =>
+    if !stopped && contained error then .value (.error error) else .failure error
+  | .leave control => .leave control
+
+def Settles (contained : Error → Bool) (outcome : ItemOutcome Value Error Control) :
+    Except Error Value → Prop
+  | .ok value => outcome = .value value
+  | .error error => outcome = .failure error ∧ contained error = true
+
+theorem settle_value {contained : Error → Bool}
+    {callback : Input → Bool → ItemOutcome Value Error Control} {input : Input}
+    {item : Except Error Value} (ends : Settles contained (callback input false) item) :
+    settle contained callback input false = .value item := by
+  cases item with
+  | ok value =>
+      have outcome : callback input false = .value value := ends
+      simp [settle, outcome]
+  | error error => simp [settle, ends.1, ends.2]
+
+theorem settle_failure {contained : Error → Bool}
+    {callback : Input → Bool → ItemOutcome Value Error Control} {input : Input} {error : Error}
+    (failed : settle contained callback input false = .failure error) :
+    contained error = false := by
+  unfold settle at failed
+  cases outcome : callback input false with
+  | value value => simp [outcome] at failed
+  | leave control => simp [outcome] at failed
+  | failure raised =>
+      cases own : contained raised with
+      | true => simp [outcome, own] at failed
+      | false =>
+          simp [outcome, own] at failed
+          exact failed ▸ own
+
+/-- A settled stage that is not given up returns one result for every input, in input order,
+when each item gives a value or fails on its own; and a failure that decides it is never one
+its item owns. -/
+theorem par_settle (inputs : List Input)
+    (callback : Input → Bool → ItemOutcome Value Error Control) (contained : Error → Bool)
+    (fallback : ItemOutcome (Except Error Value) Error Control) (jobs : Nat) (positive : 1 ≤ jobs)
+    (s : State (Except Error Value) Error Control) (output : Result (Except Error Value) Error Control)
+    (reachable : Reachable inputs.length jobs (indexed inputs (settle contained callback) fallback) s)
+    (returned : Returns inputs.length s output) (kept : ∀ error, s.stop ≠ .external error) :
+    (∀ items : Input → Except Error Value,
+      (∀ input ∈ inputs, Settles contained (callback input false) (items input)) →
+      output = .values (inputs.map items)) ∧
+    (∀ c error, output = .decided c → c.outcome = .failure error → contained error = false) := by
+  have stage := par_bound inputs (settle contained callback) fallback jobs positive
+  refine ⟨?_, ?_⟩
+  · intro items ends
+    exact stage.2.2.1 s output reachable returned kept items
+      (fun input member => settle_value (ends input member))
+  · intro c error decided failed
+    by_cases opened : s.stop = .open
+    · cases returned with
+      | done returns =>
+          have none := select_none_open (openFinished reachable) opened inputs.length
+          cases gathered : values inputs.length s <;>
+            simp [result, opened, none, gathered] at decided
+    · obtain ⟨i, found, inside, same, _, _, _, outcome, _, _⟩ :=
+        stage.2.2.2.1 s output reachable returned kept opened
+      have equal : found = c := by
+        rw [same] at decided
+        exact Result.decided.inj decided
+      subst equal
+      rw [failed] at outcome
+      have item : inputs[i]? = some inputs[i] := List.getElem?_eq_getElem inside
+      simp only [indexed, item] at outcome
+      exact settle_failure outcome.symm
+
+
 namespace Witness
 
 abbrev Outcome := ItemOutcome Nat String Unit
@@ -900,6 +977,30 @@ theorem external_trace : Reachable 4 2 failAt externalDrained := by
     exact ⟨"deadline", rfl⟩
 
 theorem external_selected : result 4 externalDrained = .external "deadline" := by decide +kernel
+
+def settleAt := indexed [20, 1] (settle (fun _ => true) failLater) (.value (.ok 0))
+
+def settled0 : State (Except String Nat) String Unit := initial
+def settled1 := {settled0 with running := [0], started := [0]}
+def settled2 := {settled1 with running := [1, 0], started := [1, 0]}
+def settled3 :=
+  {settled2 with running := [0], finished := [⟨1, false, settleAt 1 false⟩]}
+def settled4 :=
+  {settled3 with running := [], finished := ⟨0, false, settleAt 0 false⟩ :: settled3.finished}
+
+theorem settled_trace : Reachable 2 2 settleAt settled4 := by
+  apply Reachable.step (before := settled3)
+  · apply Reachable.step (before := settled2)
+    · apply Reachable.step (before := settled1)
+      · apply Reachable.step (before := settled0)
+        · exact Reachable.initial
+        · exact Step.start _ 0 (by decide) (by decide) (by decide) (by decide)
+      · exact Step.start _ 1 (by decide) (by decide) (by decide) (by decide)
+    · exact Step.complete settled2 1 (by decide) (by intro reason h; cases h)
+  · exact Step.complete settled3 0 (by decide) (by intro reason h; cases h)
+
+theorem settled_values :
+    result 2 settled4 = .values [.ok 19999900000, .error "later item"] := by rfl
 
 end Witness
 

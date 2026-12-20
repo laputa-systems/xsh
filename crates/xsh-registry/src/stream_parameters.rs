@@ -51,6 +51,8 @@ pub enum StageParameterValidation {
     ReductionMode,
     /// A true value enables the platform argv budget; some batch limit is required.
     BatchLimit,
+    /// The value decides the stage's item type, so it must be written as a literal.
+    Literal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,9 +85,18 @@ const fn parameter(
 pub fn stage_parameters(stage: &str) -> &'static [StageParameter] {
     use StageParameterDefault::{Absent, False, Random, Required, Serial, WorkerLimit};
     use StageParameterType::{Bool, Columns, Int, Sequence, Value};
-    use StageParameterValidation::{BatchLimit, None, Nonnegative, Positive, ReductionMode};
+    use StageParameterValidation::{
+        BatchLimit, Literal, None, Nonnegative, Positive, ReductionMode,
+    };
     match stage {
-        "par-map" => const { &[parameter("jobs", Int, WorkerLimit, Positive, false)] },
+        "par-map" => {
+            const {
+                &[
+                    parameter("jobs", Int, WorkerLimit, Positive, false),
+                    parameter("settle", Bool, False, Literal, false),
+                ]
+            }
+        }
         "sort" | "sort-by" => const { &[parameter("desc", Bool, False, None, false)] },
         "batch" => {
             const {

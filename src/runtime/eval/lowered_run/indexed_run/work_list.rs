@@ -4,6 +4,7 @@ use super::{
     Arc, Evaluator, FullExecution, LoweredValue, ParMapItemOutcome, RuntimeError, Span,
     StmtFlow, StreamValue, TraceKind, Traceback, lowered_value_from_runtime_any,
 };
+use crate::runtime::eval::indexed::full::PreparedInvocationBindings;
 use crate::trace::TraceEvent;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -106,6 +107,7 @@ pub(super) struct WorkList {
     queue: StreamValue,
     callback: ParMapCallback,
     execution: FullExecution<'static>,
+    applications: PreparedInvocationBindings,
     jobs: usize,
     span: Span,
     dispatched: usize,
@@ -121,6 +123,7 @@ impl WorkList {
         queue: StreamValue,
         callback: ParMapCallback,
         execution: FullExecution<'static>,
+        applications: PreparedInvocationBindings,
         jobs: usize,
         span: Span,
     ) -> Self {
@@ -129,6 +132,7 @@ impl WorkList {
             queue,
             callback,
             execution,
+            applications,
             jobs,
             span,
             dispatched: 0,
@@ -255,6 +259,7 @@ impl WorkList {
         let item_index = self.dispatched;
         let symbols = self.execution.program().symbol_owner().clone();
         let execution = self.execution.thread_local();
+        let applications = self.applications.clone();
         let callback = self.callback;
         let span = self.span;
         let call_stack = evaluator.call_stack.clone();
@@ -277,10 +282,9 @@ impl WorkList {
                 }
                 let result = worker.eval_indexed_par_map_item(
                     &execution,
-                    callback.body,
-                    callback.value,
+                    &applications,
+                    callback,
                     &mut slots,
-                    callback.slot,
                     item,
                     span,
                 );

@@ -337,7 +337,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         BuildExprId,
     )> {
         match stage {
-            LoweredPipelineStage::ParMap { slot, jobs, value } => {
+            LoweredPipelineStage::ParMap { slot, jobs, value, settle: false } => {
                 Some((*slot, None, *jobs, *value))
             }
             LoweredPipelineStage::ParMapBlock {
@@ -720,10 +720,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         match stage.kind {
             StreamStageKind::ParMap => {
                 let jobs = values[0].map(|value| wrap(self, value));
+                let settle = booleans[1] == Some(true);
                 if let Some((slot, value)) =
                     self.lower_pipeline_stage_expr(stage, slots, current_function, item_ty)
                 {
-                    return Some(LoweredPipelineStage::ParMap { slot, jobs, value });
+                    return Some(LoweredPipelineStage::ParMap { slot, jobs, value, settle });
+                }
+                if settle {
+                    return None;
                 }
                 let (slot, body, value) =
                     self.lower_pipeline_stage_block(stage, slots, current_function, item_ty)?;

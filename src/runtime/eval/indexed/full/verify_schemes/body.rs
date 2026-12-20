@@ -1172,6 +1172,11 @@ pub(super) fn verify_body(
                                         None
                                     } else { Some(expression_type(types, value.raw() as usize, budget)?) };
                                     if item.as_ref().is_some_and(|item| matches!(BodyTypeRef::Scheme(item).unvalidated(), BodyTypeRef::Ground(Type::Unit))) { return Err(IrVerifyError::new("generic map callback has no value result")); }
+                                    if matches!(stage.view, super::super::StageView::ParMap { settle: true, .. })
+                                        && item.as_ref().is_some_and(|item| !matches!(item, SchemeType::Result(..) | SchemeType::Ground(Type::Result(..))))
+                                    {
+                                        return Err(IrVerifyError::new("settled par-map item is not a Result"));
+                                    }
                                     pending.push(Obligation::Expression(value.raw() as usize, inner));
                                 }
                                 super::super::StageView::GroupBy { slot, key }

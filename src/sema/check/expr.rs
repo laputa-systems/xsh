@@ -2849,6 +2849,7 @@ impl Checker {
     ) -> Type {
         let (expected_ok, expected_error) = match expected {
             Some(Type::Result(ok, error)) => (Some(ok.as_ref()), Some(error.as_ref())),
+            _ if self.settled_captures.contains(&span) => (None, Some(&Type::Error)),
             _ => (None, None),
         };
         self.push_scope();

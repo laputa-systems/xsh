@@ -2503,6 +2503,7 @@ impl Evaluator {
     pub(super) fn eval_indexed_statement_block(
         &mut self,
         execution: &FullExecution<'_>,
+        applications: Option<&PreparedInvocationBindings>,
         block: u32,
         slots: &mut [LoweredValue],
         span: Span,
@@ -2513,7 +2514,7 @@ impl Evaluator {
             complete_call: true,
             scope_id: None,
         };
-        self.eval_indexed_work_with_frames(execution, work, true, slots, span)
+        self.eval_indexed_work_with_frames(execution, applications, work, true, slots, span)
     }
 
     /// Runs one top-level statement in the script's scope.
@@ -2529,13 +2530,14 @@ impl Evaluator {
             complete_call: true,
             scope_id: None,
         };
-        self.eval_indexed_work_with_frames(execution, work, false, slots, span)
+        self.eval_indexed_work_with_frames(execution, None, work, false, slots, span)
     }
 
     /// Evaluates one expression for the recursive evaluator, in its scope.
     pub(super) fn eval_indexed_expr_with_frames(
         &mut self,
         execution: &FullExecution<'_>,
+        applications: Option<&PreparedInvocationBindings>,
         instruction: u32,
         slots: &mut [LoweredValue],
         span: Span,
@@ -2548,7 +2550,7 @@ impl Evaluator {
             },
         });
         Ok(
-            match self.eval_indexed_work_with_frames(execution, work, false, slots, span)? {
+            match self.eval_indexed_work_with_frames(execution, applications, work, false, slots, span)? {
                 StmtFlow::Value(value) => ControlFlow::Continue(value),
                 flow => self.preserve_lexical_expression_flow(flow),
             },
@@ -2559,6 +2561,7 @@ impl Evaluator {
     fn eval_indexed_work_with_frames(
         &mut self,
         execution: &FullExecution<'_>,
+        applications: Option<&PreparedInvocationBindings>,
         first: FrameWork,
         owns_scope: bool,
         slots: &mut [LoweredValue],
@@ -2594,7 +2597,7 @@ impl Evaluator {
             cancelled: false,
             scope_id,
             execution: execution.thread_local(),
-            applications: PreparedInvocationBindings::default(),
+            applications: applications.cloned().unwrap_or_default(),
             last_instantiation: None,
             namespace_guards: None,
             slots: FrameSlots::Lent(slots),
@@ -13918,11 +13921,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let Some(profile) = &mut self.evaluator.profile {
             profile.dropped = profile.dropped.saturating_add(1);
         }
+        let applications = self.calls[index].applications.clone();
         self.calls[index].work.push(FrameWork::ForWorkList(Box::new(WorkForWorkListState {
             target,
             body,
             span,
-            list: WorkList::new(queue, callback, execution, jobs, pipeline_span),
+            list: WorkList::new(
+                queue,
+                callback,
+                execution,
+                applications,
+                jobs,
+                pipeline_span,
+            ),
         })));
         Ok(())
     }
@@ -14134,7 +14145,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let pulled = {
             let call = &mut self.calls[index];
             let program = std::ptr::from_ref(call.execution.program()) as usize;
-            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &mut call.slots)
+            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &call.applications, &mut call.slots)
         };
         self.refresh_caller_bindings(index, span)?;
         match pulled {
@@ -16595,12 +16606,12 @@ proc parent() {
             .unwrap();
             let mut slots = vec![LoweredValue::Unit; function_view.slot_count()];
             assert!(matches!(
-                pipeline.next_frame(&mut evaluator, &execution, &mut slots),
+                pipeline.next_frame(&mut evaluator, &execution, &PreparedInvocationBindings::default(), &mut slots),
                 Ok(IndexedStageStep::Expr(_))
             ));
             pipeline.resume(ControlFlow::Continue(stage_value));
             assert!(matches!(
-                pipeline.next_frame(&mut evaluator, &execution, &mut slots),
+                pipeline.next_frame(&mut evaluator, &execution, &PreparedInvocationBindings::default(), &mut slots),
                 Ok(IndexedStageStep::Block(_))
             ));
             // The callback receives a copy in its local slots; isolate the
@@ -16680,6 +16691,7 @@ proc range_case(start: Int, divisor: Int) [] -> Any {
             let error = evaluator
                 .eval_indexed_expr_with_frames(
                     &execution,
+                    None,
                     range_instruction,
                     &mut slots,
                     span,

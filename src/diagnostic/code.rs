@@ -455,6 +455,7 @@ diagnostic_codes! {
         CheckStreamJobs = "check.stream-jobs", error, "Reject a non-positive `jobs` stream option";
         CheckStreamReduceMode = "check.stream-reduce-mode", error, "Reject `reduce-by` without exactly one enabled reduction mode";
         CheckStreamReturn = "check.stream-return", error, "Reject a stream producer whose return type is not `Stream[T]` or that returns a value";
+        CheckStreamSettle = "check.stream-settle", error, "Reject a `par-map` `settle` option that is not a literal `true` or `false`";
         CheckStreamSort = "check.stream-sort", error, "Reject `sort` or `sort-by` over items or keys that are not sortable";
         CheckStreamStageBlock = "check.stream-stage-block", error, "Reject a missing or unexpected block on a stream stage";
         CheckStreamTerminalStage = "check.stream-terminal-stage", error, "Reject a stream stage that follows a terminal stage";

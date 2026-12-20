@@ -1917,6 +1917,14 @@ impl<'a> ArenaProgramBuilder<'a> {
         id
     }
 
+    pub fn has_true_argument(&self, args: ArenaRange, name: &str) -> bool {
+        let arena = &self.lowerer.arena;
+        arena.call_args(args).iter().any(|arg| {
+            matches!(arg.kind, ArenaCallArgKind::Named { name: found, value, .. }
+                if found == name && matches!(arena.expr_kind(value), ArenaExprKind::Bool(true)))
+        })
+    }
+
     pub fn block_parameter_count(&self, block: BlockId) -> usize {
         self.lowerer.arena.block(block).params.len as usize
     }
@@ -4405,6 +4413,23 @@ impl<'a> ArenaProgramBuilder<'a> {
             .push_expr_kind(ArenaExprKind::Capture(block), span)
     }
 
+    /// The callback of a settled stage: `{ |item| BODY }` becomes
+    /// `{ |item| try { BODY } }`. Every node added spans the stage, which no
+    /// written expression, statement, or block does.
+    pub fn settle_stream_block(&mut self, body: BlockId, stage: Span) -> BlockId {
+        let empty = ArenaRange::new(0, 0);
+        let params = std::mem::replace(
+            &mut self.lowerer.arena.blocks[body.index()].params,
+            empty,
+        );
+        let capture = self.push_capture_expr(body, stage);
+        self.begin_block();
+        self.push_expr_statement(capture, stage);
+        let callback = self.finish_block(&[], stage);
+        self.lowerer.arena.blocks[callback.index()].params = params;
+        callback
+    }
+
     pub fn push_retry_expr(
         &mut self,
         delays: ArenaRange,
@@ -5923,6 +5948,33 @@ impl AstArena {
             id = expansion;
         }
         id
+    }
+
+    /// The `try` a settled stage's callback expands to.
+    pub fn settled_capture(&self, stage: &ArenaStreamStage) -> Option<ExprId> {
+        let statement = self.stmt_ids(self.block(stage.block?).statements).next()?;
+        match self.stmt(statement).kind {
+            ArenaStmtKind::Expr(expr)
+                if matches!(self.expr_kind(expr), ArenaExprKind::Capture(_))
+                    && self.expr_span(expr) == self.span(stage.span) =>
+            {
+                Some(expr)
+            }
+            _ => None,
+        }
+    }
+
+    /// The callback block of a stage as the user wrote it.
+    pub fn written_callback(&self, stage: &ArenaStreamStage) -> Option<WrittenCallback> {
+        let block = stage.block?;
+        let body = match self.settled_capture(stage).map(|expr| self.expr_kind(expr)) {
+            Some(ArenaExprKind::Capture(body)) => body,
+            _ => block,
+        };
+        Some(WrittenCallback {
+            params: self.block(block).params,
+            body,
+        })
     }
 
     pub fn block(&self, id: BlockId) -> &ArenaBlock {
@@ -8323,6 +8375,13 @@ pub struct ArenaPipeStage {
 pub enum ArenaPipeStageKind {
     Expr(ExprId),
     Stream(ArenaStreamStage),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WrittenCallback {
+    pub params: ArenaRange,
+    /// The block whose span and statements are the written ones.
+    pub body: BlockId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
