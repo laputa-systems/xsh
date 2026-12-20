@@ -458,14 +458,19 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "scan") => Some((
-            "Streams one size-annotated record per directory entry, children before their directory's done record.",
-            "Names, kinds, allocated and apparent sizes, modification times, link counts, mount-boundary and directory-alias exclusions, read errors, and exact root-relative omitted paths are reported without following symbolic links. An entry record whose done flag is false names one entry; a done record closes the directory whose index it repeats. The scan holds at most one open directory and the sorted names of the directories on the current path, so a large tree is consumed incrementally. exclude defaults to an empty list and one_file_system to true. A directory iteration failure keeps the entries read before it; that directory and its ancestors report their first recorded read error.",
-            &["filesystem", "scan", "streaming", "sizes"],
+            "Reads a whole directory tree into a list of linked nodes with subtree totals.",
+            "Nodes refer to each other by list index: parent, first_child and next_sibling. The first node is path itself, with kind root and path as its name, and a node always comes after its parent; siblings are in no particular order. A directory's apparent and allocated bytes and its descendants count cover everything below it, not the directory itself; a file with several links counts at each one. state is complete, incomplete (something below was unreadable or excluded), mount or alias; a mount point or a directory seen before is listed but not entered. error is set on an entry that could not be read in full, and the scan continues. Symbolic links are listed and never followed below path. exclude names exact paths relative to path, which are left out with everything below them. The directory is read in parallel and the whole tree is held in memory.",
+            &["filesystem", "scan", "sizes"],
         )),
         ("fs", "discover") => Some((
             "Finds entries by name below a directory, in byte order, without looking inside the ones it finds.",
             "Each pattern matches one whole entry name with the *, ? and [...] of Path.glob; unlike Path.glob, * also matches a leading dot. An entry matching names is returned and not entered, even when skip also matches it. A directory matching skip is not entered unless keep matches it too; a skip pattern that starts with / applies only directly inside path. Hidden and ignored entries are searched, symbolic links are returned but never followed, and one_file_system, true by default, keeps the search on path's filesystem. A directory that cannot be read is returned with its error set, and the search continues; an unreadable path fails the call. A stop signal ends the search with a canceled error, and one captured by unix.signal_setup stays pending for unix.take_signals. Only names and kinds are read, so use fs.stat on a result for anything else.",
             &["filesystem", "search", "names"],
+        )),
+        ("fs", "tree_is_stale") => Some((
+            "Tells whether everything in a directory tree is old and ordinary enough to delete.",
+            "True when the directory and every entry below it belong to uid, were last modified and last changed before before_ns, in nanoseconds since the Unix epoch, are on the directory's filesystem, and are directories, regular files or symbolic links, and no entry below it has a name matching without. Each pattern matches one whole entry name with the *, ? and [...] of Path.glob, and * also matches a leading dot. The check stops at the first entry that fails, and an entry that vanishes meanwhile fails. Symbolic links are never followed; a path that is not itself a directory is an error, and so is a directory that cannot be read when no other entry failed first. An Ok(true) describes the tree as it was read: nothing stops a later change.",
+            &["filesystem", "cleanup", "age"],
         )),
         ("fs", "install" | "install_as") => Some((
             "Installs a file with explicit destination and mode policy.",

@@ -1,7 +1,9 @@
 use std::fs;
+use std::num::NonZeroUsize;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use xsh_fs::remove::{Access, empty_directory, remove_tree};
+use xsh_fs::stale::{Requirements, is_stale};
 
 fn files(directory: &Path, count: usize) {
     fs::create_dir_all(directory).unwrap();
@@ -62,6 +64,45 @@ fn depth_is_limited_by_neither_path_length_nor_descriptors() {
     }
     remove_tree(&tree).unwrap();
     assert!(is_empty(temp.path()));
+}
+
+#[test]
+fn concurrent_walks_of_deep_trees_share_the_default_descriptor_limit() {
+    const ROOT: &str = "XSH_FS_CONCURRENT_WALKS";
+    let Some(root) = std::env::var_os(ROOT) else {
+        let temp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "concurrent_walks_of_deep_trees_share_the_default_descriptor_limit"])
+            .env(ROOT, temp.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(is_empty(temp.path()));
+        return;
+    };
+    let root = Path::new(&root);
+    for tree in 0..4 {
+        for branch in 0..8 {
+            let mut directory = root.join(format!("{tree}/{branch}"));
+            for level in 0..50 {
+                directory.push(format!("{level}"));
+                files(&directory, 7);
+            }
+        }
+    }
+    let limit = rustix::process::Rlimit { current: Some(256), maximum: Some(256) };
+    rustix::process::setrlimit(rustix::process::Resource::Nofile, limit).unwrap();
+    let owner = rustix::process::geteuid().as_raw();
+    let requirements = Requirements { owner, before: i64::MAX };
+    let together = |work: &(dyn Fn(&Path) + Sync)| {
+        std::thread::scope(|scope| {
+            for tree in 0..4 {
+                scope.spawn(move || work(&root.join(format!("{tree}"))));
+            }
+        });
+    };
+    together(&|tree| assert!(is_stale(tree, requirements, NonZeroUsize::new(4).unwrap(), || false, |_| false).unwrap()));
+    together(&|tree| remove_tree(tree).unwrap());
 }
 
 #[test]

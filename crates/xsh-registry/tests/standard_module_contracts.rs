@@ -180,10 +180,11 @@ const REQUIRED: &[(&str, &[&str])] = &[
     (
         "module.fs.scan",
         &[
-            "without following symbolic links",
-            "one_file_system to true",
-            "keeps the entries read before it",
-            "report their first recorded read error",
+            "always comes after its parent",
+            "never followed below path",
+            "listed but not entered",
+            "could not be read in full, and the scan continues",
+            "held in memory",
         ],
     ),
     (
@@ -194,6 +195,16 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "applies only directly inside path",
             "never followed",
             "returned with its error set",
+        ],
+    ),
+    (
+        "module.fs.tree_is_stale",
+        &[
+            "were last modified and last changed before before_ns",
+            "stops at the first entry that fails",
+            "vanishes meanwhile fails",
+            "never followed",
+            "nothing stops a later change",
         ],
     ),
     ("module.fs.walk", &["metadata-unavailable", ".gitignore"]),
