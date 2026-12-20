@@ -311,8 +311,7 @@ print ${word.value} ${word.correct} ${number.value} ${number.correct}
 """,
     status: 0,
   )?
-  assert ran.stdout == "arg true 2 true
-", ran.stdout
+  assert ran.stdout == "arg true 2 true\n", ran.stdout
   assert ran.stderr == "", ran.stderr
 }
 
