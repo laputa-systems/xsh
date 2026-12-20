@@ -533,15 +533,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-### XSH-425 · P3 · A loop over a match on `Any` exceeds the checker's type nesting depth after seconds
-
-- **Area:** checker
-- **Where:** src/sema (local inference of a `var` reassigned in a loop from a `match` whose arms read `Record.get` and `List[Any]` items)
-- **Problem:** `pure get(value: Any, keys: List[Str]) -> Any { var current: Any = value; for key in keys { current = match current { record is Record => record.get(key) ?? null; entries is List[Any] => { let index = key.parse_int() ?? -1; if index >= 0 and index < entries.len() { entries[index] } else { null } }; else => null } }; current }` (one statement per `;`) takes 9.6 s to check and then fails with `check.local-inference: type exceeds the supported nesting depth`, although `current` is declared `Any`. A test file with a few callers of such a function did not finish checking in four minutes. Moving the `match` into a helper with an explicit `-> Any` result checks in milliseconds; `formal/tests/scripts/test-check-inventory.xsh` (`get` and `step`) does that.
-- **Recommendation:** Hold an annotated `var` to its declared type when an assignment's inferred type is wider or deeper, so the loop does not grow the type; add this function as a checker test with a time bound.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
 
 - **Area:** Runtime, stdlib JSON
@@ -853,15 +844,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** XSH-236 asked for two imports that publish facts for the same row. The new test asserts every module record names spans of its own source only, so within one load no two imports name the same row (generic helpers called from two modules do not change that). The later-wins ordering and the `collect_yields` removal in `publish_rows` therefore have no test input and may be dead.
 - **Recommendation:** Decide whether imports can ever overlap (for example one module checked under two args domains in one load). If not, simplify publish_rows to plain insertion and drop the removal; if so, add the input that reaches it.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-371 · P4 · A list built by `map` at a module contract type is refused as `expected List[Module], found List[Module]`
-
-- **Area:** Sema, modules
-- **Where:** expectation of a `map` callback result against a `List[Contract]` annotation in `src/sema/check`
-- **Problem:** `type C = module { export pure value() -> Int }; use plugin; let ms: List[C] = [1] |> map { plugin }` is refused with `check.type-mismatch` `expected List[Module], found List[Module]`, though `plugin` exports `value() -> Int` and `let ms: List[C] = [plugin]` is accepted. The contract names no schema. Base `a8af81e72` behaves the same. The same holds for a generalized helper that builds a list, `pure wrap(x) { [x] }; let ms: List[C] = wrap(tuner)` (`inferred types disagree`, `expected List[Module], found List[Module]`), so such helpers are refused for honest modules too; no wrong-schema module gets through them.
-- **Recommendation:** Check the callback's result against the list's item type as a list literal's items are, so the module's exact type meets the contract. Failing test first in `tests/xsh/module-contract-types.xsh`.
-- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
