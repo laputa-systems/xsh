@@ -1,5 +1,6 @@
 //! Pruned discovery: names and kinds only, in parallel, without an index.
 
+use crate::pool::Pool;
 use crate::scan::fsutil::{open_child_directory, open_directory};
 use crate::scan::names::{Listing, for_each_name};
 use rustix::fs::{AtFlags, Dev, FileType};
@@ -11,9 +12,7 @@ use std::num::NonZeroUsize;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-
+use std::sync::{Arc, Mutex};
 
 /// What to do with one entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,22 +103,14 @@ struct Task {
     name: Box<CStr>,
 }
 
-struct Shared {
-    tasks: Vec<Task>,
-    idle: usize,
-    summary: Summary,
-    worker_panicked: bool,
-}
-
 struct Walk<J, R, C> {
     judge: J,
     report: R,
     options: Options,
     device: Dev,
     cancelled: C,
-    shared: Mutex<Shared>,
-    wake: Condvar,
-    waiting: AtomicUsize,
+    pool: Pool<Task>,
+    summary: Mutex<Summary>,
     top: OwnedFd,
 }
 
@@ -141,21 +132,20 @@ pub fn discover(
 ) -> io::Result<Summary> {
     let top = open_directory(root)?;
     let device = device_of(&top)?;
-    let walk = Walk {
+    let mut walk = Walk {
         judge,
         report,
         options,
         device,
         cancelled,
-        shared: Mutex::new(Shared { tasks: Vec::new(), idle: 0, summary: Summary::default(), worker_panicked: false }),
-        wake: Condvar::new(),
-        waiting: AtomicUsize::new(0),
+        pool: Pool::new(0, Vec::new()),
+        summary: Mutex::default(),
         top,
     };
     let mut worker = Worker::new();
     walk.list(&Arc::new(Directory { parent: None, name: c"".into() }), walk.top.as_fd(), &mut worker)?;
-    walk.lock().tasks = worker.tasks;
-    walk.lock().summary = worker.summary;
+    walk.pool = Pool::new(options.workers.get(), worker.tasks);
+    walk.summary = Mutex::new(worker.summary);
     std::thread::scope(|scope| {
         for _ in 0..options.workers.get() {
             scope.spawn(|| walk.work());
@@ -164,7 +154,7 @@ pub fn discover(
     if (walk.cancelled)() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    Ok(walk.shared.into_inner().expect("a worker's panic already ended the search").summary)
+    Ok(walk.summary.into_inner().expect("a worker's panic already ended the search"))
 }
 
 /// Four workers then stay well inside macOS's default limit of 256 descriptors.
@@ -222,55 +212,21 @@ where
     R: Fn(Found) + Sync,
     C: Fn() -> bool + Sync,
 {
-    fn lock(&self) -> MutexGuard<'_, Shared> {
-        self.shared.lock().expect("no code that can panic runs under this lock")
-    }
-
     fn work(&self) {
-        let _release = ReleaseOthersOnPanic(self);
+        let _others = self.pool.close_on_panic();
         let mut worker = Worker::new();
-        while let Some(task) = worker.tasks.pop().or_else(|| self.next_task(&mut worker.tasks)) {
+        while let Some(task) = self.pool.next(&mut worker.tasks) {
             if (self.cancelled)() {
-                worker.tasks.clear();
-                self.lock().tasks.clear();
-                continue;
+                self.pool.close();
+                break;
             }
             self.visit(task, &mut worker);
-            if worker.tasks.len() > 1 && self.waiting.load(Ordering::Relaxed) > 0 {
-                let oldest_half = worker.tasks.len() / 2;
-                self.lock().tasks.extend(worker.tasks.drain(..oldest_half));
-                self.wake.notify_all();
-            }
+            self.pool.share(&mut worker.tasks);
         }
-        let summary = &mut self.lock().summary;
+        let mut summary = self.summary.lock().expect("no code that can panic runs under this lock");
         summary.entries += worker.summary.entries;
         summary.directories += worker.summary.directories;
         summary.unread.append(&mut worker.summary.unread);
-    }
-
-    fn next_task(&self, tasks: &mut Vec<Task>) -> Option<Task> {
-        const TAKEN_TOGETHER: usize = 8;
-        let mut shared = self.lock();
-        shared.idle += 1;
-        loop {
-            if shared.worker_panicked {
-                self.wake.notify_all();
-                return None;
-            }
-            if !shared.tasks.is_empty() {
-                shared.idle -= 1;
-                let first = shared.tasks.len().saturating_sub(TAKEN_TOGETHER);
-                tasks.extend(shared.tasks.drain(first..));
-                return tasks.pop();
-            }
-            if shared.idle == self.options.workers.get() {
-                self.wake.notify_all();
-                return None;
-            }
-            self.waiting.fetch_add(1, Ordering::Relaxed);
-            shared = self.wake.wait(shared).expect("no code that can panic runs under this lock");
-            self.waiting.fetch_sub(1, Ordering::Relaxed);
-        }
     }
 
     fn visit(&self, task: Task, worker: &mut Worker) {
@@ -301,7 +257,7 @@ where
     fn list(&self, directory: &Arc<Directory>, descriptor: BorrowedFd<'_>, worker: &mut Worker) -> io::Result<()> {
         let Worker { listing, tasks, summary, .. } = worker;
         summary.directories += 1;
-        for_each_name(descriptor, listing, |name, kind| {
+        for_each_name(descriptor, listing, |name, kind, _| {
             summary.entries += 1;
             let kind = if kind == FileType::Unknown {
                 match rustix::fs::statat(descriptor, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -329,18 +285,4 @@ where
 
 fn device_of(descriptor: &OwnedFd) -> io::Result<Dev> {
     Ok(rustix::fs::fstat(descriptor)?.st_dev)
-}
-
-/// A worker that panics never becomes idle, so the others would wait for it forever.
-struct ReleaseOthersOnPanic<'a, J, R, C>(&'a Walk<J, R, C>);
-
-impl<J, R, C> Drop for ReleaseOthersOnPanic<'_, J, R, C> {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            if let Ok(mut shared) = self.0.shared.lock() {
-                shared.worker_panicked = true;
-            }
-            self.0.wake.notify_all();
-        }
-    }
 }
