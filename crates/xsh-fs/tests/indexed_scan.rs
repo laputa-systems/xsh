@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -204,6 +205,15 @@ fn only_open_root_follows_a_symlink_to_the_root() {
 fn a_cancelled_scan_returns_interrupted() {
     let temp = tempfile::tempdir().unwrap();
     fixture(temp.path());
-    let scanned = scan_tree(open_root(temp.path()).unwrap(), ScanExclusions::default(), || true);
-    assert_eq!(scanned.err().map(|error| error.kind()), Some(io::ErrorKind::Interrupted));
+    for polls in 0..200_u32 {
+        let left = Cell::new(polls);
+        let reported = Cell::new(false);
+        let scanned = scan_tree(open_root(temp.path()).unwrap(), ScanExclusions::default(), || {
+            let cancelled = left.replace(left.get().saturating_sub(1)) == 0;
+            reported.set(reported.get() || cancelled);
+            cancelled
+        });
+        let error = scanned.err().map(|error| error.kind());
+        assert_eq!(error, reported.get().then_some(io::ErrorKind::Interrupted), "cancelled at poll {polls}");
+    }
 }

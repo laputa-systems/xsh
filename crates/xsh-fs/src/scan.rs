@@ -134,15 +134,19 @@ pub fn scan_tree(root: RootAnchor, exclusions: ScanExclusions, cancelled: impl F
                 failures.push((node.unwrap_or_else(|| tree.root()), message));
             }
             ScanEvent::Failed { message } => outcome = Err(io::Error::other(message)),
-            ScanEvent::Cancelled => outcome = Err(io::ErrorKind::Interrupted.into()),
-            ScanEvent::Started { .. }
+            ScanEvent::Cancelled
+            | ScanEvent::Started { .. }
             | ScanEvent::RootListed
             | ScanEvent::DirectoryWaiting { .. }
             | ScanEvent::Finished => {}
         }
     }
     worker.join().map_err(|_| io::Error::other("the scanner stopped unexpectedly"))?;
-    outcome.map(|()| ScannedTree { tree, failures })
+    outcome?;
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(ScannedTree { tree, failures })
 }
 
 pub fn start_indexed_scan(
