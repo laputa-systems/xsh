@@ -5479,10 +5479,8 @@ impl Evaluator {
                     span,
                 )?
             }
-            callable; RuntimeOp::FsScan if (1..=3).contains(&values.len()) => {
+            callable; RuntimeOp::FsScan if (1..=2).contains(&values.len()) => {
                 let operation = "fs.scan";
-                let one_file_system =
-                    lowered_bool_arg_or(values.get(2).cloned(), true, operation, span)?;
                 let exclude = match values.get(1).cloned() {
                     Some(value) => lowered_path_list_arg(value, operation, span)?
                         .iter()
@@ -5491,15 +5489,12 @@ impl Evaluator {
                     None => Vec::new(),
                 };
                 let path = lowered_path_arg(values.remove(0), operation, span)?;
-                lowered_runtime_stream_result(
-                    fs_module::scan_filesystem(
-                        self.host_path(&path),
-                        exclude,
-                        one_file_system,
-                        span,
-                    ),
-                    span,
-                )?
+                match fs_module::scan_filesystem(&self.host_path(&path), exclude, span) {
+                    Ok(nodes) => lowered_result_ok(lowered_value_from_runtime_any(&nodes).ok_or_else(|| {
+                        RuntimeError::new("type-error", "fs.scan produced an unsupported value").with_span(span)
+                    })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
             }
             callable; RuntimeOp::FsDiscover if (2..=5).contains(&values.len()) => {
                 let operation = "fs.discover";
@@ -5516,6 +5511,20 @@ impl Evaluator {
                     Ok(found) => lowered_result_ok(lowered_value_from_runtime_any(&found).ok_or_else(|| {
                         RuntimeError::new("type-error", "fs.discover produced an unsupported value").with_span(span)
                     })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::FsTreeIsStale if (3..=4).contains(&values.len()) => {
+                let operation = "fs.tree_is_stale";
+                let before_ns = lowered_int_arg(values.get(1).cloned(), operation, span)?;
+                let uid = lowered_int_arg(values.get(2).cloned(), operation, span)?;
+                let without = match values.get(3).cloned() {
+                    Some(value) => lowered_str_list_runtime_arg(value, operation, span)?,
+                    None => Vec::new(),
+                };
+                let path = lowered_path_arg(values.remove(0), operation, span)?;
+                match fs_module::tree_is_stale(&self.host_path(&path), before_ns, uid, &without, span) {
+                    Ok(stale) => lowered_result_ok(LoweredValue::Bool(stale)),
                     Err(error) => lowered_result_err_value(error),
                 }
             }

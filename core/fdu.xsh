@@ -3,8 +3,8 @@
 ##!
 ##! This applet parses the browser options and drives `fdu_ui`, `fdu_model`,
 ##! `fdu_scan` and `fdu_delete`, which build on the `tui_*` libraries. The
-##! filesystem boundary is `fs.scan`; the XSH side builds the tree, adds up
-##! sizes, orders and filters rows, and plans deletion.
+##! filesystem boundary is `fs.scan`, which adds up the sizes; the XSH side
+##! orders and filters rows, and plans deletion.
 use core.lib.fdu_delete
 use core.lib.fdu_model as model
 use core.lib.fdu_scan

@@ -100,6 +100,8 @@ pub struct ScanEntry {
     pub apparent_bytes: u64,
     pub allocated_bytes: u64,
     pub state: NodeStatus,
+    /// Why the entry could not be read in full.
+    pub failure: Option<String>,
 }
 
 #[derive(Debug)]
@@ -515,6 +517,7 @@ impl<'a> Iterator for Children<'a> {
 #[derive(Debug, Default)]
 pub struct BatchFoldOutcome {
     pub appended: Vec<NodeId>,
+    pub failures: Vec<(NodeId, String)>,
     pub incomplete_entries: usize,
     pub excluded_entries: usize,
     pub marked_incomplete: usize,
@@ -576,6 +579,7 @@ pub fn fold_entry_batch(
         };
         assert!(tree.set_modified_time(id, entry.modified_time));
         outcome.appended.push(id);
+        outcome.failures.extend(entry.failure.clone().map(|message| (id, message)));
         run.entries = run.entries.saturating_add(1);
         if let Some(token) = entry.directory_token {
             let index = token.0 as usize;
@@ -813,6 +817,7 @@ mod tests {
                     apparent_bytes: apparent,
                     allocated_bytes: allocated,
                     state,
+                    failure: None,
                 });
             };
             push(&mut batch, b"sub", EntryType::Directory, Some(1), NodeStatus::Complete, 0, 0, 1_700_000_001);

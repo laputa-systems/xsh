@@ -1519,20 +1519,20 @@ fn fs_found_type() -> Type {
     ]))
 }
 
-fn fs_scan_entry_type() -> Type {
+fn fs_scan_node_type() -> Type {
+    let optional_index = || Type::Optional(Box::new(Type::Int));
     Type::Record(BTreeMap::from([
         ("allocated".to_owned(), Type::Int),
         ("apparent".to_owned(), Type::Int),
-        ("done".to_owned(), Type::Bool),
+        ("descendants".to_owned(), Type::Int),
         ("error".to_owned(), Type::Optional(Box::new(Type::Str))),
-        ("index".to_owned(), Type::Int),
+        ("first_child".to_owned(), optional_index()),
         ("kind".to_owned(), Type::Str),
         ("modified".to_owned(), Type::Optional(Box::new(Type::Int))),
         ("name".to_owned(), Type::Bytes),
+        ("next_sibling".to_owned(), optional_index()),
         ("nlink".to_owned(), Type::Int),
-        ("omitted".to_owned(), Type::Bool),
-        ("parent".to_owned(), Type::Int),
-        ("path".to_owned(), Type::Path),
+        ("parent".to_owned(), optional_index()),
         ("state".to_owned(), Type::Str),
     ]))
 }
@@ -1614,9 +1614,8 @@ fn fs_module() -> ModuleSig {
                 vec![
                     param("path", Type::Path),
                     default_param("exclude", Type::List(Box::new(Type::Path))),
-                    default_param("one_file_system", Type::Bool),
                 ],
-                result(Type::Stream(Box::new(fs_scan_entry_type()))),
+                result(Type::List(Box::new(fs_scan_node_type()))),
                 false,
                 RuntimeOp::FsScan,
             ),
@@ -1634,6 +1633,20 @@ fn fs_module() -> ModuleSig {
                 result(Type::List(Box::new(fs_found_type()))),
                 false,
                 RuntimeOp::FsDiscover,
+            ),
+        ),
+        (
+            "tree_is_stale",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    param("before_ns", Type::Int),
+                    param("uid", Type::Int),
+                    default_param("without", Type::List(Box::new(Type::Str))),
+                ],
+                result(Type::Bool),
+                false,
+                RuntimeOp::FsTreeIsStale,
             ),
         ),
         (
