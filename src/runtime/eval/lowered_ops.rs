@@ -1429,6 +1429,31 @@ fn detach_published_view(backing: usize, selected: usize) -> bool {
     backing >= MIN_BACKING && selected <= backing / MIN_RATIO
 }
 
+type BindingMap = BTreeMap<MapKey, LoweredValue>;
+const NORMALIZED_MAP_SLOTS: usize = 128;
+
+thread_local! {
+    static NORMALIZED_MAPS: RefCell<[std::sync::Weak<BindingMap>; NORMALIZED_MAP_SLOTS]> =
+        const { RefCell::new([const { std::sync::Weak::new() }; NORMALIZED_MAP_SLOTS]) };
+}
+
+fn map_needs_binding_normalization(fields: &Arc<BindingMap>) -> bool {
+    if fields.len() < 8 || Arc::strong_count(fields) == 1 {
+        return fields.values().any(needs_binding_normalization);
+    }
+    let address = Arc::as_ptr(fields);
+    let slot = (address as usize >> 4) % NORMALIZED_MAP_SLOTS;
+    if NORMALIZED_MAPS.with_borrow(|cache| std::ptr::eq(cache[slot].as_ptr(), address)) {
+        return false;
+    }
+    if fields.values().any(needs_binding_normalization) {
+        return true;
+    }
+    // The weak reference pins the address and forces Arc::make_mut to change identity on write.
+    NORMALIZED_MAPS.with_borrow_mut(|cache| cache[slot] = Arc::downgrade(fields));
+    false
+}
+
 fn needs_binding_normalization(value: &LoweredValue) -> bool {
     match value {
         LoweredValue::StrView(view) => detach_published_view(view.text.len(), view.end() - view.start()),
@@ -1436,7 +1461,7 @@ fn needs_binding_normalization(value: &LoweredValue) -> bool {
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => true,
         LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(needs_binding_normalization),
         LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| needs_binding_normalization(value)),
-        LoweredValue::Map(fields) => fields.values().any(needs_binding_normalization),
+        LoweredValue::Map(fields) => map_needs_binding_normalization(fields),
         LoweredValue::List(items) => items.iter().any(|item| !item.is_inert_leaf() && needs_binding_normalization(item)),
         LoweredValue::SharedList(items) => !super::shared_list_is_inert(items)
             && items.iter().any(|item| !item.is_inert_leaf() && needs_binding_normalization(item)),
@@ -1444,6 +1469,29 @@ fn needs_binding_normalization(value: &LoweredValue) -> bool {
         LoweredValue::ResultOk(item) => needs_binding_normalization(item),
         _ => false,
     }
+}
+
+#[test]
+fn binding_map_rechecks_replaced_children_and_detaches_views() {
+    let mut entries = Arc::new((0..16).map(|i| (MapKey::Int(i), LoweredValue::Int(i))).collect::<BindingMap>());
+    let snapshot = LoweredValue::Map(entries.clone());
+    assert!(!needs_binding_normalization(&snapshot));
+    assert_eq!(Arc::strong_count(&entries), 2);
+    assert_eq!(Arc::weak_count(&entries), 1);
+    assert!(!needs_binding_normalization(&snapshot));
+
+    let text: Arc<str> = Arc::from("x".repeat(65536));
+    let view = || lowered_str_view_value(text.clone(), 0, 1);
+    Arc::make_mut(&mut entries).insert(MapKey::Int(3), view());
+    let changed = LoweredValue::Map(entries.clone());
+    assert!(needs_binding_normalization(&changed));
+    let published = stored_binding_value(changed);
+    assert!(!needs_binding_normalization(&published));
+    assert!(matches!(entries[&MapKey::Int(3)], LoweredValue::StrView(_)));
+
+    let LoweredValue::Map(mut original) = snapshot else { unreachable!() };
+    Arc::make_mut(&mut original).insert(MapKey::Int(4), view());
+    assert!(needs_binding_normalization(&LoweredValue::Map(original.clone())));
 }
 
 pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
