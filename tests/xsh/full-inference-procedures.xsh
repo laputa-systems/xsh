@@ -1002,3 +1002,25 @@ assert lift_result(failed) is Err(_)
     test.expect(ctx, source + rejected, status: 2, stderr: ["[check.type-mismatch]"])?
   }
 }
+
+test test_generic_failure_join_respects_concrete_error_returns { |ctx|
+  test.expect(
+    ctx,
+    r"""error Failure = Missing
+pure select_value(ok: Bool, value) {
+  if ok { Ok(value) } else { Err(Failure.Missing()) }
+}
+let a: Result[Int, Error] = select_value(true, 43)
+let b: Result[Str, Error] = select_value(false, "other")
+assert a is Ok(43)
+assert b is Err(_)
+pure precise(ok: Bool, value) {
+  if ! ok { return Err(Failure.Missing()) }
+  value
+}
+let result: Result[Int, Failure] = precise(false, 12)
+assert result is Err(_)
+""",
+    status: 0,
+  )?
+}
