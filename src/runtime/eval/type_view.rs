@@ -105,6 +105,7 @@ impl<'a> ValueView<'a> {
                 Value::Str(_) => Type::Str,
                 Value::Bytes(_) => Type::Bytes,
                 Value::Digest(_) => Type::Digest,
+                Value::FsTree(_) => Type::FsTree,
                 Value::Regex(_) => Type::Regex,
                 Value::Path(_) => Type::Path,
                 Value::Status(_) => Type::Status,
@@ -134,6 +135,7 @@ impl<'a> ValueView<'a> {
                 LoweredValue::Str(_) | LoweredValue::StrView(_) => Type::Str,
                 LoweredValue::Bytes(_) | LoweredValue::BytesView(_) => Type::Bytes,
                 LoweredValue::Digest(_) => Type::Digest,
+                LoweredValue::FsTree(_) => Type::FsTree,
                 LoweredValue::Regex(_) => Type::Regex,
                 LoweredValue::Path(_) => Type::Path,
                 LoweredValue::EnvPathList(_) => return None,
@@ -452,7 +454,7 @@ pub(super) fn value_matches_type_with_contract_paths(
         Type::Any | Type::Unknown | Type::Invalid => true,
         Type::UInt => value.integer().is_some_and(|value| value >= 0),
         Type::Null | Type::Bool | Type::Int | Type::Float | Type::Duration
-        | Type::Str | Type::Bytes | Type::Digest | Type::Regex | Type::Path
+        | Type::Str | Type::Bytes | Type::Digest | Type::FsTree | Type::Regex | Type::Path
         | Type::Status | Type::ProcessError | Type::Function(_) | Type::Command | Type::ProcessHandle | Type::NetJob
         | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket
         | Type::Unit | Type::Tag(_) => value.scalar_type().as_ref() == Some(ty),

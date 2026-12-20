@@ -647,6 +647,7 @@ pub enum MethodReceiver {
     Bytes,
     Status,
     Digest,
+    FsTree,
     Regex,
     ProcessHandle,
     NetJob,

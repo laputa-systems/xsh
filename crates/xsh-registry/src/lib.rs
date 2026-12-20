@@ -56,6 +56,7 @@ pub const CORE_BUILTIN_SYMBOLS: &[&str] = &[
     "TcpListener",
     "TcpConnection",
     "UdpSocket",
+    "FsTree",
 ];
 
 pub const FIXED_SEMANTIC_SYMBOLS: &[&str] =

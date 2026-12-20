@@ -129,6 +129,7 @@ pub(super) enum TypeTag {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Path,
     List,
@@ -199,6 +200,7 @@ impl TypeTag {
                 | Self::Str
                 | Self::Bytes
                 | Self::Digest
+                | Self::FsTree
                 | Self::Regex
                 | Self::Path
                 | Self::Status
@@ -862,6 +864,7 @@ impl SemanticPools {
             TypeTag::Str => Type::Str,
             TypeTag::Bytes => Type::Bytes,
             TypeTag::Digest => Type::Digest,
+            TypeTag::FsTree => Type::FsTree,
             TypeTag::Regex => Type::Regex,
             TypeTag::Path => Type::Path,
             TypeTag::List => Type::List(Box::new(self.to_type_child(data.lhs, depth, budget)?)),
@@ -1084,6 +1087,7 @@ impl SemanticPools {
             TypeTag::Str => Some("Str"),
             TypeTag::Bytes => Some("Bytes"),
             TypeTag::Digest => Some("Digest"),
+            TypeTag::FsTree => Some("FsTree"),
             TypeTag::Regex => Some("Regex"),
             TypeTag::Path => Some("Path"),
             TypeTag::Record => Some("Record"),
@@ -1655,6 +1659,7 @@ impl SemanticPoolBuilder {
             Type::Str => scalar(TypeTag::Str),
             Type::Bytes => scalar(TypeTag::Bytes),
             Type::Digest => scalar(TypeTag::Digest),
+            Type::FsTree => scalar(TypeTag::FsTree),
             Type::Regex => scalar(TypeTag::Regex),
             Type::Path => scalar(TypeTag::Path),
             Type::List(inner) => self.unary(pools, TypeTag::List, inner)?,

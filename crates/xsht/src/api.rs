@@ -939,6 +939,7 @@ fn render_type(ty: &Type) -> String {
         Type::Str => "Str".to_string(),
         Type::Bytes => "Bytes".to_string(),
         Type::Digest => "Digest".to_string(),
+        Type::FsTree => "FsTree".to_string(),
         Type::Regex => "Regex".to_string(),
         Type::Path => "Path".to_string(),
         Type::List(inner) => format!("List[{}]", render_type(inner)),
