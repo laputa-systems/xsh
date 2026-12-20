@@ -8910,15 +8910,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 let base = base.raw();
                 let mode = self.calls[index].execution.wrapper_mode(instruction, &self.calls[index].applications).map_err(|error| indexed_error(error, span))?;
-                if mode.is_none() && !self.evaluator.force_frames
-                    && let Some(base) = Evaluator::indexed_field_chain_ref(
+                let borrowed_field = if mode.is_none() && !self.evaluator.force_frames {
+                    self.evaluator.indexed_field_chain_view(
                         execution,
                         base,
-                        self.calls[index].slots.mirrored_values(),
+                        self.calls[index].slots.mirrored_values_mut(),
                         value_span,
-                    )?
-                    && let Some(value) = super::values::indexed_record_field_value(execution, base, name)
-                {
+                    )?.and_then(|base| super::values::indexed_record_field_value(execution, &base, name))
+                } else {
+                    None
+                };
+                if let Some(value) = borrowed_field {
                     let value = if matches!(value, LoweredValue::Callable(_)) && execution.program().has_invocation(instruction) {
                         super::materialize_indexed_callable(self.evaluator, execution, &self.calls[index].applications, instruction, value, span)?
                     } else { value };
@@ -15812,6 +15814,63 @@ mod tests {
                 ).expect("prepared call").expect("repeated calls succeed");
                 assert!(matches!(value, Value::Int(87)), "forced={forced}");
             }
+        });
+    }
+
+    #[test]
+    fn canonical_field_slot_reindexes_without_reading_the_mirror() {
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        use std::borrow::Cow;
+
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program("print 0\n");
+            program.symbol_owner().with_current(|| {
+                let span = Span::at(source_id, 0);
+                let identity = |name: &str, start| RuntimeBindingIdentity {
+                    namespace: program.binding_namespace(),
+                    name: name.into(),
+                    source: "probe".into(),
+                    start,
+                    len: 1,
+                    owner: None,
+                };
+                let removed = identity("removed", 0);
+                let other = identity("other", 1);
+                let target = identity("target", 2);
+                let decoy = identity("decoy", 3);
+                let mut evaluator = Evaluator::new(Vec::new());
+                let record = Arc::new(Vec::new());
+                let store = Arc::make_mut(&mut evaluator.binding_values);
+                let mutable_binding = |value| Binding { value, revision: 0, mutable: true };
+                store.insert(removed.clone(), mutable_binding(LoweredValue::Int(1)));
+                store.insert(other, mutable_binding(LoweredValue::Int(2)));
+                store.insert(target.clone(), mutable_binding(LoweredValue::RecordVec(Arc::clone(&record))));
+                let old_index = store.get_index_of(&target).unwrap();
+                let mut slots = [LoweredValue::Int(-1)];
+                evaluator.indexed_root_slots = Some(IndexedRootSlots {
+                    faults: Vec::new(),
+                    address: slots.as_ptr() as usize,
+                    scope_revision: evaluator.scope_write_revision,
+                    bindings: vec![Some(RootBinding {
+                        identity: target.clone(),
+                        kind: LoweredType::Record,
+                        index: old_index,
+                        keys_revision: evaluator.binding_keys_revision,
+                        write_revision: 0,
+                    })],
+                });
+                let store = Arc::make_mut(&mut evaluator.binding_values);
+                store.swap_remove(&removed).unwrap();
+                store.insert(decoy.clone(), mutable_binding(LoweredValue::Int(3)));
+                assert_eq!(store.get_index(old_index).unwrap().0, &decoy);
+                evaluator.binding_keys_revision = evaluator.binding_keys_revision.wrapping_add(1);
+
+                assert!(matches!(evaluator.indexed_field_slot(&mut slots, 0, span).unwrap(),
+                    Cow::Borrowed(LoweredValue::RecordVec(value)) if Arc::ptr_eq(value, &record)));
+                assert!(matches!(slots[0], LoweredValue::Int(-1)));
+                assert_eq!(evaluator.indexed_root_slots.as_ref().unwrap().bindings[0].as_ref().unwrap().index,
+                    evaluator.binding_values.get_index_of(&target).unwrap());
+            });
         });
     }
 

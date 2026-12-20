@@ -1289,12 +1289,15 @@ impl Evaluator {
         }
     }
 
-    pub(super) fn indexed_field_chain_ref<'slots>(
+    pub(super) fn indexed_field_chain_view<'slots>(
+        &'slots mut self,
         execution: &FullExecution<'_>,
         instruction: u32,
-        slots: &'slots [LoweredValue],
+        slots: &'slots mut [LoweredValue],
         span: Span,
-    ) -> Result<Option<&'slots LoweredValue>, RuntimeError> {
+    ) -> Result<Option<std::borrow::Cow<'slots, LoweredValue>>, RuntimeError> {
+        use std::borrow::Cow;
+
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         match tag {
             FullTag::ExprParam => {
@@ -1303,49 +1306,54 @@ impl Evaluator {
                 else {
                     unreachable!("parameter tag has a matching borrowed view")
                 };
-                slots.get(slot).map(Some).ok_or_else(|| {
-                    RuntimeError::new("indexed-ir", "field base slot is out of bounds")
-                        .with_span(span)
-                })
+                self.indexed_field_slot(slots, slot, span).map(Some)
             }
             FullTag::ExprField => {
-                let ExprView::Field {
-                    base,
-                    name,
-                    span: field_span,
-                } = ExprView::decode(execution, tag, payload)
+                let ExprView::Field { base, name, span: field_span } = ExprView::decode(execution, tag, payload)
                     .map_err(|error| indexed_error(error, span))?
                 else {
                     unreachable!("field tag has a matching borrowed view")
                 };
-                let Some(base) =
-                    Self::indexed_field_chain_ref(execution, base.raw(), slots, field_span)?
-                else {
+                let Some(base) = self.indexed_field_chain_view(execution, base.raw(), slots, field_span)? else {
                     return Ok(None);
                 };
                 match base {
-                    LoweredValue::Record(_) | LoweredValue::Module(_) | LoweredValue::RecordVec(_) => {
-                        super::values::indexed_record_field(execution, base, name).map(Some).ok_or_else(|| {
-                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
-                        })
-                    }
-                    LoweredValue::Stats {
-                        blanks,
-                        code,
-                        comments,
-                    } => lowered_inline_stats_field_value(*blanks, *code, *comments, name.as_str().as_str())
-                        .map(|_| None)
-                        .ok_or_else(|| {
-                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
-                        }),
-                    LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, name.as_str().as_str())
-                        .map(|_| None)
-                        .ok_or_else(|| {
-                            RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
-                        }),
-                    _ => Ok(None),
+                    Cow::Borrowed(base) => Self::indexed_field_chain_step(execution, base, name, field_span)
+                        .map(|field| field.map(Cow::Borrowed)),
+                    Cow::Owned(base) => Self::indexed_field_chain_step(execution, &base, name, field_span)
+                        .map(|field| field.cloned().map(Cow::Owned)),
                 }
             }
+            _ => Ok(None),
+        }
+    }
+
+    fn indexed_field_chain_step<'value>(
+        execution: &FullExecution<'_>,
+        base: &'value LoweredValue,
+        name: Name,
+        field_span: Span,
+    ) -> Result<Option<&'value LoweredValue>, RuntimeError> {
+        match base {
+            LoweredValue::Record(_) | LoweredValue::Module(_) | LoweredValue::RecordVec(_) => {
+                super::values::indexed_record_field(execution, base, name).map(Some).ok_or_else(|| {
+                    RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
+                })
+            }
+            LoweredValue::Stats {
+                blanks,
+                code,
+                comments,
+            } => lowered_inline_stats_field_value(*blanks, *code, *comments, name.as_str().as_str())
+                .map(|_| None)
+                .ok_or_else(|| {
+                    RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
+                }),
+            LoweredValue::StatsBlob(stats) => lowered_stats_field_value(stats, name.as_str().as_str())
+                .map(|_| None)
+                .ok_or_else(|| {
+                    RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
+                }),
             _ => Ok(None),
         }
     }

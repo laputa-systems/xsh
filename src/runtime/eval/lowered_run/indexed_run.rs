@@ -1941,8 +1941,8 @@ impl Evaluator {
                     unreachable!("field tag has a field view")
                 };
                 let base = base.raw();
-                if let Some(base) = Self::indexed_field_chain_ref(execution, base, slots, span)?
-                    && let Some(value) = values::indexed_record_field_value(execution, base, name)
+                if let Some(value) = self.indexed_field_chain_view(execution, base, slots, span)?
+                    .and_then(|base| values::indexed_record_field_value(execution, &base, name))
                 {
                     return Ok(ControlFlow::Continue(value));
                 }
