@@ -10558,7 +10558,7 @@ impl<'a> FullDecoder<'a> {
         let instruction_range = self.store.driver_instruction_range(step_index)?;
         let owner = driver_owner(step_index)
             .map_err(|_| IrVerifyError::new("binding writer owner is invalid"))?;
-        let decoder = FullDecoder {
+        let mut decoder = FullDecoder {
             unavailable_slot: None,
             store: self.store,
             owner,
@@ -10581,6 +10581,7 @@ impl<'a> FullDecoder<'a> {
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
+        if let Some(prefix) = &self.producer_prefix { prefix.share_owner_structure(&mut decoder)?; }
         let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
         match step.tag {
             FullDriverTag::Let => {

@@ -320,7 +320,15 @@ pub(in crate::runtime::eval::indexed::full) struct ProducerPrefixContext<'a> {
     index: &'a GroundProducerIndex,
 }
 
-impl ProducerPrefixContext<'_> {
+impl<'a> ProducerPrefixContext<'a> {
+    pub(in crate::runtime::eval::indexed::full) fn share_owner_structure(&self, decoder: &mut FullDecoder<'a>) -> Result<(), IrVerifyError> {
+        let evidence = self.index.owners.get(&decoder.owner).ok_or_else(|| IrVerifyError::new("producer prefix owner was not structurally verified"))?;
+        if evidence.range != decoder.instruction_range { return Err(IrVerifyError::new("producer prefix owner range differs from its structural proof")); }
+        decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner: decoder.owner, range: evidence.range.clone(), parents: &evidence.parents, statements: &evidence.statements, children: &evidence.children, siblings: &evidence.siblings });
+        *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
+        Ok(())
+    }
+
     pub(in crate::runtime::eval::indexed::full) fn immutable_function_reference_source(&self, decoder: &FullDecoder<'_>, instruction: usize) -> Result<Option<super::super::ImmutableCallableSource>, IrVerifyError> {
         if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range {
             return Err(IrVerifyError::new("callable source context disagrees with its owner range"));
