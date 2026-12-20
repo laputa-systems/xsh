@@ -73,7 +73,7 @@ pub struct Summary {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// Each worker holds up to 34 open directories.
+    /// Each worker holds up to 34 open directories. Fewer run when the system refuses a thread.
     pub workers: NonZeroUsize,
     pub one_file_system: bool,
 }
@@ -132,24 +132,23 @@ pub fn discover(
 ) -> io::Result<Summary> {
     let top = open_directory(root)?;
     let device = device_of(&top)?;
-    let mut walk = Walk {
+    let walk = Walk {
         judge,
         report,
         options,
         device,
         cancelled,
-        pool: Pool::new(0, Vec::new()),
+        pool: Pool::new(),
         summary: Mutex::default(),
         top,
     };
     let mut worker = Worker::new();
     walk.list(&Arc::new(Directory { parent: None, name: c"".into() }), walk.top.as_fd(), &mut worker)?;
-    walk.pool = Pool::new(options.workers.get(), worker.tasks);
-    walk.summary = Mutex::new(worker.summary);
     std::thread::scope(|scope| {
-        for _ in 0..options.workers.get() {
-            scope.spawn(|| walk.work());
+        for _ in 1..options.workers.get() {
+            walk.pool.start_helper(scope, || walk.work(Worker::new()));
         }
+        walk.work(worker);
     });
     if (walk.cancelled)() {
         return Err(io::ErrorKind::Interrupted.into());
@@ -212,9 +211,8 @@ where
     R: Fn(Found) + Sync,
     C: Fn() -> bool + Sync,
 {
-    fn work(&self) {
+    fn work(&self, mut worker: Worker) {
         let _others = self.pool.close_on_panic();
-        let mut worker = Worker::new();
         while let Some(task) = self.pool.next(&mut worker.tasks) {
             if (self.cancelled)() {
                 self.pool.close();

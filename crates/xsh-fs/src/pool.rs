@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread::Scope;
 
 struct Shared<T> {
     tasks: Vec<T>,
@@ -18,9 +19,10 @@ pub(crate) struct Pool<T> {
 }
 
 impl<T> Pool<T> {
-    pub(crate) fn new(workers: usize, tasks: Vec<T>) -> Self {
+    /// A pool for one worker, the caller, which can start others.
+    pub(crate) fn new() -> Self {
         Self {
-            shared: Mutex::new(Shared { tasks, workers, idle: 0, closed: false }),
+            shared: Mutex::new(Shared { tasks: Vec::new(), workers: 1, idle: 0, closed: false }),
             wake: Condvar::new(),
             waiting: AtomicUsize::new(0),
         }
@@ -30,9 +32,17 @@ impl<T> Pool<T> {
         self.shared.lock().expect("no code that can panic runs under this lock")
     }
 
-    /// Counts a worker that is about to start. Call it from a worker that is still running.
-    pub(crate) fn add_worker(&self) {
+    /// Starts another worker, from one that is still running. The walk goes on with the workers it has
+    /// when the system refuses another thread.
+    pub(crate) fn start_helper<'scope>(
+        &self,
+        scope: &'scope Scope<'scope, '_>,
+        work: impl FnOnce() + Send + 'scope,
+    ) {
         self.lock().workers += 1;
+        if std::thread::Builder::new().spawn_scoped(scope, work).is_err() {
+            self.lock().workers -= 1;
+        }
     }
 
     /// The worker's next task, or `None` once every worker has run dry or the pool is closed.

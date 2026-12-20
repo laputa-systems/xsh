@@ -58,7 +58,7 @@ pub fn empty_directory(root: OwnedFd, access: Access) -> io::Result<()> {
         identity: Identity::of(&rustix::fs::fstat(&root)?),
         unfinished: AtomicUsize::new(0),
     });
-    let walk = Walk { top: root, access, pool: Pool::new(1, Vec::new()), failure: Mutex::new(None) };
+    let walk = Walk { top: root, access, pool: Pool::new(), failure: Mutex::new(None) };
     let mut worker = Worker::new();
     worker.open.push_back((Arc::clone(&top), walk.top.try_clone()?));
     walk.empty(&top, &mut worker)?;
@@ -66,8 +66,7 @@ pub fn empty_directory(root: OwnedFd, access: Access) -> io::Result<()> {
         let mut helpers = 1..WORKERS;
         walk.work(worker, |worker| {
             if worker.removed >= ENTRIES_ALONE && worker.tasks.len() > 1 && helpers.next().is_some() {
-                walk.pool.add_worker();
-                scope.spawn(|| walk.work(Worker::new(), |_| {}));
+                walk.pool.start_helper(scope, || walk.work(Worker::new(), |_| {}));
             }
         });
     });
