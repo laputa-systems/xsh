@@ -83,11 +83,11 @@ pub struct EngineOptions {
 pub struct MountIdentity {
     /// The device that holds the mount.
     pub device: u64,
-    /// The mount identifier reported by `statx`.
+    /// The mount identifier reported by `statx`, or the device on a host that gives each mount its own.
     pub mount_id: u64,
 }
 
-/// Reads the mount identity of an open directory through `statx`.
+/// Reads the mount identity of an open directory.
 pub fn mount_id(fd: BorrowedFd<'_>) -> io::Result<MountIdentity> {
     platform::mount_identity(fd)
 }
@@ -1172,5 +1172,7 @@ use linux as platform;
 
 #[cfg(not(target_os = "linux"))]
 mod unsupported;
+#[cfg(not(target_os = "linux"))]
+pub use unsupported::Session;
 #[cfg(not(target_os = "linux"))]
 use unsupported as platform;

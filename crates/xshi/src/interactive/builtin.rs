@@ -224,6 +224,12 @@ const EPSH_BUILTINS: &[Builtin] = &[
     },
 ];
 
+/// Commands the shell has its own version of on Linux only, because the engine behind them is
+/// Linux-only. Elsewhere the system's programs run.
+pub(super) fn is_system_program(name: &str) -> bool {
+    cfg!(not(target_os = "linux")) && matches!(name, "cp" | "mv" | "rsync")
+}
+
 /// Whether a command name is a builtin in either set.
 pub(super) fn is_builtin(name: &str) -> bool {
     lookup(name).is_some()
@@ -233,7 +239,7 @@ fn lookup(name: &str) -> Option<&'static Builtin> {
     SHELL_BUILTINS
         .iter()
         .chain(EPSH_BUILTINS)
-        .find(|builtin| builtin.name == name)
+        .find(|builtin| builtin.name == name && !is_system_program(name))
 }
 
 /// All builtin names, for completion.
@@ -242,6 +248,7 @@ pub(super) fn all_builtin_names() -> impl Iterator<Item = &'static str> {
         .iter()
         .chain(EPSH_BUILTINS)
         .map(|builtin| builtin.name)
+        .filter(|name| !is_system_program(name))
 }
 
 /// Help text for a builtin, with its own name substituted.

@@ -330,7 +330,7 @@ const PARENT_PROCESS_REFUSAL: &str =
     "requires the original shell process and cannot run in a forked context";
 
 fn parent_process_command(name: &str) -> bool {
-    PARENT_PROCESS_COMMANDS.contains(&name)
+    PARENT_PROCESS_COMMANDS.contains(&name) && !builtin::is_system_program(name)
 }
 
 fn unquoted_word_text(word: &ShellWord) -> Option<&str> {
@@ -4080,6 +4080,9 @@ enum SessionBuiltin {
 }
 
 fn session_builtin_name(name: &str) -> Option<SessionBuiltin> {
+    if builtin::is_system_program(name) {
+        return None;
+    }
     Some(match name {
         "export" => SessionBuiltin::Export,
         "fg" => SessionBuiltin::Fg,

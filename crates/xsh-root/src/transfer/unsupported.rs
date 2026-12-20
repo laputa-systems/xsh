@@ -3,11 +3,74 @@ use std::io;
 use std::os::fd::BorrowedFd;
 use std::path::Path;
 
+use rustix::fs::{self, AtFlags, FileType};
+
 use super::{
-    Boundary, Cancellation, CopyStats, DryRunEntry, EngineOptions, MergeRequest, Metadata,
+    Boundary, Cancellation, CopyStats, DryRunEntry, EngineOptions, EntryIdentity, MergeRequest, Metadata,
     MetadataTarget, MountIdentity, Observation, PathError, PolicyOptions, PolicyRequest, Preflight,
-    Preservation, PublishRequest, SyncProgress, SyncRequest, TreeTransfer,
+    Preservation, PublishRequest, Removal, RemovalError, Retirement, SyncProgress, SyncRequest, Timestamp,
+    TreeTransfer,
 };
+
+/// The removal journal, which no host other than Linux can open.
+pub enum Session {}
+
+impl Session {
+    /// Always returns [`io::ErrorKind::Unsupported`].
+    pub fn start(_root: BorrowedFd<'_>) -> io::Result<Self> {
+        Err(unsupported())
+    }
+
+    /// Never called, because no session exists.
+    pub fn remove(
+        &self,
+        _parent: BorrowedFd<'_>,
+        _request: Retirement,
+        _authorize: impl FnMut(Boundary, BorrowedFd<'_>, &OsStr) -> io::Result<()>,
+    ) -> Result<Removal, RemovalError> {
+        match *self {}
+    }
+
+    /// Never called, because no session exists.
+    pub fn remove_batch(
+        &self,
+        _parent: BorrowedFd<'_>,
+        _requests: Vec<Retirement>,
+        _authorize: impl FnMut(Boundary) -> io::Result<()>,
+    ) -> Vec<Result<Removal, RemovalError>> {
+        match *self {}
+    }
+
+    /// Never called, because no session exists.
+    pub fn recovery_required(&self) -> bool {
+        match *self {}
+    }
+
+    /// Never called, because no session exists.
+    pub fn finish(&self) -> io::Result<()> {
+        match *self {}
+    }
+}
+
+#[allow(clippy::cast_sign_loss, reason = "the cast matches std's MetadataExt::dev")]
+fn observation(stat: &fs::Stat) -> Observation {
+    let timestamp = |seconds, nanoseconds| Timestamp { seconds, nanoseconds: nanoseconds as u32 };
+    Observation {
+        identity: EntryIdentity {
+            device: stat.st_dev as u64,
+            inode: stat.st_ino,
+            kind: crate::mutate::file_kind(FileType::from_raw_mode(stat.st_mode)),
+        },
+        mode: u32::from(stat.st_mode & 0o7777),
+        uid: stat.st_uid,
+        gid: stat.st_gid,
+        links: u64::from(stat.st_nlink),
+        size: u64::try_from(stat.st_size).unwrap_or(0),
+        atime: timestamp(stat.st_atime, stat.st_atime_nsec),
+        mtime: timestamp(stat.st_mtime, stat.st_mtime_nsec),
+        ctime: timestamp(stat.st_ctime, stat.st_ctime_nsec),
+    }
+}
 
 fn unsupported() -> io::Error {
     io::Error::new(
@@ -55,16 +118,17 @@ pub(super) fn apply_deferred_flags(
     Err(unsupported())
 }
 
-pub(super) fn observe(_parent: BorrowedFd<'_>, _name: &OsStr) -> io::Result<Observation> {
-    Err(unsupported())
+pub(super) fn observe(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<Observation> {
+    Ok(observation(&fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?))
 }
 
-pub(super) fn observe_fd(_fd: BorrowedFd<'_>) -> io::Result<Observation> {
-    Err(unsupported())
+pub(super) fn observe_fd(fd: BorrowedFd<'_>) -> io::Result<Observation> {
+    Ok(observation(&fs::fstat(fd)?))
 }
 
-pub(super) fn mount_identity(_fd: BorrowedFd<'_>) -> io::Result<MountIdentity> {
-    Err(unsupported())
+pub(super) fn mount_identity(fd: BorrowedFd<'_>) -> io::Result<MountIdentity> {
+    let device = observe_fd(fd)?.identity.device;
+    Ok(MountIdentity { device, mount_id: device })
 }
 
 pub(super) fn worker_count(_options: &EngineOptions) -> io::Result<usize> {
