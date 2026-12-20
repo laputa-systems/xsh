@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 550
+Next: 551
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -255,7 +255,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-549 · P3 · A method called on a list comprehension can fail to lower
+### XSH-550 · P3 · A method called on a list comprehension can fail to lower
 
 - **Area:** Runtime, lowering
 - **Where:** `src/runtime/eval/indexed/full.rs` ("checked method has no exact receiver type")
