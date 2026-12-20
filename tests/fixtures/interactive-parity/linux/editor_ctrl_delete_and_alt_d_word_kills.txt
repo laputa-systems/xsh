@@ -18,6 +18,7 @@
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 two
 == frame yanked cursor=3,23
 |testuser@<HOST> ~ $ echo alpha
 |alpha

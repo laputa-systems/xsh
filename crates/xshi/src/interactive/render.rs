@@ -123,6 +123,37 @@ fn restore_cursor_smart(tw: &mut TermWriter, region: RenderedRegion, rows_up_fro
     }
 }
 
+fn write_text(tw: &mut TermWriter, s: &str) {
+    if !s.chars().any(char::is_control) {
+        tw.write_str(s);
+        return;
+    }
+    let mut buf = [0u8; 4];
+    for c in s.chars() {
+        tw.write_str(super::line::display_char(c).encode_utf8(&mut buf));
+    }
+}
+
+/// Write `segment`, which starts at byte `offset` of the line, with the parts
+/// of `spans` that fall inside it styled.
+fn write_highlighted(tw: &mut TermWriter, segment: &str, offset: usize, spans: &[super::highlight::Span]) {
+    let end = offset + segment.len();
+    let mut written = offset;
+    for span in spans.iter().filter(|span| span.end > offset && span.start < end) {
+        let start = span.start.max(written);
+        let stop = span.end.min(end);
+        if start >= stop {
+            continue;
+        }
+        write_text(tw, &segment[written - offset..start - offset]);
+        tw.write_str(span.style.sgr());
+        write_text(tw, &segment[start - offset..stop - offset]);
+        tw.write_str("\x1b[0m");
+        written = stop;
+    }
+    write_text(tw, &segment[written - offset..]);
+}
+
 fn write_history_row(
     tw: &mut TermWriter,
     text: &str,
@@ -153,7 +184,7 @@ fn write_history_row(
             }
         }
         let mut buf = [0u8; 4];
-        tw.write_str(ch.encode_utf8(&mut buf));
+        tw.write_str(super::line::display_char(ch).encode_utf8(&mut buf));
     }
     if in_match {
         tw.write_str("\x1b[0m");
@@ -260,8 +291,7 @@ struct CompletionGridLayout {
 /// Optional display hints for render_line.
 #[derive(Default)]
 pub struct RenderOpts<'a> {
-    /// Color the command word: Some(true) = green, Some(false) = red, None = no color.
-    pub cmd_color: Option<bool>,
+    pub(super) highlights: &'a [super::highlight::Span],
     /// Autosuggestion ghost text to show after the cursor.
     pub suggestion: &'a str,
 }
@@ -530,23 +560,12 @@ pub fn render_line(
 
     tw.write_str(prompt);
 
-    // Write line text with optional command-word coloring
-    match opts.cmd_color {
-        Some(valid) => {
-            let color = if valid { "\x1b[32m" } else { "\x1b[31m" };
-            let first_end = text.find(|c: char| c.is_whitespace()).unwrap_or(text.len());
-            tw.write_str(color);
-            tw.write_str(&text[..first_end]);
-            tw.write_str("\x1b[0m");
-            tw.write_str(&text[first_end..]);
-        }
-        None => tw.write_str(text),
-    }
+    write_highlighted(tw, text, 0, opts.highlights);
 
     // Autosuggestion ghost text (dim gray, after line content)
     if !opts.suggestion.is_empty() {
         tw.write_str("\x1b[38;5;8m");
-        tw.write_str(opts.suggestion);
+        write_text(tw, opts.suggestion);
         tw.write_str("\x1b[0m");
     }
 
@@ -579,29 +598,16 @@ fn render_line_multiline(
     let layout = layout_multiline_prompt(prompt_display_len, line, cols);
     begin_region_render(tw, prev, layout.region);
 
+    let mut offset = 0;
     for (i, segment) in text.split('\n').enumerate() {
         if i == 0 {
             tw.write_str(prompt);
-
-            // Command-word coloring on first line
-            match opts.cmd_color {
-                Some(valid) => {
-                    let color = if valid { "\x1b[32m" } else { "\x1b[31m" };
-                    let first_end = segment
-                        .find(|c: char| c.is_whitespace())
-                        .unwrap_or(segment.len());
-                    tw.write_str(color);
-                    tw.write_str(&segment[..first_end]);
-                    tw.write_str("\x1b[0m");
-                    tw.write_str(&segment[first_end..]);
-                }
-                None => tw.write_str(segment),
-            }
         } else {
             tw.write_str("\r\n");
             tw.write_str(cont_prompt);
-            tw.write_str(segment);
         }
+        write_highlighted(tw, segment, offset, opts.highlights);
+        offset += segment.len() + 1;
     }
 
     if layout.needs_forced_wrap {
@@ -751,7 +757,7 @@ fn write_completion_name(
             break;
         }
         let mut buf = [0u8; 4];
-        tw.write_str(ch.encode_utf8(&mut buf));
+        tw.write_str(super::line::display_char(ch).encode_utf8(&mut buf));
         written += w;
     }
 
@@ -766,7 +772,7 @@ fn write_completion_name(
         && written < max_width
     {
         let mut buf = [0u8; 4];
-        tw.write_str(ch.encode_utf8(&mut buf));
+        tw.write_str(super::line::display_char(ch).encode_utf8(&mut buf));
         written += 1;
     }
 
@@ -878,7 +884,7 @@ pub fn render_history_pager_cached(
     tw.write_str("\x1b[1m"); // bold
     tw.write_str(prefix);
     tw.write_str("\x1b[0m");
-    tw.write_str(query);
+    write_text(tw, query);
 
     if layout.needs_forced_wrap {
         tw.write_str(" \r");
@@ -988,7 +994,7 @@ pub fn render_dir_picker(
                 }
                 col += w;
                 let mut buf = [0u8; 4];
-                tw.write_str(ch.encode_utf8(&mut buf));
+                tw.write_str(super::line::display_char(ch).encode_utf8(&mut buf));
             }
         } else {
             for ch in dir.chars() {
@@ -998,7 +1004,7 @@ pub fn render_dir_picker(
                 }
                 col += w;
                 let mut buf = [0u8; 4];
-                tw.write_str(ch.encode_utf8(&mut buf));
+                tw.write_str(super::line::display_char(ch).encode_utf8(&mut buf));
             }
         }
 
@@ -1035,6 +1041,39 @@ mod tests {
 
     fn render_simple(prompt: &str, text: &str, cols: u16) -> (RenderedRegion, Vec<u8>) {
         render_with_suggestion(prompt, text, "", cols)
+    }
+
+    #[test]
+    fn highlighted_spans_are_styled_and_control_bytes_stay_neutralized() {
+        use super::super::highlight::{Span, Style};
+        let mut tw = TermWriter::new();
+        let line = make_line("ls\u{1b}x | wc");
+        let highlights = [
+            Span { start: 0, end: 4, style: Style::KnownCommand },
+            Span { start: 5, end: 6, style: Style::Operator },
+            Span { start: 7, end: 9, style: Style::UnknownCommand },
+        ];
+        let opts = RenderOpts { highlights: &highlights, ..Default::default() };
+        render_line(&mut tw, "$ ", 2, &line, 80, RenderedRegion::default(), &opts);
+        let out = String::from_utf8(tw.as_bytes().to_vec()).unwrap();
+        let escape = super::super::line::display_char('\u{1b}');
+        assert!(out.contains(&format!("\x1b[32mls{escape}x\x1b[0m \x1b[36m|\x1b[0m \x1b[31mwc\x1b[0m")), "{out:?}");
+    }
+
+    #[test]
+    fn multiline_highlights_follow_line_offsets() {
+        use super::super::highlight::{Span, Style};
+        let mut tw = TermWriter::new();
+        let line = make_line("echo a |\ngrep b");
+        let highlights = [
+            Span { start: 0, end: 4, style: Style::KnownCommand },
+            Span { start: 7, end: 8, style: Style::Operator },
+            Span { start: 9, end: 13, style: Style::KnownCommand },
+        ];
+        let opts = RenderOpts { highlights: &highlights, ..Default::default() };
+        render_line(&mut tw, "$ ", 2, &line, 80, RenderedRegion::default(), &opts);
+        let out = String::from_utf8(tw.as_bytes().to_vec()).unwrap();
+        assert!(out.contains("\x1b[32mecho\x1b[0m a \x1b[36m|\x1b[0m\r\n  \x1b[32mgrep\x1b[0m b"), "{out:?}");
     }
 
     fn render_with_suggestion(

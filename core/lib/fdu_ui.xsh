@@ -313,6 +313,8 @@ pure title_text(view: View, columns: Int) -> Str {
   var text = " fdu"
   if view.read_only {
     text += " · read only"
+  } else if view.pending != null {
+    text += " · fast delete · concurrent replacements may be deleted"
   }
   if view.size_mode == .Apparent {
     text += " · apparent sizes"

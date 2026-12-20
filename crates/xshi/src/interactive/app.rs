@@ -8,6 +8,7 @@ use super::builtin;
 use super::config::{load_config, load_config_path, load_profile};
 use super::denv::{self, DenvCommand};
 use super::history::History;
+use super::input::InputReader;
 use super::repl::{self, ReadResult, Ui};
 use super::session::{
     InteractiveJob, InteractiveJobProcess, Session, set_env_bytes, stdio_is_tty,
@@ -191,13 +192,13 @@ pub fn run_with_options(options: RunOptions) -> i32 {
         -1
     };
     let mut ui = Ui::new(signal_fd);
+    let mut reader = InputReader::new(signal_fd);
     let mut line = String::new();
 
     loop {
         session.history.sync();
-        reap_interactive_job(&mut session, &mut stderr);
         let command = if options.require_tty {
-            match repl::read_line(&mut session, &mut ui) {
+            match repl::read_line(&mut session, &mut ui, &mut reader) {
                 ReadResult::Line(command) => command,
                 ReadResult::Empty => continue,
                 ReadResult::Exit => {
@@ -287,6 +288,7 @@ fn is_whole_line_builtin(name: &str) -> bool {
             | "denv"
             | "exit"
             | "fg"
+            | "pk"
             | "rmrf"
             | "xshi-dump"
             | "z"
@@ -294,6 +296,14 @@ fn is_whole_line_builtin(name: &str) -> bool {
             | "which"
             | "type"
     )
+}
+
+/// The text of one shell word, or `None` when it contains an expansion.
+pub(super) fn static_word(source: &str) -> Option<String> {
+    match lex_shell(source).ok()?.as_slice() {
+        [ShellToken::Word(word)] => static_word_text(word),
+        _ => None,
+    }
 }
 
 fn static_word_text(word: &ShellWord) -> Option<String> {
@@ -478,7 +488,7 @@ fn nested_command_refusal(words: &[ShellWord]) -> Option<String> {
         if matches!(name.as_str(), "-v" | "-V") {
             return None;
         }
-        if builtin::is_refused_builtin(&name) {
+        if builtin::is_refused_builtin(name) {
             return Some(format!("`{name}` is not supported"));
         }
         if is_whole_line_builtin(name) {
@@ -748,7 +758,7 @@ fn handle_submitted_line(
 fn is_intercepted_line(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or("");
     match first {
-        "alias" | "history" | "denv" | "fg" | "z" | "w" | "which" | "type" | "cd" | "rmrf" | "fdu" => {
+        "alias" | "history" | "denv" | "fg" | "z" | "w" | "which" | "type" | "cd" | "rmrf" | "fdu" | "pk" => {
             is_simple_word_line(line)
         }
         _ => false,
@@ -2313,28 +2323,19 @@ fn execute_fg_builtin(session: &mut Session, _args: &[String]) -> CommandOutput 
             policy_refused: false,
         };
     };
-    if let InteractiveJobProcess::Single(child) = &mut job.process {
-        match poll_managed(child) {
-            Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => {
-                let stderr = text_bytes(format!(
-                    "xshi: completed: {} (pid={}, {})\n",
-                    job.command,
-                    child.pid,
-                    process_status_label(&status)
-                ));
-                return status_command_output(status, stderr);
-            }
-            Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => {}
-            Err(error) => {
-                return CommandOutput {
-                    status: 1,
-                    stdout: Vec::new(),
-                    stderr: text_bytes(format!("xshi: fg: {}\n", error.message)),
-                    process_status: Some(ProcessStatus::exited(1)),
-                    history_source: None,
-                    policy_refused: false,
-                };
-            }
+    match completed_job_status(&mut job) {
+        Ok(Some(status)) => return status_command_output(status, Vec::new()),
+        Ok(None) => {}
+        Err(error) => {
+            session.job = Some(job);
+            return CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: text_bytes(format!("xshi: fg: cannot inspect job: {}\n", error.message)),
+                process_status: Some(ProcessStatus::exited(1)),
+                history_source: None,
+                policy_refused: false,
+            };
         }
     }
 
@@ -2402,6 +2403,19 @@ fn resume_job(job: &mut InteractiveJob) {
     match &mut job.process {
         InteractiveJobProcess::Single(_) => group.signal(libc::SIGCONT),
         InteractiveJobProcess::Pipeline(pipeline) => pipeline.resume(),
+    }
+}
+
+/// The status of a suspended job that has already ended, without waiting.
+fn completed_job_status(job: &mut InteractiveJob) -> Result<Option<ProcessStatus>, RunError> {
+    match &mut job.process {
+        InteractiveJobProcess::Single(child) => Ok(match poll_managed(child)? {
+            ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => Some(status),
+            ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning => None,
+        }),
+        InteractiveJobProcess::Pipeline(pipeline) => {
+            Ok(pipeline.poll_terminated()?.then(|| pipeline.status()))
+        }
     }
 }
 
@@ -2685,44 +2699,6 @@ fn read_shebang_interpreter(path: &Path) -> Option<String> {
     Some(interpreter.to_string())
 }
 
-fn reap_interactive_job(session: &mut Session, stderr: &mut dyn Write) {
-    let Some(job) = session.job.as_mut() else {
-        return;
-    };
-    // Only a single child has a nonblocking waiter; a suspended pipeline has
-    // no running stage to observe, so `fg` reports its state instead.
-    let InteractiveJobProcess::Single(child) = &mut job.process else {
-        return;
-    };
-    match poll_managed(child) {
-        Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => {}
-        Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => {
-            let command = job.command.clone();
-            let pid = child.pid;
-            let label = process_status_label(&status);
-            let _ = writeln!(stderr, "xshi: completed: {command} (pid={pid}, {label})");
-            session.job = None;
-        }
-        Err(error) => {
-            let command = job.command.clone();
-            let _ = writeln!(
-                stderr,
-                "xshi: job wait failed for {command}: {}",
-                error.message
-            );
-            session.job = None;
-        }
-    }
-}
-
-fn process_status_label(status: &ProcessStatus) -> String {
-    match status.kind {
-        ProcessStatusKind::Exit => format!("exit={}", status.code.unwrap_or(1)),
-        ProcessStatusKind::Signal => format!("signal={}", status.code.unwrap_or(0)),
-        ProcessStatusKind::Exec => "exec-failure".to_string(),
-    }
-}
-
 fn terminal_attrs() -> Option<Termios> {
     rtermios::tcgetattr(rustix::stdio::stdin()).ok()
 }
@@ -2801,12 +2777,20 @@ fn external_invocation(
     };
     let mut env = session.env.clone();
     env.extend(env_overlay.clone());
+    let worker = super::worker::flag(target.as_bytes());
+    let executable = match worker {
+        Some(_) => std::env::current_exe()
+            .map_err(|error| ExpansionError::usage(format!("cannot find the xshi executable: {error}")))?
+            .into_os_string()
+            .into_vec(),
+        None => target.as_bytes().to_vec(),
+    };
     Ok(ProcessInvocation {
-        target: target.as_bytes().to_vec(),
+        target: executable,
         argv0: target.as_bytes().to_vec(),
-        argv: argv
-            .iter()
-            .skip(1)
+        argv: worker
+            .into_iter()
+            .chain(argv.iter().skip(1).map(String::as_str))
             .map(|arg| arg.as_bytes().to_vec())
             .collect(),
         cwd: session.cwd.clone(),
@@ -3081,10 +3065,10 @@ fn is_glob_meta(ch: char) -> bool {
 }
 
 /// Accumulates the fields of one shell word. Literal text and quoted
-/// expansions extend the current field; unquoted expansions split on white
-/// space, so an empty one can vanish entirely.
-#[derive(Default)]
+/// expansions extend the current field; unquoted expansions split on the
+/// characters of `IFS`, so an empty one can vanish entirely.
 struct FieldBuilder {
+    separators: String,
     fields: Vec<Field>,
     text: String,
     pattern: String,
@@ -3092,6 +3076,19 @@ struct FieldBuilder {
 }
 
 impl FieldBuilder {
+    fn new(session: &Session) -> Self {
+        let separators = session
+            .var(b"IFS")
+            .map_or_else(|| " \t\n".to_owned(), |value| String::from_utf8_lossy(value).into_owned());
+        Self {
+            separators,
+            fields: Vec::new(),
+            text: String::new(),
+            pattern: String::new(),
+            started: false,
+        }
+    }
+
     fn literal(&mut self, text: &str, quoted: bool) {
         if text.is_empty() {
             self.started |= quoted;
@@ -3114,13 +3111,28 @@ impl FieldBuilder {
             return;
         }
         let mut buffer = [0_u8; 4];
-        for ch in value.chars() {
-            if matches!(ch, ' ' | '\t' | '\n') {
-                self.end_field();
-            } else {
+        let mut chars = value.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if !self.separators.contains(ch) {
                 self.literal(ch.encode_utf8(&mut buffer), false);
+                continue;
             }
+            if ch.is_whitespace() {
+                self.end_field();
+                self.skip_blank_separators(&mut chars);
+                if chars.next_if(|next| self.separators.contains(*next)).is_none() {
+                    continue;
+                }
+            } else {
+                self.started = true;
+                self.end_field();
+            }
+            self.skip_blank_separators(&mut chars);
         }
+    }
+
+    fn skip_blank_separators(&self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        while chars.next_if(|ch| ch.is_whitespace() && self.separators.contains(*ch)).is_some() {}
     }
 
     fn end_field(&mut self) {
@@ -3164,7 +3176,7 @@ fn expand_fields(
     word: &ShellWord,
     split: bool,
 ) -> Result<Vec<Field>, ExpansionError> {
-    let mut builder = FieldBuilder::default();
+    let mut builder = FieldBuilder::new(session);
     let mut first = true;
     for part in &word.parts {
         match part {
@@ -4227,7 +4239,7 @@ fn command_description(
 ) -> i32 {
     use io::Write as _;
     if builtin::is_refused_builtin(name) {
-        if verbose { writeln!(stderr, "xshi: {name}: not found").ok(); }
+        if verbose { writeln!(stderr, "{name}: not found").ok(); }
         return 1;
     }
     let builtin = builtin::is_builtin(name) || is_builtin_name(name) || internal_command_name(name).is_some();
@@ -4256,7 +4268,7 @@ fn command_description(
         }
         return 0;
     }
-    if verbose { writeln!(stderr, "xshi: {name}: not found").ok(); }
+    if verbose { writeln!(stderr, "{name}: not found").ok(); }
     1
 }
 

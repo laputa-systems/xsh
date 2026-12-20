@@ -473,10 +473,27 @@ parity!(
         sh.line("echo still-$?");
         sh.frame("after_kill");
         sh.line("fg");
-        sh.wait_screen_contains("resuming:");
-        sh.frame("resumed");
+        sh.frame("reaped");
         sh.line("echo after-fg-$?");
         sh.frame("after_fg");
+    }
+);
+
+parity!(
+    fg_reaps_a_stopped_command_killed_from_outside,
+    Fixture::new().executable("bin/held", "#!/bin/sh\necho $$ > pid\necho ready\nread unused\n"),
+    |sh: &mut Live| {
+        sh.line_until("./bin/held", "ready");
+        sh.keys_to_prompt(key::CTRL_Z);
+        sh.line("kill -9 $(cat pid)");
+        sh.line("echo still-$?");
+        sh.line("c");
+        sh.line("fg");
+        sh.frame("reaped");
+        sh.line("echo after-fg-$?");
+        sh.frame("after_fg");
+        sh.line("fg");
+        sh.frame("no_job");
     }
 );
 

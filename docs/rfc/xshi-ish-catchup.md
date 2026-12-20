@@ -1,10 +1,43 @@
 # RFC: xshi ↔ ish catch-up inventory
 
 Status: historical inventory with a current implementation record below.
-The canonical reference is `/home/josh/d/ish` at `c30a151`.
+The canonical reference is [ish](https://github.com/joshuarli/ish) at `90ba1f58d3fd`.
 The original inventory used `6d73dd8aedf87119374ca70c1fcb36ab52cac8f5`
 against XSH base `ff5726f6c4f84c34c5e7eb5ccb0d79cc9234f73c` on 2026-11-09.
 Contract: [SPEC-INTERACTIVE](../SPEC-INTERACTIVE.md).
+
+## Resumption on 2026-12-20
+
+`xshi` now follows ish from `c30a151` to `90ba1f58d3fd`. On Linux, all 373
+parity and harness tests pass, with every golden recorded from that ish in the
+same run. [COVERAGE](../../tests/fixtures/interactive-parity/COVERAGE.md) maps
+each new ish test.
+
+Ported: input coloring, Git and builtin-option completion, OSC 7501, the single
+input parser, directory ages, `fdu --summary` child lines, field splitting on
+`IFS`, `fz`, `pk`, `dotenv_if_exists`, silent reaping of an ended job by `fg`,
+and transfers into a final symlink to a directory. `dotenv_if_exists` was
+already in `c30a151` and had been missed.
+
+`fz` and `pk` run as child processes of the `xshi` binary. ish runs `pk` in the
+shell process and hands `fz` the input its editor had already read. `xshi` reads
+one byte at a time, so nothing has to be handed over, and job control already
+restores the terminal.
+
+[SPEC-INTERACTIVE](../SPEC-INTERACTIVE.md#1-reference-shell-and-deviations)
+lists the differences that remain. The largest is `ish -c`, which accepts full
+shell syntax. Matching it needs a second evaluator in `xshi`.
+
+Recording provenance:
+
+- Image: `oci.17166969.xyz/xsh/test@sha256:dab9277ced46529d1845ade78b6b7e82761790f898fc2bdbf4114cbb26e401c5`,
+  linux/arm64, host name `sentry`.
+- ish source: `90ba1f58d3fd`, built in that image.
+- ish executable SHA-256:
+  `a5a47a7989223319747008e38e031ed5590f4139705014529933cbc60bfccfb6`.
+
+macOS goldens stay owner-deferred. Against a live ish on macOS, the scenarios
+that still differ are the transfer builtins, which need Linux.
 
 ## Resumption on 2026-11-12
 

@@ -65,6 +65,31 @@ parity!(
 );
 
 parity!(
+    denv_dotenv_if_exists_uses_approved_file_and_revokes_edits,
+    Fixture::new()
+        .size(24, 200)
+        .file("project/.envrc", "dotenv_if_exists\nexport DENV_SEEN=$DENV_OPTIONAL\n")
+        .file("project/.env", "DENV_OPTIONAL=first\n")
+        .allow_envrc("project/.envrc")
+        .allow_envrc("project/.env"),
+    |sh: &mut Live| {
+        sh.line("cd project");
+        sh.line("echo $DENV_SEEN");
+        sh.frame("loaded");
+        sh.line("echo DENV_OPTIONAL=second > .env");
+        sh.line("denv reload");
+        sh.line("echo =$DENV_SEEN=");
+        sh.frame("blocked");
+        sh.line("denv allow");
+        sh.line("echo $DENV_SEEN");
+        sh.frame("reapproved");
+        sh.line("echo 'dotenv_if_exists ../other || true' > .envrc");
+        sh.line("denv allow");
+        sh.frame("other_path");
+    }
+);
+
+parity!(
     denv_exit_removes_the_active_record,
     Fixture::new()
         .size(24, 200)

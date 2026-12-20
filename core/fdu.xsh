@@ -17,11 +17,12 @@ use core.lib.tui_surface
 use core.lib.tui_terminal
 use lib.gnu
 
+enum Mode { Automatic, Summary, Interactive }
+
 type Options = {
   read_only: Bool,
   apparent: Bool,
-  interactive: Bool,
-  summary: Bool,
+  mode: Mode,
   excludes: List[Path],
   target: Path,
   target_name: Bytes,
@@ -56,13 +57,12 @@ type Handled = {app: App, quit: Bool}
 
 type Drawn = {app: App, screen: tui_surface.CellScreen}
 
-const USAGE = "Usage: fdu [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes.\n\nThe scan never follows symbolic links and does not cross mount boundaries.\nAn excluded PATH is relative to the scanned root and names one exact entry.\nDeletion is permanent and per entry: a directory is removed only when every\nentry in it was removed. --read-only disables deletion.\n"
+const USAGE = "Usage: fdu [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes.\n\nThe scan never follows symbolic links and does not cross mount boundaries.\nAn excluded PATH is relative to the scanned root and names one exact entry.\nDeletion is permanent and per entry: a directory is removed only when every\nentry in it was removed. A replacement made after the scan may be deleted.\n--read-only disables deletion. Without a terminal, fdu prints the summary.\n"
 
 proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   var read_only = false
   var apparent = false
-  var interactive_mode = false
-  var summary = false
+  var mode: Mode = Automatic
   var target = null
   var target_name = b"."
   var positional_only = false
@@ -89,11 +89,17 @@ proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
           continue
         }
         if raw == "--summary" {
-          summary = true
+          guard mode != Interactive else {
+            return Err(error.failure("--summary and --interactive cannot be used together"))
+          }
+          mode = Summary
           continue
         }
         if raw == "--interactive" {
-          interactive_mode = true
+          guard mode != Summary else {
+            return Err(error.failure("--summary and --interactive cannot be used together"))
+          }
+          mode = Interactive
           continue
         }
         if raw == "-x" or raw == "--exclude" {
@@ -122,8 +128,7 @@ proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   {
     read_only: read_only,
     apparent: apparent,
-    interactive: interactive_mode,
-    summary: summary,
+    mode: mode,
     excludes: excludes,
     target: target ?? p".",
     target_name: target_name,
@@ -636,25 +641,85 @@ proc interactive(app: App) [env, fs, process, io, time, error] {
   Ok()
 }
 
+pure summary_size(size: Int) -> Str {
+  return f"{size}B" when size < 1024
+  let units = ["B", "K", "M", "G", "T", "P", "E"]
+  var divisor = 1024
+  var unit = 1
+  var tenths = (size * 10 + divisor / 2) / divisor
+  while tenths >= 10240 and unit < units.len() - 1 {
+    divisor *= 1024
+    unit += 1
+    tenths = (size * 10 + divisor / 2) / divisor
+  }
+  let fraction = if tenths % 10 == 0 { "" } else { f".{tenths % 10}" }
+  f"{tenths / 10}{fraction}{units[unit]}"
+}
+
+proc warn_omitted(tree: model.Tree) [io, error] {
+  var unread = 0
+  var mounts = 0
+  var aliases = 0
+  for node in tree.nodes {
+    match node.state {
+      model.Mount => mounts += 1
+      model.Alias => aliases += 1
+      else => if node.error != null { unread += 1 }
+    }
+  }
+  if unread != 0 {
+    eprint f"fdu: warning: skipped {unread} entries after errors; size totals may be incomplete"
+  }
+  if mounts != 0 {
+    eprint f"fdu: warning: excluded {mounts} filesystem or mount boundaries; totals omit their contents"
+  }
+  if aliases != 0 {
+    eprint f"fdu: warning: skipped {aliases} unsupported directory aliases; affected totals omit their contents"
+  }
+}
+
+proc print_summary(tree: model.Tree, apparent: Bool) [io, error] {
+  warn_omitted(tree)
+  let mode = if apparent { ui.Apparent } else { ui.Allocated }
+  let directories = [id for id in ui.list_rows(tree, tree.root, ui.Size, mode) if tree.nodes[id].kind == .Directory]
+  let excluded = [id for id in directories if tree.nodes[id].state in [model.Mount, model.Alias]]
+  for id in directories {
+    let node = tree.nodes[id]
+    if node.state not in [model.Mount, model.Alias] {
+      print f"{summary_size(ui.size_of(node, mode))}\t{quoted_name(node.name)}"
+    }
+  }
+  for id in excluded {
+    let node = tree.nodes[id]
+    let label = if node.state == .Mount { "MOUNT BOUNDARY" } else { "UNSUPPORTED DIRECTORY ALIAS" }
+    print f"{label}\t{quoted_name(node.name)}"
+  }
+}
+
+pure quoted_name(name: Bytes) -> Str {
+  let text = tui_surface.escape_name(name).replace("\"", with: "\\\"")
+  f"\"{text}\""
+}
+
 proc main(...argv: List[Str]) [env, fs, process, io, time, error] {
   let options = parse_options(argv) ?? { |failure|
     gnu.error(failure.message)
     eprint $USAGE
     exit 2
   }
+  let terminal = unix.isatty(0) and unix.isatty(1)
+  if options.mode == Interactive and ! terminal {
+    gnu.error("--interactive requires terminal input and output")
+    exit 1
+  }
+  let browses = options.mode == Interactive or (options.mode == Automatic and terminal)
   let tree = fdu_scan.tree(options.target, excludes: options.excludes, name: options.target_name) ?? { |failure|
     gnu.error(failure.message)
     exit 1
   }
-  if options.summary {
-    let root = tree.nodes[tree.root]
-    let size = if options.apparent { root.apparent } else { root.allocated }
-    print f"{tui_surface.format_size(size)}\t{options.target}"
+  if ! browses {
+    print_summary(tree, options.apparent)
     return
-  }
-  if ! unix.isatty(0) or ! unix.isatty(1) {
-    gnu.error("--interactive requires terminal input and output")
-    exit 1
   }
   let app = initial_app(tree, options.target, options.target_name, options.excludes, options.read_only, options.apparent)
   interactive(app)

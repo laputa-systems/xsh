@@ -45,6 +45,8 @@ mod fdu;
 #[path = "parity/fs.rs"]
 mod fs;
 #[path = "parity/history.rs"] mod history;
+#[path = "parity/pickers.rs"]
+mod pickers;
 #[path = "parity/scenarios.rs"]
 mod scenarios;
 
@@ -689,9 +691,10 @@ impl Live {
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("XSHI_PROFILE_PATH", "/dev/null")
             .env("XSHI_HOSTNAME", PINNED_HOST)
-            // ish's OSC 133 prompt markers are outside xterm-minimal-v1; its
-            // own PTY suite suppresses them with this variable.
-            .env("ISH_TEST_SUPPRESS_OSC133", "1");
+            // The OSC 133 and OSC 7501 reports are outside xterm-minimal-v1;
+            // ish's own PTY suite suppresses them with these variables.
+            .env("ISH_TEST_SUPPRESS_OSC133", "1")
+            .env("ISH_TEST_SUPPRESS_OSC7501", "1");
         for arg in &launch.args {
             command = command.arg(arg);
         }
@@ -705,7 +708,8 @@ impl Live {
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("XSHI_PROFILE_PATH", "/dev/null")
             .env("XSHI_HOSTNAME", PINNED_HOST)
-            .env("ISH_TEST_SUPPRESS_OSC133", "1");
+            .env("ISH_TEST_SUPPRESS_OSC133", "1")
+            .env("ISH_TEST_SUPPRESS_OSC7501", "1");
         for (name, value) in &launch.env {
             environment = environment.env(name, value);
         }

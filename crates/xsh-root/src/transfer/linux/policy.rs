@@ -423,10 +423,12 @@ fn exact_destination(
     let Ok(destination_root) = EntryRoot::establish(cwd, destination, Requirement::Existing) else {
         return destination.to_path_buf();
     };
-    if !destination_root
-        .observed
-        .is_some_and(|observed| observed.identity.kind == FileKind::Directory)
-    {
+    let is_container = match destination_root.observed.map(|observed| observed.identity.kind) {
+        Some(FileKind::Directory) => true,
+        Some(FileKind::Symlink) => destination_root.open_directory_following_final().is_ok(),
+        _ => false,
+    };
+    if !is_container {
         return destination.to_path_buf();
     }
     let Ok(name) = into_basename(source) else {
