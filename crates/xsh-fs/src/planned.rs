@@ -81,8 +81,10 @@ pub fn plan(tree: &Tree, chosen: &[NodeId]) -> Plan {
     let mut planned = FxHashSet::default();
     for &id in chosen {
         if wanted.contains(&id) && !covered(id, &wanted) && planned.insert(id) {
-            plan.roots.push(id);
             plan.add(tree, id);
+            if plan.actions[id.index()] != Action::Keep {
+                plan.roots.push(id);
+            }
         }
     }
     for id in (0..tree.len()).filter_map(NodeId::from_index) {
@@ -171,17 +173,17 @@ fn next_live_sibling(tree: &Tree, id: NodeId) -> Option<NodeId> {
 /// # Errors
 ///
 /// Returns an error when `cancelled` returned true. The tree then no longer matches the filesystem.
-pub fn remove(tree: &mut Tree, location: &Path, plan: Plan, cancelled: impl Fn() -> bool) -> io::Result<Outcome> {
+pub fn remove(tree: &mut Tree, location: &Path, plan: Plan, cancelled: impl Fn() -> bool + Sync) -> io::Result<Outcome> {
     let Plan { roots, actions, entries, .. } = plan;
     let actions = Actions(actions.into_iter().map(|action| AtomicU8::new(action as u8)).collect());
     let stop = AtomicBool::new(false);
-    let own_check = || {
+    let stopped = || {
         if cancelled() {
             stop.store(true, Ordering::Relaxed);
         }
         stop.load(Ordering::Relaxed)
     };
-    let mut removal = Removal::new(tree, location, &actions, &own_check);
+    let mut removal = Removal::new(tree, location, &actions, &stopped);
     let mut failed = Vec::new();
     let mut outcome = Outcome::default();
     if entries >= WORTH_SPLITTING as usize {
@@ -191,10 +193,9 @@ pub fn remove(tree: &mut Tree, location: &Path, plan: Plan, cancelled: impl Fn()
             let helpers: Vec<_> = (1..WORKERS)
                 .filter_map(|_| {
                     let tree = removal.tree;
-                    let (actions, parts, next, stop) = (&actions, &parts, &next, &stop);
+                    let (actions, parts, next, stopped) = (&actions, &parts, &next, &stopped);
                     let work = move || {
-                        let stopped = || stop.load(Ordering::Relaxed);
-                        let mut helper = Removal::new(tree, location, actions, &stopped);
+                        let mut helper = Removal::new(tree, location, actions, stopped);
                         helper.remove_parts(parts, next).map(|()| (helper.failed, helper.outcome))
                     };
                     std::thread::Builder::new().spawn_scoped(scope, work).ok()
@@ -266,7 +267,7 @@ struct Removal<'a> {
     actions: &'a Actions,
     failed: Vec<NodeId>,
     outcome: Outcome,
-    cancelled: &'a dyn Fn() -> bool,
+    cancelled: &'a (dyn Fn() -> bool + Sync),
 }
 
 struct Level {
@@ -277,7 +278,7 @@ struct Level {
 }
 
 impl<'a> Removal<'a> {
-    fn new(tree: &'a Tree, location: &'a Path, actions: &'a Actions, cancelled: &'a dyn Fn() -> bool) -> Self {
+    fn new(tree: &'a Tree, location: &'a Path, actions: &'a Actions, cancelled: &'a (dyn Fn() -> bool + Sync)) -> Self {
         Self { tree, location, actions, failed: Vec::new(), outcome: Outcome::default(), cancelled }
     }
 

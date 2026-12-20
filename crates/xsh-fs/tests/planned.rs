@@ -1,6 +1,8 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use xsh_fs::planned::{Outcome, Plan, path, plan, remove};
 use xsh_fs::scan::{ScanExclusions, open_root, scan_tree};
@@ -209,6 +211,38 @@ fn a_cancelled_removal_is_an_error() {
     let error = remove(&mut fixture.tree, fixture.root.path(), plan, || true).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
     assert!(fixture.exists("dir/file"));
+}
+
+#[test]
+fn a_file_the_plan_skips_is_not_removed() {
+    let mut fixture = Fixture::new(&["stale", "read"]);
+    let stale = fixture.id("stale");
+    fixture.tree.mark_stale_to_root(stale);
+    assert_eq!(fixture.skipped(&fixture.plan(&["stale", "read"])), [PathBuf::from("stale")]);
+    assert_eq!(fixture.remove(&["stale", "read"]), gone(1));
+    assert!(fixture.exists("stale"));
+    assert!(!fixture.exists("read"));
+}
+
+#[test]
+fn every_worker_sees_a_cancellation() {
+    let names: Vec<String> = (0..3000).map(|index| format!("many/{index}")).collect();
+    let mut fixture = Fixture::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let plan = fixture.plan(&["many"]);
+    let (caller, asked) = (std::thread::current().id(), AtomicBool::new(false));
+    let cancelled = || {
+        if std::thread::current().id() != caller {
+            asked.store(true, Ordering::Relaxed);
+            return true;
+        }
+        let started = Instant::now();
+        while !asked.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+        false
+    };
+    let error = remove(&mut fixture.tree, fixture.root.path(), plan, cancelled).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
 }
 
 #[test]
