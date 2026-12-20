@@ -17,8 +17,8 @@ export pure entry(
   parent: Int?,
   name: Bytes,
   kind: model.Kind,
-  apparent: Int = 0,
-  allocated: Int = 0,
+  apparent = 0,
+  allocated = 0,
   modified: Int? = null,
   state: model.State = model.Complete,
 ) -> Entry {
