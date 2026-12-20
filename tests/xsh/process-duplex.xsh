@@ -13,7 +13,7 @@ proc read_pipe_line(child: ProcessHandle, stderr: Bool) [process, error] -> Resu
     let next = if stderr { child.read_stderr(1)? } else { child.read_stdout(1)? }
     let part = next ?? b""
     if part == b"" { fail "EOF before newline" }
-    if part == b"\n" { return Ok(line) }
+    return Ok(line) when part == b"\n"
     line = bytes.concat([line, part])
   }
   fail "line exceeds test bound"
@@ -69,9 +69,10 @@ test test_duplex_timeout_reaps_blocked_reader_and_writer {
   let read_child = process.spawn_duplex(command, 1s)?
   let read_pid = read_child.pid
   assert read_child.read_stdout(1, timeout: 0ms) is Err(_)
-  match read_child.read_stdout(1) {
-    Err(failure) => assert failure.kind == "timeout"
-    Ok(_) => fail "blocked read should time out"
+  if let Err(failure) = read_child.read_stdout(1) {
+    assert failure.kind == "timeout"
+  } else {
+    fail "blocked read should time out"
   }
   assert_direct_child_reaped(read_pid)
 
@@ -80,15 +81,18 @@ test test_duplex_timeout_reaps_blocked_reader_and_writer {
   let payload = bytes.zero(65536)?
   var was_full = false
   for _ in range(16) {
-    match write_child.write_stdin(payload, timeout: 0ms) {
-      Ok(n) => assert n > 0 and n <= payload.len()
-      Err(_) => { was_full = true; break }
+    if let Ok(n) = write_child.write_stdin(payload, timeout: 0ms) {
+      assert n > 0 and n <= payload.len()
+    } else {
+      was_full = true
+      break
     }
   }
   assert was_full
-  match write_child.write_stdin(payload) {
-    Err(failure) => assert failure.kind == "timeout"
-    Ok(_) => fail "blocked write should time out"
+  if let Err(failure) = write_child.write_stdin(payload) {
+    assert failure.kind == "timeout"
+  } else {
+    fail "blocked write should time out"
   }
   assert_direct_child_reaped(write_pid)
 }
@@ -122,7 +126,7 @@ test test_duplex_rejects_implicit_stdio_and_does_not_change_ordinary_handles {
   assert status.exited_with(0)
 }
 
-proc fail_with_duplex_child(pid_file: Path) [fs, process, error] -> Result[Unit] {
+proc fail_with_duplex_child(pid_file: Path) [fs, process, error] {
   let command = process.command_argv("sleep", ["sleep", "20"])
   let child = process.spawn_duplex(command, 5s)?
   pid_file.write(f"{child.pid}")
@@ -154,9 +158,10 @@ test test_duplex_lifetime_is_checked_at_an_operation_not_by_a_background_timer {
   let pid = child.pid
   time.sleep(250ms)
   assert process.group_id(pid)? == pid
-  match child.read_stdout(1) {
-    Err(failure) => assert failure.kind == "timeout"
-    Ok(_) => fail "expired child lifetime must be enforced when the pipe is used"
+  if let Err(failure) = child.read_stdout(1) {
+    assert failure.kind == "timeout"
+  } else {
+    fail "expired child lifetime must be enforced when the pipe is used"
   }
   assert_direct_child_reaped(pid)
 }
