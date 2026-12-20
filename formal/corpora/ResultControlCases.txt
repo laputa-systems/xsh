@@ -152,3 +152,16 @@ pure observe(input: Result[Int, Str]) -> Result[Int, Str] { let selected = retry
 retry-wraps-tail-with-captured-error	-	retry [] { input? }	Result[Int, LocalError]
 error LocalError = Failed(message: Str)
 pure observe(input: Result[Int, LocalError]) -> Result[Int, LocalError] { let selected = retry [] { input? }; selected }
+
+retry-selection-literal	check.retry-pattern	-	-
+proc attempt() -> Result[Str, Str] { Err("busy") }
+let result = retry [] on ("busy") { attempt()? }
+
+retry-selection-nested-alternation	check.retry-pattern,check.retry-pattern	-	-
+proc attempt() -> Result[Str, Str] { Err("busy") }
+let result = retry [] on (("busy") | "down") { attempt()? }
+
+retry-selection-nominal-alternation	-	-	-
+error FetchError = Busy(message: Str) | Down(message: Str)
+proc attempt() -> Result[Str, FetchError] { Err(FetchError.Busy(message: "busy")) }
+let result = retry [] on ((FetchError.Busy) | FetchError.Down) { attempt()? }
