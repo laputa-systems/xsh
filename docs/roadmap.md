@@ -10,8 +10,8 @@ above new language features and is an approved exception to the feature freeze b
 **Done 2026-12-20: FS-0 to FS-4**, with the donor ish `ea84f3e`. `crates/xsh-fs` serves
 `fs.scan`, `fs.discover`, `fs.tree_is_stale`, `Path.remove()`, `fdu` and `sweep`, and is
 [qualified on XFS](#xfs). Every release carries the real `xshi` for macOS and Linux musl. The
-[campaign](#campaign-shared-filesystem-engine-approved-2026-12-19) is closed. What `xshi` still
-needs to replace ish on macOS is its [copy engine](#xshi-on-macos).
+[campaign](#campaign-shared-filesystem-engine-approved-2026-12-19) is closed, and `xshi` copies and
+moves through its crash journal on [macOS](#xshi-on-macos) as on Linux.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
@@ -1947,10 +1947,10 @@ per four caches; usr #254 cuts it from 0.39 to 0.28 s. A preview of the owner's 
 
 ### `xshi` on macOS
 
-`cp`, `mv` and `rsync` run the system's programs, and `rmrf` deletes without a journal. ish has a
-journaled copy engine for macOS, about 1,260 lines in `ish-fs`. Porting it is the main work left
-before `xshi` can replace ish there, and needs the owner's decision on retiring ish. Against ish
-`90ba1f58`, 358 macOS parity scenarios match, 11 differ for this reason and 4 are ignored.
+Done 2026-12-20: `cp`, `mv`, `rsync` and `rmrf` use the same journaled engine as on Linux, and all
+373 macOS parity scenarios match ish. Retiring ish there needs the owner's decision. One gap remains
+on both systems: ish's newest `rmrf` journals a batch in one `.group` record, which `xshi` does not
+read. It refuses that directory and keeps every file until ish recovers it.
 
 `xshi -c` refuses control flow and functions, which `ish -c` accepts through its POSIX engine. That
 is deliberate: `xshi` does not get a second shell evaluator.

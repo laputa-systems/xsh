@@ -268,6 +268,7 @@ fn refused_batch_boundary_restores_every_capture_at_its_name() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn killed_retirement_under_restrictive_umask_recovers_records() {
     let fixture = Fixture::new();
