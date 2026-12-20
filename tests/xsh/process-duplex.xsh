@@ -160,3 +160,65 @@ test test_duplex_lifetime_is_checked_at_an_operation_not_by_a_background_timer {
   }
   assert_direct_child_reaped(pid)
 }
+
+proc duplex_shell(script: Str) [process, error] -> Result[ProcessHandle] {
+  process.spawn_duplex(process.command_argv("sh", ["sh", "-c", script]), 10s)
+}
+
+test test_duplex_lines_split_coalesced_output_and_share_it_with_byte_reads {
+  let child = duplex_shell("printf 'one\\n\\ntwo\\r\\nthree\\nrest'; IFS= read -r go; printf ' of it\\nlast\\n'")?
+  assert child.read_stdout_line(64)? == b"one"
+  assert child.read_stdout_line(64)? == b""
+  assert child.read_stdout_line(64)? == b"two\r"
+  assert child.read_stdout(2)? == b"th"
+  assert child.read_stdout_line(64)? == b"ree"
+  assert child.write_stdin(b"go\n")? == 3
+  assert child.read_stdout_line(64)? == b"rest of it"
+  assert child.read_stdout_line(64)? == b"last"
+  assert child.read_stdout_line(64)? == null
+  assert child.read_stdout_line(64)? == null
+  assert (wait child?).exited_with(0)
+}
+
+test test_duplex_line_timeout_keeps_the_part_that_arrived {
+  let child = duplex_shell("printf 'half '; printf x >&2; IFS= read -r go; printf 'a line\\n'")?
+  assert child.read_stderr(1)? == b"x"
+  assert child.read_stdout_line(64, timeout: 0ms) is Err(ProcessError.Timeout {..})
+  assert child.read_stdout_line(64, timeout: 20ms) is Err(ProcessError.Timeout {..})
+  assert child.write_stdin(b"go\n")? == 3
+  assert child.read_stdout_line(64, timeout: 5s)? == b"half a line"
+  assert (wait child?).exited_with(0)
+}
+
+test test_duplex_line_over_its_limit_fails_and_stays_readable {
+  let child = duplex_shell("printf 'abcd\\nabcde\\nnext\\n'")?
+  assert child.read_stdout_line(0) is Err(ProcessError.Io {..})
+  assert child.read_stdout_line(4)? == b"abcd"
+  assert child.read_stdout_line(4) is Err(ProcessError.CaptureLimit {..})
+  assert child.read_stdout_line(4) is Err(ProcessError.CaptureLimit {..})
+  assert child.read_stdout_line(5)? == b"abcde"
+  assert child.read_stdout(64)? == b"next\n"
+  assert child.read_stdout_line(64)? == null
+  assert (wait child?).exited_with(0)
+
+  let endless = process.spawn_duplex(process.command_argv("cat", ["cat", p"/dev/zero"]), 10s)?
+  assert endless.read_stdout_line(100000) is Err(ProcessError.CaptureLimit {..})
+  endless.cancel()
+}
+
+test test_duplex_end_inside_a_line_is_an_error_not_a_line {
+  let child = duplex_shell("printf 'whole\\ncut'")?
+  assert child.read_stdout_line(64)? == b"whole"
+  assert child.read_stdout_line(64) is Err(ProcessError.Io {..})
+  assert child.read_stdout_line(64) is Err(ProcessError.Io {..})
+  assert child.read_stdout(64)? == b"cut"
+  assert child.read_stdout_line(64)? == null
+  assert (wait child?).exited_with(0)
+}
+
+test test_duplex_line_longer_than_the_pipe_is_read_whole {
+  let child = duplex_shell("head -c 200000 /dev/zero; printf '\\nend\\n'")?
+  assert child.read_stdout_line(200000)? == bytes.zero(200000)?
+  assert child.read_stdout_line(64)? == b"end"
+  assert (wait child?).exited_with(0)
+}

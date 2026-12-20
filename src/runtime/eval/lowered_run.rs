@@ -9151,7 +9151,7 @@ impl Evaluator {
             return self.eval_lowered_module_call_values(method.sig.op, NativeArgumentValues::new(arguments), *span, None);
         }
         if let LoweredValue::ProcessHandle(handle) = &receiver
-            && matches!(name, "write_stdin" | "read_stdout" | "read_stderr" | "close_stdin")
+            && matches!(name, "write_stdin" | "read_stdout" | "read_stdout_line" | "read_stderr" | "close_stdin")
         {
             return self.eval_lowered_duplex_method(handle, name, values, *span);
         }

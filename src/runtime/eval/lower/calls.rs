@@ -25,7 +25,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             || self.bodies.api_calls.get(&call).is_some_and(|checked| {
                 checked.receiver == Some(crate::modules::MethodReceiver::ProcessHandle)
                     && matches!(checked.sig.op,
-                        RuntimeOp::ProcessHandleReadStdout | RuntimeOp::ProcessHandleReadStderr
+                        RuntimeOp::ProcessHandleReadStdout | RuntimeOp::ProcessHandleReadStdoutLine
+                            | RuntimeOp::ProcessHandleReadStderr
                             | RuntimeOp::ProcessHandleWriteStdin | RuntimeOp::ProcessHandleCloseStdin)
             })
     }

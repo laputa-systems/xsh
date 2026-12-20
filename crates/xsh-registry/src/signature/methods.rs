@@ -1247,6 +1247,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::ProcessHandleReadStdout,
                 ),
                 method(
+                    "read_stdout_line",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleReadStdoutLine,
+                ),
+                method(
                     "read_stderr",
                     vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
                     Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),

@@ -797,4 +797,5 @@ pub enum RuntimeOp {
     ProcessHandleCloseStdin,
     NetOpen,
     NetHttpRead,
+    ProcessHandleReadStdoutLine,
 }

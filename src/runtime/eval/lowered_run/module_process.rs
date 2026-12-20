@@ -8,7 +8,7 @@ use super::{
     path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command,
 };
 use crate::runtime::process::{
-    CancellationDecision, DUPLEX_CHUNK, DuplexOutput, PipeStep, WAIT_POLL, await_child_exit,
+    CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
     cancel_managed, open_child_exit_fd, spawn_duplex_child, with_cleanup_error,
 };
 use crate::runtime::value::ProcessHandleValue;
@@ -168,16 +168,23 @@ impl Evaluator {
         }
         let writing = method == "write_stdin";
         let closing = method == "close_stdin";
+        let by_line = method == "read_stdout_line";
         if (closing && !values.is_empty()) || (!closing && !matches!(values.len(), 1 | 2)) {
             return Err(RuntimeError::new("arity-error", "invalid duplex pipe argument count").with_span(span));
         }
         let mut buffer = Vec::new();
+        let mut max_line = 0;
         let mut bytes = &[][..];
         if writing {
             bytes = match &values[0] {
                 LoweredValue::Bytes(bytes) => bytes.as_ref(),
                 LoweredValue::BytesView(view) => view.as_slice(),
                 _ => return Err(RuntimeError::new("type-error", "write_stdin expects Bytes").with_span(span)),
+            };
+        } else if by_line {
+            max_line = match usize::try_from(lowered_int_arg(values.first().cloned(), method, span)?) {
+                Ok(max) if max > 0 => max,
+                _ => return Ok(error("io", "duplex max_bytes must be positive")),
             };
         } else if !closing {
             let max = lowered_int_arg(values.first().cloned(), method, span)?;
@@ -232,7 +239,17 @@ impl Evaluator {
                 live.child.close_duplex_stdin();
                 return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));
             }
-            let step = if writing {
+            let step = if by_line {
+                match live.child.step_duplex_read_line(max_line) {
+                    Ok(LineStep::Line(line)) => {
+                        return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Bytes(line.into()))));
+                    }
+                    Ok(LineStep::More) => continue,
+                    Ok(LineStep::Pending) => Ok(PipeStep::Pending),
+                    Ok(LineStep::Eof) => Ok(PipeStep::Eof),
+                    Err(error) => Err(error),
+                }
+            } else if writing {
                 live.child.step_duplex_write(bytes)
             } else {
                 let channel = if method == "read_stdout" { DuplexOutput::Stdout } else { DuplexOutput::Stderr };

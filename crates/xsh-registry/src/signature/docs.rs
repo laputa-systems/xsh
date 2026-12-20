@@ -2989,6 +2989,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "max_bytes must be between 1 and 65536. A short read is not EOF. An optional shorter timeout limits this operation without consuming the handle; zero polls once. A timeout or pipe error is not EOF. The child lifetime still applies.",
             &["process", "stdio", "bytes", "ownership"],
         )),
+        ("ProcessHandle", "read_stdout_line") => Some((
+            "Reads one LF-terminated line from an owned duplex stdout pipe without its LF, or returns null at EOF.",
+            "max_bytes bounds the line without its LF and must be positive. A longer line fails with ProcessError.CaptureLimit, and output that ends inside a line with ProcessError.Io. Bytes read past the line stay with the handle, and no failure loses any: the next read_stdout_line or read_stdout starts with them. A CR before the LF is part of the line. An optional shorter timeout limits this operation without consuming the handle; zero takes only what has arrived. The child lifetime still applies.",
+            &["process", "stdio", "bytes", "line", "ownership"],
+        )),
         ("ProcessHandle", "close_stdin") => Some((
             "Half-closes stdin on a live duplex child without closing either output pipe.",
             "Repeated calls on the same live duplex handle succeed. Read any final output and wait to reap the child.",

@@ -349,7 +349,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
         Type::ProcessHandle => match name.as_str().as_str() {
             "cancel" => arg_count <= 2,
             "close_stdin" => arg_count == 0,
-            "read_stdout" | "read_stderr" | "write_stdin" => matches!(arg_count, 1 | 2),
+            "read_stdout" | "read_stdout_line" | "read_stderr" | "write_stdin" => matches!(arg_count, 1 | 2),
             _ => false,
         },
         Type::FsRoot | Type::SqliteDb => api_spec()
