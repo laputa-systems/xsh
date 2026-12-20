@@ -195,8 +195,8 @@ pub(crate) fn repeat_prefix_count(
     })
 }
 
-pub(crate) fn from_text(text: &str) -> Vec<u8> {
-    text.as_bytes().to_vec()
+pub(crate) fn from_text(text: &str) -> Arc<[u8]> {
+    Arc::from(text.as_bytes())
 }
 
 pub(crate) fn human(size: i64) -> String {
