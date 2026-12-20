@@ -926,13 +926,19 @@ impl<'a> Linter<'a> {
                 {
                     return;
                 }
+                let Some(value_text) = self.source.get(value_span.range()) else {
+                    return;
+                };
+                let leading_dot = prefix.end() == value_span.start()
+                    && value_text.starts_with('.')
+                    && super::leading_dot_continues_previous_line(self.source, start);
                 let (replacement_span, replacement) =
-                    if matches!(self.arena.expr(value).kind, ArenaExprKind::Record(_)) {
-                        // A bare opening brace after a match arm introduces a body.
-                        // Group literal records so removing return preserves an expression.
+                    if leading_dot || matches!(self.arena.expr(value).kind, ArenaExprKind::Record(_)) {
+                        // A dot can continue the previous line; a brace can
+                        // start a match arm body. Keep the tail an expression.
                         (
                             Span::new(stmt.span.source_id, start, value_span.end()),
-                            format!("({})", &self.source[value_span.range()]),
+                            format!("({value_text})"),
                         )
                     } else {
                         (prefix, String::new())
