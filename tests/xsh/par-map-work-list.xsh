@@ -75,6 +75,26 @@ test test_a_work_list_delivers_results_in_completion_order {
   assert seen == ["fast", "slow"]
 }
 
+# An item sees what the loop body wrote before it was dispatched, also after an
+# item on the same worker failed.
+test test_each_item_starts_from_the_current_state {
+  let work = [0].to_queue()
+  var level = 0
+  var seen: List[Str] = []
+  for outcome in work |> par-map(jobs: 1, settle: true) { |n|
+    assert n != 3, "three fails"
+    f"{n}:{level}"
+  } {
+    seen += [match outcome { Ok(text) => text, Err(failure) => failure.message }]
+    level += 1
+    if level < 5 { work.push(level) }
+  }
+  assert seen.len() == 5, seen.join(",")
+  assert seen[0..3] == ["0:0", "1:1", "2:2"], seen.join(",")
+  assert "three fails" in seen[3], seen.join(",")
+  assert seen[4] == "4:4", seen.join(",")
+}
+
 test test_a_par_map_over_a_list_stays_in_input_order {
   var seen: List[Int] = []
   for n in [3, 1, 2] |> par-map(jobs: 3) { |n|

@@ -5348,6 +5348,16 @@ impl Evaluator {
         Err(error)
     }
 
+    /// How long to wait for a parallel worker before servicing signals again.
+    /// A deadline or a child fed by this evaluator needs attention sooner.
+    pub(super) fn worker_wait(&self) -> Duration {
+        if self.process_handles.is_empty() && self.within_deadlines.is_empty() {
+            crate::runtime::process::WAIT_POLL
+        } else {
+            Duration::from_millis(1)
+        }
+    }
+
     fn enter_cleanup_action(&mut self) -> CleanupShield {
         self.cleanup_depth += 1;
         CleanupShield(std::mem::take(&mut self.within_deadlines))
