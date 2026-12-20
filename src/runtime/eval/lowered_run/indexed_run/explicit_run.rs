@@ -2175,23 +2175,25 @@ pub(super) enum FrameSlots<'p> {
     Lent(&'p mut [LoweredValue]),
 }
 
-impl std::ops::Deref for FrameSlots<'_> {
-    type Target = [LoweredValue];
-
-    fn deref(&self) -> &[LoweredValue] {
+impl FrameSlots<'_> {
+    // The legacy bridge still materializes both local and root values here.
+    // Keep slice borrowing explicit until root slots can carry identity alone.
+    fn mirrored_values(&self) -> &[LoweredValue] {
         match self {
             Self::Owned(slots) => slots,
             Self::Lent(slots) => slots,
         }
     }
-}
 
-impl std::ops::DerefMut for FrameSlots<'_> {
-    fn deref_mut(&mut self) -> &mut [LoweredValue] {
+    fn mirrored_values_mut(&mut self) -> &mut [LoweredValue] {
         match self {
             Self::Owned(slots) => slots,
             Self::Lent(slots) => slots,
         }
+    }
+
+    fn storage_address(&self) -> usize {
+        self.mirrored_values().as_ptr() as usize
     }
 }
 
@@ -4045,7 +4047,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             {
                 let _ = self.evaluator.write_back_lowered_captures(
                     &header,
-                    &call.slots,
+                    call.slots.mirrored_values(),
                     call.call_span,
                 );
             }
@@ -4353,12 +4355,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameOwner::Block { .. } => {
                 let call = &mut self.calls[index];
                 self.evaluator
-                    .sync_indexed_root_slots(&mut call.slots, span)
+                    .sync_indexed_root_slots(call.slots.mirrored_values_mut(), span)
             }
             FrameOwner::Function(..) => {
                 let header = self.calls[index].function_header(span)?;
                 self.evaluator
-                    .write_back_lowered_captures(&header, &self.calls[index].slots, span)
+                    .write_back_lowered_captures(&header, self.calls[index].slots.mirrored_values(), span)
             }
         }
     }
@@ -4372,13 +4374,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameOwner::Block { .. } => {
                 let call = &mut self.calls[index];
                 self.evaluator
-                    .sync_indexed_root_slots(&mut call.slots, span)
+                    .sync_indexed_root_slots(call.slots.mirrored_values_mut(), span)
             }
             FrameOwner::Function(..) => {
                 let header = self.calls[index].function_header(span)?;
                 let call = &mut self.calls[index];
                 self.evaluator
-                    .refresh_mutable_lowered_captures(&header, &mut call.slots, span)
+                    .refresh_mutable_lowered_captures(&header, call.slots.mirrored_values_mut(), span)
             }
         }
     }
@@ -4480,7 +4482,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(());
         }
         let receiver =
-            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, receiver, &values);
+            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), self.calls[index].slots.mirrored_values_mut(), consume, receiver, &values);
         if let Some(plan) = self.calls[index].execution.registered_call_plan(instruction) {
             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver, values, span)?;
             let value = match result {
@@ -4540,7 +4542,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let call = &mut self.calls[index];
         let (tag, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
         if tag.is_eager_atom() && tag != FullTag::ExprParam {
-            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, call.slots.mirrored_values_mut(), span)?;
             return Ok(InlineOperand::Value(value));
         }
         if tag == FullTag::ExprParam {
@@ -4566,7 +4568,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<InlineOperand, RuntimeError> {
         let call = &mut self.calls[index];
-        match self.evaluator.eval_indexed_expr(&call.execution, instruction, &mut call.slots, span)? {
+        match self.evaluator.eval_indexed_expr(&call.execution, instruction, call.slots.mirrored_values_mut(), span)? {
             ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
             ControlFlow::Break(value) => {
                 self.complete_expression_escape(index, value)?;
@@ -4677,7 +4679,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
-                let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
+                let value = Self::try_eval_scalar_call_direct(self.evaluator, self.calls[index].slots.mirrored_values(), &execution, plan)
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
             }
@@ -4731,7 +4733,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         &execution,
                         base.raw(),
                         key.raw(),
-                        &mut self.calls[index].slots,
+                        self.calls[index].slots.mirrored_values_mut(),
                         value_span,
                     )?
                 {
@@ -4895,10 +4897,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if in_place && tag == FullTag::ExprParam {
             let publication_pending = self.evaluator.indexed_root_publication_pending();
             if publication_pending {
-                self.evaluator.sync_indexed_root_slots(&mut call.slots, span)?;
+                self.evaluator.sync_indexed_root_slots(call.slots.mirrored_values_mut(), span)?;
             }
             if let Some(slot) = indexed_slot_read(&call.execution, instruction, span)? {
-                match call.slots.get_mut(slot) {
+                match call.slots.mirrored_values_mut().get_mut(slot) {
                     Some(LoweredValue::Int(value)) => {
                         return Ok(InlineOperand::Value(LoweredValue::Int(*value)));
                     }
@@ -4918,7 +4920,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return match self.evaluator.eval_indexed_expr(
                 &call.execution,
                 instruction,
-                &mut call.slots,
+                call.slots.mirrored_values_mut(),
                 span,
             )? {
                 ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
@@ -4929,7 +4931,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             };
         }
         let (_, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
-        super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)
+        super::indexed_eager_atom_value(&call.execution, tag, payload, call.slots.mirrored_values_mut(), span)
             .map(InlineOperand::Value)
     }
 
@@ -5422,7 +5424,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn damaged_root(&self, index: usize) -> Option<&crate::runtime::eval::IndexedRootSlots> {
         self.evaluator.indexed_root_slots.as_ref().filter(|root| !root.faults.is_empty()
-            && root.address == self.calls[index].slots.as_ptr() as usize)
+            && root.address == self.calls[index].slots.storage_address())
     }
 
     fn check_defer_bindings(&self, index: usize, expression: u32) -> Result<(), RuntimeError> {
@@ -5455,7 +5457,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn refresh_root_slots(&mut self, index: usize) -> Result<(), RuntimeError> {
         if self.evaluator.root_refresh_pending {
             let call = &mut self.calls[index];
-            self.evaluator.sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            self.evaluator.sync_indexed_root_slots(call.slots.mirrored_values_mut(), call.call_span)?;
             self.check_damaged_frame(index)?;
         }
         Ok(())
@@ -5464,7 +5466,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn step(&mut self, index: usize) -> Result<(), RuntimeError> {
         if self.evaluator.root_refresh_pending {
             let call = &mut self.calls[index];
-            self.evaluator.sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            self.evaluator.sync_indexed_root_slots(call.slots.mirrored_values_mut(), call.call_span)?;
             self.check_damaged_frame(index)?;
         }
         if let Some(FrameWork::Statements { .. }) = self.calls[index].work.last() {
@@ -5489,7 +5491,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         match work {
             FrameWork::ClearSlots(slots) => {
                 for slot in slots {
-                    self.calls[index].slots[slot] = LoweredValue::Unit;
+                    self.calls[index].slots.mirrored_values_mut()[slot] = LoweredValue::Unit;
                 }
                 Ok(())
             }
@@ -5559,7 +5561,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let item = cursor.next();
                 if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", item.is_some()); }
                 if let Some(item) = item {
-                    bind_lowered_comp_target(&target, item, &mut self.calls[index].slots, span)?;
+                    bind_lowered_comp_target(&target, item, self.calls[index].slots.mirrored_values_mut(), span)?;
                     self.calls[index].work.push(FrameWork::ForMap {
                         target,
                         cursor,
@@ -5583,7 +5585,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let item = cursor.next();
                 if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", item.is_some()); }
                 if let Some(item) = item {
-                    bind_lowered_comp_target(&target, item, &mut self.calls[index].slots, span)?;
+                    bind_lowered_comp_target(&target, item, self.calls[index].slots.mirrored_values_mut(), span)?;
                     self.calls[index].work.push(FrameWork::ForScalars {
                         target,
                         cursor,
@@ -5689,7 +5691,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// stays in place and comes off the stack once it is exhausted.
     fn step_statements(&mut self, index: usize) -> Result<(), RuntimeError> {
         if index == 0 && let Some(parser) = self.cli_entry.as_ref() {
-            let slots = &self.calls[index].slots[..parser.parameter_count()];
+            let slots = &self.calls[index].slots.mirrored_values()[..parser.parameter_count()];
             if !slots.iter().any(|value| matches!(value, LoweredValue::OmittedArgument)) {
                 let values = slots.iter().cloned().map(LoweredValue::into_value).collect::<Vec<_>>();
                 parser.validate_resolved_arguments(&values, &self.evaluator.command_name)?;
@@ -5771,10 +5773,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, span))?;
 
         let (source, start, end) = if let Some((text, start, end)) =
-            lowered_str_parts(&call.slots[text_slot])
+            lowered_str_parts(&call.slots.mirrored_values()[text_slot])
         {
             (ScanLinesSource::Text(text), start, end)
-        } else if let Some((bytes, start, end)) = lowered_bytes_parts(&call.slots[text_slot]) {
+        } else if let Some((bytes, start, end)) = lowered_bytes_parts(&call.slots.mirrored_values()[text_slot]) {
             (ScanLinesSource::Bytes(bytes), start, end)
         } else {
             return Err(RuntimeError::new("type-error", "ScanLines expected Str or Bytes")
@@ -5800,10 +5802,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             match &source {
                 ScanLinesSource::Text(text) => {
-                    assign_lowered_str_view(&mut call.slots[line_slot], text, cursor, view_end);
+                    assign_lowered_str_view(&mut call.slots.mirrored_values_mut()[line_slot], text, cursor, view_end);
                 }
                 ScanLinesSource::Bytes(bytes) => {
-                    assign_lowered_bytes_view(&mut call.slots[line_slot], bytes, cursor, view_end);
+                    assign_lowered_bytes_view(&mut call.slots.mirrored_values_mut()[line_slot], bytes, cursor, view_end);
                 }
             }
             checks
@@ -5813,16 +5815,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let check = check.map_err(|error| indexed_error(error, span))?;
                 let matches = match check.condition {
                     ScanConditionView::TrimEmpty => {
-                        lowered_trim_is_empty_value(&call.slots[line_slot], span)?
+                        lowered_trim_is_empty_value(&call.slots.mirrored_values()[line_slot], span)?
                     }
                     ScanConditionView::TrimStartsWith(needle) => lowered_trim_str_predicate_value(
-                        &call.slots[line_slot],
+                        &call.slots.mirrored_values()[line_slot],
                         LoweredStrPredicate::StartsWith,
                         needle,
                         span,
                     )?,
                     ScanConditionView::StartsWith(needle) => lowered_str_predicate_text(
-                        &call.slots[line_slot],
+                        &call.slots.mirrored_values()[line_slot],
                         LoweredStrPredicate::StartsWith,
                         needle,
                         span,
@@ -5830,9 +5832,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 if matches {
                     Self::check_par_map_assignment(self.evaluator, &call.execution, check.counter_slot, span)?;
-                    if let LoweredValue::Int(ref mut value) = call.slots[check.counter_slot] {
+                    if let LoweredValue::Int(ref mut value) = call.slots.mirrored_values_mut()[check.counter_slot] {
                         *value += 1;
-                        self.evaluator.publish_indexed_root_assignment(&mut call.slots, check.counter_slot, span)?;
+                        self.evaluator.publish_indexed_root_assignment(call.slots.mirrored_values_mut(), check.counter_slot, span)?;
                     }
                     break;
                 }
@@ -5842,7 +5844,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             };
             cursor = newline + 1;
         }
-        call.slots[line_slot] = LoweredValue::Unit;
+        call.slots.mirrored_values_mut()[line_slot] = LoweredValue::Unit;
         Ok(())
     }
 
@@ -5852,12 +5854,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         config: ScanBytesView<'_>,
     ) -> Result<(), RuntimeError> {
         let call = &mut self.calls[index];
-        let Some((line, start, end)) = lowered_bytes_parts(&call.slots[config.line_slot]) else {
+        let Some((line, start, end)) = lowered_bytes_parts(&call.slots.mirrored_values()[config.line_slot]) else {
             return Err(RuntimeError::new("type-error", "ScanBytes expected Bytes")
                 .with_span(config.span));
         };
         let bytes = &line[start..end];
-        let mut block_depth = match call.slots[config.block_depth_slot] {
+        let mut block_depth = match call.slots.mirrored_values()[config.block_depth_slot] {
             LoweredValue::Int(value) => value,
             _ => {
                 return Err(RuntimeError::new(
@@ -5921,15 +5923,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index += 1;
             }
         }
-        call.slots[config.block_depth_slot] = LoweredValue::Int(block_depth);
-        call.slots[config.code_seen_slot] = LoweredValue::Bool(code_seen);
-        call.slots[config.comment_seen_slot] = LoweredValue::Bool(comment_seen);
-        call.slots[config.in_string_slot] = LoweredValue::Bool(in_string);
-        call.slots[config.string_delim_slot] = LoweredValue::Int(string_delim);
-        call.slots[config.escaped_slot] = LoweredValue::Bool(escaped);
+        call.slots.mirrored_values_mut()[config.block_depth_slot] = LoweredValue::Int(block_depth);
+        call.slots.mirrored_values_mut()[config.code_seen_slot] = LoweredValue::Bool(code_seen);
+        call.slots.mirrored_values_mut()[config.comment_seen_slot] = LoweredValue::Bool(comment_seen);
+        call.slots.mirrored_values_mut()[config.in_string_slot] = LoweredValue::Bool(in_string);
+        call.slots.mirrored_values_mut()[config.string_delim_slot] = LoweredValue::Int(string_delim);
+        call.slots.mirrored_values_mut()[config.escaped_slot] = LoweredValue::Bool(escaped);
         for slot in [config.block_depth_slot, config.code_seen_slot, config.comment_seen_slot,
             config.in_string_slot, config.string_delim_slot, config.escaped_slot] {
-            self.evaluator.publish_indexed_root_assignment(&mut call.slots, slot, config.span)?;
+            self.evaluator.publish_indexed_root_assignment(call.slots.mirrored_values_mut(), slot, config.span)?;
         }
         Ok(())
     }
@@ -5940,20 +5942,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn eval_immediate_operand(&mut self, index: usize, operand: ImmediateOperand, span: Span) -> Result<Option<LoweredValue>, RuntimeError> {
         let call = &mut self.calls[index];
         if operand.node != NO_NODE && !self.evaluator.indexed_root_publication_pending() {
-            return super::values::eval_immediate_node(&call.execution, operand.node, &mut call.slots, span).map(Some);
+            return super::values::eval_immediate_node(&call.execution, operand.node, call.slots.mirrored_values_mut(), span).map(Some);
         }
         if operand.mode != OperandMode::InPlace {
             if operand.mode == OperandMode::Lazy {
                 return self.eval_immediate_lazy(index, operand.instruction);
             }
             let (tag, payload) = indexed_value(call.execution.instruction_id(operand.instruction), span)?;
-            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, call.slots.mirrored_values_mut(), span)?;
             if tag == FullTag::ExprParam {
                 return super::materialize_indexed_callable(self.evaluator, &call.execution, &call.applications, operand.instruction, value, span).map(Some);
             }
             return Ok(Some(value));
         }
-        match self.evaluator.eval_indexed_expr(&call.execution, operand.instruction, &mut call.slots, span)? {
+        match self.evaluator.eval_indexed_expr(&call.execution, operand.instruction, call.slots.mirrored_values_mut(), span)? {
             ControlFlow::Continue(value) => Ok(Some(value)),
             ControlFlow::Break(value) => {
                 self.complete_expression_escape(index, value)?;
@@ -6016,7 +6018,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if vtag == FullTag::ExprDirectPureCall
             && !execution.program().has_scheme_callable_values()
             && let Some(plan) = execution.scalar_call(value_raw)
-            && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, execution, plan)
+            && let Some(evaluated) = Self::try_eval_scalar_call_direct(self.evaluator, self.calls[index].slots.mirrored_values(), execution, plan)
         {
             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
             return Ok(SlotStore::Stored);
@@ -6024,7 +6026,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if matches!(vtag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
             && let Some(site) = execution.fast_callable_site(value_raw)
-            && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, &self.calls[index].slots, execution, site)
+            && let Some(evaluated) = Self::try_eval_fast_callable_site(self.evaluator, self.calls[index].slots.mirrored_values(), execution, site)
         {
             self.apply_fast_slot_assignment(index, slot, op, evaluated, false, value_span)?;
             return Ok(SlotStore::Stored);
@@ -6032,7 +6034,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if op == AssignOp::Set
             && let Some((right, sum_span)) = self.list_sum_overwrites_left(index, execution, value_raw, slot, value_span)?
         {
-            let left = self.calls[index].slots[slot].clone();
+            let left = self.calls[index].slots.mirrored_values()[slot].clone();
             match self.try_eval_fast_expr(index, right, sum_span, 6)? {
                 InlineOperand::Value(addend) => {
                     self.assign_list_sum(index, slot, left, addend, sum_span, value_span)?;
@@ -6066,7 +6068,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self, index: usize, slot: usize, left: LoweredValue, addend: LoweredValue, sum_span: Span, value_span: Span,
     ) -> Result<(), RuntimeError> {
         let mut prefix = None;
-        let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), &mut self.calls[index].slots, Some(slot), left, &addend);
+        let left = take_consumed_list_operand(self.evaluator, |items| prefix = Some(items), self.calls[index].slots.mirrored_values_mut(), Some(slot), left, &addend);
         let sum = lowered_binary_value(BinaryOp::Add, left, addend, sum_span)?;
         let list_prefix = match &prefix {
             Some(RootPrefix::List(items)) => Some(items),
@@ -6273,7 +6275,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     let Some(evaluated) = self.eval_immediate_operand(index, value, call_span)? else {
                         return Ok(BlockRun::Left);
                     };
-                    self.calls[index].slots[slot as usize] = evaluated;
+                    self.calls[index].slots.mirrored_values_mut()[slot as usize] = evaluated;
                     self.declare_slot(index, slot as usize);
                 }
                 ImmediateRow::Assign { slot, op, value, singleton, span } => {
@@ -6285,11 +6287,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
                     let slot = slot as usize;
-                    if matches!(self.calls[index].slots[slot], LoweredValue::List(_) | LoweredValue::SharedList(_))
+                    if matches!(self.calls[index].slots.mirrored_values()[slot], LoweredValue::List(_) | LoweredValue::SharedList(_))
                         && !self.slot_take_blocked(index, slot, span)
                     {
-                        super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
-                        let left = self.calls[index].slots[slot].clone();
+                        super::lowered_freeze_large_slot_list(&mut self.calls[index].slots.mirrored_values_mut()[slot]);
+                        let left = self.calls[index].slots.mirrored_values()[slot].clone();
                         let Some(addend) = self.eval_immediate_operand(index, right, sum_span)? else {
                             return Ok(BlockRun::Left);
                         };
@@ -6411,7 +6413,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             },
             CallStore::Let => match self.try_eval_fast_value(index, value, span)? {
                 InlineOperand::Value(evaluated) => {
-                    self.calls[index].slots[slot] = evaluated;
+                    self.calls[index].slots.mirrored_values_mut()[slot] = evaluated;
                     self.declare_slot(index, slot);
                     SlotStore::Stored
                 }
@@ -6518,7 +6520,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let check = check
                     .map(|check| super::indexed_type_check(check, value_span))
                     .transpose()?;
-                if matches!(self.calls[index].slots[slot], LoweredValue::OmittedArgument) {
+                if matches!(self.calls[index].slots.mirrored_values()[slot], LoweredValue::OmittedArgument) {
                     self.push_expr(
                         index,
                         value.raw(),
@@ -6537,7 +6539,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if self.scalar_fast_path_ready() {
                     match self.try_eval_fast_value(index, value.raw(), span)? {
                         InlineOperand::Value(evaluated) => {
-                            self.calls[index].slots[slot] = evaluated;
+                            self.calls[index].slots.mirrored_values_mut()[slot] = evaluated;
                             self.declare_slot(index, slot);
                             return Ok(());
                         }
@@ -6598,7 +6600,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if self.scalar_fast_path_ready() {
                     match self.try_eval_fast_value(index, value.raw(), span)? {
                         InlineOperand::Value(evaluated) => {
-                            self.calls[index].slots[slot] = evaluated;
+                            self.calls[index].slots.mirrored_values_mut()[slot] = evaluated;
                             self.declare_slot(index, slot);
                             return Ok(());
                         }
@@ -6613,7 +6615,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if self.scalar_fast_path_ready() {
                     match self.try_eval_fast_expr(index, value.raw(), span, 6)? {
                         InlineOperand::Value(evaluated) => {
-                            self.calls[index].slots[slot] = evaluated;
+                            self.calls[index].slots.mirrored_values_mut()[slot] = evaluated;
                             self.declare_slot(index, slot);
                             return Ok(());
                         }
@@ -6957,7 +6959,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     StmtView::ScanBytes { config } => self.step_scan_bytes(index, config),
                     _ => unreachable!(),
                 };
-                let publication = self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span);
+                let publication = self.evaluator.sync_indexed_root_slots(self.calls[index].slots.mirrored_values_mut(), span);
                 result.and(publication)
             }
             StmtView::For {
@@ -7466,7 +7468,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator.eval_indexed_expr(
                     &call.execution,
                     instruction,
-                    &mut call.slots,
+                    call.slots.mirrored_values_mut(),
                     span,
                 )?
             };
@@ -7509,7 +7511,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 &call.execution,
                 tag,
                 payload,
-                &mut call.slots,
+                call.slots.mirrored_values_mut(),
                 span,
             )?;
             let value = if tag == FullTag::ExprParam {
@@ -7558,7 +7560,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn slot_take_blocked(&self, index: usize, slot: usize, span: Span) -> bool {
-        if self.evaluator.indexed_root_binds(&self.calls[index].slots, slot) {
+        if self.evaluator.indexed_root_binds(self.calls[index].slots.mirrored_values(), slot) {
             self.root_list_append_blocked()
         } else {
             self.slot_store_may_fail(index, slot, span)
@@ -7589,7 +7591,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<Option<(u32, Span)>, RuntimeError> {
         if !matches!(
-            self.calls[index].slots.get(slot),
+            self.calls[index].slots.mirrored_values().get(slot),
             Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
         ) {
             return Ok(None);
@@ -7609,7 +7611,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             return Ok(None);
         }
-        super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
+        super::lowered_freeze_large_slot_list(&mut self.calls[index].slots.mirrored_values_mut()[slot]);
         Ok(Some((right.raw(), sum_span)))
     }
 
@@ -7618,7 +7620,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> SlotAssignment {
         let suffix = value.into_list_items().expect("a successful list append returns a list");
         let allow_take = !self.root_list_append_blocked();
-        self.evaluator.append_root_list(&mut self.calls[index].slots, slot, prefix, suffix, allow_take)
+        self.evaluator.append_root_list(self.calls[index].slots.mirrored_values_mut(), slot, prefix, suffix, allow_take)
     }
 
     fn finish_root_insert(
@@ -7629,12 +7631,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             RootPrefix::Map(entries) => LoweredValue::Map(entries),
             RootPrefix::Set(elements) => LoweredValue::Set(elements),
         };
-        if !self.root_slot_take_unsafe(index) && super::lowered_shares_backing(&prefix, &self.calls[index].slots[slot]) {
+        if !self.root_slot_take_unsafe(index) && super::lowered_shares_backing(&prefix, &self.calls[index].slots.mirrored_values()[slot]) {
             drop(prefix);
-            return match self.evaluator.update_root_container(&mut self.calls[index].slots, slot, entries, insert_root_entries)? {
+            return match self.evaluator.update_root_container(self.calls[index].slots.mirrored_values_mut(), slot, entries, insert_root_entries)? {
                 RootUpdate::Committed => Ok(SlotAssignment::Published),
                 RootUpdate::Declined(entries) => {
-                    let mut prefix = self.calls[index].slots[slot].clone();
+                    let mut prefix = self.calls[index].slots.mirrored_values()[slot].clone();
                     insert_root_entries(&mut prefix, entries)?;
                     Ok(SlotAssignment::Pending(prefix))
                 }
@@ -7661,7 +7663,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(Some(value));
         }
         let update = |root: &mut LoweredValue, value| apply_indexed_path_assignment(root, path, op, value, singleton, check, span);
-        Ok(match self.evaluator.update_root_container(&mut self.calls[index].slots, slot, value, update)? {
+        Ok(match self.evaluator.update_root_container(self.calls[index].slots.mirrored_values_mut(), slot, value, update)? {
             RootUpdate::Committed => None,
             RootUpdate::Declined(value) => Some(value),
         })
@@ -7670,7 +7672,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn apply_slot_assignment(
         &mut self, index: usize, slot: usize, op: AssignOp, value: LoweredValue, singleton: bool, span: Span,
     ) -> Result<SlotAssignment, RuntimeError> {
-        let slots = &self.calls[index].slots;
+        let slots = self.calls[index].slots.mirrored_values();
         if indexed_assignment_takes_target(&slots[slot], op, &value, singleton)
             && self.evaluator.indexed_root_binds(slots, slot)
             && let LoweredValue::SharedList(prefix) = &slots[slot]
@@ -7679,7 +7681,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let value = if singleton { LoweredValue::List(vec![value]) } else { value };
             return Ok(self.finish_list_append(index, slot, prefix, value));
         }
-        apply_indexed_assignment(&mut self.calls[index].slots[slot], op, value, singleton, span).map(SlotAssignment::Pending)
+        apply_indexed_assignment(&mut self.calls[index].slots.mirrored_values_mut()[slot], op, value, singleton, span).map(SlotAssignment::Pending)
     }
 
     fn apply_fast_slot_assignment(
@@ -7692,7 +7694,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         self.check_context_assignment(index, slot, &value, span)?;
-        match (op, &mut self.calls[index].slots[slot], value) {
+        match (op, &mut self.calls[index].slots.mirrored_values_mut()[slot], value) {
             (AssignOp::Set, target, value) => {
                 *target = value;
             }
@@ -7712,7 +7714,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn store_assignment(&mut self, index: usize, slot: usize, assignment: SlotAssignment, span: Span) -> Result<(), RuntimeError> {
         if let SlotAssignment::Pending(value) = assignment {
-            self.calls[index].slots[slot] = value;
+            self.calls[index].slots.mirrored_values_mut()[slot] = value;
             self.publish_slot_assignment(index, slot, span)?;
         }
         Ok(())
@@ -7720,7 +7722,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn publish_slot_assignment(&mut self, index: usize, slot: usize, span: Span) -> Result<(), RuntimeError> {
         let call = &mut self.calls[index];
-        self.evaluator.publish_indexed_root_assignment(&mut call.slots, slot, span)
+        self.evaluator.publish_indexed_root_assignment(call.slots.mirrored_values_mut(), slot, span)
     }
 
     fn try_eval_scalar_call_direct(
@@ -7879,7 +7881,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && !execution.program().has_scheme_callable_values()
             && let Some(plan) = execution.scalar_call(instruction)
         {
-            return Ok(match Self::try_eval_scalar_call_direct(self.evaluator, &call.slots, execution, plan) {
+            return Ok(match Self::try_eval_scalar_call_direct(self.evaluator, call.slots.mirrored_values(), execution, plan) {
                 Some(value) => InlineOperand::Value(value),
                 None => InlineOperand::Pending,
             });
@@ -7887,7 +7889,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
             && let Some(site) = execution.fast_callable_site(instruction)
-            && let Some(value) = Self::try_eval_fast_callable_site(self.evaluator, &call.slots, execution, site)
+            && let Some(value) = Self::try_eval_fast_callable_site(self.evaluator, call.slots.mirrored_values(), execution, site)
         {
             return Ok(InlineOperand::Value(value));
         }
@@ -7901,7 +7903,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 &call.execution,
                 tag,
                 payload,
-                &mut call.slots,
+                call.slots.mirrored_values_mut(),
                 span,
             )?;
             let value = if tag == FullTag::ExprParam {
@@ -7938,7 +7940,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let span = plan.call_span;
         if self.scalar_fast_path_ready()
-            && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, caller, plan)
+            && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, self.calls[index].slots.mirrored_values(), caller, plan)
         {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(None);
@@ -7947,9 +7949,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(Some(next));
         }
         if plan.reads_slots() && self.evaluator.indexed_root_publication_pending() {
-            self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span)?;
+            self.evaluator.sync_indexed_root_slots(self.calls[index].slots.mirrored_values_mut(), span)?;
         }
-        let Some(input) = plan.prepare_input(caller.program(), &self.calls[index].slots)? else {
+        let Some(input) = plan.prepare_input(caller.program(), self.calls[index].slots.mirrored_values())? else {
             return Ok(Some(next));
         };
         self.publish_caller_bindings(index, span)?;
@@ -8253,7 +8255,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Escaped => return Ok(()),
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
                     };
-                    let left_val = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, left_val, &right_val);
+                    let left_val = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), self.calls[index].slots.mirrored_values_mut(), consume, left_val, &right_val);
                     let value = lowered_binary_value(op, left_val, right_val, value_span)?;
                     self.push_value(index, FrameValue::Value(value), next);
                     return Ok(());
@@ -8753,8 +8755,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             receiver,
                             value_span,
                         )? == Some(state.slot)
-                        && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
-                            match (name, self.calls[index].slots.get(state.slot)) {
+                        && (if self.evaluator.indexed_root_binds(self.calls[index].slots.mirrored_values(), state.slot) {
+                            match (name, self.calls[index].slots.mirrored_values().get(state.slot)) {
                                 ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
                                     !self.root_list_append_blocked()
                                 }
@@ -8798,7 +8800,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             }
                         }
                         let receiver_val =
-                            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, receiver_val, &values);
+                            take_consumed_receiver(self.evaluator, assignment_root_prefix(&mut next), self.calls[index].slots.mirrored_values_mut(), consume, receiver_val, &values);
                         if let Some(plan) = execution.registered_call_plan(instruction) {
                             let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver_val, values, value_span)?;
                             let value = match result {
@@ -8912,7 +8914,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     && let Some(base) = Evaluator::indexed_field_chain_ref(
                         execution,
                         base,
-                        &self.calls[index].slots,
+                        self.calls[index].slots.mirrored_values(),
                         value_span,
                     )?
                     && let Some(value) = super::values::indexed_record_field_value(execution, base, name)
@@ -9412,7 +9414,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         match self.evaluator.eval_indexed_typed_int(
                             &call.execution,
                             instruction,
-                            &mut call.slots,
+                            call.slots.mirrored_values_mut(),
                             span,
                         )? {
                             ControlFlow::Continue(value) => FrameValue::Value(LoweredValue::Int(value)),
@@ -9422,7 +9424,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         match self.evaluator.eval_indexed_typed_bool(
                             &call.execution,
                             instruction,
-                            &mut call.slots,
+                            call.slots.mirrored_values_mut(),
                             span,
                         )? {
                             ControlFlow::Continue(value) => FrameValue::Value(LoweredValue::Bool(value)),
@@ -9598,15 +9600,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Value(value) if optional => {
                     self.declare_target(index, &target);
-                    bind_lowered_comp_target(&target, value, &mut self.calls[index].slots, span)?;
+                    bind_lowered_comp_target(&target, value, self.calls[index].slots.mirrored_values_mut(), span)?;
                 }
                 FrameValue::Value(LoweredValue::ResultOk(value)) => {
                     self.declare_target(index, &target);
-                    bind_lowered_comp_target(&target, *value, &mut self.calls[index].slots, span)?;
+                    bind_lowered_comp_target(&target, *value, self.calls[index].slots.mirrored_values_mut(), span)?;
                 }
                 FrameValue::Value(LoweredValue::ResultErr(error)) => {
                     if let Some(slot) = else_param_slot {
-                        self.calls[index].slots[slot] =
+                        self.calls[index].slots.mirrored_values_mut()[slot] =
                             lowered_value_from_runtime_any(error.as_ref()).ok_or_else(|| {
                                 RuntimeError::new(
                                     "type-error",
@@ -9642,7 +9644,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } = *state; match value {
                 FrameValue::Value(value) => {
                     validate_parameter_default(&value, kind, check.as_ref(), span)?;
-                    self.calls[index].slots[slot] = value;
+                    self.calls[index].slots.mirrored_values_mut()[slot] = value;
                     self.declare_slot(index, slot);
                 }
                 FrameValue::Break(value) => {
@@ -9651,7 +9653,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } },
             FrameContinuation::Store(slot) => match value {
                 FrameValue::Value(value) => {
-                    self.calls[index].slots[slot] = value;
+                    self.calls[index].slots.mirrored_values_mut()[slot] = value;
                     self.declare_slot(index, slot);
                 }
                 FrameValue::Break(value) => {
@@ -9660,7 +9662,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             },
             FrameContinuation::StoreTarget { target, span } => match value {
                 FrameValue::Value(value) => {
-                    bind_lowered_comp_target(&target, value, &mut self.calls[index].slots, span)?
+                    bind_lowered_comp_target(&target, value, self.calls[index].slots.mirrored_values_mut(), span)?
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
@@ -9687,7 +9689,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     let assignment = if let Some(check) = check.as_ref() {
                         debug_assert!(root_prefix.is_none());
                         SlotAssignment::Pending(checked_indexed_assignment(
-                            &self.calls[index].slots[slot],
+                            &self.calls[index].slots.mirrored_values()[slot],
                             op,
                             value,
                             singleton,
@@ -9706,7 +9708,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             .transfer_owned_host_resources_in_lowered_value(
                                 incoming.as_ref().unwrap_or(match &assignment {
                                     SlotAssignment::Pending(value) => value,
-                                    SlotAssignment::Published => &self.calls[index].slots[slot],
+                                    SlotAssignment::Published => &self.calls[index].slots.mirrored_values()[slot],
                                 }),
                                 owner_scope,
                             );
@@ -9741,7 +9743,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         index, state.slot, &state.selectors, state.op, value, state.singleton, state.check.as_ref(), state.span,
                     )? {
                         apply_indexed_path_assignment(
-                            &mut self.calls[index].slots[state.slot],
+                            &mut self.calls[index].slots.mirrored_values_mut()[state.slot],
                             &state.selectors,
                             state.op,
                             value,
@@ -9898,7 +9900,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut next,
             } = state; match value {
                 FrameValue::Value(right) => {
-                    let left = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), &mut self.calls[index].slots, consume, left, &right);
+                    let left = take_consumed_list_operand(self.evaluator, assignment_root_prefix(&mut next), self.calls[index].slots.mirrored_values_mut(), consume, left, &right);
                     let value = lowered_binary_value(op, left, right, span)?;
                     let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
                     self.push_value(index, FrameValue::Value(value), next);
@@ -10144,7 +10146,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } => match value {
                 FrameValue::Value(LoweredValue::Int(index_value)) => {
                     let value = super::lowered_str_byte_at_value(
-                        &self.calls[index].slots[slot],
+                        &self.calls[index].slots.mirrored_values()[slot],
                         index_value,
                         -1,
                         span,
@@ -12048,7 +12050,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 bind_indexed_comp_target(
                     target,
                     item,
-                    &mut call.slots,
+                    call.slots.mirrored_values_mut(),
                     active.span,
                     indexed_error,
                 )?;
@@ -12886,7 +12888,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let Some(header) = header {
             let _ =
                 self.evaluator
-                    .write_back_lowered_captures(&header, &call.slots, call.call_span);
+                    .write_back_lowered_captures(&header, call.slots.mirrored_values(), call.call_span);
         }
         if let Some(error) = self.pending_error.as_ref()
             && error.abort.is_none()
@@ -13065,7 +13067,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         });
         let write_back =
             self.evaluator
-                .write_back_lowered_captures(&header, &call.slots, call.call_span);
+                .write_back_lowered_captures(&header, call.slots.mirrored_values(), call.call_span);
         if let Err(error) = &value
             && error.abort.is_none()
             && error.propagated
@@ -13200,7 +13202,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     &call.execution,
                     pattern,
                     &value,
-                    &mut call.slots,
+                    call.slots.mirrored_values_mut(),
                     span,
                 )?
             };
@@ -13251,7 +13253,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         bind_lowered_comp_target(
             &target,
             items[item_index].clone(),
-            &mut self.calls[index].slots,
+            self.calls[index].slots.mirrored_values_mut(),
             span,
         )?;
         self.calls[index].work.push(FrameWork::ForItems {
@@ -13308,7 +13310,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 call.work.pop();
                 return Ok(());
             };
-            call.slots[slot] = LoweredValue::Int(item);
+            call.slots.mirrored_values_mut()[slot] = LoweredValue::Int(item);
             if !self.run_immediate_block(index, body, span)? {
                 return Ok(());
             }
@@ -13339,7 +13341,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 call.work.pop();
                 return Ok(());
             };
-            if let Err(error) = bind_lowered_comp_target(target, item, &mut call.slots, span) {
+            if let Err(error) = bind_lowered_comp_target(target, item, call.slots.mirrored_values_mut(), span) {
                 call.work.pop();
                 return Err(error);
             }
@@ -13379,7 +13381,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return Ok(());
                 }
             }
-            assign_lowered_bytes_view(&mut self.calls[index].slots[slot], &bytes, cursor, view_end);
+            assign_lowered_bytes_view(&mut self.calls[index].slots.mirrored_values_mut()[slot], &bytes, cursor, view_end);
             self.calls[index].work.push(FrameWork::ForStrLines {
                 slot,
                 text,
@@ -13416,7 +13418,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
         }
         assign_lowered_str_view(
-            &mut self.calls[index].slots[slot],
+            &mut self.calls[index].slots.mirrored_values_mut()[slot],
             &text_value,
             cursor,
             view_end,
@@ -13620,7 +13622,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     &call.execution,
                     pattern,
                     &error_value,
-                    &mut call.slots,
+                    call.slots.mirrored_values_mut(),
                     state.span,
                     false,
                 )?)
@@ -13879,7 +13881,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let call = &mut self.calls[index];
             let (bound, body, immediate) = match call.work.last() {
                 Some(FrameWork::ForStream(state)) => (
-                    bind_lowered_comp_target(&state.target, item, &mut call.slots, span),
+                    bind_lowered_comp_target(&state.target, item, call.slots.mirrored_values_mut(), span),
                     state.body,
                     state.immediate,
                 ),
@@ -13955,7 +13957,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let advanced = {
             let call = &self.calls[index];
-            state.list.advance(self.evaluator, &call.slots)
+            state.list.advance(self.evaluator, call.slots.mirrored_values())
         };
         if let Err(error) = self.refresh_caller_bindings(index, span) {
             return self.leave_work_list(index, state, Err(error));
@@ -13989,7 +13991,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", true); }
         let call = &mut self.calls[index];
-        if let Err(error) = bind_lowered_comp_target(&state.target, item, &mut call.slots, span) {
+        if let Err(error) = bind_lowered_comp_target(&state.target, item, call.slots.mirrored_values_mut(), span) {
             return self.leave_work_list(index, state, Err(error));
         }
         let body = state.body;
@@ -14049,13 +14051,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let pulled = {
             let call = &mut self.calls[index];
             let program = std::ptr::from_ref(call.execution.program()) as usize;
-            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &mut call.slots)
+            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, call.slots.mirrored_values_mut())
         };
         self.refresh_caller_bindings(index, span)?;
         match pulled {
             Ok(IndexedSerialStep::Item(Some(item))) => {
                 if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", true); }
-                self.calls[index].slots[slot] = item;
+                self.calls[index].slots.mirrored_values_mut()[slot] = item;
                 self.calls[index].work.push(FrameWork::ForPipeline {
                     slot,
                     pipeline,
@@ -14145,7 +14147,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let pulled = {
             let call = &mut self.calls[index];
             let program = std::ptr::from_ref(call.execution.program()) as usize;
-            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &call.applications, &mut call.slots)
+            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &call.applications, call.slots.mirrored_values_mut())
         };
         self.refresh_caller_bindings(index, span)?;
         match pulled {
@@ -14238,7 +14240,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     &call.execution,
                     pattern,
                     &value,
-                    &mut call.slots,
+                    call.slots.mirrored_values_mut(),
                     span,
                 )?
             };
@@ -14294,7 +14296,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             && (!unit_only || matches!(value, LoweredValue::Unit))
                         {
                             if let Some(slot) = slot {
-                                self.calls[index].slots[slot] = value;
+                                self.calls[index].slots.mirrored_values_mut()[slot] = value;
                             }
                             let FrameContinuation::MatchExprValue(state) = next else { unreachable!() };
                             let next = self.evaluator.frame_scratch.recycle_continuation(state.next, state.span);
@@ -14366,8 +14368,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if op == AssignOp::Set
             && !singleton
             && check.is_none()
-            && !self.evaluator.indexed_root_binds(&self.calls[index].slots, slot)
-            && let LoweredValue::Map(map) = &mut self.calls[index].slots[slot]
+            && !self.evaluator.indexed_root_binds(self.calls[index].slots.mirrored_values(), slot)
+            && let LoweredValue::Map(map) = &mut self.calls[index].slots.mirrored_values_mut()[slot]
         {
             let key = crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, span)?;
             crate::runtime::eval::lowered_ops::require_lowered_map_key_domain(map, key, span)?;
@@ -14385,7 +14387,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(());
         };
         apply_indexed_path_assignment(
-            &mut self.calls[index].slots[slot],
+            &mut self.calls[index].slots.mirrored_values_mut()[slot],
             &[step],
             op,
             value,
@@ -14443,7 +14445,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             unreachable!("pattern condition owns its capture cleanup");
         };
         for slot in captures {
-            self.calls[index].slots[slot] = LoweredValue::Unit;
+            self.calls[index].slots.mirrored_values_mut()[slot] = LoweredValue::Unit;
         }
         let Some(FrameWork::Statements {
             scope_id: Some(scope_id),
@@ -14653,16 +14655,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(false);
         }
         if self.evaluator.indexed_root_publication_pending() {
-            self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span)?;
+            self.evaluator.sync_indexed_root_slots(self.calls[index].slots.mirrored_values_mut(), span)?;
         }
         let regex = match &plan.regex {
             FastRegexSource::Prepared(regex) => Arc::clone(regex),
-            FastRegexSource::Slot(slot) => match self.calls[index].slots.get(*slot) {
+            FastRegexSource::Slot(slot) => match self.calls[index].slots.mirrored_values().get(*slot) {
                 Some(LoweredValue::Regex(value)) if !value.regex.is_backtracking() => Arc::clone(&value.regex),
                 _ => return Ok(false),
             },
         };
-        let text = match self.calls[index].slots.get(plan.text_slot) {
+        let text = match self.calls[index].slots.mirrored_values().get(plan.text_slot) {
             Some(LoweredValue::Str(text)) => Arc::clone(text),
             _ => return Ok(false),
         };
@@ -14670,7 +14672,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if regex.captures_read(&mut locs, &text).is_some()
             && locs.len() == plan.pattern_slots.len()
         {
-            let slots = &mut self.calls[index].slots;
+            let slots = self.calls[index].slots.mirrored_values_mut();
             for (group, target) in plan.pattern_slots.iter().enumerate() {
                 if let Some(slot) = *target {
                     let matched = locs.get(group).map_or("", |(start, end)| &text[start..end]);
@@ -14701,7 +14703,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             _ => return Ok(None),
         };
-        if self.evaluator.indexed_root_binds(&self.calls[index].slots, line_slot) {
+        if self.evaluator.indexed_root_binds(self.calls[index].slots.mirrored_values(), line_slot) {
             return Ok(None);
         }
         let execution = self.calls[index].execution.thread_local();
@@ -14715,9 +14717,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FastRegexSource::Prepared(regex) => Arc::clone(regex),
             FastRegexSource::Slot(slot) => {
                 if self.evaluator.indexed_root_publication_pending() {
-                    self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span)?;
+                    self.evaluator.sync_indexed_root_slots(self.calls[index].slots.mirrored_values_mut(), span)?;
                 }
-                match self.calls[index].slots.get(*slot) {
+                match self.calls[index].slots.mirrored_values().get(*slot) {
                     Some(LoweredValue::Regex(value)) if !value.regex.is_backtracking() => Arc::clone(&value.regex),
                     _ => return Ok(None),
                 }
@@ -14768,7 +14770,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
                 Ok(crate::runtime::value::LineScanStep::Matched(line)) => {
-                    let slots = &mut self.calls[index].slots;
+                    let slots = self.calls[index].slots.mirrored_values_mut();
                     slots[line_slot] = LoweredValue::Str(Arc::clone(&line));
                     for (group, target) in plan.pattern_slots.iter().enumerate() {
                         if let Some(slot) = *target {
@@ -14865,7 +14867,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         true
                     } else if let Ok(Some(slot)) = indexed_slot_read(&execution, receiver.raw(), match_span) {
                         matches!(
-                            self.calls[index].slots.get(slot),
+                            self.calls[index].slots.mirrored_values().get(slot),
                             Some(
                                 LoweredValue::Regex(_)
                                     | LoweredValue::Str(_)
@@ -14909,7 +14911,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 &call.execution,
                 pat0.raw(),
                 &matched_value,
-                &mut call.slots,
+                call.slots.mirrored_values_mut(),
                 match_span,
             )?
         };
@@ -15171,7 +15173,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         match work {
             FrameWork::ClearSlots(slots) => {
                 for slot in slots {
-                    self.calls[index].slots[slot] = LoweredValue::Unit;
+                    self.calls[index].slots.mirrored_values_mut()[slot] = LoweredValue::Unit;
                 }
                 self.calls[index].work.push(FrameWork::Discard(Box::new(state)));
             }
@@ -15841,7 +15843,7 @@ mod tests {
                     let index = store.get_index_of(&identity).unwrap();
                     eval.indexed_root_slots = Some(IndexedRootSlots {
                         faults: Vec::new(),
-                        address: frames.calls[0].slots.as_ptr() as usize, scope_revision: eval.scope_write_revision,
+                        address: frames.calls[0].slots.storage_address(), scope_revision: eval.scope_write_revision,
                         bindings: vec![Some(RootBinding { identity: identity.clone(), kind: LoweredType::Int,
                             index, keys_revision: eval.binding_keys_revision, write_revision: 0 })],
                     });
@@ -16238,7 +16240,7 @@ proc parent() {
                     .find(|capture| capture.name == checks)
                     .expect("child captures checks")
                     .slot;
-                frames.calls[1].slots[child_capture] = LoweredValue::Int(1);
+                frames.calls[1].slots.mirrored_values_mut()[child_capture] = LoweredValue::Int(1);
 
                 frames
                     .evaluator
