@@ -20,13 +20,13 @@ impl Listing {
 pub(crate) fn for_each_name(
     directory: BorrowedFd<'_>,
     listing: &mut Listing,
-    mut each: impl FnMut(&CStr, FileType),
+    mut each: impl FnMut(&CStr, FileType, u64),
 ) -> io::Result<()> {
     let mut entries = rustix::fs::RawDir::new(directory, &mut listing.0);
     while let Some(entry) = entries.next() {
         match entry {
             Ok(entry) if is_self_or_parent(entry.file_name()) => {}
-            Ok(entry) => each(entry.file_name(), entry.file_type()),
+            Ok(entry) => each(entry.file_name(), entry.file_type(), entry.ino()),
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
@@ -61,7 +61,7 @@ unsafe extern "C" {
 pub(crate) fn for_each_name(
     directory: BorrowedFd<'_>,
     listing: &mut Listing,
-    mut each: impl FnMut(&CStr, FileType),
+    mut each: impl FnMut(&CStr, FileType, u64),
 ) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     const END_OF_DIRECTORY: u32 = 1;
@@ -92,12 +92,12 @@ pub(crate) fn for_each_name(
             .get(..filled)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "macOS directory records exceed their buffer"))?;
         while !records.is_empty() {
-            let (name, kind, rest) = split_record(records)?;
+            let (name, kind, inode, rest) = split_record(records)?;
             records = rest;
             if let Some(name) = name
                 && !is_self_or_parent(name)
             {
-                each(name, kind);
+                each(name, kind, inode);
             }
         }
         if finished {
@@ -106,9 +106,10 @@ pub(crate) fn for_each_name(
     }
 }
 
-/// Splits the first `struct dirent` off `records`. A record with inode 0 has no name.
+/// Splits the first `struct dirent`, with its inode, off `records`. A record with inode 0 has no name.
 #[cfg(target_os = "macos")]
-fn split_record(records: &[u8]) -> io::Result<(Option<&CStr>, FileType, &[u8])> {
+fn split_record(records: &[u8]) -> io::Result<(Option<&CStr>, FileType, u64, &[u8])> {
+    const INODE: usize = std::mem::offset_of!(libc::dirent, d_ino);
     const LENGTH: usize = std::mem::offset_of!(libc::dirent, d_reclen);
     const KIND: usize = std::mem::offset_of!(libc::dirent, d_type);
     const NAME: usize = std::mem::offset_of!(libc::dirent, d_name);
@@ -130,8 +131,8 @@ fn split_record(records: &[u8]) -> io::Result<(Option<&CStr>, FileType, &[u8])> 
         libc::DT_BLK => FileType::BlockDevice,
         _ => FileType::Unknown,
     };
-    let removed = record[..size_of::<u64>()] == [0; size_of::<u64>()];
-    Ok(((!removed).then_some(name), kind, rest))
+    let inode = record[INODE..].first_chunk().map(|bytes| u64::from_ne_bytes(*bytes)).ok_or_else(invalid)?;
+    Ok(((inode != 0).then_some(name), kind, inode, rest))
 }
 
 fn is_self_or_parent(name: &CStr) -> bool {
