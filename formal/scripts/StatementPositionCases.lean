@@ -65,6 +65,18 @@ def cases : List Case := [
   ⟨"status-run-failure", .statement, .other, "run.status false\n7",
     .statusRun, some (.commandThenExit false 7)⟩]
 
+structure AssertionCase where
+  label : String
+  condition : AssertionType
+  message : Option AssertionType
+  source : String
+
+def assertionCases : List AssertionCase := [
+  ⟨"assert-non-bool-condition", .other, some .str, "assert 1, \"detail\""⟩,
+  ⟨"assert-non-str-message", .bool, some .other, "assert true, 1"⟩,
+  ⟨"assert-with-message", .bool, some .str, "assert true, \"detail\""⟩,
+  ⟨"assert-without-message", .bool, none, "assert true"⟩]
+
 def main : IO Unit := do
   IO.println "# case, checker errors and optional script status"
   for c in cases do
@@ -78,4 +90,12 @@ def main : IO Unit := do
       | some (.commandThenExit _ tailCode), .discard => pure (toString tailCode)
       | some _, _ => throw (IO.userError s!"{c.label}: cannot observe {repr verdict}")
     IO.println s!"\n{c.label}\t{verdict.diagnostic}\t{status}"
+    IO.println c.source
+
+  for c in assertionCases do
+    let diagnostic ← match assertionDiagnostics c.condition c.message with
+      | [] => pure "-"
+      | [code] => pure code
+      | _ => throw (IO.userError s!"{c.label}: expected at most one checker diagnostic")
+    IO.println s!"\n{c.label}\t{diagnostic}\t-"
     IO.println c.source
