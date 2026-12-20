@@ -5154,7 +5154,7 @@ impl Checker {
         self.publish_parameter_types(arena, def);
         for (index, (name, span, ty, schema)) in param_types.into_iter().enumerate() {
             let mut binding = Binding::new(ty, false);
-            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index);
+            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index, matches!(binding.ty, Type::Any));
             binding.schemas = super::BindingSchemaFacts { expectation: schema.clone(), origin: schema };
             self.define(name, binding, span);
         }
@@ -5360,7 +5360,7 @@ impl Checker {
         for (index, (name, span, ty, schema)) in param_types.into_iter().enumerate() {
             let mut binding = Binding::new(ty, false);
             binding.schemas = super::BindingSchemaFacts { expectation: schema.clone(), origin: schema };
-            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index);
+            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index, matches!(binding.ty, Type::Any));
             self.define(name, binding, span);
         }
         self.check_value_block_arena(arena, source, def.body, &Type::Unit);
