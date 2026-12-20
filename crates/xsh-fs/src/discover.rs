@@ -1,9 +1,10 @@
 //! Pruned discovery: names and kinds only, in parallel, without an index.
 
+use crate::identity::stat_at;
 use crate::pool::Pool;
 use crate::scan::fsutil::{open_child_directory, open_directory};
 use crate::scan::names::{Listing, for_each_name};
-use rustix::fs::{AtFlags, Dev, FileType};
+use rustix::fs::{Dev, FileType, Stat};
 use rustix::io::Errno;
 use std::collections::VecDeque;
 use std::ffi::{CStr, OsString};
@@ -27,6 +28,7 @@ pub enum Verdict {
 /// One entry below the root, named before anything else about it is read.
 pub struct Candidate<'a> {
     directory: &'a Directory,
+    descriptor: BorrowedFd<'a>,
     pub name: &'a [u8],
     pub kind: FileType,
 }
@@ -45,6 +47,15 @@ impl Candidate<'_> {
     /// Whether the entry is directly inside the root.
     pub fn is_top_level(&self) -> bool {
         self.directory.parent.is_none()
+    }
+
+    /// Reads the entry's metadata, or a symbolic link's own.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the entry is gone or cannot be read.
+    pub fn stat(&self) -> io::Result<Stat> {
+        Ok(stat_at(self.descriptor, self.name)?)
     }
 }
 
@@ -68,6 +79,8 @@ pub struct Unread {
 pub struct Summary {
     pub entries: usize,
     pub directories: usize,
+    /// Entries that were listed and gone before they could be read.
+    pub vanished: usize,
     pub unread: Vec<Unread>,
 }
 
@@ -224,6 +237,7 @@ where
         let mut summary = self.summary.lock().expect("no code that can panic runs under this lock");
         summary.entries += worker.summary.entries;
         summary.directories += worker.summary.directories;
+        summary.vanished += worker.summary.vanished;
         summary.unread.append(&mut worker.summary.unread);
     }
 
@@ -247,7 +261,7 @@ where
                     worker.summary.unread.push(Unread { path: path.components().collect(), error });
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => worker.summary.vanished += 1,
             Err(error) => worker.summary.unread.push(Unread { path: parent.path_to(name.to_bytes()), error }),
         }
     }
@@ -258,9 +272,12 @@ where
         for_each_name(descriptor, listing, |name, kind, _| {
             summary.entries += 1;
             let kind = if kind == FileType::Unknown {
-                match rustix::fs::statat(descriptor, name, AtFlags::SYMLINK_NOFOLLOW) {
+                match stat_at(descriptor, name) {
                     Ok(stat) => FileType::from_raw_mode(stat.st_mode),
-                    Err(Errno::NOENT) => return,
+                    Err(Errno::NOENT) => {
+                        summary.vanished += 1;
+                        return;
+                    }
                     Err(error) => {
                         let path = directory.path_to(name.to_bytes());
                         summary.unread.push(Unread { path, error: error.into() });
@@ -270,7 +287,7 @@ where
             } else {
                 kind
             };
-            match (self.judge)(&Candidate { directory, name: name.to_bytes(), kind }) {
+            match (self.judge)(&Candidate { directory, descriptor, name: name.to_bytes(), kind }) {
                 Verdict::Report => (self.report)(Found { path: directory.path_to(name.to_bytes()), kind }),
                 Verdict::Enter if kind == FileType::Directory => {
                     tasks.push(Task { parent: Arc::clone(directory), name: name.into() });

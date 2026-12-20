@@ -467,6 +467,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Each pattern matches one whole entry name with the *, ? and [...] of Path.glob; unlike Path.glob, * also matches a leading dot. An entry matching names is returned and not entered, even when skip also matches it. A directory matching skip is not entered unless keep matches it too; a skip pattern that starts with / applies only directly inside path. Hidden and ignored entries are searched, symbolic links are returned but never followed, and one_file_system, true by default, keeps the search on path's filesystem. A directory that cannot be read is returned with its error set, and the search continues; an unreadable path fails the call. A stop signal ends the search with a canceled error, and one captured by unix.signal_setup stays pending for unix.take_signals. Only names and kinds are read, so use fs.stat on a result for anything else.",
             &["filesystem", "search", "names"],
         )),
+        ("fs", "tree_is_stale") => Some((
+            "Tells whether everything in a directory tree is old and ordinary enough to delete.",
+            "True when the directory and every entry below it belong to uid, were last modified and last changed before before_ns, in nanoseconds since the Unix epoch, are on the directory's filesystem, and are directories, regular files or symbolic links, and no entry below it has a name matching without. Each pattern matches one whole entry name with the *, ? and [...] of Path.glob, and * also matches a leading dot. The check stops at the first entry that fails, and an entry that vanishes meanwhile fails. Symbolic links are never followed; a path that is not itself a directory is an error, and so is a directory that cannot be read when no other entry failed first. An Ok(true) describes the tree as it was read: nothing stops a later change.",
+            &["filesystem", "cleanup", "age"],
+        )),
         ("fs", "install" | "install_as") => Some((
             "Installs a file with explicit destination and mode policy.",
             "Use this instead of separately creating parents, copying, chmodding, and touching a destination.",

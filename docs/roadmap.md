@@ -12,8 +12,8 @@ above new language features and is an approved exception to the feature freeze b
 merged on 2026-12-19. The donor is ish `ea84f3e`. FS-1 is done: `crates/xsh-fs` holds the ported
 scanner, the pruned discovery behind `fs.discover`, which
 [beats `fd`](#fd-retirement-gate-owner-direction-2026-12-19), and the [deletion engine](#fs-1-deletion)
-behind `Path.remove()`. Next: move `sweep` discovery onto a released XSH, then
-FS-2, in the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19).
+behind `Path.remove()`. FS-2's predicate is `fs.tree_is_stale`. Next: move `sweep` discovery and
+validation onto a released XSH, then FS-3 and FS-4, in the [campaign](#campaign-shared-filesystem-engine-approved-2026-12-19).
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
 The shell-to-XSH track starts here: port XSH's own development, release and
@@ -1824,8 +1824,7 @@ FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
 | FS-3 | P1 | Refresh `xshi` parity from `c30a151` to the pinned ish, porting missing behavior and tests. | none; may run beside FS-1 | Live differential parity and qualified native builds |
 | FS-4 | P1 | Move `fdu`, `rmrf`, `fs.scan`, `fs.walk` and suitable removal callers. | FS-1 | Superseded implementations are deleted |
 
-The predicate covers owner, mount, modification and change times, rejected names and entry kinds.
-Its API is open. Consumers may stream, test or index, but share one traversal engine.
+Consumers may stream, test or index, but share one traversal engine.
 
 ### FS-0 profile
 
@@ -1857,6 +1856,19 @@ What follows for FS-2:
    used 1.5 times the CPU, so the gain has to come from cheaper enumeration.
 3. The native tree predicate and deletion matter after a long gap between sweeps, not on a routine
    run.
+
+### FS-2 predicate
+
+`fs.tree_is_stale` covers owner, mount, modification and change times, rejected names and entry kinds.
+It is discovery with a `stat` per entry, two workers per tree. Against `sweep`'s XSH version, warm, on
+the M1 Max with APFS on 2026-12-19, with the same answers:
+
+| Tree | Entries | XSH version | `fs.tree_is_stale` |
+|---|---:|---:|---:|
+| `node_modules` | 36,045 | 592–601 ms | 90 ms |
+| `node_modules` | 13,344 | 231–232 ms | 35–36 ms |
+| Cargo `target` | 8,914 | 191–193 ms | 37–39 ms |
+| `node_modules` | 4,195 | 60–61 ms | 8 ms |
 
 ### FS-1 deletion
 

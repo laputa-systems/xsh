@@ -1637,6 +1637,20 @@ fn fs_module() -> ModuleSig {
             ),
         ),
         (
+            "tree_is_stale",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    param("before_ns", Type::Int),
+                    param("uid", Type::Int),
+                    default_param("without", Type::List(Box::new(Type::Str))),
+                ],
+                result(Type::Bool),
+                false,
+                RuntimeOp::FsTreeIsStale,
+            ),
+        ),
+        (
             "filesystem_stats",
             sig(
                 vec![param("path", Type::Path)],
