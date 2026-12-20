@@ -1491,12 +1491,21 @@ pub(super) fn lowered_is_empty_record(value: &LoweredValue) -> bool {
 }
 
 pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) -> Option<LoweredValue> {
+    lowered_binding_for_kind_view(value, kind).map(std::borrow::Cow::into_owned)
+}
+
+pub(super) fn lowered_binding_for_kind_view(
+    value: &LoweredValue,
+    kind: LoweredType,
+) -> Option<std::borrow::Cow<'_, LoweredValue>> {
+    use std::borrow::Cow::{Borrowed, Owned};
+
     match (kind, value) {
-        (LoweredType::Any, _) => Some(value.clone()),
-        (_, LoweredValue::ResultOk(value)) if kind != LoweredType::Result => lowered_binding_for_kind(value, kind),
-        (_, LoweredValue::Error(error)) => lowered_value_from_runtime(error, kind),
-        (_, LoweredValue::Null) => Some(LoweredValue::Null),
-        (_, LoweredValue::NetSocket(socket)) if kind == socket_lowered_type(&socket.endpoint) => Some(value.clone()),
+        (LoweredType::Any, _) => Some(Borrowed(value)),
+        (_, LoweredValue::ResultOk(value)) if kind != LoweredType::Result => lowered_binding_for_kind_view(value, kind),
+        (_, LoweredValue::Error(error)) => lowered_value_from_runtime(error, kind).map(Owned),
+        (_, LoweredValue::Null) => Some(Borrowed(value)),
+        (_, LoweredValue::NetSocket(socket)) if kind == socket_lowered_type(&socket.endpoint) => Some(Borrowed(value)),
         (LoweredType::Unit, LoweredValue::Unit)
         | (LoweredType::Int, LoweredValue::Int(_))
         | (LoweredType::Float, LoweredValue::Float(_))
@@ -1530,15 +1539,41 @@ pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) 
         | (LoweredType::Map, LoweredValue::Map(_))
         | (LoweredType::Set, LoweredValue::Set(_))
         | (LoweredType::Tag, LoweredValue::Tag(_))
-        | (LoweredType::Result, LoweredValue::ResultOk(_) | LoweredValue::ResultErr(_)) => Some(value.clone()),
-        (LoweredType::Function(kind), LoweredValue::Callable(callable)) if kind == callable.kind() => Some(value.clone()),
+        | (LoweredType::Result, LoweredValue::ResultOk(_) | LoweredValue::ResultErr(_)) => Some(Borrowed(value)),
+        (LoweredType::Function(kind), LoweredValue::Callable(callable)) if kind == callable.kind() => Some(Borrowed(value)),
         (LoweredType::SchemeCallable, LoweredValue::Callable(callable))
             if callable.instance().is_some_and(|instance| matches!(instance.state, super::PreparedCallableState::SchemeValue(_))) =>
         {
-            Some(value.clone())
+            Some(Borrowed(value))
         }
         _ => None,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn binding_view_borrows_the_exact_checked_projection() {
+    use std::borrow::Cow;
+
+    let record = LoweredValue::RecordVec(Arc::new(Vec::new()));
+    assert!(matches!(
+        lowered_binding_for_kind_view(&record, LoweredType::Record),
+        Some(Cow::Borrowed(value)) if std::ptr::eq(value, &record)
+    ));
+
+    let wrapped = LoweredValue::ResultOk(Box::new(record));
+    let LoweredValue::ResultOk(inner) = &wrapped else {
+        unreachable!()
+    };
+    assert!(matches!(
+        lowered_binding_for_kind_view(&wrapped, LoweredType::Record),
+        Some(Cow::Borrowed(value)) if std::ptr::eq(value, inner.as_ref())
+    ));
+    assert!(matches!(
+        lowered_binding_for_kind_view(&wrapped, LoweredType::Result),
+        Some(Cow::Borrowed(value)) if std::ptr::eq(value, &wrapped)
+    ));
+    assert!(lowered_binding_for_kind_view(&LoweredValue::Bool(false), LoweredType::Record).is_none());
 }
 
 fn lowered_runtime_any(value: Value, span: Span) -> Result<LoweredValue, RuntimeError> {
