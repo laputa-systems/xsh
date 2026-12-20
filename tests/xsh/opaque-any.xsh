@@ -206,3 +206,62 @@ print ${measure("abc")} ${measure(3)}
 """, status: 0)?
   assert output.stdout == "7 -1\n"
 }
+
+test test_record_narrowed_to_a_map_is_used_as_a_map { |ctx|
+  let output = test.expect(ctx, r"""use json
+type Holder = {items: Map[Any]}
+pure direct(value: Any) -> List[Str] {
+  var names: List[Str] = []
+  if value is Map[Any] {
+    for {key, value: member} in value {
+      let _ = member
+      names += [key]
+    }
+  }
+  names
+}
+pure passed(items: Map[Any]) -> List[Str] { [key for {key} in items] }
+pure returned(value: Any) -> Map[Any] {
+  if value is Map[Any] { value } else { {} }
+}
+pure matched(value: Any) -> Int {
+  match value {
+    items is Map[Any] => passed(items).len()
+    else => -1
+  }
+}
+let value = json.decode("{\"a\": 1, \"b\": {\"c\": 2}}")?
+print ${direct(value).join(",")} ${matched(value)} ${matched(3)}
+if value is Map[Any] {
+  let items = value
+  print ${passed(items).join(",")} ${passed(value).join(",")}
+  print ${[key for {key} in Holder(items: value).items].join(",")}
+  var edited = value
+  edited["y"] = 2
+  print ${passed(edited).join(",")} ${value.len()}
+  let grown = value.set("z", 3)
+  print ${passed(grown).join(",")} ${value.len()}
+  for {key, value: member} in value {
+    if member is Map[Any] { print ${key} ${passed(member).join(",")} }
+  }
+}
+print ${passed(returned(value)).join(",")} ${returned(3).len()}
+""", status: 0)?
+  assert output.stdout == "a,b 2 -1\na,b a,b\na,b\na,b,y 2\na,b,z 2\nb c\na,b 0\n"
+}
+
+test test_map_narrowing_still_checks_member_types { |ctx|
+  let output = test.expect(ctx, r"""use json
+let value = json.decode("{\"a\": \"text\"}")?
+if value is Map[Int] { print "wrong" } else { print "kept" }
+if value is Map[Str] { for {key, value: member} in value { print ${key} ${member.byte_len()} } }
+let nested = json.decode("{\"a\": {\"b\": 1}}")?
+if nested is Map[Map[Int]] {
+  var counts = nested
+  counts["a"]["b"] += 4
+  counts["a"]["c"] = 1
+  print ${counts["a"]["b"]} ${counts["a"].len()} ${nested["a"].len()}
+}
+""", status: 0)?
+  assert output.stdout == "kept\na 4\n5 2 1\n"
+}
