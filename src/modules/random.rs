@@ -1,10 +1,15 @@
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
+use std::cell::RefCell;
 use std::io::{Error, Result as IoResult};
+
+thread_local! {
+    static GENERATOR: RefCell<Option<fastrand::Rng>> = const { RefCell::new(None) };
+}
 
 pub(crate) fn bytes(count: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
     let mut bytes = zeroed(count, "random-bytes", span)?;
-    fastrand::fill(&mut bytes);
+    fill_from_generator(&mut bytes).map_err(|error| RuntimeError::host("random-bytes", &error).with_span(span))?;
     Ok(bytes)
 }
 
@@ -24,6 +29,22 @@ fn zeroed(count: i64, kind: &str, span: Span) -> Result<Vec<u8>, RuntimeError> {
     bytes.try_reserve_exact(count).map_err(|_| out_of_memory())?;
     bytes.resize(count, 0);
     Ok(bytes)
+}
+
+// fastrand's own seed is the clock and the thread ID, which processes that start together share.
+fn fill_from_generator(bytes: &mut [u8]) -> IoResult<()> {
+    GENERATOR.with_borrow_mut(|generator| {
+        let generator = match generator {
+            Some(generator) => generator,
+            None => {
+                let mut seed = [0; 8];
+                fill_from_kernel(&mut seed)?;
+                generator.insert(fastrand::Rng::with_seed(u64::from_ne_bytes(seed)))
+            }
+        };
+        generator.fill(bytes);
+        Ok(())
+    })
 }
 
 #[cfg(target_os = "linux")]
