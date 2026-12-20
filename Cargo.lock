@@ -2652,6 +2652,7 @@ dependencies = [
  "walkdir",
  "xsh-allocator",
  "xsh-archive",
+ "xsh-fs",
  "xsh-net",
  "xsh-registry",
  "xsh-root",
@@ -2688,6 +2689,17 @@ dependencies = [
  "liblzma",
  "lzma-rust2",
  "zstd",
+]
+
+[[package]]
+name = "xsh-fs"
+version = "0.0.1"
+dependencies = [
+ "crossbeam-deque",
+ "laputa-rustix",
+ "libc",
+ "rustc-hash",
+ "tempfile",
 ]
 
 [[package]]
