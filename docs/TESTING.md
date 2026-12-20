@@ -462,8 +462,8 @@ Compile area owns the remainder of the root library and integration harnesses:
 `test-core-unit` and `test-core-integration` skip only the prefixes that a
 focused area case runs. Some harnesses cannot be Change cases. The gate's Cargo
 adapter needs libtest's JSON listing and a nonempty selection, so the
-`harness = false` benchmark (`xshi`'s `bench`, which needs the `benchmark` and
-`laputa-asterinas` features) and the libraries with no tests have none. The
+`harness = false` benchmark (`xshi`'s `bench`, which needs the `benchmark`
+feature) and the libraries with no tests have none. The
 codec conformance suites live with the `laputa-deser` crates. Three more
 stay with manual lanes: the root-only `core_compat_extra` modules and `linux_priv`
 are `#[ignore]`d outside the privileged `cargo dev test linux` container, which
@@ -837,7 +837,7 @@ stragglers by the run's environment tag; macOS identifies non-zombie processes
 by their inherited, unique working directory.
 A companion case starts the shell with SIGHUP ignored and requires it to survive
 a SIGHUP in raw mode.
-That test needs `cargo test -p xshi --features laputa-asterinas`. A SIGHUP
+That test needs `cargo test -p xshi`. A SIGHUP
 raised by closing the master is not observable this way, because the slave then
 answers `tcgetattr` with `EIO`, so the seeded SIGHUP is delivered directly.
 SIGKILL of the runner cannot restore a terminal and stays out of scope. `tests/xsh/process-failure-ownership.xsh` holds the
@@ -920,8 +920,8 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 `cargo dev dist` creates packaging products under `target/$TARGET/dist`.
 `tools/copied_product_smoke.xsh` checks copied distribution binaries against a
 core archive from `cargo dev release core`. Run it from the repository root and
-use its `--help` for archive and output paths. It verifies that the copied `xshi`
-rejects interactive execution with the disabled distribution stub diagnostic. Keep test runs in
+use its `--help` for archive and output paths. It also runs a
+command with the copied `xshi`. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with
@@ -1584,15 +1584,14 @@ syslog and `xinit` work, and aarch64 guests are not claimed.
 
 ## Interactive parity
 
-Interactive tests require `-p xshi --features laputa-asterinas`; builds
-without the feature compile the disabled stub. Use `--lib` for units and
+Interactive tests run with `-p xshi`. Use `--lib` for units and
 `--test cli --test stdlib_preparation` for CLI and repeated-input preparation.
 Linux runs use the pinned image.
 History storage unit tests in `crates/xshi/src/interactive/history/tests.rs`
 cover lock contention, failed writes and retries, reset, and torn log tails.
 They do not establish crash or power-loss durability.
 
-`cargo test -p xshi --features laputa-asterinas --test parity` drives the real
+`cargo test -p xshi --test parity` drives the real
 `xshi` binary through a kernel PTY and compares each scenario with
 `tests/fixtures/interactive-parity/<os>/`; ordinary runs need no `ish` install.
 Set `XSHI_PARITY_ISH_BIN` to an `ish` binary to replay the same scripts against
@@ -1603,7 +1602,7 @@ name; run them in a `--hostname sentry` container or under
 `XSHI_PARITY_FULL=1` to print the full transcript instead of the failure window.
 The driver is `crates/xshi/tests/parity.rs`; scenarios are in
 `crates/xshi/tests/parity/`.
-`tests/fixtures/interactive-parity/known-gaps.txt` lists the scenarios where
+`tests/fixtures/interactive-parity/<os>/known-gaps.txt` lists the scenarios where
 `xshi` does not yet match `ish`; a listed scenario must still differ, so the
 entry is removed in the change that closes the gap.
 
