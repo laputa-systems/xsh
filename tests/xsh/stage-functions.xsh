@@ -521,7 +521,9 @@ export let items = range(2) |> map { |who|
   f"m{who}"
 } |> collect
 """)
-  let output = test.run_xsh(ctx, r"""use counts
+  let output = test.run_xsh(
+    ctx,
+    r"""use counts
 let seen = range(2) |> par-map(jobs: 2) { |who|
   if who == 0 {
     for step in [1] { print $step }
@@ -535,7 +537,9 @@ let sums = range(3) |> map { |who|
 }
 proc join(items: List[Str]) -> Str { items.join(",") }
 print ${join(seen)} ${sums.len()} ${sums[2]} ${join(counts.items)}
-""", env: {XSH_MODULE_PATH: modules})?
+""",
+    env: {XSH_MODULE_PATH: modules},
+  )?
   assert output.status == 0, output.stderr
   assert output.stdout == "1\ny,x 3 5 m0,m1\n"
 }

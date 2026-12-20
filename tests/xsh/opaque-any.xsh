@@ -1,7 +1,9 @@
 type OpaqueAnyEnvelope = {value: Any}
+
 type OpaqueAnyNamed = {name: Str}
 
 pure keep_opaque_any(value: Any) -> Any { value }
+
 pure first_opaque_any(...items: List[Any]) -> Any { items[0] }
 
 test test_opaque_any_rejects_navigation_without_running { |ctx|
@@ -31,6 +33,7 @@ test test_opaque_any_rejects_navigation_without_running { |ctx|
     assert output.stdout == "", expression
     assert "check.dynamic-boundary" in output.stderr, expression + ": " + output.stderr
   }
+
   let iteration = test.expect(ctx, "let raw: Any = [1]\nfor item in raw { assert item == 1 }\n", status: 2)?
   assert "check.dynamic-boundary" in iteration.stderr, iteration.stderr
   for source in [
@@ -111,6 +114,7 @@ test test_opaque_any_keeps_storage_equality_and_keys {
     assert key == "one"
     assert value == raw
   }
+
   assert (items |> group-by { |item| item } |> count()) == 1
   assert (items |> unique-by { |item| item } |> count()) == 1
   assert json.encode(raw)? == "{\"name\":\"demo\"}"
@@ -124,6 +128,7 @@ test test_opaque_any_keeps_validation_and_path_operations {
   } else {
     assert false
   }
+
   if let name is Str = json.get(raw, ["name"])? {
     assert name == "demo"
   } else {
@@ -162,7 +167,9 @@ test test_opaque_any_keeps_erased_record_leaf_access {
 }
 
 test test_opaque_any_keeps_opaque_callable_results { |ctx|
-  test.expect(ctx, r"""pure answer() -> Int { 7 }
+  test.expect(
+    ctx,
+    r"""pure answer() -> Int { 7 }
 proc received() -> Result[Int] { 9 }
 let pure_handle: Pure = answer
 let proc_handle: Proc = received
@@ -170,11 +177,15 @@ let value: Any = pure_handle.call()
 let result: Result[Any] = proc_handle.call()
 assert value == 7
 assert result? == 9
-""", status: 0)?
+""",
+    status: 0,
+  )?
 }
 
 test test_tag_payload_may_hold_open_data { |ctx|
-  let output = test.expect(ctx, r"""type Reply = {body: Map[Any]}
+  let output = test.expect(
+    ctx,
+    r"""type Reply = {body: Map[Any]}
 enum Frame { Refused(Reply), Raw(Any), Empty }
 pure refuse(size: Int) -> Frame {
   let body: Map[Any] = {size: size}
@@ -188,12 +199,16 @@ pure describe(frame: Frame) -> Str {
   }
 }
 for frame in [refuse(1), Raw("text"), Raw(1), Empty] { print ${describe(frame)} }
-""", status: 0)?
+""",
+    status: 0,
+  )?
   assert output.stdout == "refused 1\ntext\nraw\nempty\n"
 }
 
 test test_binding_a_narrowed_value_keeps_its_type { |ctx|
-  let output = test.expect(ctx, r"""pure size(text: Str) -> Int { text.byte_len() }
+  let output = test.expect(
+    ctx,
+    r"""pure size(text: Str) -> Int { text.byte_len() }
 pure measure(value: Any) -> Int {
   if value is Str {
     let text = value
@@ -203,12 +218,16 @@ pure measure(value: Any) -> Int {
   } else { -1 }
 }
 print ${measure("abc")} ${measure(3)}
-""", status: 0)?
+""",
+    status: 0,
+  )?
   assert output.stdout == "7 -1\n"
 }
 
 test test_record_narrowed_to_a_map_is_used_as_a_map { |ctx|
-  let output = test.expect(ctx, r"""use json
+  let output = test.expect(
+    ctx,
+    r"""use json
 type Holder = {items: Map[Any]}
 pure direct(value: Any) -> List[Str] {
   var names: List[Str] = []
@@ -246,12 +265,16 @@ if value is Map[Any] {
   }
 }
 print ${passed(returned(value)).join(",")} ${returned(3).len()}
-""", status: 0)?
+""",
+    status: 0,
+  )?
   assert output.stdout == "a,b 2 -1\na,b a,b\na,b\na,b,y 2\na,b,z 2\nb c\na,b 0\n"
 }
 
 test test_map_narrowing_still_checks_member_types { |ctx|
-  let output = test.expect(ctx, r"""use json
+  let output = test.expect(
+    ctx,
+    r"""use json
 let value = json.decode("{\"a\": \"text\"}")?
 if value is Map[Int] { print "wrong" } else { print "kept" }
 if value is Map[Str] { for {key, value: member} in value { print ${key} ${member.byte_len()} } }
@@ -262,6 +285,8 @@ if nested is Map[Map[Int]] {
   counts["a"]["c"] = 1
   print ${counts["a"]["b"]} ${counts["a"].len()} ${nested["a"].len()}
 }
-""", status: 0)?
+""",
+    status: 0,
+  )?
   assert output.stdout == "kept\na 4\n5 2 1\n"
 }
