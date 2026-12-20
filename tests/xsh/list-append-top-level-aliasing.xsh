@@ -287,3 +287,94 @@ let ignored = env ({XSH_LIST_APPEND_SCOPE: "second"}) {
   )?
   assert output.stdout == "retained 81\n", output.stdout
 }
+
+test test_scope_record_append_keeps_readers_snapshot_and_rhs_writes { |ctx|
+  let output = test.expect(ctx, r"""
+type Inventory = {rows: List[Int], stamp: Int}
+var inventory: Inventory = {rows: [], stamp: 0}
+let outer = env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")?
+pure captured_count() -> Int { inventory.rows.len() }
+proc make_incoming(value: Int) [] -> Int {
+  inventory.stamp += 1
+  value
+}
+env ({XSH_FIELD_APPEND_SCOPE: "inner"}) {
+  inventory.rows += [make_incoming(10)]
+  let snapshot = inventory
+  inventory.rows += [make_incoming(20)]
+  let via_callback = [0] |> map { |offset| inventory.rows.len() + offset }
+  assert snapshot.rows == [10] and snapshot.stamp == 1
+  assert via_callback == [2] and captured_count() == 2
+  assert inventory.rows == [10, 20] and inventory.stamp == 2
+  assert env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")? == "inner"
+}
+assert env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")? == outer
+assert inventory.rows == [10, 20] and captured_count() == 2 and inventory.stamp == 2
+print f"{inventory.rows.len()} {inventory.stamp}"
+""", status: 0)?
+  assert output.stdout == "2 2\n", output.stdout
+}
+
+test test_scope_record_append_does_not_write_after_rhs_failure { |ctx|
+  let output = test.expect(ctx, r"""
+type Inventory = {rows: List[Int], stamp: Int}
+var inventory: Inventory = {rows: [10], stamp: 0}
+let outer = env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")?
+pure captured_count() -> Int { inventory.rows.len() }
+proc fail_after_sibling_write(divisor: Int) [] -> Int {
+  inventory.stamp += 1
+  21 / divisor
+}
+defer {
+  let restored = env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")? == outer
+  print f"{inventory.rows.len()} {captured_count()} {inventory.stamp} {restored}"
+}
+env ({XSH_FIELD_APPEND_SCOPE: "inner"}) {
+  inventory.rows += [fail_after_sibling_write(1)]
+  inventory.rows += [fail_after_sibling_write(0)]
+}
+""", status: 3, stderr: ["division-by-zero"])?
+  assert output.stdout == "2 2 2 true\n", output.stdout
+}
+
+test test_scope_record_append_validates_failing_path_after_rhs { |ctx|
+  let output = test.expect(ctx, r"""
+type Bucket = {rows: List[Int]}
+type Inventory = {groups: List[Bucket], stamp: Int}
+var inventory: Inventory = {groups: [{rows: [10]}], stamp: 0}
+let outer = env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")?
+let index = 1 + inventory.groups.len()
+proc make_incoming() [] -> Int {
+  inventory.stamp += 1
+  20
+}
+defer {
+  let restored = env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")? == outer
+  print f"{inventory.groups[0].rows.len()} {inventory.groups[0].rows[0]} {inventory.stamp} {restored}"
+}
+env ({XSH_FIELD_APPEND_SCOPE: "inner"}) {
+  inventory.groups[index].rows += [make_incoming()]
+}
+""", status: 3, stderr: ["index-out-of-range"])?
+  assert output.stdout == "1 10 1 true\n", output.stdout
+}
+
+test test_scope_record_append_refuses_live_incoming_before_commit { |ctx|
+  let output = test.expect(ctx, r"""
+type Inventory = {rows: List[Any], stamp: Int}
+stream rows() [] -> Stream[Int] { yield 99 }
+var inventory: Inventory = {rows: [], stamp: 10}
+let outer = env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")?
+pure captured_count() -> Int { inventory.rows.len() }
+defer {
+  let restored = env.get_or("XSH_FIELD_APPEND_SCOPE", "absent")? == outer
+  print f"{inventory.rows.len()} {captured_count()} {inventory.stamp} {restored}"
+}
+env ({XSH_FIELD_APPEND_SCOPE: "inner"}) {
+  inventory.rows += [inventory.stamp]
+  let live: Any = rows()
+  inventory.rows += [live]
+}
+""", status: 3, stderr: ["context-scope-escape"])?
+  assert output.stdout == "1 1 10 true\n", output.stdout
+}
