@@ -77,6 +77,13 @@ impl ResolvedBindings {
     pub(super) fn collect_bundle_with_assignment_facts(
         view: &CheckBundleView<'_>,
     ) -> (Self, AssignmentFacts) {
+        Self::collect_bundle_with_block_checkpoint(view, crate::runtime::process::preparation_checkpoint)
+    }
+
+    fn collect_bundle_with_block_checkpoint(
+        view: &CheckBundleView<'_>,
+        block_checkpoint: fn(),
+    ) -> (Self, AssignmentFacts) {
         let program = view.program;
         let mut resolver = ScopeChecker {
             program,
@@ -93,6 +100,7 @@ impl ResolvedBindings {
             assignment_capture: false,
             assignment_raw_blocks: Vec::new(),
             assignment_raw_statements: Vec::new(),
+            block_checkpoint,
         };
         resolver.predeclare(view.statement_ids(), true);
         for module in view.modules.iter().copied() {
@@ -357,6 +365,7 @@ struct ScopeChecker<'a> {
     assignment_capture: bool,
     assignment_raw_blocks: Vec<BlockId>,
     assignment_raw_statements: Vec<StmtId>,
+    block_checkpoint: fn(),
 }
 
 impl ScopeChecker<'_> {
@@ -373,24 +382,34 @@ impl ScopeChecker<'_> {
 
     fn predeclare(&mut self, statements: impl IntoIterator<Item = StmtId>, global: bool) {
         for statement in statements {
-            let mut inner = statement;
-            while let ArenaStmtKind::Export(exported) = self.program.arena.stmt_kind(inner) {
-                inner = exported;
+            self.predeclare_statement(statement, global);
+        }
+    }
+
+    fn predeclare_statement(&mut self, statement: StmtId, global: bool) {
+        let mut inner = statement;
+        while let ArenaStmtKind::Export(exported) = self.program.arena.stmt_kind(inner) {
+            inner = exported;
+        }
+        if let ArenaStmtKind::TypeDef(definition) = self.program.arena.stmt_kind(inner)
+            && let ArenaTypeDefBody::TagUnion(variants) = self.program.arena.type_def(definition).body
+        {
+            for variant in self.program.arena.tag_variants(variants) {
+                if variant.fields.is_empty() { self.zero_variants.insert((self.namespace, variant.name)); }
             }
-            if let ArenaStmtKind::TypeDef(definition) = self.program.arena.stmt_kind(inner)
-                && let ArenaTypeDefBody::TagUnion(variants) = self.program.arena.type_def(definition).body
-            {
-                for variant in self.program.arena.tag_variants(variants) {
-                    if variant.fields.is_empty() { self.zero_variants.insert((self.namespace, variant.name)); }
-                }
-            }
-            if global && let ArenaStmtKind::Use(import) = self.program.arena.stmt_kind(inner) {
-                self.import(import, self.program.arena.stmt_span(inner), true);
-            }
-            if let ArenaStmtKind::Const { target, .. } = self.program.arena.stmt_kind(inner) {
-                self.target(target, self.program.arena.stmt_span(inner),
-                    BindingKind::Constant(inner), global, inner != statement);
-            }
+        }
+        if global && let ArenaStmtKind::Use(import) = self.program.arena.stmt_kind(inner) {
+            self.import(import, self.program.arena.stmt_span(inner), true);
+        }
+        if let ArenaStmtKind::Const { target, .. } = self.program.arena.stmt_kind(inner) {
+            self.target(target, self.program.arena.stmt_span(inner),
+                BindingKind::Constant(inner), global, inner != statement);
+        }
+    }
+
+    fn checkpoint_block_statement(&self, index: usize) {
+        if index != 0 && index & 255 == 0 {
+            (self.block_checkpoint)();
         }
     }
 
@@ -469,8 +488,15 @@ impl ScopeChecker<'_> {
             self.bind(name, id);
         }
         let statements: Vec<_> = self.program.arena.stmt_ids(body.statements).collect();
-        self.predeclare(statements.iter().copied(), false);
-        for statement in statements { self.stmt(statement); }
+        // Complete local declaration discovery before resolving any statement's reads.
+        for (index, statement) in statements.iter().copied().enumerate() {
+            self.checkpoint_block_statement(index);
+            self.predeclare_statement(statement, false);
+        }
+        for (index, statement) in statements.into_iter().enumerate() {
+            self.checkpoint_block_statement(index);
+            self.stmt(statement);
+        }
         self.scopes.pop();
         self.assignment_capture = previous_capture;
     }
@@ -920,6 +946,86 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed.arena.symbol_owner().with_current(|| verify(&ResolvedBindings::collect(&parsed.arena)));
+    }
+
+    fn flat_function_with_statements(length: usize, invalid: bool) -> String {
+        use std::fmt::Write as _;
+
+        let mut source = String::from("pure sample() -> Int {\nlet value0 = seed\nconst seed = 1\n");
+        for index in 1..length - 2 {
+            writeln!(source, "let value{index} = value{} + 1", index - 1).unwrap();
+        }
+        let suffix = if invalid { " + missing_name" } else { "" };
+        writeln!(source, "value{}{suffix}\n}}", length - 3).unwrap();
+        source
+    }
+
+    #[test]
+    fn preparation_polls_between_lexical_block_statement_groups() {
+        std::thread_local! {
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            POLLS.with(|polls| polls.set(polls.get() + 1));
+        }
+
+        for length in [3, 256, 257, 512, 513] {
+            for invalid in [false, true] {
+                let source = flat_function_with_statements(length, invalid);
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    let (plain, plain_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, || {});
+                    let (polled, polled_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll);
+                    assert_eq!(POLLS.with(|polls| polls.replace(0)), 2 * ((length - 1) / 256));
+                    let seed = plain.declarations.iter().find_map(|(&id, declaration)| {
+                        (declaration.name == "seed" && matches!(declaration.kind, BindingKind::Constant(_))).then_some(id)
+                    }).expect("the block predeclares the constant");
+                    assert!(plain.expressions.values().any(|&id| id == seed), "the earlier initializer resolves the later constant");
+                    assert!(plain.same_facts(&polled));
+                    assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_interruption_does_not_return_partial_lexical_facts() {
+        struct TestInterruption;
+
+        std::thread_local! {
+            static STOP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            let index = POLLS.with(|polls| {
+                let index = polls.get() + 1;
+                polls.set(index);
+                index
+            });
+            if STOP.with(std::cell::Cell::get) == index {
+                std::panic::panic_any(TestInterruption);
+            }
+        }
+
+        let source = flat_function_with_statements(513, false);
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        // Both boundaries of predeclaration (1 and 2), then both of resolution (3 and 4).
+        for stop in 1..=4 {
+            STOP.with(|target| target.set(stop));
+            let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll)
+                })
+            }));
+            assert!(interrupted.expect_err("partial facts escaped an interruption").is::<TestInterruption>());
+            assert_eq!(POLLS.with(|polls| polls.replace(0)), stop);
+        }
     }
 
     #[test]
