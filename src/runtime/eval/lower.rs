@@ -8816,7 +8816,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             };
             let checked_slot_type_conflicts = parameter_slot.is_some_and(|slot| {
-                if let Some(binding) = self.expression_binding(id) {
+                if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Item)
+                    && let Some(binding) = self.expression_binding(id)
+                {
                     if self.source_slot(id, slots) == Some(slot) {
                         !slots.record_checked_binding_type(binding, slot, ty.clone())
                     } else if uses_postfix_receiver {

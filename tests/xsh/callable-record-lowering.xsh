@@ -115,3 +115,13 @@ print f"{world.size("abc")?}"
   assert rejected.stdout == ""
   assert "err[check.callable-mismatch]" in rejected.stderr, rejected.stderr
 }
+
+test test_pipeline_item_compares_an_optional_callable_field { |ctx|
+  expect_lines(ctx, r"""let server = Server(tools: [Tool(name: "a", handler: echo, complete: finish), Tool(name: "b", handler: echo)])
+print ${server.tools |> any .complete != null} ${server.tools |> all .complete != null}
+let chosen = server.tools |> where .complete != null |> collect
+print ${chosen.len()} ${chosen[0].name}
+proc completes(server: Server) -> Bool { server.tools |> any .complete != null }
+print ${completes(server)} ${completes(Server())}
+""", ["true false", "1 a", "true false"])?
+}
