@@ -86,7 +86,7 @@ pub struct Summary {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// Each worker holds up to 34 open directories. Fewer run when the system refuses a thread.
+    /// Each worker holds up to 10 open directories. Fewer run when the system refuses a thread.
     pub workers: NonZeroUsize,
     pub one_file_system: bool,
 }
@@ -169,8 +169,9 @@ pub fn discover(
     Ok(walk.summary.into_inner().expect("a worker's panic already ended the search"))
 }
 
-/// Four workers then stay well inside macOS's default limit of 256 descriptors.
-const MOST_OPEN: usize = 32;
+/// Several walks at once then stay inside macOS's default limit of 256 descriptors. A worker reopens the
+/// other ancestors when it needs them.
+const MOST_OPEN: usize = 8;
 
 struct Worker {
     listing: Listing,

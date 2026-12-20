@@ -1,7 +1,7 @@
 //! The task pool that the parallel walks share. Each worker keeps its own stack and shares only when
 //! another worker has run dry.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread::Scope;
 
@@ -9,22 +9,23 @@ struct Shared<T> {
     tasks: Vec<T>,
     workers: usize,
     idle: usize,
-    closed: bool,
 }
 
 pub(crate) struct Pool<T> {
     shared: Mutex<Shared<T>>,
     wake: Condvar,
     waiting: AtomicUsize,
+    closed: AtomicBool,
 }
 
 impl<T> Pool<T> {
     /// A pool for one worker, the caller, which can start others.
     pub(crate) fn new() -> Self {
         Self {
-            shared: Mutex::new(Shared { tasks: Vec::new(), workers: 1, idle: 0, closed: false }),
+            shared: Mutex::new(Shared { tasks: Vec::new(), workers: 1, idle: 0 }),
             wake: Condvar::new(),
             waiting: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -39,14 +40,21 @@ impl<T> Pool<T> {
         scope: &'scope Scope<'scope, '_>,
         work: impl FnOnce() + Send + 'scope,
     ) {
+        self.count_helper(|| std::thread::Builder::new().spawn_scoped(scope, work).is_ok());
+    }
+
+    fn count_helper(&self, start: impl FnOnce() -> bool) {
         self.lock().workers += 1;
-        if std::thread::Builder::new().spawn_scoped(scope, work).is_err() {
+        if !start() {
             self.lock().workers -= 1;
         }
     }
 
     /// The worker's next task, or `None` once every worker has run dry or the pool is closed.
     pub(crate) fn next(&self, own: &mut Vec<T>) -> Option<T> {
+        if self.closed.load(Ordering::Relaxed) {
+            return None;
+        }
         own.pop().or_else(|| self.take(own))
     }
 
@@ -55,7 +63,7 @@ impl<T> Pool<T> {
         let mut shared = self.lock();
         shared.idle += 1;
         loop {
-            if shared.closed {
+            if self.closed.load(Ordering::Relaxed) {
                 return None;
             }
             if !shared.tasks.is_empty() {
@@ -83,17 +91,12 @@ impl<T> Pool<T> {
         }
     }
 
-    /// Ends the walk early: no worker gets another shared task.
+    /// Ends the walk early: no worker gets another task, its own included.
     pub(crate) fn close(&self) {
-        if let Ok(mut shared) = self.shared.lock() {
-            shared.closed = true;
-            shared.tasks.clear();
-        }
+        let shared = self.shared.lock();
+        self.closed.store(true, Ordering::Relaxed);
+        drop(shared);
         self.wake.notify_all();
-    }
-
-    pub(crate) fn is_closed(&self) -> bool {
-        self.lock().closed
     }
 
     /// Closes the pool if the worker holding this panics, since the others would wait for it forever.
@@ -109,5 +112,30 @@ impl<T> Drop for CloseOnPanic<'_, T> {
         if std::thread::panicking() {
             self.0.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pool;
+
+    #[test]
+    fn the_walk_ends_when_the_system_refuses_every_helper() {
+        let pool = Pool::new();
+        for _ in 0..3 {
+            pool.count_helper(|| false);
+        }
+        let mut own = vec![1, 2];
+        pool.share(&mut own);
+        assert_eq!([pool.next(&mut own), pool.next(&mut own), pool.next(&mut own)], [Some(2), Some(1), None]);
+    }
+
+    #[test]
+    fn no_worker_gets_its_own_tasks_after_the_pool_closes() {
+        let pool = Pool::new();
+        let mut own = vec![1, 2];
+        assert_eq!(pool.next(&mut own), Some(2));
+        pool.close();
+        assert_eq!(pool.next(&mut own), None);
     }
 }
