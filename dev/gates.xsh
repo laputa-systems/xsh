@@ -810,6 +810,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
         rust_gate(ctx, profile, "test-root-mutation", ["-p", "xsh-root", "--test", "mutation"], debug: true)?,
         rust_gate(ctx, profile, "test-fs-engine-unit", ["-p", "xsh-fs", "--lib"], debug: true)?,
         rust_gate(ctx, profile, "test-fs-engine-discover", ["-p", "xsh-fs", "--test", "discover"], debug: true)?,
+        rust_gate(ctx, profile, "test-fs-engine-remove", ["-p", "xsh-fs", "--test", "remove"], debug: true)?,
         rust_gate(ctx, profile, "test-fs-engine-scan", ["-p", "xsh-fs", "--test", "indexed_scan"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-create", ["-p", "xsh-archive", "--test", "create"], debug: true)?,
         rust_gate(ctx, profile, "test-archive-extract", ["-p", "xsh-archive", "--test", "extract"], debug: true)?,

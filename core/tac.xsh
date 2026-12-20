@@ -219,6 +219,8 @@ pure previous_boundary(data: Bytes, at: Int) -> Int {
 # Map each byte to one scalar so the text regex engine can search invalid
 # UTF-8 data while preserving offsets into the source bytes.
 proc regex_byte_text(data: Bytes) [error] -> Result[RegexText] {
+  # Set up the lookup table only for large inputs, not short patterns.
+  return regex_byte_text_with_table(data) when data.len() >= 4096
   var chars = []
   var source_offsets = [0]
 
@@ -230,6 +232,28 @@ proc regex_byte_text(data: Bytes) [error] -> Result[RegexText] {
       bytes.from_ints([192 + byte / 64, 128 + byte % 64])?
     }
     chars += [encoded]
+    if byte >= 128 { source_offsets += [index] }
+    source_offsets += [index + 1]
+  }
+
+  Ok({text: bytes.concat(chars) as Str, source_offsets: source_offsets})
+}
+
+proc regex_byte_text_with_table(data: Bytes) [error] -> Result[RegexText] {
+  let encodings = [
+    if byte < 128 {
+      bytes.from_ints([byte])?
+    } else {
+      bytes.from_ints([192 + byte / 64, 128 + byte % 64])?
+    }
+    for byte in range(256)
+  ]
+  var chars = []
+  var source_offsets = [0]
+
+  for index in range(data.len()) {
+    let byte = data.byte_at(index) ?? 0
+    chars += [encodings[byte]]
     if byte >= 128 { source_offsets += [index] }
     source_offsets += [index + 1]
   }
