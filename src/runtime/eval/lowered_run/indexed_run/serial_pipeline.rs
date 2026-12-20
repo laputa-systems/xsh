@@ -185,6 +185,109 @@ fn indexed_repeat_items(
 mod deadline_tests {
     use super::*;
 
+    fn materialized_projected_group(
+        input: LoweredValue,
+        name: Name,
+        span: Span,
+        field_span: Span,
+    ) -> IndexedMaterializedStage {
+        IndexedMaterializedStage {
+            tag: FullStageTag::GroupBy,
+            input: Some(input),
+            static_columns: None,
+            input_count: None,
+            arguments: SmallVec::new(),
+            argument_position: 0,
+            argument_values: SmallVec::new(),
+            awaiting_argument: false,
+            callback_result: None,
+            keyed: Some(IndexedKeyedStage::Group {
+                slot: 0,
+                key: 0,
+                groups: Vec::new(),
+                index: ScalarKeyIndex::default(),
+            }),
+            key_projection: Some((name, field_span)),
+            fold: None,
+            reduce: None,
+            par_map: None,
+            items: None,
+            awaiting_key: false,
+            keyed_preflight_done: true,
+            span,
+            finished: false,
+        }
+    }
+
+    #[test]
+    fn materialized_projected_group_checks_deadline_before_the_next_field() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let field_span = Span::at(crate::source::SourceId::new(0), 4);
+        let symbols = crate::symbol::SymbolOwner::new();
+        symbols.clone().with_current(|| {
+            let name = Name::intern("key");
+            let input = || {
+                let mut rows = vec![LoweredValue::Record(Arc::new(BTreeMap::from([
+                    (Arc::from("key"), LoweredValue::Int(17)),
+                ]))); 1024];
+                rows.push(LoweredValue::Record(Arc::new(BTreeMap::new())));
+                LoweredValue::List(rows)
+            };
+
+            let mut evaluator = Evaluator::new(Vec::new());
+            let mut slots = [LoweredValue::Int(88)];
+            for stop_at in [1, 2] {
+                let mut stage = materialized_projected_group(input(), name, span, field_span);
+                let outer = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
+                let mut polls = 0;
+                let mut deadline = None;
+                let error = stage.next_keyed_with_poll(&mut evaluator, &mut slots, |evaluator, span| {
+                    polls += 1;
+                    if polls == stop_at {
+                        deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                    }
+                    evaluator.check_within_deadline(span)
+                }).err().expect("deadline must stop before the next projected field");
+                assert_eq!(polls, stop_at);
+                assert_eq!(error.within, deadline);
+                assert_eq!(error.span, Some(span));
+                let completed = (stop_at - 1) * 1024;
+                let Some(IndexedPipelineItems::Materialized(items)) = &stage.items else {
+                    panic!("projected group has a materialized source");
+                };
+                assert_eq!(items.len(), 1025 - completed);
+                let Some(IndexedKeyedStage::Group { groups, .. }) = &stage.keyed else {
+                    panic!("projected group has a group accumulator");
+                };
+                assert_eq!(groups.iter().map(|(_, rows)| rows.len()).sum::<usize>(), completed);
+                assert!(matches!(slots[0], LoweredValue::Int(88)));
+                stage.finish(&mut evaluator, Some(&error)).unwrap();
+                assert!(stage.items.is_none());
+                evaluator.close_within_deadline(deadline.expect("poll opened deadline"));
+                evaluator.close_within_deadline(outer);
+            }
+
+            let mut ordinary = materialized_projected_group(input(), name, span, field_span);
+            let error = ordinary.next_keyed(&mut evaluator, &mut slots)
+                .err().expect("the last row has no key");
+            assert_eq!(error.kind, "missing-field");
+            assert_eq!(error.span, Some(field_span));
+
+            let mut failed_input = materialized_projected_group(
+                lowered_result_err_value(RuntimeError::new("group-input", "earlier input failure")),
+                name,
+                span,
+                field_span,
+            );
+            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+            let error = failed_input.next_keyed_with_poll(&mut evaluator, &mut slots, |_, _| {
+                panic!("input failure precedes any group poll");
+            }).err().expect("upstream input error");
+            assert_eq!(error.kind, "group-input");
+            evaluator.close_within_deadline(deadline);
+        });
+    }
+
     #[test]
     fn materialized_table_collection_polls_before_first_and_between_chunks() {
         let span = Span::at(crate::source::SourceId::new(0), 0);
@@ -1895,6 +1998,15 @@ impl IndexedMaterializedStage {
         evaluator: &mut Evaluator,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedMaterializedStep, RuntimeError> {
+        self.next_keyed_with_poll(evaluator, slots, Evaluator::check_within_deadline)
+    }
+
+    fn next_keyed_with_poll(
+        &mut self,
+        evaluator: &mut Evaluator,
+        slots: &mut [LoweredValue],
+        mut poll: impl FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>,
+    ) -> Result<IndexedMaterializedStep, RuntimeError> {
         if self.awaiting_key {
             self.awaiting_key = false;
             let key = match self
@@ -1920,7 +2032,17 @@ impl IndexedMaterializedStage {
             let input = self.input.take().expect("keyed stage input is evaluated once");
             self.items = Some(IndexedPipelineItems::new(evaluator, input, self.span)?);
         }
+        // A borrowed group key avoids an expression continuation, so one
+        // frame can otherwise process the entire materialized input.
+        let poll_projected_groups = self.tag == FullStageTag::GroupBy
+            && self.key_projection.is_some()
+            && matches!(&self.items, Some(IndexedPipelineItems::Materialized(_)))
+            && !evaluator.within_deadlines.is_empty();
+        let mut projected = 0usize;
         loop {
+            if poll_projected_groups && projected & 1023 == 0 {
+                poll(evaluator, self.span)?;
+            }
             let next = self
                 .items
                 .as_mut()
@@ -1947,6 +2069,7 @@ impl IndexedMaterializedStage {
                     .as_mut()
                     .expect("keyed stage remains active")
                     .add(key_value, item, self.span)?;
+                projected += usize::from(poll_projected_groups);
                 continue;
             }
             slots[slot] = item;
