@@ -1306,7 +1306,7 @@ impl Evaluator {
                 else {
                     unreachable!("parameter tag has a matching borrowed view")
                 };
-                self.indexed_field_slot(slots, slot, span).map(Some)
+                self.indexed_slot_view(slots, slot, span, false).map(Some)
             }
             FullTag::ExprField => {
                 let ExprView::Field { base, name, span: field_span } = ExprView::decode(execution, tag, payload)

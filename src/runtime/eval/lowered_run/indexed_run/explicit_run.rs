@@ -4542,7 +4542,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let call = &mut self.calls[index];
         let (tag, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
         if tag.is_eager_atom() && tag != FullTag::ExprParam {
-            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, call.slots.mirrored_values_mut(), span)?;
+            let value = super::indexed_eager_atom_value(self.evaluator, &call.execution, tag, payload, call.slots.mirrored_values_mut(), span)?;
             return Ok(InlineOperand::Value(value));
         }
         if tag == FullTag::ExprParam {
@@ -4730,6 +4730,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 if !self.evaluator.indexed_root_publication_pending()
                     && let Some(value) = super::indexed_slot_index_value(
+                        self.evaluator,
                         &execution,
                         base.raw(),
                         key.raw(),
@@ -4900,19 +4901,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator.sync_indexed_root_slots(call.slots.mirrored_values_mut(), span)?;
             }
             if let Some(slot) = indexed_slot_read(&call.execution, instruction, span)? {
-                match call.slots.mirrored_values_mut().get_mut(slot) {
-                    Some(LoweredValue::Int(value)) => {
-                        return Ok(InlineOperand::Value(LoweredValue::Int(*value)));
-                    }
-                    Some(held)
-                        if !publication_pending
-                            && !matches!(held, LoweredValue::Stream(_) | LoweredValue::ResultOk(_))
-                            && !call.execution.program().has_scheme_callable_values() =>
-                    {
-                        super::lowered_freeze_large_slot_list(held);
-                        return Ok(InlineOperand::Value(held.clone()));
-                    }
-                    _ => {}
+                let direct = !publication_pending && !call.execution.program().has_scheme_callable_values();
+                let held = self.evaluator.indexed_slot_view(call.slots.mirrored_values_mut(), slot, span, direct)?;
+                if let LoweredValue::Int(value) = &*held {
+                    return Ok(InlineOperand::Value(LoweredValue::Int(*value)));
+                }
+                if direct && !matches!(&*held, LoweredValue::Stream(_) | LoweredValue::ResultOk(_)) {
+                    return Ok(InlineOperand::Value(held.into_owned()));
                 }
             }
         }
@@ -4931,7 +4926,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             };
         }
         let (_, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
-        super::indexed_eager_atom_value(&call.execution, tag, payload, call.slots.mirrored_values_mut(), span)
+        super::indexed_eager_atom_value(self.evaluator, &call.execution, tag, payload, call.slots.mirrored_values_mut(), span)
             .map(InlineOperand::Value)
     }
 
@@ -5949,7 +5944,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 return self.eval_immediate_lazy(index, operand.instruction);
             }
             let (tag, payload) = indexed_value(call.execution.instruction_id(operand.instruction), span)?;
-            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, call.slots.mirrored_values_mut(), span)?;
+            let value = super::indexed_eager_atom_value(self.evaluator, &call.execution, tag, payload, call.slots.mirrored_values_mut(), span)?;
             if tag == FullTag::ExprParam {
                 return super::materialize_indexed_callable(self.evaluator, &call.execution, &call.applications, operand.instruction, value, span).map(Some);
             }
@@ -7508,6 +7503,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if tag.is_eager_atom() {
             let call = &mut self.calls[index];
             let value = super::indexed_eager_atom_value(
+                self.evaluator,
                 &call.execution,
                 tag,
                 payload,
@@ -7900,6 +7896,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let call = &mut self.calls[index];
             let (_, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
             let value = super::indexed_eager_atom_value(
+                self.evaluator,
                 &call.execution,
                 tag,
                 payload,
@@ -15818,7 +15815,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_field_slot_reindexes_without_reading_the_mirror() {
+    fn canonical_slot_reindexes_without_reading_the_mirror() {
         use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
         use std::borrow::Cow;
 
@@ -15865,7 +15862,7 @@ mod tests {
                 assert_eq!(store.get_index(old_index).unwrap().0, &decoy);
                 evaluator.binding_keys_revision = evaluator.binding_keys_revision.wrapping_add(1);
 
-                assert!(matches!(evaluator.indexed_field_slot(&mut slots, 0, span).unwrap(),
+                assert!(matches!(evaluator.indexed_slot_view(&mut slots, 0, span, false).unwrap(),
                     Cow::Borrowed(LoweredValue::RecordVec(value)) if Arc::ptr_eq(value, &record)));
                 assert!(matches!(slots[0], LoweredValue::Int(-1)));
                 assert_eq!(evaluator.indexed_root_slots.as_ref().unwrap().bindings[0].as_ref().unwrap().index,

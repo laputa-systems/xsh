@@ -378,3 +378,53 @@ env ({XSH_FIELD_APPEND_SCOPE: "inner"}) {
 """, status: 3, stderr: ["context-scope-escape"])?
   assert output.stdout == "1 1 10 true\n", output.stdout
 }
+
+test test_scope_record_append_reaches_whole_record_reader_on_producer_cleanup { |ctx|
+  let output = test.expect(ctx, r"""
+type Inventory = {rows: List[Int], stamp: Int}
+var inventory: Inventory = {rows: [10], stamp: 7}
+let outer = env.get_or("XSH_CANONICAL_SLOT_CLEANUP", "absent")?
+pure summarized(value: Inventory) -> Int { value.rows.len() * 10 + value.stamp }
+stream watcher() [io] -> Stream[Int] {
+  defer { print f"cleanup {summarized(inventory)}" }
+  yield 20
+  yield 100
+}
+env ({XSH_CANONICAL_SLOT_CLEANUP: "inner"}) {
+  let snapshot = inventory
+  for incoming in watcher() {
+    inventory.rows += [incoming]
+    assert summarized(inventory) == 27
+    break
+  }
+  assert snapshot.rows == [10] and inventory.rows == [10, 20]
+}
+assert env.get_or("XSH_CANONICAL_SLOT_CLEANUP", "absent")? == outer
+print f"final {summarized(inventory)}"
+""", status: 0)?
+  assert output.stdout == "cleanup 27\nfinal 27\n", output.stdout
+}
+
+test test_scope_root_indexes_read_current_values_without_reordering_effectful_keys { |ctx|
+  let output = test.expect(ctx, r"""
+var items: List[Int] = [10, 20]
+var table: Map[Str, Int] = {}
+var index = 1
+var key = "value"
+proc replacing_key() -> Int {
+  items[1] = 99
+  index
+}
+let outer = env.get_or("XSH_CANONICAL_SLOT_INDEX", "absent")?
+env ({XSH_CANONICAL_SLOT_INDEX: "inner"}) {
+  items += [30]
+  table["value"] = 29
+  assert items[index] == 20 and table[key] == 29
+  assert items[replacing_key()] == 20
+  assert items[index] == 99
+}
+assert env.get_or("XSH_CANONICAL_SLOT_INDEX", "absent")? == outer
+print f"{items[index]} {table[key]}"
+""", status: 0)?
+  assert output.stdout == "99 29\n", output.stdout
+}

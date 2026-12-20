@@ -712,13 +712,13 @@ impl Evaluator {
         })
     }
 
-    /// Read the checked root behind a field operand without materializing its
-    /// mirrored slot. The caller has already run the normal root refresh.
-    pub(super) fn indexed_field_slot<'a>(
+    /// Read a checked slot, borrowing a root directly from its binding store.
+    pub(super) fn indexed_slot_view<'a>(
         &'a mut self,
         slots: &'a mut [LoweredValue],
         slot: usize,
         span: Span,
+        share_lists: bool,
     ) -> Result<std::borrow::Cow<'a, LoweredValue>, RuntimeError> {
         use crate::runtime::eval::RootRefreshFault;
         use std::borrow::Cow;
@@ -731,27 +731,29 @@ impl Evaluator {
         if refresh {
             self.sync_indexed_root_slots(slots, span)?;
         }
-        let slots = &*slots;
-        let local = || {
-            slots.get(slot).map(Cow::Borrowed).ok_or_else(|| {
-                RuntimeError::new("indexed-ir", "field base slot is out of bounds").with_span(span)
-            })
+        let address = slots.as_ptr() as usize;
+        let local = |slots: &'a mut [LoweredValue]| {
+            let value = slots.get_mut(slot).ok_or_else(|| {
+                RuntimeError::new("indexed-ir", "slot read is out of bounds").with_span(span)
+            })?;
+            if share_lists {
+                super::lowered_freeze_large_slot_list(value);
+            }
+            Ok(Cow::Borrowed(&*value))
         };
-        let Some(root) = self.indexed_root_slots.as_mut()
-            .filter(|root| root.address == slots.as_ptr() as usize)
-        else {
-            return local();
+        let Some(root) = self.indexed_root_slots.as_mut().filter(|root| root.address == address) else {
+            return local(slots);
         };
         let Some(binding) = root.bindings.get_mut(slot).and_then(Option::as_mut) else {
-            return local();
+            return local(slots);
         };
         if let Some(&(_, fault)) = root.faults.iter().find(|&&(index, _)| index == slot) {
             return Err(fault.error(binding, span));
         }
         let index = binding.store_index(&self.binding_values, self.binding_keys_revision)
             .ok_or_else(|| RootRefreshFault::Missing.error(binding, span))?;
-        let root = self.indexed_root_slots.as_ref().expect("field root remains active");
-        let binding = root.bindings[slot].as_ref().expect("field root binding remains tracked");
+        let root = self.indexed_root_slots.as_ref().expect("slot root remains active");
+        let binding = root.bindings[slot].as_ref().expect("slot root binding remains tracked");
         let (_, entry) = self.binding_values.get_index(index)
             .filter(|(identity, _)| *identity == &binding.identity)
             .ok_or_else(|| RootRefreshFault::Missing.error(binding, span))?;
@@ -761,16 +763,25 @@ impl Evaluator {
             actual: entry.value.type_name(),
         }.error(binding, span);
         let project = crate::runtime::eval::lowered_ops::lowered_binding_for_kind_view;
-        if self.binding_graph_edges.is_empty() || !self.binding_graph_edges.contains_key(&binding.identity) {
-            return project(&entry.value, binding.kind).ok_or_else(wrong_kind);
-        }
-
-        let mut promoted = entry.value.clone();
-        self.promote_lowered_binding_value(&mut promoted);
-        match project(&promoted, binding.kind).ok_or_else(wrong_kind)? {
-            Cow::Borrowed(value) if std::ptr::eq(value, &promoted) => Ok(Cow::Owned(promoted)),
-            value => Ok(Cow::Owned(value.into_owned())),
-        }
+        let value = if self.binding_graph_edges.is_empty() || !self.binding_graph_edges.contains_key(&binding.identity) {
+            project(&entry.value, binding.kind).ok_or_else(wrong_kind)?
+        } else {
+            let mut promoted = entry.value.clone();
+            self.promote_lowered_binding_value(&mut promoted);
+            match project(&promoted, binding.kind).ok_or_else(wrong_kind)? {
+                Cow::Borrowed(value) if std::ptr::eq(value, &promoted) => Cow::Owned(promoted),
+                value => Cow::Owned(value.into_owned()),
+            }
+        };
+        Ok(match value {
+            Cow::Borrowed(LoweredValue::List(items)) if share_lists => {
+                Cow::Owned(LoweredValue::SharedList(Arc::new(items.clone())))
+            }
+            Cow::Owned(LoweredValue::List(items)) if share_lists => {
+                Cow::Owned(LoweredValue::SharedList(Arc::new(items)))
+            }
+            value => value,
+        })
     }
 
     pub(super) fn publish_indexed_root_assignment(
