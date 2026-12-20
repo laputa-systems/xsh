@@ -276,9 +276,7 @@ use api::{
     lower_fs_list_args,
 };
 
-use commands::{
-    lower_command_word_reference, lowered_arena_run_capture_type,
-};
+use commands::{arena_run_has_tail_value, lower_command_word_reference};
 
 use types::{
     checked_type_annotation, stream_item_type, compact_type_check,
