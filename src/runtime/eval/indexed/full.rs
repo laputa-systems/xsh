@@ -12575,9 +12575,7 @@ impl<'a> FullDecoder<'a> {
             CheckedValueBlockResult::Unit => Err(IrVerifyError::new(
                 "checked value block without a tail has an incompatible type",
             )),
-            CheckedValueBlockResult::DoesNotComplete => Err(IrVerifyError::new(
-                "checked value block has no value tail",
-            )),
+            CheckedValueBlockResult::DoesNotComplete => Ok(()),
         }
     }
 
@@ -12815,7 +12813,7 @@ impl<'a> FullDecoder<'a> {
         for arm in &mut arms {
             let (pattern, guard, value) = arm?;
             let value = value.raw() as usize;
-            arm_values.push(value);
+            arm_values.push((pattern.raw(), guard.is_some(), value));
             match self.checked_pattern_view(pattern.raw())? {
                 schema::PatternView::Literal(literal)
                     if literal.materialize()? == LoweredValue::Null && guard.is_none() =>
@@ -12856,8 +12854,16 @@ impl<'a> FullDecoder<'a> {
                 expected,
             );
         }
-        for value in arm_values {
-            self.checked_expression_matches_type(value, expected)?;
+        let mut subject_type = self.derive_checked_expression_type(subject as usize)?;
+        for (pattern, guarded, value) in arm_values {
+            let bound_type = match self.expression_view(value)? {
+                schema::ExprView::Param(slot) => self.checked_pattern_bound_type(pattern, slot, subject_type.as_ref())?,
+                _ => None,
+            };
+            if bound_type.is_none_or(|bound| !self.checked_type_fits(&bound, expected)) {
+                self.checked_expression_matches_type(value, expected)?;
+            }
+            subject_type = self.subject_after_arm(pattern, guarded, subject_type)?;
         }
         Ok(())
     }

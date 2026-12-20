@@ -74,3 +74,16 @@ let registry = Registry(name: "r", entries: [Entry(name: "a", handler: echo, com
 print (answer(registry)?)
 """, ["a"])?
 }
+
+test test_callable_record_fallback_may_return { |ctx|
+  expect_lines(ctx, r"""proc find(tools: Map[Tool], name: Str) [io, error] -> Result[Str, Error] {
+  let tool = tools.get(name) ?? { |_| return Ok("none") }
+  let handler = tool.handler
+  handler(Call(name:))
+}
+var tools: Map[Tool] = {}
+tools["a"] = Tool(name: "a", handler: echo)
+print (find(tools, "a")?)
+print (find(tools, "b")?)
+""", ["a", "none"])?
+}

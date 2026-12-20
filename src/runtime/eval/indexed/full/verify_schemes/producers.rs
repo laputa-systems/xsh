@@ -5813,7 +5813,11 @@ impl<'a> ProducerProof<'a> {
                     self.expression(owner, instruction, actual, false);
                     pending.push((owner, CallableProducer::Expression(decoder.checked_block_tail_expression(&mut body)?), path));
                 }
-                schema::ExprView::ValueBlock { mut body, .. } => pending.push((owner, CallableProducer::Expression(decoder.checked_block_tail_expression(&mut body)?), path)),
+                schema::ExprView::ValueBlock { mut body, .. } => match decoder.checked_value_block_result(&mut body)? {
+                    super::super::CheckedValueBlockResult::Tail(tail) => pending.push((owner, CallableProducer::Expression(tail), path)),
+                    super::super::CheckedValueBlockResult::DoesNotComplete => {}
+                    super::super::CheckedValueBlockResult::Unit => return Err(IrVerifyError::new("checked value block has no value tail")),
+                },
                 schema::ExprView::IfExpr { mut branches, else_value, .. } => {
                     for branch in &mut branches { pending.push((owner, CallableProducer::Expression(branch?.1.raw() as usize), path.clone())); }
                     pending.push((owner, CallableProducer::Expression(else_value.raw() as usize), path));
