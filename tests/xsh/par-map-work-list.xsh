@@ -85,7 +85,7 @@ test test_each_item_starts_from_the_current_state {
     assert n != 3, "three fails"
     f"{n}:{level}"
   } {
-    seen += [match outcome { Ok(text) => text, Err(failure) => failure.message }]
+    seen += [outcome ?? { |failure| failure.message }]
     level += 1
     if level < 5 { work.push(level) }
   }

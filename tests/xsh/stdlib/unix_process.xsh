@@ -410,28 +410,29 @@ assert unix.write_all_fd(2147483647, b"x") is Err(is HostIo)
 # write stops short, and other workers' records wait their turn.
 test test_unix_write_all_fd_keeps_the_records_of_workers_whole { |ctx|
   let pipe = test.temp_dir(ctx, name: "write-all")? / "pipe"
-  fs.mkfifo(pipe, 0o600)?
+  fs.mkfifo(pipe, 0o600)
   let reader = unix.open_fd(pipe, nonblock: true)?
   let writer = unix.open_fd(pipe, write: true, nonblock: true)?
   let size = 300000
   let seen = [0, 1, 2, 3] |> par-map(jobs: 4) { |n|
     if n > 0 {
-      unix.write_all_fd(writer, bytes.from_text(f"{n}".repeat(size)?))?
+      unix.write_all_fd(writer, bytes.from_text(f"{n}".repeat(size)?))
       ""
     } else {
       read_records(reader, 3 * size)?
     }
   }
-  unix.close_fd(reader)?
-  unix.close_fd(writer)?
+  unix.close_fd(reader)
+  unix.close_fd(writer)
   let text = seen[0]
-  var found: List[Str] = []
-  for at in [0, size, 2 * size] {
-    let record = text[at..at + size]
-    assert record == record[0..1].repeat(size)?, "records interleaved"
-    found += [record[0..1]]
+  let found: List[Str] = collect {
+    for at in [0, size, 2 * size] {
+      let record = text[at..at + size]
+      assert record == record[0..1].repeat(size)?, "records interleaved"
+      yield record[0..1]
+    }
   }
-  assert (found |> sort()) == ["1", "2", "3"]
+  assert (found |> sort) == ["1", "2", "3"]
 }
 
 proc read_records(fd: Int, length: Int) -> Result[Str] {
