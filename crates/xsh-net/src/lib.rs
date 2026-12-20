@@ -37,12 +37,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod request_head;
 mod response_stream;
 mod rooted_download;
 mod runtime;
 mod tls_server;
 mod trust;
 
+pub use request_head::{RequestHead, parse_request_head};
 pub use response_stream::{BodyRead, ResponseStream};
 pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,
@@ -712,7 +714,7 @@ pub struct NetUpload {
     pub max_body_bytes: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetHeader {
     pub name: String,
     pub value: String,

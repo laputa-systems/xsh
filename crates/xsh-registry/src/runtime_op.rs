@@ -801,4 +801,5 @@ pub enum RuntimeOp {
     CryptoHmacSha256,
     CryptoHmacSha256Verify,
     RandomSecureBytes,
+    NetParseRequestHead,
 }

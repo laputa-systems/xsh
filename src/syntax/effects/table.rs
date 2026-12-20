@@ -35,7 +35,7 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
     },
     ModuleCallRow {
         modules: &["net"],
-        functions: Functions::Named(&["validate_root_bundle"]),
+        functions: Functions::Named(&["validate_root_bundle", "parse_request_head"]),
         linux_only: false,
         effects: &[],
     },

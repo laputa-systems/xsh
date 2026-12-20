@@ -134,13 +134,12 @@ test test_http_fixture_reads_fragmented_head_at_exact_limit {
 test test_http_fixture_preserves_nonempty_body_readahead {
   let header = b"POST /echo HTTP/1.1\r\nContent-Length: 8\r\n\r\n"
   let body = b"\x00\xff\r\n\r\nhi"
-  let buffer = bytes.concat([header, body])
-  if let request = http_fixture.split_head(buffer, header.len() - 4) {
-    assert request.bytes == header
-    assert request.buffered_body == body
-  } else {
-    test.fail("HTTP fixture missed a complete request head")
-  }
+  let pair = loopback_pair()?
+  pair.client.send(bytes.concat([header, body]), timeout: 5s)
+
+  let request = http_fixture.read_head(pair.server)?
+  assert request.bytes == header
+  assert request.buffered_body == body
 }
 
 test test_http_fixture_rejects_head_above_the_limit {

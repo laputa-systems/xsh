@@ -1212,6 +1212,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "parse_request_head",
+            sig(
+                vec![param("bytes", Type::Bytes)],
+                net_result(Type::Optional(Box::new(crate::records::net_request_head_type()))),
+                true,
+                RuntimeOp::NetParseRequestHead,
+            ),
+        ),
+        (
             "request",
             sig(
                 vec![param("request", Type::Record(BTreeMap::new()))],

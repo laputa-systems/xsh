@@ -7174,6 +7174,10 @@ impl Evaluator {
                 let pem = lowered_bytes_arg(&values[0], "net.validate_root_bundle", span)?;
                 lowered_runtime_result(net_module::validate_root_bundle(pem, span).map(|()| Value::Unit), span)?
             }
+            callable; RuntimeOp::NetParseRequestHead if values.len() == 1 => {
+                let bytes = lowered_bytes_arg(&values[0], "net.parse_request_head", span)?;
+                lowered_runtime_result(net_module::parse_request_head(bytes, span), span)?
+            }
             callable; RuntimeOp::NetPool if values.len() <= 3 => return self.eval_lowered_net_pool_values(values, span),
             callable; RuntimeOp::NetClosePool if values.len() <= 1 => {
                 let name = lowered_str_arg_owned(values.pop(), "default", "net.close_pool", span)?;

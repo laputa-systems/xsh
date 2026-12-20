@@ -483,6 +483,16 @@ pub fn udp_socket_fields() -> BTreeMap<String, Type> {
     ])
 }
 
+pub fn net_request_head_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("method".to_string(), Type::Str),
+        ("target".to_string(), Type::Str),
+        ("version".to_string(), Type::Str),
+        ("headers".to_string(), Type::List(Box::new(net_header_type()))),
+        ("consumed".to_string(), Type::Int),
+    ]))
+}
+
 pub fn http_stream_fields() -> BTreeMap<String, Type> {
     name_type_map(vec![
         ("status".to_string(), Type::Int),

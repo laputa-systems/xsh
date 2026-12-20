@@ -945,15 +945,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 
-### XSH-491 · P4 · A TCP listener leaves HTTP fixture scripts to parse requests by hand
-
-- **Area:** stdlib net
-- **Where:** `xsht api module:net`, `tests/xsh/stdlib/net_sockets.xsh`
-- **Problem:** net.listen accepts TCP connections and net.request is a client. Porting a node:http createServer fixture needs request framing and response writing even for a loopback test.
-- **Recommendation:** Identify the minimal HTTP fixture operations shared by existing loopback tests and expose a bounded helper. Test fragmented requests and oversized headers with a local client.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
 ### XSH-495 · P4 · XSH has no locale-aware string collation
 
 - **Area:** stdlib · strings
