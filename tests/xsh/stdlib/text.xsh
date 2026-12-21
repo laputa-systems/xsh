@@ -299,8 +299,9 @@ test test_float_inverse_trig_matches_libm_values_and_domain_edges {
   assert 1.0.atan() == 0.7853981633974483
   assert inf.atan() == half_pi
   assert (-inf).atan() == -half_pi
-  assert 0.5.acos() == 1.0471975511965979
-  assert 0.5.asin() == 0.5235987755982989
+  # Native libm implementations can round these non-exact values differently.
+  assert (0.5.acos() - 1.0471975511965979).abs() <= 0.00000000000000023
+  assert (0.5.asin() - 0.5235987755982989).abs() <= 0.00000000000000012
 
   assert 1.5.acos() != 1.5.acos()
   assert (-1.5).asin() != (-1.5).asin()
