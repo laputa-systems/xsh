@@ -116,6 +116,49 @@ print $total
   assert false, "missing par-map item allocation attribution"
 }
 
+test test_runtime_stats_counts_repeated_nested_worker_stages { |ctx|
+  let xsh = ctx.xsh_bin
+  let xsht = fp"{xsh.parent()}/xsht"
+  let script = test.temp_path(ctx, name: "nested-worker-stats.xsh")
+  script.write("""
+let calls = args[0] as Int
+var seen = 0
+var checksum = 0
+let first: List[Int] = [0]
+let queue = first.to_queue()
+for value in queue |> par-map(jobs: 1) { |item|
+  let result = [item] |> par-map(jobs: 1, settle: true) { |i| i + 1 }
+  result[0]?
+} {
+  seen += 1
+  checksum += value
+  if seen < calls { queue.push(seen) }
+}
+print f"seen={seen} checksum={checksum}"
+""")
+  let report = fp"{ctx.temp_root}/nested-stats.json"
+  for calls in [4, 128] {
+    let arg = f"{calls}"
+    let plain = run.capture --text $xsh $script -- $arg
+    let measured = run.capture --text $xsht runtime-stats --json $report $script -- $arg
+    assert plain.status.exited_with(0), plain.stderr
+    assert measured.status.exited_with(0), measured.stderr
+    let checksum = calls * (calls + 1) / 2
+    assert plain.stdout == f"seen={calls} checksum={checksum}\n"
+    assert measured.stdout == plain.stdout
+    assert measured.stderr == plain.stderr
+
+    let stats = json.read(report)?.require(RuntimeStats)?
+    assert stats.tracking_active
+    assert stats.workers.stage_count == calls
+    assert stats.workers.attributions.len() == 4
+    assert stats.workers.attributions[0].scope == "worker_setup"
+    assert stats.workers.attributions[1].scope == "par_map_results"
+    assert stats.workers.attributions[2].scope == "par_map_item"
+    assert stats.workers.attributions[3].scope == "fused_reduce_item"
+  }
+}
+
 test test_par_map_callback_output_reaches_stdout_for_every_stage_shape { |ctx|
   let output = test.expect(
     ctx,

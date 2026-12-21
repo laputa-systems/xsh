@@ -98,13 +98,13 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
     xsh::mem_track::begin_stage();
     let overhead = Evaluator::profile_calibration_ns();
     xsh::mem_track::end_stage();
-    xsh::mem_track::begin_worker_collection();
-    let (output, observation) = run_script_with_profile(RunOptions {
-        script: options.script,
-        args: options.args.into_iter().map(Into::into).collect(),
-        coverage_trace_dir: None,
+    let (output, observation) = xsh::mem_track::with_unretained_worker_tracking(|| {
+        run_script_with_profile(RunOptions {
+            script: options.script,
+            args: options.args.into_iter().map(Into::into).collect(),
+            coverage_trace_dir: None,
+        })
     });
-    let _ = xsh::mem_track::end_worker_collection();
     let status = output.status;
     let mut stderr = output.stderr;
     let Some(observation) = observation else { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None } };

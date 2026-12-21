@@ -5,7 +5,7 @@ use crate::loader::{
     EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
     EntryOperand, EntryScope, load_entry_for_run,
 };
-use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
+use crate::mem_track::{self, AllocTraffic, WorkerTrafficTotals};
 use crate::prepared_cache::receipt::{self, Lookup, PreparationKind, Proof, Store};
 use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, StoredImage, Unread, replay_manifest};
 use crate::runtime::eval::{CliLowering, Evaluator, ImageProof, PreparedCliIndex, PreparedImage, PreparedImageSelection};
@@ -52,7 +52,7 @@ struct PreparedRun {
 pub(crate) struct RuntimeAllocationPhases {
     pub construction: AllocTraffic,
     pub controller: AllocTraffic,
-    pub worker_stages: Vec<WorkerStageTraffic>,
+    pub worker_traffic: WorkerTrafficTotals,
     pub phase_times: RuntimePhaseTimes,
 }
 
@@ -295,7 +295,7 @@ pub(crate) fn run_script_with_allocation_stats(
     phase_times.cpu_time_ns.preparation_inclusive = preparation.cpu_ns;
     let construction = mem_track::end_stage();
 
-    mem_track::begin_worker_collection();
+    mem_track::begin_worker_aggregate();
     mem_track::begin_stage();
     let output = match prepared {
         Ok(Ok(prepared)) => {
@@ -318,7 +318,7 @@ pub(crate) fn run_script_with_allocation_stats(
         ),
     };
     let controller = mem_track::end_stage();
-    let worker_stages = mem_track::end_worker_collection();
+    let worker_traffic = mem_track::end_worker_aggregate();
     let run = run_start.elapsed(PhaseClockReading::now());
     phase_times.wall_time_ns.run_inclusive = run.wall_ns;
     phase_times.cpu_time_ns.run_inclusive = run.cpu_ns;
@@ -328,7 +328,7 @@ pub(crate) fn run_script_with_allocation_stats(
         RuntimeAllocationPhases {
             construction,
             controller,
-            worker_stages,
+            worker_traffic,
             phase_times,
         },
     )

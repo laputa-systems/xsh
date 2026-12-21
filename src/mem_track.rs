@@ -223,9 +223,46 @@ pub struct AllocTraffic {
 }
 
 #[derive(Default)]
-struct WorkerCollection {
-    active: bool,
-    stages: Vec<WorkerStageTraffic>,
+enum WorkerCollection {
+    #[default]
+    Inactive,
+    Unretained,
+    Samples(Vec<WorkerStageTraffic>),
+    Aggregate(WorkerTrafficTotals),
+}
+
+impl WorkerCollection {
+    fn record(&mut self, sample: WorkerStageTraffic) {
+        match self {
+            Self::Inactive | Self::Unretained => {}
+            Self::Samples(stages) => stages.push(sample),
+            Self::Aggregate(totals) => totals.record(sample),
+        }
+    }
+}
+
+/// Values reported by runtime-stats, folded as each worker stage finishes.
+/// Keep no per-stage storage in this mode, even for unbounded stage counts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct WorkerTrafficTotals {
+    pub stage_count: usize,
+    pub alloc_count: usize,
+    pub alloc_bytes: usize,
+    pub peak_thread_bytes: usize,
+    pub scopes: [ScopedAllocTraffic; WORKER_ALLOCATION_SCOPE_COUNT],
+}
+
+impl WorkerTrafficTotals {
+    pub(crate) fn record(&mut self, sample: WorkerStageTraffic) {
+        self.stage_count = self.stage_count.saturating_add(1);
+        self.alloc_count = self.alloc_count.saturating_add(sample.traffic.alloc_count);
+        self.alloc_bytes = self.alloc_bytes.saturating_add(sample.traffic.alloc_bytes);
+        self.peak_thread_bytes = self.peak_thread_bytes.saturating_add(sample.traffic.peak_bytes);
+        for (total, scope) in self.scopes.iter_mut().zip(sample.scopes) {
+            total.alloc_count = total.alloc_count.saturating_add(scope.alloc_count);
+            total.alloc_bytes = total.alloc_bytes.saturating_add(scope.alloc_bytes);
+        }
+    }
 }
 
 /// Allocation counters from one explicitly instrumented worker thread.
@@ -259,27 +296,60 @@ pub fn tracking_installed() -> bool {
 /// Start collecting allocation traffic from explicitly instrumented runtime
 /// workers. The caller must end the collection after joining every worker.
 pub fn begin_worker_collection() {
-    if !tracking_installed() {
-        return;
-    }
-    let mut collection = worker_collection()
-        .lock()
-        .expect("worker allocation lock poisoned");
-    collection.active = true;
-    collection.stages.clear();
+    begin_collection(WorkerCollection::Samples(Vec::new()));
 }
 
 /// Finish a worker collection and return one thread-local traffic sample per
 /// participating worker.
 pub fn end_worker_collection() -> Vec<WorkerStageTraffic> {
-    if !tracking_installed() {
-        return Vec::new();
+    match end_collection() {
+        WorkerCollection::Samples(stages) => stages,
+        _ => Vec::new(),
     }
-    let mut collection = worker_collection()
+}
+
+/// Enable thread-local worker tracking for a profiler without storing worker
+/// samples. Do not nest this with another worker collection; the caller must
+/// join its instrumented workers before returning.
+pub fn with_unretained_worker_tracking<T>(run: impl FnOnce() -> T) -> T {
+    struct EndCollection;
+    impl Drop for EndCollection {
+        fn drop(&mut self) {
+            end_collection();
+        }
+    }
+
+    begin_collection(WorkerCollection::Unretained);
+    let _collection = EndCollection;
+    run()
+}
+
+pub(crate) fn begin_worker_aggregate() {
+    begin_collection(WorkerCollection::Aggregate(WorkerTrafficTotals::default()));
+}
+
+pub(crate) fn end_worker_aggregate() -> WorkerTrafficTotals {
+    match end_collection() {
+        WorkerCollection::Aggregate(totals) => totals,
+        _ => WorkerTrafficTotals::default(),
+    }
+}
+
+fn begin_collection(next: WorkerCollection) {
+    if tracking_installed() {
+        *worker_collection()
+            .lock()
+            .expect("worker allocation lock poisoned") = next;
+    }
+}
+
+fn end_collection() -> WorkerCollection {
+    if !tracking_installed() {
+        return WorkerCollection::Inactive;
+    }
+    std::mem::take(&mut *worker_collection()
         .lock()
-        .expect("worker allocation lock poisoned");
-    collection.active = false;
-    std::mem::take(&mut collection.stages)
+        .expect("worker allocation lock poisoned"))
 }
 
 /// Begin tracking one explicitly instrumented worker.
@@ -287,10 +357,12 @@ pub fn begin_worker_stage() -> WorkerStage {
     if !tracking_installed() {
         return WorkerStage { active: false };
     }
-    let active = worker_collection()
-        .lock()
-        .expect("worker allocation lock poisoned")
-        .active;
+    let active = !matches!(
+        *worker_collection()
+            .lock()
+            .expect("worker allocation lock poisoned"),
+        WorkerCollection::Inactive
+    );
     if active {
         begin_stage();
         WORKER_ALLOCATION_SCOPE.with(|scope| scope.set(None));
@@ -313,9 +385,7 @@ impl Drop for WorkerStage {
         let mut collection = worker_collection()
             .lock()
             .expect("worker allocation lock poisoned");
-        if collection.active {
-            collection.stages.push(traffic);
-        }
+        collection.record(traffic);
     }
 }
 
@@ -394,5 +464,74 @@ pub fn snapshot() -> AllocTraffic {
         alloc_count: ALLOC_COUNT.with(Cell::get),
         alloc_bytes: ALLOC_BYTES.with(Cell::get),
         tracking_active: tracking_installed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AllocTraffic, ScopedAllocTraffic, WorkerAllocationScope, WorkerCollection,
+        WorkerStageTraffic, WorkerTrafficTotals,
+    };
+
+    #[test]
+    fn worker_aggregate_saturates_without_retaining_samples() {
+        let sample = WorkerStageTraffic {
+            traffic: AllocTraffic {
+                alloc_count: 2,
+                alloc_bytes: 3,
+                peak_bytes: 4,
+                ..AllocTraffic::default()
+            },
+            scopes: [ScopedAllocTraffic { alloc_count: 1, alloc_bytes: 2 }; 4],
+        };
+        let mut collection = WorkerCollection::Aggregate(WorkerTrafficTotals {
+            stage_count: usize::MAX - 1,
+            alloc_count: usize::MAX - 1,
+            alloc_bytes: usize::MAX - 2,
+            peak_thread_bytes: usize::MAX - 3,
+            scopes: [ScopedAllocTraffic { alloc_count: usize::MAX - 1, alloc_bytes: usize::MAX - 1 }; 4],
+        });
+        collection.record(sample);
+        collection.record(sample);
+        let WorkerCollection::Aggregate(total) = std::mem::take(&mut collection) else {
+            panic!("worker samples were not aggregated");
+        };
+        assert_eq!(total.stage_count, usize::MAX);
+        assert_eq!(total.alloc_count, usize::MAX);
+        assert_eq!(total.alloc_bytes, usize::MAX);
+        assert_eq!(total.peak_thread_bytes, usize::MAX);
+        for scope in WorkerAllocationScope::ALL {
+            assert_eq!(total.scopes[scope.index()], ScopedAllocTraffic {
+                alloc_count: usize::MAX,
+                alloc_bytes: usize::MAX,
+            });
+        }
+
+        collection.record(sample);
+        assert!(matches!(collection, WorkerCollection::Inactive));
+        collection = WorkerCollection::Unretained;
+        collection.record(sample);
+        assert!(matches!(collection, WorkerCollection::Unretained));
+
+        collection = WorkerCollection::Samples(Vec::new());
+        collection.record(sample);
+        collection.record(WorkerStageTraffic::default());
+        let WorkerCollection::Samples(raw) = std::mem::take(&mut collection) else {
+            panic!("raw worker sample collection changed");
+        };
+        assert_eq!(raw, [sample, WorkerStageTraffic::default()]);
+
+        collection = WorkerCollection::Aggregate(WorkerTrafficTotals::default());
+        for _ in 0..8192 {
+            collection.record(sample);
+        }
+        let WorkerCollection::Aggregate(total) = collection else {
+            panic!("worker samples were not aggregated");
+        };
+        assert_eq!(total.stage_count, 8192);
+        assert_eq!(total.alloc_count, 16384);
+        assert_eq!(total.alloc_bytes, 24576);
+        assert_eq!(total.peak_thread_bytes, 32768);
     }
 }
