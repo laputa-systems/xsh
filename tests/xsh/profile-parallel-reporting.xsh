@@ -1,5 +1,12 @@
 type Capture = {stdout: Bytes, report: Any}
-type BufferStage = {items: Int, input_bytes: Int, buffered_bytes: Int, buffered_item_max_bytes: Int}
+type WorkerMemory = {worker_alloc_peak_bytes: Int}
+type BufferStage = {
+  items: Int,
+  input_bytes: Int,
+  buffered_bytes: Int,
+  buffered_item_max_bytes: Int,
+  worker: List[WorkerMemory],
+}
 type BufferCompleteness = {dropped: Int, omitted_path_calls: Int, overhead_ns_per_hook: Int, blocked_time_rule: Str}
 type BufferReport = {
   format: Str,
@@ -58,6 +65,10 @@ test test_profile_parallel_retained_bytes_scale { |ctx|
   let a = retained_stage(ctx, root, small)?
   let b = retained_stage(ctx, root, fp"{fixtures}/retained-2048.xsh")?
   assert a.items == 4
+  assert ! a.worker.is_empty()
+  for worker in a.worker {
+    assert worker.worker_alloc_peak_bytes > 0
+  }
   assert a.input_bytes == 32
   assert a.buffered_bytes >= 4KiB and a.buffered_bytes <= 8KiB + 256
   assert a.buffered_item_max_bytes >= 1024 and a.buffered_item_max_bytes <= 1100

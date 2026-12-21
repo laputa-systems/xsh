@@ -5,7 +5,7 @@
 //! excludes descendants and waiting; none of these signals measures process RSS.
 
 use crate::execution::script::{RunOptions, ScriptOutput};
-use crate::mem_track::{self, AllocTraffic, WorkerAllocationScope, WorkerStageTraffic};
+use crate::mem_track::{self, AllocTraffic, WorkerAllocationScope, WorkerTrafficTotals};
 use crate::runner::{RuntimeAllocationPhases, run_script_with_allocation_stats};
 
 pub use crate::runner::run_script_with_profile;
@@ -39,37 +39,22 @@ pub struct WorkerAllocationAttribution {
 }
 
 impl WorkerAllocationStats {
-    fn from_stages(stages: &[WorkerStageTraffic]) -> Self {
-        let mut total = Self {
-            stage_count: stages.len(),
+    fn from_totals(totals: WorkerTrafficTotals) -> Self {
+        Self {
+            stage_count: totals.stage_count,
+            alloc_count: totals.alloc_count,
+            alloc_bytes: totals.alloc_bytes,
+            peak_thread_bytes: totals.peak_thread_bytes,
             attributions: WorkerAllocationScope::ALL
                 .into_iter()
-                .map(|scope| WorkerAllocationAttribution {
+                .zip(totals.scopes)
+                .map(|(scope, traffic)| WorkerAllocationAttribution {
                     scope: scope.label(),
-                    alloc_count: 0,
-                    alloc_bytes: 0,
+                    alloc_count: traffic.alloc_count,
+                    alloc_bytes: traffic.alloc_bytes,
                 })
                 .collect(),
-            ..Self::default()
-        };
-        for stage in stages {
-            total.alloc_count = total.alloc_count.saturating_add(stage.traffic.alloc_count);
-            total.alloc_bytes = total.alloc_bytes.saturating_add(stage.traffic.alloc_bytes);
-            total.peak_thread_bytes = total
-                .peak_thread_bytes
-                .saturating_add(stage.traffic.peak_bytes);
-            for (scope, attribution) in WorkerAllocationScope::ALL
-                .into_iter()
-                .zip(&mut total.attributions)
-            {
-                let scoped = stage.scopes[scope as usize];
-                attribution.alloc_count =
-                    attribution.alloc_count.saturating_add(scoped.alloc_count);
-                attribution.alloc_bytes =
-                    attribution.alloc_bytes.saturating_add(scoped.alloc_bytes);
-            }
         }
-        total
     }
 }
 
@@ -82,7 +67,9 @@ pub struct RuntimeAllocationStats {
     /// evaluation thread.
     pub controller: AllocTraffic,
     /// The evaluation thread: where the script's statements actually run, and
-    /// therefore where a script's own allocation traffic lands.
+    /// therefore where a script's own allocation traffic lands. Live bytes are
+    /// a thread-local balance, not retained process memory: a free on another
+    /// thread does not debit this thread.
     pub execution: AllocTraffic,
     pub workers: WorkerAllocationStats,
 }
@@ -285,7 +272,7 @@ impl RuntimeAllocationStats {
             construction: phases.construction,
             controller: phases.controller,
             execution: mem_track::take_eval_traffic().unwrap_or_default(),
-            workers: WorkerAllocationStats::from_stages(&phases.worker_stages),
+            workers: WorkerAllocationStats::from_totals(phases.worker_traffic),
         }
     }
 }
@@ -320,9 +307,9 @@ impl MeasuredScriptRun {
 mod tests {
     use super::{
         AllocTraffic, MeasuredScriptRun, RuntimeAllocationStats, ScriptOutput,
-        WorkerAllocationScope, WorkerAllocationStats, WorkerStageTraffic,
+        WorkerAllocationScope, WorkerAllocationStats, WorkerTrafficTotals,
     };
-    use crate::mem_track::ScopedAllocTraffic;
+    use crate::mem_track::{ScopedAllocTraffic, WorkerStageTraffic};
 
     #[test]
     fn phase_wall_times_reconcile_exclusive_work_without_counting_execution_twice() {
@@ -385,7 +372,8 @@ mod tests {
 
     #[test]
     fn worker_stats_sum_thread_local_traffic() {
-        let workers = WorkerAllocationStats::from_stages(&[
+        let mut totals = WorkerTrafficTotals::default();
+        for sample in [
             WorkerStageTraffic {
                 traffic: AllocTraffic {
                     alloc_count: 2,
@@ -420,7 +408,10 @@ mod tests {
                     ScopedAllocTraffic::default(),
                 ],
             },
-        ]);
+        ] {
+            totals.record(sample);
+        }
+        let workers = WorkerAllocationStats::from_totals(totals);
 
         assert_eq!(workers.stage_count, 2);
         assert_eq!(workers.alloc_count, 5);
@@ -430,8 +421,13 @@ mod tests {
         assert_eq!(workers.attributions[0].scope, "worker_setup");
         assert_eq!(workers.attributions[0].alloc_bytes, 8);
         assert_eq!(workers.attributions[1].scope, "par_map_results");
+        assert_eq!(workers.attributions[1].alloc_count, 0);
+        assert_eq!(workers.attributions[1].alloc_bytes, 0);
         assert_eq!(workers.attributions[2].scope, "par_map_item");
         assert_eq!(workers.attributions[2].alloc_bytes, 32);
+        assert_eq!(workers.attributions[3].scope, "fused_reduce_item");
+        assert_eq!(workers.attributions[3].alloc_count, 0);
+        assert_eq!(workers.attributions[3].alloc_bytes, 0);
     }
 
     #[test]
