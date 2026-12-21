@@ -1,0 +1,106 @@
+version: 1
+
+# Packages the aarch64-unknown-linux-musl release products in XSH's pinned
+# Linux test image, the image GitHub's release job builds them in under Docker.
+# scripts/forge-release-from-run.xsh in Niceforge publishes the dist artifact of
+# a green push run. The full test suite of the same commit is test.yml.
+workflow:
+  name: release
+  timeout: 150m
+  env:
+    HOME: /root
+    PATH: /usr/local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/bin:/bin:/opt/laputa/bin:/opt/mold/bin
+    CC: /usr/bin/clang-23
+    AR: /usr/local/bin/llvm-ar
+    RANLIB: /usr/bin/ranlib
+    LIBRARY_PATH: /opt/llvm/lib
+    LIBCLANG_PATH: /opt/llvm/lib
+    CC_AARCH64_UNKNOWN_LINUX_MUSL: /usr/bin/clang-23
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    CFLAGS_aarch64_unknown_linux_musl: --target=aarch64-unknown-linux-musl -I/usr/include
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol
+    CARGO_INCREMENTAL: "0"
+    CARGO_BUILD_TARGET: aarch64-unknown-linux-musl
+    TARGET: aarch64-unknown-linux-musl
+    XSH_CODEGEN: llvm
+    XSH_LIBC: crabc
+    XSH_SOURCE_REVISION: ${{ repo.sha }}
+    RELEASE_TAG: release-${{ repo.sha }}
+
+on:
+  manual: {}
+  push:
+    branches: [master]
+
+runner:
+  platform: linux/arm64
+
+runtime:
+  world: .niceforge/.smolworld
+  runner-machine: runner
+  workspace: /workspace
+
+jobs:
+  package:
+    target:
+      platform: linux/arm64
+    timeout: 145m
+    checkpoints: job-end
+    steps:
+      - id: checkout
+        name: Check out the sealed commit
+        uses: niceforge/checkout
+      - id: restore-tools
+        name: Restore the XSH runtime and Forge
+        cache-restore:
+          namespace: tools
+          paths:
+            - /cache/tools
+          files:
+            - .github/tools.lock.json
+            - dev/bootstrap/xsh-runtime.lock
+          dimensions:
+            - runner.platform
+      - id: toolchain
+        name: Install the pinned XSH runtime
+        shell: bash
+        timeout: 15m
+        run: sh .niceforge/toolchain install
+        outputs: [fresh, fresh_store]
+        checkpoint: true
+      - id: dist
+        name: Build and verify the optimized products with Crabc
+        shell: bash
+        timeout: 100m
+        run: sh .niceforge/release dist
+      - id: package
+        name: Smoke-test, package, validate, and archive the products
+        shell: bash
+        timeout: 20m
+        run: sh .niceforge/release package
+      - id: upload
+        name: Upload the release files
+        upload:
+          name: dist
+          paths:
+            - dist/*
+          exclude:
+            - dist/SHA256SUMS
+      - id: pack-tools
+        name: Archive the XSH runtime and Forge
+        if: steps.toolchain.outputs.fresh == 'true'
+        shell: bash
+        timeout: 10m
+        run: sh .niceforge/toolchain pack-tools
+      - id: save-tools
+        name: Save the XSH runtime and Forge
+        if: steps.toolchain.outputs.fresh == 'true'
+        cache-save:
+          namespace: tools
+          paths:
+            - /cache/tools
+          files:
+            - .github/tools.lock.json
+            - dev/bootstrap/xsh-runtime.lock
+          dimensions:
+            - runner.platform

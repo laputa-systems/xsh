@@ -1,22 +1,18 @@
 #!/bin/sh
+# Runs the container half of dev/ci_container.xsh directly: the guest is the
+# pinned XSH test image, so the commands GitHub runs inside Docker run here.
 set -eu
 cd "$(dirname -- "$0")/.."
-release=target/release
 started=$(date +%s)
-took() {
-    now=$(date +%s)
-    printf 'gate: %s took %ss\n' "$1" "$((now - started))"
-    started=$now
-}
-case "${1:?lint}" in
-    lint)
-        cargo build --release --locked -p xsh --bin xsh -p xsht --bin xsht
-        took build
-        "$release/xsht" check
-        took check
-        "$release/xsht" lint
-        took lint
-        rm -rf target
+case "${1:?lint or test}" in
+    lint) /opt/xsh/xsh dev/ci_container.xsh -- --lint-container ;;
+    test)
+        # GitHub gives the checkout to the test user before the privileged run.
+        chown -R "$HOST_UID:$HOST_GID" .
+        /opt/xsh/xsh dev/ci_container.xsh -- --test-container
         ;;
     *) exit 2 ;;
 esac
+printf 'gate: %s took %ss\n' "$1" "$(($(date +%s) - started))"
+# The build outputs are not cached, so they leave the job's final checkpoint.
+rm -rf target

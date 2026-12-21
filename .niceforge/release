@@ -1,0 +1,31 @@
+#!/bin/sh
+# Builds and packages the aarch64-unknown-linux-musl release as XSH's GitHub
+# release workflow does. The guest is the image that workflow's Docker steps
+# use, so they run here directly (--docker never).
+set -eu
+cd "$(dirname -- "$0")/.."
+target=aarch64-unknown-linux-musl
+started=$(date +%s)
+took() {
+    now=$(date +%s)
+    printf 'release: %s took %ss\n' "$1" "$((now - started))"
+    started=$now
+}
+dev() {
+    /opt/xsh/xsh dev/main.xsh -- "$@"
+    took "$*"
+}
+case "${1:?dist or package}" in
+    dist) dev dist --target "$target" --docker never --ci ;;
+    package)
+        dev release smoke --target "$target"
+        dev release package --target "$target"
+        dev release validate --targets "$target"
+        dev release core
+        dev release archive --targets "$target"
+        (cd dist && sha256sum -c SHA256SUMS)
+        ls -l dist
+        rm -rf target
+        ;;
+    *) exit 2 ;;
+esac

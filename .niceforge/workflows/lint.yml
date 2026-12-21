@@ -1,15 +1,32 @@
 version: 1
 
+# The guest is XSH's pinned Linux test image (dev/images.lock, the linux/arm64
+# manifest), so the commands GitHub runs in that image under Docker run here
+# directly. GitHub Actions stays authoritative; this workflow runs beside it.
 workflow:
   name: lint
-  timeout: 55m
+  timeout: 100m
   env:
-    RUSTUP_HOME: /opt/xsh-ci/rustup
-    CARGO_HOME: /opt/xsh-ci/cargo
+    HOME: /root
+    PATH: /usr/local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/bin:/bin:/opt/laputa/bin:/opt/mold/bin
+    CC: /usr/bin/clang-23
+    AR: /usr/local/bin/llvm-ar
+    RANLIB: /usr/bin/ranlib
+    LIBRARY_PATH: /opt/llvm/lib
+    LIBCLANG_PATH: /opt/llvm/lib
+    CC_AARCH64_UNKNOWN_LINUX_MUSL: /usr/bin/clang-23
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    CFLAGS_aarch64_unknown_linux_musl: --target=aarch64-unknown-linux-musl -I/usr/include
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol
     CARGO_INCREMENTAL: "0"
-    RUSTC_WRAPPER: kache
-    KACHE_CACHE_DIR: /opt/xsh-ci-kache
-    KACHE_MAX_SIZE: 3GiB
+    CARGO_BUILD_TARGET: aarch64-unknown-linux-musl
+    TARGET: aarch64-unknown-linux-musl
+    XSH_CODEGEN: forge
+    XSH_FORGE: /opt/forge/bin/forge
+    FORGE_BACKEND: /opt/forge/lib/librustc_codegen_forge.so
+    FORGE_HOME: /tmp/forge-home
+    FORGE_STORE: /forge-store
+    FORGE_NO_LLVM_FALLBACK: "1"
 
 on:
   manual: {}
@@ -28,77 +45,81 @@ jobs:
   lint:
     target:
       platform: linux/arm64
-    timeout: 50m
+    timeout: 95m
+    checkpoints: job-end
     steps:
       - id: checkout
         name: Check out the sealed commit
         uses: niceforge/checkout
-      - id: restore-toolchain
-        name: Restore the toolchain archive
+      - id: restore-tools
+        name: Restore the XSH runtime and Forge
         cache-restore:
-          namespace: toolchain
+          namespace: tools
           paths:
-            - /cache/toolchain
+            - /cache/tools
           files:
-            - rust-toolchain.toml
             - .github/tools.lock.json
+            - dev/bootstrap/xsh-runtime.lock
           dimensions:
             - runner.platform
       - id: restore-store
-        name: Restore the compile cache
+        name: Restore the Forge store
         cache-restore:
-          namespace: kache
+          namespace: forge
           paths:
-            - /cache/kache
+            - /cache/forge
           files:
             - Cargo.lock
-            - rust-toolchain.toml
-          dimensions:
-            - runner.platform
-      - id: toolchain
-        name: Install the pinned toolchain
-        shell: bash
-        timeout: 20m
-        run: sh .niceforge/toolchain install
-        outputs: [fresh, fresh_store]
-      - id: gate
-        name: Build the products, then xsht check and xsht lint
-        shell: bash
-        timeout: 45m
-        run: sh .niceforge/gate lint
-      - id: pack-toolchain
-        name: Archive the toolchain
-        if: steps.toolchain.outputs.fresh == 'true'
-        shell: bash
-        timeout: 10m
-        run: sh .niceforge/toolchain pack-toolchain
-      - id: save-toolchain
-        name: Save the toolchain archive
-        if: steps.toolchain.outputs.fresh == 'true'
-        cache-save:
-          namespace: toolchain
-          paths:
-            - /cache/toolchain
-          files:
             - rust-toolchain.toml
             - .github/tools.lock.json
           dimensions:
             - runner.platform
-      - id: pack-store
-        name: Archive the compile cache
-        if: steps.toolchain.outputs.fresh_store == 'true'
+      - id: toolchain
+        name: Install the pinned XSH runtime and Forge
+        shell: bash
+        timeout: 15m
+        run: sh .niceforge/toolchain install
+        outputs: [fresh, fresh_store]
+        checkpoint: true
+      - id: gate
+        name: Build xsh and xsht with Forge, then xsht check, xsht lint and docs check
+        shell: bash
+        timeout: 80m
+        run: sh .niceforge/gate lint
+      - id: pack-tools
+        name: Archive the XSH runtime and Forge
+        if: steps.toolchain.outputs.fresh == 'true'
         shell: bash
         timeout: 10m
+        run: sh .niceforge/toolchain pack-tools
+      - id: save-tools
+        name: Save the XSH runtime and Forge
+        if: steps.toolchain.outputs.fresh == 'true'
+        cache-save:
+          namespace: tools
+          paths:
+            - /cache/tools
+          files:
+            - .github/tools.lock.json
+            - dev/bootstrap/xsh-runtime.lock
+          dimensions:
+            - runner.platform
+      - id: pack-store
+        name: Archive the Forge store
+        if: steps.toolchain.outputs.fresh_store == 'true'
+        shell: bash
+        timeout: 15m
         run: sh .niceforge/toolchain pack-store
       - id: save-store
-        name: Save the compile cache
+        name: Save the Forge store
         if: steps.toolchain.outputs.fresh_store == 'true'
         cache-save:
-          namespace: kache
+          namespace: forge
           paths:
-            - /cache/kache
+            - /cache/forge
           files:
             - Cargo.lock
             - rust-toolchain.toml
+            - .github/tools.lock.json
           dimensions:
             - runner.platform

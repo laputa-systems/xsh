@@ -1,15 +1,13 @@
 #!/bin/sh
+# Installs the pinned XSH runtime and Forge into the XSH test image guest, and
+# packs the tool and Forge store archives that the cache steps carry. Every
+# download is checked against the digest in its lock file.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-prefix=/opt/xsh-ci
-store=/opt/xsh-ci-kache
-toolchain_archive=/cache/toolchain/xsh-ci.tar.gz
-store_archive=/cache/kache/store.tar.gz
-rustup_version=1.29.4
-rustup_sha256=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
-kache_release=release-3d0942f75e6cc7827b4555790680af8d42d29d63
-kache_sha256=abb691e8c2b115206ed08a2215e95c8143dbf59760ea97fae63133ca6a89c76c
-kache_engine_sha256=36b7b2fcdfd9789a45848e4bab59959de689d5070ff8a2ea2ba091df95ad05e3
+triple=aarch64-unknown-linux-musl
+tools_archive=/cache/tools/tools.tar.gz
+store_archive=/cache/forge/store.tar.gz
+store=/forge-store
 started=$(date +%s)
 took() {
     now=$(date +%s)
@@ -17,6 +15,7 @@ took() {
     started=$now
 }
 
+# A truncated or failed concatenation ends the gzip stream early, which tar rejects.
 restore() {
     if [ -f "$1.part-aa" ]; then
         cat "$1".part-* | tar -C / -xzf -
@@ -26,66 +25,68 @@ restore() {
 }
 
 fetch() {
-    curl --fail --silent --show-error --location --max-time 300 -o "$2" "$1"
+    curl --fail --silent --show-error --location --retry 3 --max-time 300 -o "$2" "$1"
 }
 
-install_kache() {
-    work=$(mktemp -d)
-    base=https://github.com/joshuarli/kache/releases/download/$kache_release
-    fetch "$base/kache-aarch64-unknown-linux-musl-static.tar.xz" "$work/kache.tar.xz"
-    fetch "$base/kache-engine-aarch64-unknown-linux-musl-static.tar.xz" "$work/engine.tar.xz"
-    printf '%s  %s\n%s  %s\n' "$kache_sha256" "$work/kache.tar.xz" "$kache_engine_sha256" "$work/engine.tar.xz" | sha256sum -c -
-    mkdir -p "$prefix/bin"
-    tar -C "$work" -xJf "$work/kache.tar.xz"
-    tar -C "$work" -xJf "$work/engine.tar.xz"
-    install -m 0755 "$work/kache-aarch64-unknown-linux-musl-static" "$prefix/bin/kache"
-    install -m 0755 "$work/kache-engine-aarch64-unknown-linux-musl-static" "$prefix/bin/kache-engine"
-    rm -rf "$work"
+install_xsh() {
+    # A line of the runtime lock is TARGET URL SIZE SHA256 REVISION.
+    line=$(awk -v target="$triple" '$1 == target' "$root/dev/bootstrap/xsh-runtime.lock")
+    read -r _ url _ digest _ <<EOF
+$line
+EOF
+    fetch "$url" /tmp/xsh
+    printf '%s  %s\n' "$digest" /tmp/xsh > /tmp/xsh.sha256
+    sha256sum -c /tmp/xsh.sha256
+    mkdir -p /opt/xsh
+    install -m 0755 /tmp/xsh /opt/xsh/xsh
+    rm /tmp/xsh /tmp/xsh.sha256
 }
-install_toolchain() {
-    toolchain_fresh=true
+
+install_forge() {
+    asset=$(cd "$root" && /opt/xsh/xsh .niceforge/tool-asset.xsh forge "$triple")
+    read -r url digest _ <<EOF
+$asset
+EOF
+    fetch "$url" /tmp/forge.tar.xz
+    printf '%s  %s\n' "$digest" /tmp/forge.tar.xz > /tmp/forge.sha256
+    sha256sum -c /tmp/forge.sha256
+    mkdir -p /opt/forge-install
+    tar -C /opt/forge-install --strip-components=1 -xJf /tmp/forge.tar.xz
+    rm /tmp/forge.tar.xz /tmp/forge.sha256
+}
+
+install_tools() {
+    tools_fresh=true
     store_fresh=true
-    if restore "$toolchain_archive"; then toolchain_fresh=false; fi
+    if restore "$tools_archive"; then tools_fresh=false; fi
     if restore "$store_archive"; then store_fresh=false; fi
     mkdir -p "$store"
     took restore
-
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y --no-install-recommends cmake pkg-config zip zstd xz-utils >/dev/null
-    took apt
-
-    export RUSTUP_HOME=$prefix/rustup CARGO_HOME=$prefix/cargo
-    if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
-        staging=$(mktemp -d)
-        init=$staging/rustup-init
-        fetch "https://static.rust-lang.org/rustup/archive/$rustup_version/aarch64-unknown-linux-gnu/rustup-init" "$init"
-        printf '%s  %s\n' "$rustup_sha256" "$init" | sha256sum -c -
-        chmod 700 "$init"
-        "$init" -y --no-modify-path --profile minimal --default-toolchain none
-        rm -rf "$staging"
-    fi
-    took rustup
-
-    (cd "$root" && "$CARGO_HOME/bin/rustup" toolchain install)
-    if [ ! -x "$prefix/bin/kache" ]; then install_kache; fi
-    ln -sf "$CARGO_HOME"/bin/* "$prefix"/bin/* /usr/local/bin/
+    if [ ! -x /opt/xsh/xsh ]; then install_xsh; fi
+    if [ ! -x /opt/forge-install/bin/forge ]; then install_forge; fi
+    took download
     (cd "$root" && rustc --version && cargo --version)
-    kache --version
-    took rust
-
-    printf 'fresh=%s\nfresh_store=%s\n' "$toolchain_fresh" "$store_fresh" >> "$NICEFORGE_OUTPUT"
+    du -sh "$store"
+    printf 'fresh=%s\nfresh_store=%s\n' "$tools_fresh" "$store_fresh" >> "$NICEFORGE_OUTPUT"
 }
 
 pack() {
-    mkdir -p "$(dirname -- "$2")"
-    tar -C / -czf - "${1#/}" | split -b 60m - "$2.part-"
-    took "pack $1"
+    archive=$1
+    shift
+    mkdir -p "$(dirname -- "$archive")"
+    tar -C / -czf "$archive" "$@"
+    split -b 60m "$archive" "$archive.part-"
+    rm "$archive"
+    du -sh "$(dirname -- "$archive")"
+    took "pack $*"
 }
 
-case "${1:?install, pack-toolchain or pack-store}" in
-    install) install_toolchain ;;
-    pack-toolchain) pack "$prefix" "$toolchain_archive" ;;
-    pack-store) pack "$store" "$store_archive" ;;
+case "${1:?install, pack-tools or pack-store}" in
+    install) install_tools ;;
+    pack-tools) pack "$tools_archive" opt/xsh opt/forge-install ;;
+    pack-store)
+        /opt/forge-install/bin/forge store gc --max-size 2G
+        pack "$store_archive" "${store#/}"
+        ;;
     *) exit 2 ;;
 esac
