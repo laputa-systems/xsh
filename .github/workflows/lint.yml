@@ -74,7 +74,7 @@ jobs:
 
       - id: forge
         if: steps.reuse.outputs.run == ''
-        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        uses: laputa-systems/buildlib/forge-restore@v0.16.1
         with:
           target: aarch64-unknown-linux-musl
 
@@ -103,7 +103,7 @@ jobs:
           du -sb -- "$FORGE_STORE"
 
       - if: github.ref == 'refs/heads/master' && steps.reuse.outputs.run == ''
-        uses: laputa-systems/buildlib/forge-save@v0.15.0
+        uses: laputa-systems/buildlib/forge-save@v0.16.1
         with:
           key: ${{ steps.forge.outputs.key }}
           cache-hit: ${{ steps.forge.outputs.cache-hit }}
