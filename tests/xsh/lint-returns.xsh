@@ -195,6 +195,61 @@ test test_lint_tail_return_preserves_grouping_and_unicode_comments { |ctx|
   assert_checks(file)
 }
 
+test test_lint_tail_return_keeps_a_leading_dot_on_its_own_line { |ctx|
+  let root = test.temp_dir(ctx, name: "tail-return-leading-dot")?
+  let file = fp"{root}/tail.xsh"
+  let source = """enum Role { Oracle, App }
+
+pure classify(file: Str) -> Role {
+  return .Oracle when file.ends_with(".py")
+  return .App # keep this comment
+}
+
+pure label(role: Role) -> Str {
+  match role {
+    Oracle => "oracle"
+    App => "app"
+  }
+}
+
+print label(classify("sample.py"))
+print label(classify("sample.ts"))
+"""
+  file.write(source)
+  assert_checks(file)
+  let reported = lint(file, ["--only", "lint.redundant-tail-return"])?
+  assert codes(reported.stderr) == ["lint.redundant-tail-return"], reported.stderr
+
+  let fixed = fixed_by(file, "lint.redundant-tail-return", source)?
+  assert fixed == source.replace("return .App", with: "(.App)"), fixed
+  assert_checks(file)
+  let baseline = test.expect(ctx, source, status: 0)?
+  let edited = test.expect(ctx, fixed, status: 0)?
+  assert baseline.stdout == "oracle\napp\n" and edited.stdout == baseline.stdout
+  assert fixed_by(file, "lint.redundant-tail-return", fixed)? == fixed
+}
+
+test test_lint_tail_return_removes_return_before_a_safe_leading_dot { |ctx|
+  let root = test.temp_dir(ctx, name: "tail-return-safe-dot")?
+  let file = fp"{root}/tail.xsh"
+  let source = """enum Role { Oracle, App }
+
+pure app() -> Role {
+  return .App
+}
+
+assert app() == .App
+"""
+  file.write(source)
+  assert_checks(file)
+  let reported = lint(file, ["--only", "lint.redundant-tail-return"])?
+  assert codes(reported.stderr) == ["lint.redundant-tail-return"], reported.stderr
+
+  let fixed = fixed_by(file, "lint.redundant-tail-return", source)?
+  assert fixed == source.replace("return .App", with: ".App"), fixed
+  assert_checks(file)
+}
+
 test test_lint_keeps_conditional_and_callback_lexical_returns { |ctx|
   let root = test.temp_dir(ctx, name: "tail-return-lexical")?
   let file = fp"{root}/tail.xsh"

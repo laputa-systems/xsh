@@ -276,9 +276,7 @@ use api::{
     lower_fs_list_args,
 };
 
-use commands::{
-    lower_command_word_reference, lowered_arena_run_capture_type,
-};
+use commands::{arena_run_tail_kind, lower_command_word_reference};
 
 use types::{
     checked_type_annotation, stream_item_type, compact_type_check,
@@ -3864,6 +3862,26 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let value = push_build_row!(self, expr, BuildExprRow::Unit);
                 lowered_types.insert(value, SchemeType::Ground(Type::Unit));
                 Some(value)
+            }
+            ArenaStmtKind::Command(command)
+                if self.bodies.statement_positions.get(&statement)
+                    == Some(&crate::sema::check::StatementPosition::Value) =>
+            {
+                let ArenaCommand::Run(run) = self.program.arena.command_stmt(command).command
+                else {
+                    return None;
+                };
+                if !matches!(arena_run_tail_kind(&self.program.arena, run), Some(RunKind::Status)) {
+                    return None;
+                }
+                let mut domain = commands::CommandLoweringDomain::Generalized {
+                    facts,
+                    visited,
+                    types: lowered_types,
+                };
+                self.lower_run_binding_value_in_domain(
+                    run, slots, Some(current_function), None, &mut domain,
+                )
             }
             ArenaStmtKind::TailBareIdent(name) => {
                 let ty = facts.tail_types().get(&statement)?.clone();
