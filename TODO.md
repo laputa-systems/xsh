@@ -587,15 +587,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-532 · P3 · lint.prefer-inferred-variant suggests an unqualified imported variant that check rejects
-
-- **Area:** Lint
-- **Where:** src/lint (the prefer-inferred-variant rule); repro: module `boot` exports `enum Boot { Direct, Firmware(FirmwareFiles) }` and `pure pick(boot: Boot)`; a caller with `use boot` writes `boot.pick(boot.Firmware(firmware))`
-- **Problem:** In a module that does `use boot`, `xsht lint` warns lint.prefer-inferred-variant on `boot.pick(boot.Firmware(firmware))` (qualifier the expected type makes redundant). Applying the suggestion, `boot.pick(Firmware(firmware))`, fails `xsht check` with err[check.unresolved-call]: unresolved pure function call `Firmware`. Reproduced on pinned xsh 70790e88 and release-c0f6d096. Consumers (found in laputa LAP-124) must ignore or suppress a warning whose fix does not compile.
-- **Recommendation:** Make the rule fire only where check resolves the unqualified variant from the expected type (a constructor call argument whose parameter type is an imported enum is not one today), or make check resolve it there; add a lint test pairing the warning with a check of the rewritten source.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process
