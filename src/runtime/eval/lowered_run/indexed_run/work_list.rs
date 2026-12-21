@@ -6,6 +6,7 @@ use super::{
     StmtFlow, StreamValue, TraceKind, Traceback, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::indexed::full::PreparedInvocationBindings;
+use crate::runtime::eval::profile::{ProfileState, WorkListProfilePath};
 use crate::trace::TraceEvent;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +97,7 @@ struct WorkListCompletion {
     outcome: ParMapItemOutcome,
     output: WorkerOutput,
     trace: (Vec<TraceEvent>, u64),
+    profile: Option<Box<ProfileState>>,
     ownership: ParMapWorkerOwnership,
 }
 
@@ -108,6 +110,7 @@ struct WorkListJob {
     call_stack: Vec<TracebackFrame>,
     tracing: bool,
     trace_limit: Option<usize>,
+    profiling: bool,
 }
 
 /// What every worker of one list needs for any item.
@@ -136,6 +139,7 @@ pub(super) struct WorkList {
     jobs: usize,
     span: Span,
     dispatched: usize,
+    profile_path: Option<WorkListProfilePath>,
     workers: Vec<Worker>,
     idle: Vec<usize>,
     finished: mpsc::Receiver<Finished>,
@@ -152,6 +156,7 @@ impl WorkList {
         applications: PreparedInvocationBindings,
         jobs: usize,
         span: Span,
+        profile_path: Option<WorkListProfilePath>,
     ) -> Self {
         let (notify, finished) = mpsc::channel();
         Self {
@@ -162,6 +167,7 @@ impl WorkList {
             jobs,
             span,
             dispatched: 0,
+            profile_path,
             workers: Vec::new(),
             idle: Vec::new(),
             finished,
@@ -287,6 +293,7 @@ impl WorkList {
                 call_stack: evaluator.call_stack.clone(),
                 tracing: evaluator.trace_enabled,
                 trace_limit: evaluator.trace_limit,
+                profiling: self.profile_path.is_some(),
             };
             self.workers[worker].jobs.send(job).expect("a worker runs until its list is dropped");
             self.dispatched += 1;
@@ -352,9 +359,12 @@ impl WorkList {
     }
 
     fn adopt(&mut self, evaluator: &mut Evaluator, completion: WorkListCompletion) -> ParMapItemOutcome {
-        let WorkListCompletion { outcome, output, trace, ownership, .. } = completion;
+        let WorkListCompletion { outcome, output, trace, profile, ownership, .. } = completion;
         output.adopt(evaluator);
         evaluator.adopt_worker_trace(trace.0, trace.1);
+        if let (Some(parent), Some(path), Some(worker)) = (&mut evaluator.profile, self.profile_path, profile) {
+            parent.merge_work_list_item(*worker, path);
+        }
         if evaluator.adopt_par_map_worker_ownership(&ownership) {
             evaluator.binding_keys_revision = evaluator.binding_keys_revision.wrapping_add(1);
         }
@@ -365,12 +375,14 @@ impl WorkList {
 
 impl WorkListTask {
     fn perform(&self, job: WorkListJob) -> WorkListCompletion {
-        let WorkListJob { item_index, shared, mut slots, item, call_stack, tracing, trace_limit } = job;
+        let WorkListJob { item_index, shared, mut slots, item, call_stack, tracing, trace_limit, profiling } = job;
+        let _allocation_stage = profiling.then(crate::mem_track::begin_worker_stage);
         let mut worker = Evaluator::new_lowered_worker(&shared);
         worker.obey_stage_abandonment(Arc::clone(&self.abandoned));
         worker.call_stack = call_stack;
         worker.trace_enabled = tracing;
         worker.trace_limit = trace_limit;
+        if profiling { worker.profile = Some(Box::default()); }
         if tracing {
             worker.trace_lowered_parallel_job(TraceKind::ParallelJobStart, "par-map", item_index, None, self.span);
         }
@@ -402,6 +414,7 @@ impl WorkListTask {
             outcome: ParMapItemOutcome { result, flow, traceback, interrupted },
             output: WorkerOutput::take(&mut worker),
             trace: (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
+            profile: worker.profile.take(),
             ownership: ParMapWorkerOwnership::capture(&worker),
         }
     }

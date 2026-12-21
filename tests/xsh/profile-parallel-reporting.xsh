@@ -103,3 +103,171 @@ test test_profile_parallel_rendezvous { |ctx|
     .kind == "parallel-workers" and .overlapping and .count == 2 and .wall_ns > 0
   }
 }
+
+type QueueReport = {
+  complete: Bool,
+  execution_status: Int,
+  completeness: RendezvousCompleteness,
+  sites: List[Site],
+  edges: List[Edge],
+  stages: List[BufferStage],
+}
+
+proc work_list_profile(ctx: TestContext, source: Str, output: Bytes, status: Int) -> Result[QueueReport] {
+  let root = test.temp_dir(ctx)?
+  let fixture = fp"{root}/queue.xsh"
+  fixture.write(source)
+  let script = fixture.resolve()?
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let path = fp"{root}/profile.json"
+  let plain_dir = fp"{root}/plain"
+  let profile_dir = fp"{root}/profile"
+  plain_dir.mkdir()
+  profile_dir.mkdir()
+  let plain = cd (plain_dir) { run.capture --bytes ${ctx.xsh_bin} $script }
+  let profiled = cd (profile_dir) { run.capture --bytes $tool profile --quiet --json $path $script }
+  assert plain.status.exited_with(status), plain.stderr.decode_lossy()
+  assert profiled.status.exited_with(status), profiled.stderr.decode_lossy()
+  assert plain.stdout == output
+  assert profiled.stdout == plain.stdout
+  # A runtime error names the executable emitting it: xsht versus xsh.
+  let plain_errors = [line for line in plain.stderr.decode_lossy().lines() if ! line.starts_with("executable: ")]
+  let profile_errors = [line for line in profiled.stderr.decode_lossy().lines() if ! line.starts_with("executable: ")]
+  assert profile_errors == plain_errors
+  let report = json.decode(path.read_text()?)?.require(QueueReport)?
+  assert report.execution_status == status
+  Ok(report)
+}
+
+proc queue_site(report: QueueReport, name: Str, calls: Int) -> Result[Int] {
+  let matches = [i for i in range(report.sites.len()) if report.sites[i].name == name]
+  assert matches.len() == 1, f"expected one site for {name}"
+  let index = matches[0]
+  assert report.sites[index].calls == calls, f"wrong call count for {name}"
+  Ok(index)
+}
+
+test test_profile_work_list_attributes_replenished_items_to_the_stage { |ctx|
+  let report = work_list_profile(ctx, """
+pure twice(n: Int) -> Int { n * 2 }
+pure add_one(n: Int) -> Int { n + 1 }
+proc drain() -> Int {
+  let work = [1].to_queue()
+  var sum = 0
+  for n in work |> par-map(jobs: 1) { |n| twice(n) } {
+    sum += add_one(n)
+    if n < 8 { work.push(n / 2 + 1) }
+  }
+  sum
+}
+print drain()
+""", b"24\n", 0)?
+  assert report.complete and report.completeness.dropped == 0
+  let caller = queue_site(report, "drain", 1)?
+  let stage = queue_site(report, "par-map", 1)?
+  let item = queue_site(report, "twice", 4)?
+  let consumer = queue_site(report, "add_one", 4)?
+  assert report.edges |> any { .caller == caller and .callee == stage and .calls == 1 }
+  assert report.edges |> any { .caller == stage and .callee == item and .calls == 4 }
+  assert report.edges |> any { .caller == caller and .callee == consumer and .calls == 4 }
+  assert ! (report.edges |> any { .caller == stage and .callee == consumer })
+  assert report.stages.is_empty(), "a queue does not report worker lifetime timings"
+  assert ! (report.completeness.opaque_regions |> any { .kind == "parallel-workers" })
+}
+
+test test_profile_work_list_distinguishes_empty_and_fused_stages { |ctx|
+  let empty = work_list_profile(ctx, """
+pure twice(n: Int) -> Int { n * 2 }
+let items: List[Int] = []
+let work = items.to_queue()
+for n in work |> par-map(jobs: 2) { |n| twice(n) } { print $n }
+""", b"", 0)?
+  assert empty.complete and empty.completeness.dropped == 0
+  assert ! (empty.sites |> any { .name == "twice" })
+
+  let fused = work_list_profile(ctx, """
+pure twice(n: Int) -> Int { n * 2 }
+let sums = [1, 2, 3, 4] |> par-map(jobs: 2) { |n| twice(n) } |> reduce-by(sum: true) { |n| {key: "all", value: n} }
+print sums["all"]
+""", b"20\n", 0)?
+  assert ! fused.complete and fused.completeness.dropped == 1
+  assert ! (fused.sites |> any { .name == "twice" })
+}
+
+test test_profile_work_list_keeps_completed_calls_when_the_loop_stops { |ctx|
+  let early = work_list_profile(ctx, """
+pure twice(n: Int) -> Int { n * 2 }
+let work = [1, 2, 3].to_queue()
+for n in work |> par-map(jobs: 1) { |n| twice(n) } {
+  print $n
+  break
+}
+""", b"2\n", 0)?
+  assert early.complete and early.completeness.dropped == 0
+  let stage = queue_site(early, "par-map", 1)?
+  let item = queue_site(early, "twice", 1)?
+  assert early.edges |> any { .caller == stage and .callee == item and .calls == 1 }
+
+  let failed = work_list_profile(ctx, """
+pure divide(n: Int) -> Int { 12 / n }
+let work = [2, 0, 3].to_queue()
+for n in work |> par-map(jobs: 1) { |n| divide(n) } { print $n }
+""", b"6\n", 3)?
+  let failed_stage = queue_site(failed, "par-map", 1)?
+  let failed_item = queue_site(failed, "divide", 2)?
+  assert failed.edges |> any { .caller == failed_stage and .callee == failed_item and .calls == 2 }
+
+  let settled = work_list_profile(ctx, """
+proc divide(n: Int) -> Int {
+  assert n > 0, "no zero"
+  12 / n
+}
+let work = [2, 0, 3].to_queue()
+for n in work |> par-map(jobs: 1, settle: true) { |n| divide(n) } {
+  print (n ?? { |_| -1 })
+}
+""", b"6\n-1\n4\n", 0)?
+  assert settled.complete and settled.completeness.dropped == 0
+  let settled_stage = queue_site(settled, "par-map", 1)?
+  let settled_item = queue_site(settled, "divide", 3)?
+  assert settled.edges |> any { .caller == settled_stage and .callee == settled_item and .calls == 3 }
+}
+
+test test_profile_work_list_adopts_the_remaining_worker_on_break { |ctx|
+  let report = work_list_profile(ctx, """
+proc announce(started: Path) [fs, error] -> Result[Unit] {
+  started.write("ready")
+}
+proc await_marker(marker: Path) [fs, time, error] -> Result[Unit] {
+  let deadline = time.monotonic()? + 10000000000
+  while ! marker.exists() {
+    assert time.monotonic()? < deadline, "work-list rendezvous timed out"
+    time.sleep(1ms)
+  }
+  Ok(())
+}
+proc work(n: Int, started: Path, left: Path) [fs, time, error] -> Result[Int] {
+  if n == 0 {
+    announce(started)?
+    await_marker(left)?
+  } else {
+    await_marker(started)?
+  }
+  Ok(n)
+}
+let started = p"worker-started"
+let left = p"body-left"
+let work_queue = [0, 1].to_queue()
+for n in work_queue |> par-map(jobs: 2) { |n| work(n, started, left)? } {
+  print $n
+  left.write("done")?
+  break
+}
+""", b"1\n", 0)?
+  assert report.complete and report.completeness.dropped == 0
+  let stage = queue_site(report, "par-map", 1)?
+  let callback = queue_site(report, "work", 2)?
+  let announcement = queue_site(report, "announce", 1)?
+  assert report.edges |> any { .caller == stage and .callee == callback and .calls == 2 }
+  assert report.edges |> any { .caller == callback and .callee == announcement and .calls == 1 }
+}

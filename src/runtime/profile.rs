@@ -192,6 +192,10 @@ impl ScalarCallObserver for ScalarCallRecorder {
 #[derive(Clone, Copy)]
 enum PathParent { Root, Recorded(u32), Omitted }
 
+/// The caller of a queue callback, fixed before the loop consumes it.
+#[derive(Clone, Copy)]
+pub(in crate::runtime::eval) struct WorkListProfilePath(PathParent);
+
 impl PathParent {
     fn from_frame(path: Option<u32>) -> Self {
         path.map_or(Self::Omitted, Self::Recorded)
@@ -272,6 +276,23 @@ impl ProfileState {
     }
 
     pub fn merge_worker(&mut self, worker: ProfileState, span: Span, wall_ns: u64) {
+        self.merge_worker_paths(worker, self.active_path());
+        self.opaque("parallel-workers", Some(span), wall_ns, true);
+    }
+
+    pub(in crate::runtime::eval) fn begin_work_list(&mut self, span: Span) -> WorkListProfilePath {
+        let site = self.site_id(SiteKey { kind: SiteKind::ParMap, definition: None, call_site: Some(span), module: None, function_name: None });
+        self.sites[site as usize].calls = self.sites[site as usize].calls.saturating_add(1);
+        // A timing frame would charge the interleaved consumer to the stage.
+        WorkListProfilePath(PathParent::from_frame(self.record_path(self.active_path(), site, false, 1)))
+    }
+
+    pub(in crate::runtime::eval) fn merge_work_list_item(&mut self, worker: ProfileState, path: WorkListProfilePath) {
+        // An item is not the lifetime of its pooled worker.
+        self.merge_worker_paths(worker, path.0);
+    }
+
+    fn merge_worker_paths(&mut self, worker: ProfileState, root: PathParent) {
         self.dropped = self.dropped.saturating_add(worker.dropped).saturating_add(worker.stack.len() as u64);
         self.omitted_path_calls = self.omitted_path_calls.saturating_add(worker.omitted_path_calls);
         let mut ids = Vec::with_capacity(worker.sites.len());
@@ -287,7 +308,6 @@ impl ProfileState {
             target.alloc_count = target.alloc_count.saturating_add(site.alloc_count);
             target.alloc_bytes = target.alloc_bytes.saturating_add(site.alloc_bytes);
         }
-        let root = self.active_path();
         let mut paths = Vec::with_capacity(worker.paths.len());
         for path in &worker.paths {
             let parent = path.parent.map_or(root, |id| PathParent::from_frame(paths[id as usize]));
@@ -309,7 +329,6 @@ impl ProfileState {
                 existing.count = existing.count.saturating_add(region.count);
             } else { self.opaque.push(region); }
         }
-        self.opaque("parallel-workers", Some(span), wall_ns, true);
     }
 
     pub fn stage(&mut self, mut stage: StageTiming) {

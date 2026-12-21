@@ -13918,9 +13918,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 RuntimeError::new("indexed-ir", "a work-list par-map lost its executable program owner")
                     .with_span(pipeline_span)
             })?;
-        if let Some(profile) = &mut self.evaluator.profile {
-            profile.dropped = profile.dropped.saturating_add(1);
-        }
+        let profile_path = self.evaluator.profile.as_mut().map(|profile| profile.begin_work_list(pipeline_span));
         let applications = self.calls[index].applications.clone();
         self.calls[index].work.push(FrameWork::ForWorkList(Box::new(WorkForWorkListState {
             target,
@@ -13933,6 +13931,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 applications,
                 jobs,
                 pipeline_span,
+                profile_path,
             ),
         })));
         Ok(())
