@@ -45,6 +45,13 @@ b""",
 b' c"""
 }
 
+test test_shlex_join_preserves_empty_unicode_and_apostrophe_boundaries {
+  let words = ["", "é'", "", "A=B", ""]
+  let joined = shlex.join(words)
+  assert joined == "'' 'é'\\''' '' 'A=B' ''"
+  assert shlex.split(joined)? == words
+}
+
 test test_shlex_split_preserves_literal_syntax_and_quote_fragments {
   let no_words: List[Str] = []
   assert shlex.split(" \t\r\n")? == no_words
