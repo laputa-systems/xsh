@@ -2521,7 +2521,13 @@
         "NetParseRequestHead",
         "BytesPackSigned",
         "BytesUnpackSigned",
-        "BytesPackFloat"
+        "BytesPackFloat",
+        "IntWordAnd",
+        "IntWordOr",
+        "IntWordXor",
+        "IntWordShl",
+        "IntWordShr",
+        "IntWordSar"
       ]
     },
     "types.callable_contract": {

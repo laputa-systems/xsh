@@ -67,6 +67,24 @@ test test_bytes_from_ints_preserves_order_ranges_and_input_aliases {
   test.error_kind(bytes.from_ints([0, 256]), "bytes-from-ints")
 }
 
+test test_concat_preserves_shared_chunks_and_slice_boundaries {
+  assert bytes.concat([]) == b""
+  let input = b"a\0\xffz"
+  let view = input[1..3]
+  assert bytes.concat([b"", view, input, view, b""]) == b"\0\xffa\0\xffz\0\xff"
+  let parts = collect {
+    var i = 0
+    while i < 64 {
+      yield view
+      i += 1
+    }
+  }
+  let joined = bytes.concat(parts)
+  assert joined == b"\0\xff".repeat(64)?
+  assert bytes.concat(parts) == joined
+  assert input == b"a\0\xffz"
+}
+
 test test_bytes_construction_encoding_and_copy { |ctx|
   let data = bytes.concat([bytes.from_text("A"), bytes.from_ints([66, 67])?, bytes.zero(2)?])
   assert data == b"ABC\0\0"

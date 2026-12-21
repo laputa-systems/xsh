@@ -1429,6 +1429,31 @@ fn detach_published_view(backing: usize, selected: usize) -> bool {
     backing >= MIN_BACKING && selected <= backing / MIN_RATIO
 }
 
+type BindingMap = BTreeMap<MapKey, LoweredValue>;
+const NORMALIZED_MAP_SLOTS: usize = 128;
+
+thread_local! {
+    static NORMALIZED_MAPS: RefCell<[std::sync::Weak<BindingMap>; NORMALIZED_MAP_SLOTS]> =
+        const { RefCell::new([const { std::sync::Weak::new() }; NORMALIZED_MAP_SLOTS]) };
+}
+
+fn map_needs_binding_normalization(fields: &Arc<BindingMap>) -> bool {
+    if fields.len() < 8 || Arc::strong_count(fields) == 1 {
+        return fields.values().any(needs_binding_normalization);
+    }
+    let address = Arc::as_ptr(fields);
+    let slot = (address as usize >> 4) % NORMALIZED_MAP_SLOTS;
+    if NORMALIZED_MAPS.with_borrow(|cache| std::ptr::eq(cache[slot].as_ptr(), address)) {
+        return false;
+    }
+    if fields.values().any(needs_binding_normalization) {
+        return true;
+    }
+    // The weak reference pins the address and forces Arc::make_mut to change identity on write.
+    NORMALIZED_MAPS.with_borrow_mut(|cache| cache[slot] = Arc::downgrade(fields));
+    false
+}
+
 fn needs_binding_normalization(value: &LoweredValue) -> bool {
     match value {
         LoweredValue::StrView(view) => detach_published_view(view.text.len(), view.end() - view.start()),
@@ -1436,7 +1461,7 @@ fn needs_binding_normalization(value: &LoweredValue) -> bool {
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => true,
         LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(needs_binding_normalization),
         LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| needs_binding_normalization(value)),
-        LoweredValue::Map(fields) => fields.values().any(needs_binding_normalization),
+        LoweredValue::Map(fields) => map_needs_binding_normalization(fields),
         LoweredValue::List(items) => items.iter().any(|item| !item.is_inert_leaf() && needs_binding_normalization(item)),
         LoweredValue::SharedList(items) => !super::shared_list_is_inert(items)
             && items.iter().any(|item| !item.is_inert_leaf() && needs_binding_normalization(item)),
@@ -1444,6 +1469,29 @@ fn needs_binding_normalization(value: &LoweredValue) -> bool {
         LoweredValue::ResultOk(item) => needs_binding_normalization(item),
         _ => false,
     }
+}
+
+#[test]
+fn binding_map_rechecks_replaced_children_and_detaches_views() {
+    let mut entries = Arc::new((0..16).map(|i| (MapKey::Int(i), LoweredValue::Int(i))).collect::<BindingMap>());
+    let snapshot = LoweredValue::Map(entries.clone());
+    assert!(!needs_binding_normalization(&snapshot));
+    assert_eq!(Arc::strong_count(&entries), 2);
+    assert_eq!(Arc::weak_count(&entries), 1);
+    assert!(!needs_binding_normalization(&snapshot));
+
+    let text: Arc<str> = Arc::from("x".repeat(65536));
+    let view = || lowered_str_view_value(text.clone(), 0, 1);
+    Arc::make_mut(&mut entries).insert(MapKey::Int(3), view());
+    let changed = LoweredValue::Map(entries.clone());
+    assert!(needs_binding_normalization(&changed));
+    let published = stored_binding_value(changed);
+    assert!(!needs_binding_normalization(&published));
+    assert!(matches!(entries[&MapKey::Int(3)], LoweredValue::StrView(_)));
+
+    let LoweredValue::Map(mut original) = snapshot else { unreachable!() };
+    Arc::make_mut(&mut original).insert(MapKey::Int(4), view());
+    assert!(needs_binding_normalization(&LoweredValue::Map(original.clone())));
 }
 
 pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
@@ -1929,12 +1977,53 @@ fn edit_distance(left: &str, right: &str) -> usize {
     previous[right.len()]
 }
 
-pub(super) fn check_int_bitset_operands(value: i64, mask: i64, span: Span) -> Result<(), RuntimeError> {
-    if value < 0 || mask < 0 {
-        return Err(RuntimeError::new("integer-bitset", "bitset methods require non-negative Int operands")
-            .with_span(span));
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BitOp {
+    MaskAnd,
+    MaskOr,
+    Clear,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Sar,
+}
+
+impl BitOp {
+    pub(super) fn method(name: &str) -> Option<(Self, &'static str)> {
+        Some(match name {
+            "bit_and" => (Self::MaskAnd, "bit_and"),
+            "bit_or" => (Self::MaskOr, "bit_or"),
+            "clear_bits" => (Self::Clear, "clear_bits"),
+            "word_and" => (Self::And, "word_and"),
+            "word_or" => (Self::Or, "word_or"),
+            "word_xor" => (Self::Xor, "word_xor"),
+            "word_shl" => (Self::Shl, "word_shl"),
+            "word_shr" => (Self::Shr, "word_shr"),
+            "word_sar" => (Self::Sar, "word_sar"),
+            _ => return None,
+        })
     }
-    Ok(())
+
+    pub(super) fn apply(self, value: i64, other: i64, span: Span) -> Result<i64, RuntimeError> {
+        match self {
+            Self::MaskAnd | Self::MaskOr | Self::Clear if value < 0 || other < 0 => Err(
+                RuntimeError::new("integer-bitset", "bitset methods require non-negative Int operands")
+                    .with_span(span),
+            ),
+            Self::Shl | Self::Shr | Self::Sar if !(0..64).contains(&other) => Err(
+                RuntimeError::new("integer-bitset", "word shift count must be between 0 and 63").with_span(span),
+            ),
+            Self::MaskAnd | Self::And => Ok(value & other),
+            Self::MaskOr | Self::Or => Ok(value | other),
+            Self::Clear => Ok(value & !other),
+            Self::Xor => Ok(value ^ other),
+            Self::Shl => Ok(value << other),
+            Self::Shr => Ok(((value as u64) >> other) as i64),
+            Self::Sar => Ok(value >> other),
+        }
+    }
 }
 
 fn lowered_int_method_value(
@@ -1947,7 +2036,10 @@ fn lowered_int_method_value(
         "float" if args.is_empty() => Ok(LoweredValue::Float(
             crate::runtime::value::FloatValue::new(value as f64),
         )),
-        "bit_and" | "bit_or" | "clear_bits" if args.len() == 1 => {
+        _ if args.len() == 1 => {
+            let Some((op, _)) = BitOp::method(name) else {
+                return Err(RuntimeError::new("unsupported-call", "unsupported lowered Int method").with_span(span));
+            };
             let mask = match args.into_iter().next() {
                 Some(LoweredValue::Int(mask)) => mask,
                 Some(other) => {
@@ -1959,13 +2051,7 @@ fn lowered_int_method_value(
                 }
                 None => unreachable!("one checked bitset argument"),
             };
-            check_int_bitset_operands(value, mask, span)?;
-            Ok(LoweredValue::Int(match name {
-                "bit_and" => value & mask,
-                "bit_or" => value | mask,
-                "clear_bits" => value & !mask,
-                _ => unreachable!("matched bitset method"),
-            }))
+            op.apply(value, mask, span).map(LoweredValue::Int)
         }
         _ => Err(
             RuntimeError::new("unsupported-call", "unsupported lowered Int method").with_span(span),

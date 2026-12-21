@@ -1609,6 +1609,59 @@ mod tests {
     }
 
     #[test]
+    fn preparation_match_statement_arms_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let arms = (0..length)
+                .map(|index| format!("{index} => assert true"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for malformed in [false, true] {
+                let suffix = if malformed { "\n99999\n" } else { "\n" };
+                let source = format!("match 1 {{\n{arms}{suffix}}}\nassert true\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                // A malformed arm still counts as an attempt at the next boundary.
+                assert_eq!(
+                    CHECKS.with(|checks| checks.replace(0)),
+                    (length + usize::from(malformed) - 1) / 256,
+                    "{length}, {malformed}"
+                );
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+                let mut statements = instrumented.arena.statement_ids();
+                let first = statements.next().expect("match statement");
+                let arena = &instrumented.arena.arena;
+                let ArenaStmtKind::Match { arms, .. } = arena.stmt(first).kind else {
+                    panic!("expected a match statement");
+                };
+                assert_eq!(arena.match_arms(arms).len(), length);
+                assert!(matches!(
+                    arena.stmt(statements.next().expect("statement after match")).kind,
+                    ArenaStmtKind::Assert { .. }
+                ));
+                assert!(statements.next().is_none());
+            }
+        }
+    }
+
+    #[test]
     fn preparation_call_arguments_check_between_groups() {
         use crate::syntax::arena::{ArenaExprKind, ArenaExprOrRun};
 

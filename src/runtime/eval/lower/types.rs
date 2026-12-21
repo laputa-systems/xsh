@@ -242,8 +242,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
         }
         Type::Int | Type::UInt => {
             (name == "float" && arg_count == 0)
-                || (matches!(name.as_str().as_str(), "bit_and" | "bit_or" | "clear_bits")
-                    && arg_count == 1)
+                || (arg_count == 1 && crate::runtime::eval::lowered_ops::BitOp::method(name.as_str().as_str()).is_some())
         }
         Type::Float => match name.as_str().as_str() {
             "floor" | "ceil" | "round" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "abs" => {
