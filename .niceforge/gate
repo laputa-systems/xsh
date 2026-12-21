@@ -4,11 +4,26 @@
 set -eu
 cd "$(dirname -- "$0")/.."
 started=$(date +%s)
+
+# Docker starts the test container in a child cgroup with the cpu, memory and
+# pids controllers; the VM job starts in the root cgroup, which has no cpu.max.
+enter_child_cgroup() {
+    root=/sys/fs/cgroup
+    [ "$(cat /proc/self/cgroup)" = "0::/" ] || return 0
+    [ -f "$root/cgroup.controllers" ] || mount -t cgroup2 cgroup2 "$root"
+    printf '+cpu +memory +pids\n' > "$root/cgroup.subtree_control"
+    mkdir -p "$root/xsh-ci"
+    printf '%s\n' "$$" > "$root/xsh-ci/cgroup.procs"
+}
+
 case "${1:?lint or test}" in
     lint) /opt/xsh/xsh dev/ci_container.xsh -- --lint-container ;;
     test)
         # GitHub gives the checkout to the test user before the privileged run.
         chown -R "$HOST_UID:$HOST_GID" .
+        enter_child_cgroup
+        printf 'gate: cgroup %s\n' "$(cat /proc/self/cgroup)"
+        wc -l /proc/net/tcp /proc/net/tcp6 || :
         /opt/xsh/xsh dev/ci_container.xsh -- --test-container
         ;;
     *) exit 2 ;;
