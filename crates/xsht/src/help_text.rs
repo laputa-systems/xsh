@@ -421,7 +421,11 @@ pub(crate) const TEST: &[HelpSection] = &[
 `xsht test` discovers native `test NAME { ... }` declarations under `tests/`,
 or under the config's `test_roots` (see `xsht help config`). It does not take
 trace options. Selected declarations of one source module share one prepared
-program.
+program. On Linux, `--isolate-files` runs each file in an exact ID set in a
+separate, serial worker. A stopped worker leaves an incomplete result, but
+other files can finish. Isolation requires a finite timeout, procfs and
+pidfds. It cannot be combined with listing, coverage, fail-fast, live output
+or keeping test temp files.
 "#,
     },
     HelpSection {

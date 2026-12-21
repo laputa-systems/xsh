@@ -36,6 +36,12 @@ use xsh::frontend::load::{
 use xsh::frontend::syntax::arena::{ArenaProgram, ArenaRange, ArenaStmtKind, FunctionDefId, StmtId};
 use xsh::process::{cancellation_escalated_signal, cancellation_requested_signal, path_bytes};
 
+#[cfg(target_os = "linux")]
+#[path = "file_isolation.rs"]
+mod file_isolation;
+#[cfg(target_os = "linux")]
+pub(crate) use file_isolation::supervise_test_file;
+
 #[derive(Clone, Debug)]
 pub(crate) struct TestOptions {
     pub(crate) filters: Vec<String>,
@@ -43,6 +49,8 @@ pub(crate) struct TestOptions {
     pub(crate) list_json: bool,
     pub(crate) exact: bool,
     pub(crate) exact_ids: Vec<String>,
+    pub(crate) isolate_files: bool,
+    pub(crate) worker_socket: Option<PathBuf>,
     pub(crate) exact_ids_file: Option<PathBuf>,
     pub(crate) events_jsonl: Option<std::path::PathBuf>,
     pub(crate) progress: bool,
@@ -192,7 +200,13 @@ fn normalize_native_cancellation(mut output: CliOutput) -> CliOutput {
 }
 
 enum CaseLifecycle { Pending, Running, Finished(TestTerminal) }
-enum EventOutput { Disabled, Open(fs::File), Failed(String) }
+enum EventOutput {
+    Disabled,
+    Open(fs::File),
+    Failed(String),
+    #[cfg(target_os = "linux")]
+    Worker(std::os::unix::net::UnixStream),
+}
 
 struct TestRunLedger {
     run_id: String,
@@ -233,6 +247,10 @@ impl TestRunLedger {
                 .map_err(|error| format!("cannot create test events {}: {error}", path.display()))?),
             None => EventOutput::Disabled,
         };
+        Self::with_output(run_id, cases, output, workers)
+    }
+
+    fn with_output(run_id: &str, cases: BTreeMap<String, CaseLifecycle>, output: EventOutput, workers: usize) -> Result<Self, String> {
         let selected = cases.keys().cloned().map(json_string).collect::<xsh::host::json::Value>();
         let mut ledger = Self { run_id: run_id.to_owned(), cases, output, finished: false };
         Self::emit(&mut ledger.output, &ledger.run_id, RUN_STARTED, [("selected", selected), ("workers", json_number(workers as u64))])?;
@@ -247,6 +265,8 @@ impl TestRunLedger {
         ]);
         record.extend(fields.into_iter().map(|(key, value)| (key.to_owned(), value)));
         match output {
+            #[cfg(target_os = "linux")]
+            EventOutput::Worker(stream) => file_isolation::write_receipt(stream, &record.into_iter().collect()),
             EventOutput::Disabled => Ok(()),
             EventOutput::Failed(message) => Err(message.clone()),
             EventOutput::Open(file) => {
@@ -266,6 +286,8 @@ impl TestRunLedger {
         let state = self.cases.get_mut(id).ok_or_else(|| format!("unselected test started: {id}"))?;
         if !matches!(state, CaseLifecycle::Pending) { return Err(format!("test started more than once: {id}")); }
         Self::emit(&mut self.output, &self.run_id, CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])?;
+        #[cfg(target_os = "linux")]
+        if let EventOutput::Worker(stream) = &mut self.output { file_isolation::expect_admission(stream)?; }
         *state = CaseLifecycle::Running;
         Ok(())
     }
@@ -278,17 +300,31 @@ impl TestRunLedger {
             TestOutcomeKind::TimedOut { .. } => TestTerminal::TimedOut,
             TestOutcomeKind::Cancelled(_) => TestTerminal::Cancelled,
         };
+        #[cfg(target_os = "linux")]
+        if matches!(self.output, EventOutput::Worker(_)) {
+            return self.finish_case_fields(id, terminal, outcome.duration, outcome.kind.reason(), [
+                ("captured_stdout", json_string(file_isolation::bounded_output(&outcome.stdout))),
+                ("captured_stderr", json_string(file_isolation::bounded_output(&outcome.stderr))),
+            ]);
+        }
         self.finish_case(id, terminal, outcome.duration, outcome.kind.reason())
     }
 
     fn finish_case(&mut self, id: &str, terminal: TestTerminal, duration: Duration, reason: xsh::host::json::Value) -> Result<(), String> {
+        self.finish_case_fields(id, terminal, duration, reason, [])
+    }
+
+    fn finish_case_fields(&mut self, id: &str, terminal: TestTerminal, duration: Duration, reason: xsh::host::json::Value, extra: impl IntoIterator<Item = (&'static str, xsh::host::json::Value)>) -> Result<(), String> {
         if self.finished { return Err("test finished after the final summary".into()); }
         let state = self.cases.get_mut(id).ok_or_else(|| format!("unselected test finished: {id}"))?;
         if !matches!(state, CaseLifecycle::Running) && !(matches!(state, CaseLifecycle::Pending) && terminal == TestTerminal::NotExecuted) {
             return Err(format!("test has an invalid terminal transition: {id}"));
         }
         *state = CaseLifecycle::Finished(terminal);
-        Self::emit(&mut self.output, &self.run_id, CASE_FINISHED, [("case_id", json_string(id)), ("outcome", json_string(terminal.name())), ("reason", reason), ("duration_ns", duration_ns(duration)?)])
+        Self::emit(&mut self.output, &self.run_id, CASE_FINISHED, [
+            ("case_id", json_string(id)), ("outcome", json_string(terminal.name())),
+            ("reason", reason), ("duration_ns", duration_ns(duration)?),
+        ].into_iter().chain(extra))
     }
 
     fn settle(&mut self, reason: &str) -> Result<(), String> {
@@ -399,6 +435,19 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if options.list && options.events_jsonl.is_some() {
         return test_input_error("`--events-jsonl` cannot combine with `--list`".into());
     }
+    if options.isolate_files || options.worker_socket.is_some() {
+        if !cfg!(target_os = "linux") {
+            return test_input_error("file isolation requires Linux".into());
+        }
+        if options.exact_ids.is_empty() || options.timeout.is_none() || options.list || options.list_json
+            || options.collect_coverage() || options.fail_fast || options.nocapture || options.keep_temp || options.force_frames
+        {
+            return test_input_error("file isolation requires exact IDs and a finite timeout; listing, coverage, fail-fast, live output, keeping temp files and forced frames are unsupported".into());
+        }
+        if options.worker_socket.is_some() && (options.events_jsonl.is_some() || options.jobs != Some(1)) {
+            return test_input_error("the private file worker requires one job and its own receipt socket".into());
+        }
+    }
     let mut requested = BTreeSet::new();
     for id in &options.exact_ids {
         if id.is_empty() { return test_input_error("exact test ID must not be empty".into()); }
@@ -421,6 +470,10 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             };
         }
     };
+
+    if route_witness.is_some() && (options.isolate_files || options.worker_socket.is_some()) {
+        return test_input_error("file isolation cannot collect route witness data".into());
+    }
 
     let config = match load_config() {
         Ok(config) => config,
@@ -540,7 +593,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
 
     let run_id = test_run_id();
     let started = Instant::now();
-    let mut ledger = match TestRunLedger::new(&run_id, cases.iter().map(|case| case.id().to_owned()), options.events_jsonl.as_deref(), test_jobs(&options, cases.len())) {
+    let ledger_workers = test_workers(&options, &cases);
+    let ledger = new_test_ledger(&run_id, &cases, &options, ledger_workers);
+    let mut ledger = match ledger {
         Ok(ledger) => ledger,
         Err(error) => return test_input_error(error),
     };
@@ -561,7 +616,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         for case in &cases { collector.register_test(case.id()); }
     }
     let mut interrupted = None;
-    let run_result = run_test_cases(cases, &run_id, &options, route_witness.as_ref(), |event| {
+    let mut on_event = |event| {
         let (id, outcome) = match event {
             TestRunEvent::Started(id, worker, at) => {
                 if let Err(error) = ledger.start(&id, worker, at.duration_since(started)) { lifecycle_error.get_or_insert(error); return false; }
@@ -614,7 +669,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             TestOutcomeKind::Cancelled(message) => {
                 write_test_result(&id, "CANCELLED", outcome.duration);
                 if options.nocapture && !message.is_empty() { write_test_error(message); }
-                true
+                !options.isolate_files
             }
             TestOutcomeKind::TimedOut { limit, detail } => {
                 failed += 1;
@@ -626,7 +681,15 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             }
         };
         !stop && interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
-    });
+    };
+    #[cfg(target_os = "linux")]
+    let run_result = if options.isolate_files {
+        file_isolation::run_files(cases, &options, &mut on_event)
+    } else {
+        run_test_cases(cases, &run_id, &options, route_witness.as_ref(), &mut on_event)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let run_result = run_test_cases(cases, &run_id, &options, route_witness.as_ref(), &mut on_event);
     terminate_child_groups();
     if let Err(error) = run_result { lifecycle_error.get_or_insert(error); }
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
@@ -714,6 +777,22 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
 
 fn test_input_error(message: String) -> CliOutput {
     CliOutput { status: 2, stdout: Vec::new(), stderr: text_bytes(format!("xsht: {message}\n")), trace_text: String::new(), syscall_summary: None }
+}
+
+fn test_workers(options: &TestOptions, cases: &[TestCase]) -> usize {
+    #[cfg(target_os = "linux")]
+    if options.isolate_files { return file_isolation::worker_count(options, cases); }
+    test_jobs(options, cases.len())
+}
+
+fn new_test_ledger(run_id: &str, cases: &[TestCase], options: &TestOptions, workers: usize) -> Result<TestRunLedger, String> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = &options.worker_socket {
+        let output = EventOutput::Worker(file_isolation::connect_worker(path)?);
+        let cases = cases.iter().map(|case| (case.id().to_owned(), CaseLifecycle::Pending)).collect();
+        return TestRunLedger::with_output(run_id, cases, output, workers);
+    }
+    TestRunLedger::new(run_id, cases.iter().map(|case| case.id().to_owned()), options.events_jsonl.as_deref(), workers)
 }
 
 enum TestRunEvent { Started(String, usize, Instant), Finished(String, TestOutcome) }
@@ -2652,7 +2731,7 @@ mod tests {
     }
 
     fn runner_options() -> super::TestOptions {
-        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), exact_ids_file: None, events_jsonl: None,
+        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), isolate_files: false, worker_socket: None, exact_ids_file: None, events_jsonl: None,
             progress: false, nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }
