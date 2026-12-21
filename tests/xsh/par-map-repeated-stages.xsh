@@ -152,3 +152,75 @@ assert stage_states()? == [state()?, state()?], "set_affinity"
 print "same"
 """, status: 0, stdout: ["same"])?
 }
+
+# A worker that changes its own thread's inherited state leaves that thread
+# out of later stages, which run with the caller's state.
+test test_a_worker_state_change_stays_out_of_later_stages { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("per-thread kernel state is Linux behavior")
+    return
+  }
+  test.expect(ctx, """
+proc state() [process, error] -> Result[Str] {
+  let privileges = linux.privileges()?
+  Ok(f"{privileges.no_new_privs} {process.priority()?} {process.affinity()?.len()} {privileges.parent_death_signal}")
+}
+
+let caller = state()?
+let changed = [0, 1] |> par-map(jobs: 2) { |_|
+  let _ = process.nice(3)?
+  process.set_affinity(0, [process.affinity()?[0]])?
+  linux.set_no_new_privs()?
+  linux.set_parent_death_signal(15)?
+  state()?
+}
+assert changed != [caller, caller], "the workers changed their state"
+for round in range(3) {
+  let later = [0, 1] |> par-map(jobs: 2) { |_| state()? }
+  assert later == [caller, caller], f"round {round}: {later.join(" | ")}"
+}
+assert state()? == caller
+print "same"
+""", status: 0, stdout: ["same"])?
+}
+
+proc install_tools(root: Path) [fs, error] {
+  for dir in ["d1", "d2"] {
+    fp"{root}/{dir}".mkdir()
+  }
+  fp"{root}/d1/tool".write("#!/bin/sh\necho one\n", mode: 0o755)
+  fp"{root}/d2/tool".write("#!/bin/sh\necho two\n", mode: 0o755)
+}
+
+proc tool_outputs(root: Path) [env, process, error] -> Result[List[Str]] {
+  let outputs = env ({PATH: f"{root}/d1:{root}/d2"}) {
+    range(4) |> par-map(jobs: 4) { |_| run.text tool |> trim() }
+  }?
+  Ok(outputs)
+}
+
+# A later stage finds the executable `PATH` names now, not one its threads
+# found in an earlier stage.
+test test_a_later_stage_finds_executables_as_they_are_now { |ctx|
+  let root = test.temp_dir(ctx, name: "repeated-lookup")?
+  install_tools(root)
+  assert tool_outputs(root)? == ["one", "one", "one", "one"]
+  fp"{root}/d1/tool".remove()
+  assert tool_outputs(root)? == ["two", "two", "two", "two"], "removed from d1"
+  fp"{root}/d1/tool".write("#!/bin/sh\necho three\n", mode: 0o755)
+  assert tool_outputs(root)? == ["three", "three", "three", "three"], "added to d1"
+}
+
+# A command run again after the executable it found was removed finds the
+# next one on `PATH`.
+test test_a_removed_executable_is_looked_up_again { |ctx|
+  let root = test.temp_dir(ctx, name: "sequential-lookup")?
+  install_tools(root)
+  let outputs = env ({PATH: f"{root}/d1:{root}/d2"}) {
+    let first = run.text tool |> trim()
+    fp"{root}/d1/tool".remove()
+    let second = run.text tool |> trim()
+    [first, second]
+  }?
+  assert outputs == ["one", "two"]
+}

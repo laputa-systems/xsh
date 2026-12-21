@@ -11,11 +11,14 @@
 //! A thread inherits per-thread kernel state from the thread that starts it:
 //! capability sets, securebits, no_new_privs, the signal mask, CPU affinity
 //! and scheduling and I/O priority. Every operation that changes that state
-//! on the calling thread calls [`retire_idle_threads`], so a later stage runs
-//! its workers with the state of its caller, as a new thread would.
+//! on a thread calls [`retire_idle_threads`]. On the calling thread that
+//! keeps a later stage from running on threads with the old state; on a pool
+//! thread it keeps that thread from running a later worker, so every worker
+//! starts with the state of its caller, as on a new thread.
 
 use std::cell::RefCell;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -25,6 +28,7 @@ pub(crate) struct PoolThread {
     jobs: Option<mpsc::SyncSender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
     generation: u64,
+    reusable: Arc<AtomicBool>,
 }
 
 impl Drop for PoolThread {
@@ -78,22 +82,32 @@ impl<T, F: FnOnce(Option<T>)> Drop for Delivery<T, F> {
 /// Runs `work` on an idle thread of the calling thread, or on a new thread
 /// with `stack_size` bytes of stack, and passes its result to `deliver`
 /// after `work`, its captures and the idle threads its own stages left are
-/// gone. A panic in `work` ends that thread and passes `None`.
+/// gone. A panic in `work` ends that thread and passes `None`. A thread
+/// whose work panicked or changed its inherited kernel state does not run
+/// another worker.
 pub(crate) fn start<T: 'static>(
     stack_size: usize,
     work: impl FnOnce() -> T + Send + 'static,
     deliver: impl FnOnce(Option<T>) + Send + 'static,
 ) -> std::io::Result<PoolThread> {
+    let reusable = Arc::new(AtomicBool::new(false));
+    let reported = Arc::clone(&reusable);
     let mut job: Job = Box::new(move || {
         let delivery = Delivery { deliver: Some(deliver), value: std::marker::PhantomData };
+        let generation = IDLE.with(|idle| idle.borrow().generation);
         let value = work();
+        let unchanged = IDLE.with(|idle| idle.borrow().generation) == generation;
         retire_idle_threads();
+        reported.store(unchanged, Ordering::Release);
         delivery.complete(value);
     });
-    while let Some(thread) = IDLE.with(|idle| idle.borrow_mut().threads.pop()) {
+    while let Some(mut thread) = IDLE.with(|idle| idle.borrow_mut().threads.pop()) {
         let jobs = thread.jobs.as_ref().expect("an idle thread has its job sender");
         match jobs.try_send(job) {
-            Ok(()) => return Ok(thread),
+            Ok(()) => {
+                thread.reusable = reusable;
+                return Ok(thread);
+            }
             Err(mpsc::TrySendError::Disconnected(returned) | mpsc::TrySendError::Full(returned)) => job = returned,
         }
     }
@@ -105,17 +119,17 @@ pub(crate) fn start<T: 'static>(
         }
     })?;
     let generation = IDLE.with(|idle| idle.borrow().generation);
-    Ok(PoolThread { jobs: Some(jobs), thread: Some(thread), generation })
+    Ok(PoolThread { jobs: Some(jobs), thread: Some(thread), generation, reusable })
 }
 
 /// Keeps a thread whose worker has delivered as an idle thread of the calling
-/// thread. A thread that started before the last [`retire_idle_threads`], or
-/// that would exceed one idle thread per CPU, ends instead. A thread whose
-/// work panicked has ended; [`start`] passes over it.
+/// thread. A thread whose work panicked or changed its inherited kernel state,
+/// that started before the last [`retire_idle_threads`], or that would exceed
+/// one idle thread per CPU, ends and is joined instead.
 pub(crate) fn release(thread: PoolThread) {
     IDLE.with(|idle| {
         let mut idle = idle.borrow_mut();
-        if thread.generation == idle.generation && idle.threads.len() < idle_limit() {
+        if thread.reusable.load(Ordering::Acquire) && thread.generation == idle.generation && idle.threads.len() < idle_limit() {
             idle.threads.push(thread);
         }
     });
@@ -256,6 +270,19 @@ mod tests {
             retire_idle_threads();
             let (second, _) = run_on_pool(|| ());
             assert_ne!(first, second, "a retired thread is not reused");
+        })
+        .join()
+        .expect("the owner thread finishes");
+    }
+
+    #[test]
+    fn a_job_that_changes_its_thread_state_does_not_return_its_thread() {
+        std::thread::spawn(|| {
+            let (first, _) = run_on_pool(retire_idle_threads);
+            let (second, _) = run_on_pool(|| ());
+            let (third, _) = run_on_pool(|| ());
+            assert_ne!(first, second, "the changed thread is not reused");
+            assert_eq!(second, third, "an unchanged thread is reused");
         })
         .join()
         .expect("the owner thread finishes");
