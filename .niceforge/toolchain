@@ -1,0 +1,105 @@
+#!/bin/sh
+# Installs the pinned XSH runtime and Forge into the XSH test image guest, and
+# packs the tool and Forge store archives that the cache steps carry. Every
+# download is checked against the digest in its lock file.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+triple=aarch64-unknown-linux-musl
+tools_archive=/cache/tools/tools.tar.gz
+store_archive=/cache/forge/store.tar.gz
+store=/forge-store
+started=$(date +%s)
+took() {
+    now=$(date +%s)
+    printf 'toolchain: %s took %ss\n' "$1" "$((now - started))"
+    started=$now
+}
+
+# A truncated or failed concatenation ends the gzip stream early, which tar rejects.
+restore() {
+    if [ -f "$1.part-aa" ]; then
+        cat "$1".part-* | tar -C / -xzf -
+        return 0
+    fi
+    return 1
+}
+
+fetch() {
+    curl --fail --silent --show-error --location --retry 3 --max-time 300 -o "$2" "$1"
+}
+
+install_xsh() {
+    # A line of the runtime lock is TARGET URL SIZE SHA256 REVISION.
+    line=$(awk -v target="$triple" '$1 == target' "$root/dev/bootstrap/xsh-runtime.lock")
+    read -r _ url _ digest _ <<EOF
+$line
+EOF
+    fetch "$url" /tmp/xsh
+    printf '%s  %s\n' "$digest" /tmp/xsh > /tmp/xsh.sha256
+    sha256sum -c /tmp/xsh.sha256
+    mkdir -p /opt/xsh
+    install -m 0755 /tmp/xsh /opt/xsh/xsh
+    rm /tmp/xsh /tmp/xsh.sha256
+}
+
+install_forge() {
+    asset=$(cd "$root" && /opt/xsh/xsh .niceforge/tool-asset.xsh forge "$triple")
+    read -r url digest _ <<EOF
+$asset
+EOF
+    fetch "$url" /tmp/forge.tar.xz
+    printf '%s  %s\n' "$digest" /tmp/forge.tar.xz > /tmp/forge.sha256
+    sha256sum -c /tmp/forge.sha256
+    mkdir -p /opt/forge-install
+    tar -C /opt/forge-install --strip-components=1 -xJf /tmp/forge.tar.xz
+    rm /tmp/forge.tar.xz /tmp/forge.sha256
+}
+
+# Niceforge's file actions (cache-restore, cache-save, upload) list files with
+# GNU find -printf, which BusyBox find lacks, so GNU findutils comes first.
+# The mirror and key are the ones Dockerfile.test builds this image from.
+install_guest() {
+    apk add --no-cache \
+        --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main \
+        --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community \
+        findutils
+    find --version
+    took findutils
+}
+
+install_tools() {
+    tools_fresh=true
+    store_fresh=true
+    if restore "$tools_archive"; then tools_fresh=false; fi
+    if restore "$store_archive"; then store_fresh=false; fi
+    mkdir -p "$store"
+    took restore
+    if [ ! -x /opt/xsh/xsh ]; then install_xsh; fi
+    if [ ! -x /opt/forge-install/bin/forge ]; then install_forge; fi
+    took download
+    (cd "$root" && rustc --version && cargo --version)
+    du -sh "$store"
+    printf 'fresh=%s\nfresh_store=%s\n' "$tools_fresh" "$store_fresh" >> "$NICEFORGE_OUTPUT"
+}
+
+pack() {
+    archive=$1
+    shift
+    mkdir -p "$(dirname -- "$archive")"
+    tar -C / -czf "$archive" "$@"
+    split -b 60m "$archive" "$archive.part-"
+    rm "$archive"
+    du -sh "$(dirname -- "$archive")"
+    took "pack $*"
+}
+
+case "${1:?guest, install, pack-tools or pack-store}" in
+    guest) install_guest ;;
+    install) install_tools ;;
+    pack-tools) pack "$tools_archive" opt/xsh opt/forge-install ;;
+    pack-store)
+        /opt/forge-install/bin/forge store gc --max-size 2G
+        pack "$store_archive" "${store#/}"
+        ;;
+    *) exit 2 ;;
+esac
