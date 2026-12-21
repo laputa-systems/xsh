@@ -813,4 +813,10 @@ pub enum RuntimeOp {
     BytesPackSigned,
     BytesUnpackSigned,
     BytesPackFloat,
+    IntWordAnd,
+    IntWordOr,
+    IntWordXor,
+    IntWordShl,
+    IntWordShr,
+    IntWordSar,
 }

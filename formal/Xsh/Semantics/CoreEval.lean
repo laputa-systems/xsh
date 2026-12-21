@@ -777,10 +777,25 @@ def numericMethod (errors : Errors Declaration Identity Source) (name : String)
       match IntegerOps.applyBitset operator value mask with
       | .value result => .value (integer result)
       | .negativeOperand => .failure (.runtime errors.bitset)
-    | none => .unsupported
+    | none =>
+      let word := encodeInt value
+      let result := fun bits => Result.value (integer (decodeInt bits))
+      match method with
+      | "word_and" => result (word &&& encodeInt mask)
+      | "word_or" => result (word ||| encodeInt mask)
+      | "word_xor" => result (word ^^^ encodeInt mask)
+      | "word_shl" | "word_shr" | "word_sar" =>
+        if mask.val < 0 ∨ 64 ≤ mask.val then .failure (.runtime errors.bitset)
+        else
+          let n := mask.val.toNat
+          if method = "word_shl" then result (word <<< n)
+          else if method = "word_shr" then result (word >>> n)
+          else result (BitVec.sshiftRight word n)
+      | _ => .unsupported
   | _, _, _ => .unsupported
 
 def isNumericMethod : String → Bool
+  | "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar" => true
   | "float" | "floor" | "ceil" | "round" | "bit_and" | "bit_or" | "clear_bits" | "parse_float" => true
   | _ => false
 
