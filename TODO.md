@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 554
+Next: 555
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-554 · P3 · The executable lookup cache ignores the working directory and earlier PATH entries
+
+- **Area:** Runtime, processes
+- **Where:** `src/runtime/process.rs` `EXECUTABLE_CACHE` (keyed by PATH and command name)
+- **Problem:** Found in the #959 review. Two gaps remain on master 3e3d1e27, on any thread. They are unrelated to the pool change. (1) A relative PATH entry such as `bin` resolves against the working directory, but the cache key omits it, so after `cd` a command runs the old directory's binary while that file still exists. (2) On a thread that keeps its cache, a binary added to an earlier PATH entry is not found while the cached later entry still exists.
+- **Recommendation:** Do not cache lookups through relative PATH entries (or key them by the working directory). Re-validate a cached hit against the earlier PATH entries, or drop the cache if a stat per entry costs no more than the measured saving. Add both cases to `tests/xsh/par-map-repeated-stages.xsh` or the process tests.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-553 · P3 · The consolidation harness termination-signal test fails intermittently
 
