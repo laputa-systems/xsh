@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -329,6 +330,10 @@ impl FileWorker {
         let mut child = Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
             .arg("__test-file-supervisor").arg(directory.path()).arg(format!("{}ms", timeout.as_millis()))
             .arg(process::getpid().as_raw_nonzero().to_string())
+            // The outer CLI owns terminal cancellation. Keep a foreground
+            // interrupt from reaching both the supervisor and evaluator
+            // before the supervisor can forward its single PIDFD signal.
+            .process_group(0)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .spawn().map_err(|error| format!("cannot start file supervisor: {error}"))?;
         let pidfd = match child_pidfd(&child) {

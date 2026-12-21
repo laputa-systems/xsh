@@ -1634,4 +1634,84 @@ test z_never_admitted { assert false, "pending fixture ran" }
         assert!(ownership.iter().all(|fd| pinned_pid(fd) == -1), "the evaluator or an owned descendant was not reaped");
         assert!(fs::read_dir(root.path().join("workers")).unwrap().next().is_none(), "private worker state was not cleaned");
     }
+
+    #[test]
+    fn isolated_files_forward_one_owned_foreground_interrupt_and_run_defer() {
+        use std::os::unix::process::CommandExt;
+
+        let root = fixture();
+        let events = root.path().join("foreground.jsonl");
+        let deferred = root.path().join("foreground-defer");
+        fs::write(root.path().join("tests/abort.xsh"), format!(r#"test a_previous_pass {{ assert true }}
+test b_owned_evaluator {{ |ctx|
+  defer p{:?}.write("finalized")?
+  let output = test.run_script(ctx, "run sleep 30\nprint \"nested sleeper finished\"", [])?
+  assert output.success
+}}
+test z_never_admitted {{ assert false, "pending fixture ran" }}
+"#, deferred)).unwrap();
+        fs::write(root.path().join("tests/peer::second\nline.xsh"), "test unrelated_peer { assert true }\n").unwrap();
+        let ids = [FIRST, ABORT, PENDING, PEER];
+        if let Err(missing) = linux_capability() {
+            eprintln!("owned foreground-group interrupt NOT EXECUTED: this Linux host lacks {missing}");
+            no_admission(root.path(), &events, &ids, missing);
+            return;
+        }
+
+        // This is our private fixture group, never the invoking shell's
+        // foreground/session group. Only the product's outer CLI goes here.
+        let mut cmd = command(root.path(), &events, &ids, true);
+        cmd.process_group(0);
+        let mut runner = FixtureRunner::start(cmd, root.path());
+        let group = Pid::from_child(&runner.child);
+        let owned = {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let current = rows(&events);
+                let has = |event, id| current.iter().any(|row| {
+                    row.get("event").and_then(|v| v.as_str()) == Some(event)
+                        && row.get("case_id").and_then(|v| v.as_str()) == Some(id)
+                });
+                if has("case_finished", FIRST) && has("case_started", ABORT) && has("case_finished", PEER)
+                    && let Some(family) = pinned_family(root.path(), group)
+                {
+                    assert!(!has("case_started", PENDING));
+                    break family;
+                }
+                if let Some(status) = runner.child.try_wait().unwrap() {
+                    panic!("foreground fixture exited before interrupt ({status}){}", runner.diagnostics(&events));
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "foreground fixture did not reach owned evaluator admission{}",
+                    runner.diagnostics(&events),
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert!(!deferred.exists(), "the evaluator completed its defer before the interrupt");
+        assert_eq!(pinned_pid(&runner.fd), group.as_raw_nonzero().get());
+        assert_eq!(process::getpgid(Some(group)).unwrap(), group);
+        assert_ne!(group, process::getpgrp(), "never signal the invoking test process group");
+        let evaluator = Pid::from_raw(pinned_pid(&owned[0])).expect("pinned evaluator is still live");
+        assert_ne!(process::getpgid(Some(evaluator)).unwrap(), group, "the evaluator must not receive terminal INT directly");
+
+        process::kill_process_group(group, Signal::INT).expect("interrupt only the fixture CLI group");
+        let status = runner.wait(Duration::from_secs(8)).unwrap_or_else(|| {
+            panic!("owned foreground cancellation did not drain{}", runner.diagnostics(&events))
+        });
+        let output = runner.output(status);
+        assert_exit(&output, 130);
+        let (outcomes, summary) = reconciled_native_events(&events, 130);
+        assert_eq!(outcomes[FIRST], "passed");
+        assert_eq!(outcomes[ABORT], "cancelled");
+        assert_eq!(outcomes[PENDING], "not_executed");
+        assert_eq!(outcomes[PEER], "passed");
+        assert_eq!(native_event_text(native_event_field(native_event_field(&summary, "reason"), "kind")), "cancellation");
+        assert_eq!(fs::read_to_string(&deferred).unwrap(), "finalized");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("test result: CANCELLED. 2 passed; 0 failed; 0 skipped"), "{stdout}");
+        assert!(owned.iter().all(|fd| pinned_pid(fd) == -1), "an owned foreground process was not reaped");
+        assert!(fs::read_dir(root.path().join("workers")).unwrap().next().is_none(), "private worker state was not cleaned");
+    }
 }
