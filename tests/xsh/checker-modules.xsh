@@ -56,6 +56,25 @@ proc expect_free_of(checked: Checked, codes: List[Str]) [error] {
   }
 }
 
+test test_enum_payload_resolves_later_record_in_entry_and_module { |ctx|
+  let header = "##! Recursive tree.\n"
+  let tree = "## A node.\nexport enum Tree { Leaf, Children(List[Branch]) }\n"
+  let branch = "## An edge.\nexport type Branch = {item: Tree}\n"
+  for declarations in [tree + branch, branch + tree] {
+    let direct = check(ctx, header + "let tree = Children([Branch(Leaf)])\n" + declarations)?
+    assert direct.status.ok, direct.stderr
+    let imported = check_with_module(
+      ctx,
+      "use model\nlet tree = model.Children([model.Branch(model.Leaf)])\n",
+      "model.xsh",
+      header + declarations,
+    )?
+    assert imported.status.ok, imported.stderr
+  }
+  expect_codes(check(ctx, header + tree)?, ["check.unknown-type"])
+  expect_codes(check(ctx, header + tree + branch + "let tree = Children([1])\n")?, ["check.type-mismatch"])
+}
+
 test test_checker_reads_methods_through_a_binding_named_like_a_module { |ctx|
   let checked = check(
     ctx,
