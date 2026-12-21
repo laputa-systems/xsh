@@ -237,23 +237,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** architect
 - **Effort:** M
 
-### XSH-551 · P2 · Concatenating records that hold a proc field passes check but fails to lower
-
-- **Area:** Runtime lowering
-- **Where:** compact indexed build of `ExprBinary` on `List[Record]` whose record type has a `proc` field
-- **Problem:** On release-763c36a8 (Linux x86_64), `xsht check` accepts the program below, but `xsh` fails with `compact.indexed-build ... ExprBinary ... List[Record]`. The same program without the `proc` field prints 4. Found by XMCP's tool registry (laputa-systems/xmcp#8); Big Pile of XSH FB-17.
-
-  ```
-  type T = {name: Str, f: proc(x: Int) -> Int}
-  proc id(x: Int) -> Int { x }
-  let xs = [T(name: f"a{i}", f: id) for i in range(3)]
-  let ys = xs + [T(name: "z", f: id)]
-  print f"{ys.len()}"
-  ```
-- **Recommendation:** Make the indexed build lower list concatenation for records with callable fields, or have the checker reject what lowering cannot run. Add the program above as a runtime test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
 
 - **Area:** Allocator, platform policy
