@@ -502,7 +502,7 @@ test test_a_termination_signal_cleans_the_group_of_the_running_child { |ctx|
   let sleeper = lines[1] as Int
   assert leader > 1 and sleeper > 1 and leader != sleeper
   assert process.group_id(leader)? == leader and process.group_id(sleeper)? == leader
-  process.kill(handle.pid, "TERM")
+  assert process.kill(handle.pid, "TERM") is Ok(_), "the wrapper must accept the test TERM"
 
   guard let finished = process.wait_timeout([handle], 5s)? else {
     test.fail("the wrapper did not exit after TERM")
