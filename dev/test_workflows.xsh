@@ -369,6 +369,7 @@ pure lean_writer_arguments(ctx: context.Context, profile: TestProfile) -> List[S
 ## Runs one unit of the Rust plan. A slice of the split lint test also learns
 ## which slice it is and where to record the corpus files it covered.
 export proc run_unit(ctx: context.Context, spec: contract.CommandSpec) [fs, process, env, error, io] -> Result[Unit, Error] {
+  let spec = with_ci_skips(spec)?
   guard let index = ci_shards.lint_slice_index(spec.stage) else {
     return run_commands([spec])
   }
@@ -376,6 +377,19 @@ export proc run_unit(ctx: context.Context, spec: contract.CommandSpec) [fs, proc
   env ({XSH_LINT_SLICE: ci_shards.lint_slice_selection(index), XSH_LINT_SLICE_RECORD: record.display()}) {
     run_commands([spec])
   }
+}
+
+## Adds a `--skip` to each `test-rust-*` unit for every space-separated
+## libtest filter in `XSH_CI_SKIP`. A CI runner whose machine lacks something
+## a root crate test observes names that test there; GitHub sets none.
+export proc with_ci_skips(spec: contract.CommandSpec) [env, error] -> Result[contract.CommandSpec, Error] {
+  let filters = [filter for filter in env.get_or("XSH_CI_SKIP", "")?.split(" ") if filter != ""]
+  return spec when filters.is_empty() or ! spec.stage.starts_with("test-rust-")
+  var argv = spec.argv
+  for filter in filters {
+    argv += ["--skip", filter]
+  }
+  {...spec, argv: argv}
 }
 
 ## Executes compiler steps with the existing allocator policy. Test execution

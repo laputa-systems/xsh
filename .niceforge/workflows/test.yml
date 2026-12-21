@@ -32,6 +32,9 @@ workflow:
     HOST_GID: "1000"
     XSH_CI_TEST_PART: all
     XSH_CI_SHARD: 1/1
+    # libkrun hands guest sockets to the host, so /proc/<pid>/fd names a proxy
+    # socket that /proc/net/tcp does not list.
+    XSH_CI_SKIP: runtime::process::process_port_finds_visible_listener_and_example_prints_table
 
 on:
   manual: {}
