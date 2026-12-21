@@ -2243,8 +2243,9 @@ impl GroundProducerIndex {
 
     pub(in crate::runtime::eval::indexed::full) fn verify_callable_facts<'a>(&'a self, store: &'a FullStore, tables: &'a super::super::VerificationTables<'a>) -> Result<(), IrVerifyError> {
         if self.demand == crate::runtime::eval::ProducerDemand::Absent { return Ok(()); }
-        let mut stream_proof = ProducerProof::new(store, self, ProducerContexts::Published, BTreeSet::new(), Some(tables));
-        stream_proof.budget.charge(store.checked_call_targets.len() + self.owners.len())?;
+        let mut proof = ProducerProof::new(store, self, ProducerContexts::Published, BTreeSet::new(), Some(tables));
+        proof.budget.charge(store.checked_call_targets.len() + self.owners.len())?;
+        let proof = RefCell::new(proof);
         for (owner, evidence) in self.owners.iter() {
             let driver = super::super::driver_owner_index(owner);
             let mut decoder = match driver {
@@ -2261,9 +2262,10 @@ impl GroundProducerIndex {
             decoder.function_signature_index.clone_from(&self.function_signatures);
             *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
             decoder.prepared_constant_work.set(evidence.prepared_constant_work);
-            decoder.verify_checked_expression_facts_with_stream_reads(&mut |instruction, slot, expected| {
-                stream_proof.stream_read_matches_type(&decoder, instruction, slot, expected)
-            })?;
+            decoder.verify_checked_expression_facts_with_producers(
+                &mut |instruction, slot, expected| proof.borrow_mut().stream_read_matches_type(&decoder, instruction, slot, expected),
+                &mut |instruction| proof.borrow_mut().queue_receiver_type(&decoder, instruction),
+            )?;
             for &instruction in &evidence.typed_calls {
                 evidence.work.borrow_mut().charge(1)?;
                 let schema::ExprView::TypedCall { callee, signature, .. } = decoder.expression_view(instruction)? else {
@@ -3514,6 +3516,27 @@ impl<'a> ProducerProof<'a> {
             }
         }
         proof
+    }
+
+    fn queue_receiver_type(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
+        if !matches!(self.store.tags.get(instruction), Some(FullTag::ExprListComp | FullTag::ExprParam)) {
+            return Ok(None);
+        }
+        let remaining = self.budget.remaining;
+        // Derive the element from the physical projection and lexical writers,
+        // not from the queue's claimed return type. Discharge their proof
+        // before the caller resolves the exact result in the registry.
+        let (actual, fact) = self.operand_context(decoder, instruction)?.into_parts();
+        let actual = if let Some(actual) = actual
+            && matches!(actual.unvalidated(), Type::List(_))
+        {
+            self.expression_with_fact(decoder.owner, instruction, Arc::clone(&actual), false, fact);
+            self.finish()?;
+            self.budget.charge_clone(&actual)?;
+            Some(Arc::unwrap_or_clone(actual))
+        } else { None };
+        self.index.owners[&decoder.owner].work.borrow_mut().charge(remaining - self.budget.remaining + 1)?;
+        Ok(actual)
     }
 
     fn stream_read_matches_type(&mut self, decoder: &FullDecoder<'a>, instruction: usize, slot: usize, expected: &Type) -> Result<bool, IrVerifyError> {

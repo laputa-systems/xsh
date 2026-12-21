@@ -237,24 +237,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-534 · P2 · A method call on a `Status` returned from a `cd` block aborts `xsht check` with compact.indexed-build
-
-- **Area:** Checker, IR
-- **Where:** indexed IR lowering (`full_ir_verification`); repro on release 50bcdcc5
-- **Problem:** `let status = cd (p"/") { run.status true }?` followed by `print f"{status.exited()}"` fails both `xsht check` and `xsh` with err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: ground method has no registered parameter contract. Using the field instead (`fail ... unless status.ok`) gives `condition producer has no checked contract` (seen on 6e765720). Valid code cannot run, and ports must keep whole bodies inside the `cd` block to avoid it.
-- **Recommendation:** Register the parameter contract for Status methods (or the ground method the cd block's result resolves to) in the indexed IR, and add the repro as a native test.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-550 · P3 · A method called on a list comprehension can fail to lower
-
-- **Area:** Runtime, lowering
-- **Where:** `src/runtime/eval/indexed/full.rs` ("checked method has no exact receiver type")
-- **Problem:** `let items = [k for k in range(3)].to_queue()` passes `xsht check` and then stops at run time with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: checked method has no exact receiver type`. The same comprehension works when it is bound to a name first, and `[k for k in range(3)].len()` works as written.
-- **Recommendation:** Record the element type the checker found for a comprehension receiver, so that a generic method such as `to_queue` lowers from it. Test each generic list method on a comprehension receiver.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
 
 - **Area:** Allocator, platform policy
