@@ -2879,10 +2879,14 @@ pub(crate) fn lock_path(
     path: PathBuf,
     shared: bool,
     nonblocking: bool,
+    mode: i64,
     span: Span,
 ) -> Result<std::fs::File, RuntimeError> {
+    if !(0..=0o7777).contains(&mode) {
+        return Err(RuntimeError::new("fs-lock", "mode is out of range").with_span(span));
+    }
     let flags = rfs::OFlags::RDWR | rfs::OFlags::CREATE | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC;
-    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(0o666));
+    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(mode as rfs::RawMode));
     let mut lock_path = path.as_path();
     let opened = if matches!(opened, Err(rustix::io::Errno::ISDIR)) {
         let bytes = path.as_os_str().as_bytes();
