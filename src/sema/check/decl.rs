@@ -1587,6 +1587,7 @@ impl Checker {
         let stmt_ids: Vec<StmtId> = statements.into_iter().collect();
         self.check_test_declaration_names_arena(program, &stmt_ids, false);
         let mut names = FxHashSet::default();
+        let mut pending_variants = Vec::new();
         for stmt_id in &stmt_ids {
             let (kind, span) = exported_stmt_kind_arena(program, *stmt_id);
             match kind {
@@ -1617,24 +1618,10 @@ impl Checker {
                     self.check_enum_constructor_names(program, def, &mut names);
                     let body =
                         type_def_body_arena(type_program.clone(), def_id, self.current_namespace);
-                    self.type_defs.insert(def.name, body.clone());
                     if let TypeDefBody::TagUnion(variants) = &body {
-                        for variant in variants {
-                            let field_types = variant
-                                .fields
-                                .iter()
-                                .map(|field| self.type_from_ann(field))
-                                .collect();
-                            self.tag_variants.insert(
-                                variant.name,
-                                TagVariantInfo {
-                                    type_name: variant.type_name,
-                                    field_count: variant.fields.len(),
-                                    field_types,
-                                },
-                            );
-                        }
+                        pending_variants.extend_from_slice(variants);
                     }
+                    self.type_defs.insert(def.name, body);
                 }
                 ArenaStmtKind::ErrorDef(def_id) => {
                     let def = program.arena.error_def(def_id);
@@ -1697,6 +1684,21 @@ impl Checker {
                 }
                 _ => {}
             }
+        }
+        for variant in pending_variants {
+            let field_types = variant
+                .fields
+                .iter()
+                .map(|field| self.type_from_ann(field))
+                .collect();
+            self.tag_variants.insert(
+                variant.name,
+                TagVariantInfo {
+                    type_name: variant.type_name,
+                    field_count: variant.fields.len(),
+                    field_types,
+                },
+            );
         }
         for stmt_id in stmt_ids {
             let (kind, _) = exported_stmt_kind_arena(program, stmt_id);
