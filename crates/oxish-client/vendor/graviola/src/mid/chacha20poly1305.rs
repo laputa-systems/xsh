@@ -27,6 +27,12 @@ impl ChaCha20Poly1305 {
     ///
     /// On exit, `cipher_inout` contains the ciphertext of the message,
     /// and `tag_out` contains the authentication tag.
+    ///
+    /// # Panics
+    ///
+    /// If `cipher_inout` is longer than RFC 8439 allows, 2^38 - 64 bytes:
+    /// past that, ChaCha20's 32-bit block counter would wrap to the block
+    /// that keyed Poly1305 and reuse keystream.  Nothing is written then.
     pub fn encrypt(
         &self,
         nonce: &[u8; 12],
@@ -34,7 +40,13 @@ impl ChaCha20Poly1305 {
         cipher_inout: &mut [u8],
         tag_out: &mut [u8; 16],
     ) {
+        assert_message_len(cipher_inout.len());
         let _entry = Entry::new_secret();
+        #[cfg(feature = "verified-garbage")]
+        {
+            *tag_out = crate::mid::vg::chacha20poly1305_seal(&self.key, nonce, aad, cipher_inout);
+        }
+        #[cfg(not(feature = "verified-garbage"))]
         self.cipher(nonce, aad, cipher_inout, tag_out, true);
     }
 
@@ -49,7 +61,8 @@ impl ChaCha20Poly1305 {
     /// On success, `cipher_inout` contains the plaintext of the message,
     /// and `Ok(())` is returned.
     /// Otherwise, `Err(Error::DecryptFailed)` is returned and `cipher_inout`
-    /// is cleared.
+    /// is cleared.  That includes a `cipher_inout` longer than RFC 8439
+    /// allows, which no conforming sender can produce.
     pub fn decrypt(
         &self,
         nonce: &[u8; 12],
@@ -58,6 +71,45 @@ impl ChaCha20Poly1305 {
         tag: &[u8],
     ) -> Result<(), Error> {
         let _entry = Entry::new_secret();
+        if !message_len_allowed(cipher_inout.len()) {
+            cipher_inout.fill(0x00);
+            return Err(Error::DecryptFailed);
+        }
+        #[cfg(feature = "verified-garbage")]
+        return self.decrypt_vg(nonce, aad, cipher_inout, tag);
+        #[cfg(not(feature = "verified-garbage"))]
+        self.decrypt_graviola(nonce, aad, cipher_inout, tag)
+    }
+
+    #[cfg(feature = "verified-garbage")]
+    fn decrypt_vg(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        cipher_inout: &mut [u8],
+        tag: &[u8],
+    ) -> Result<(), Error> {
+        let opened = match <&[u8; 16]>::try_from(tag) {
+            Ok(tag) => crate::mid::vg::chacha20poly1305_open(&self.key, nonce, aad, cipher_inout, tag),
+            Err(_) => {
+                cipher_inout.fill(0x00);
+                false
+            }
+        };
+        match opened {
+            true => Ok(()),
+            false => Err(Error::DecryptFailed),
+        }
+    }
+
+    #[cfg_attr(all(feature = "verified-garbage", not(test)), allow(dead_code))]
+    fn decrypt_graviola(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        cipher_inout: &mut [u8],
+        tag: &[u8],
+    ) -> Result<(), Error> {
         let mut actual_tag = [0u8; 16];
         self.cipher(nonce, aad, cipher_inout, &mut actual_tag, false);
 
@@ -70,6 +122,7 @@ impl ChaCha20Poly1305 {
         }
     }
 
+    #[cfg_attr(all(feature = "verified-garbage", not(test)), allow(dead_code))]
     fn cipher(
         &self,
         nonce: &[u8; 12],
@@ -121,6 +174,21 @@ impl ChaCha20Poly1305 {
     }
 }
 
+/// The most bytes RFC 8439 lets one key and nonce encrypt: block 0 keys
+/// Poly1305, and the 32-bit block counter then covers blocks 1 to 2^32 - 1.
+const MAX_MESSAGE_LEN: u64 = ((1 << 32) - 1) * 64;
+
+pub(super) fn message_len_allowed(len: usize) -> bool {
+    len as u64 <= MAX_MESSAGE_LEN
+}
+
+pub(super) fn assert_message_len(len: usize) {
+    assert!(
+        message_len_allowed(len),
+        "ChaCha20-Poly1305 message longer than RFC 8439 allows"
+    );
+}
+
 impl Drop for ChaCha20Poly1305 {
     fn drop(&mut self) {
         zeroise(&mut self.key);
@@ -131,6 +199,50 @@ impl Drop for ChaCha20Poly1305 {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    fn keystream_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
+        let mut full_nonce = [0u8; 16];
+        full_nonce[..4].copy_from_slice(&counter.to_le_bytes());
+        full_nonce[4..].copy_from_slice(nonce);
+        let mut block = [0u8; 64];
+        ChaCha20::new(key, &full_nonce).cipher(&mut block);
+        block
+    }
+
+    #[test]
+    fn message_length_limit() {
+        assert_eq!(MAX_MESSAGE_LEN, (1 << 38) - 64);
+        assert!(message_len_allowed(0));
+        #[cfg(target_pointer_width = "64")]
+        {
+            let max = MAX_MESSAGE_LEN as usize;
+            assert!(message_len_allowed(max));
+            assert!(!message_len_allowed(max + 1));
+            assert!(!message_len_allowed(usize::MAX));
+            assert_message_len(max);
+            assert!(std::panic::catch_unwind(|| assert_message_len(max + 1)).is_err());
+        }
+    }
+
+    #[test]
+    fn block_counter_wraps_to_the_poly1305_key_block() {
+        let key = [0x42u8; 32];
+        let nonce = [0x24u8; 12];
+        for (first, len) in [(0xffff_fffc_u32, 1024), (0xffff_ffff, 192), (0xffff_fffe, 64 * 3)] {
+            let mut full_nonce = [0u8; 16];
+            full_nonce[..4].copy_from_slice(&first.to_le_bytes());
+            full_nonce[4..].copy_from_slice(&nonce);
+            let mut stream = vec![0u8; len];
+            ChaCha20::new(&key, &full_nonce).cipher(&mut stream);
+            for (i, block) in stream.chunks(64).enumerate() {
+                let counter = first.wrapping_add(i as u32);
+                assert_eq!(block, keystream_block(&key, counter, &nonce), "block {counter:#x}");
+            }
+            let wrapped = (0u32.wrapping_sub(first) as usize) * 64;
+            assert_eq!(stream[wrapped..wrapped + 64], keystream_block(&key, 0, &nonce));
+        }
+    }
+
     #[test]
     fn test_vector() {
         // from RFC7539
@@ -171,5 +283,60 @@ mod tests {
                 0x06, 0x91
             ]
         );
+    }
+
+    #[cfg(feature = "verified-garbage")]
+    #[test]
+    fn verified_garbage_matches_graviola() {
+        use crate::mid::rng::{RandomSource, SystemRandom};
+
+        let lens = [
+            0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 191, 255, 256, 257, 383, 511,
+            512, 513, 1023, 1024, 1025, 4095, 4096, 4097, 16383, 16384, 65537,
+        ];
+        for (i, len) in lens.into_iter().enumerate() {
+            for aad_len in [0, 1, 13, 16, 17, 64, 300] {
+                let mut key = [0u8; 32];
+                let mut nonce = [0u8; 12];
+                let mut aad = vec![0u8; aad_len];
+                let mut plain = vec![0u8; len];
+                SystemRandom.fill(&mut key).unwrap();
+                SystemRandom.fill(&mut nonce).unwrap();
+                SystemRandom.fill(&mut aad).unwrap();
+                SystemRandom.fill(&mut plain).unwrap();
+                let k = ChaCha20Poly1305::new(key);
+
+                let mut graviola = plain.clone();
+                let mut graviola_tag = [0u8; 16];
+                k.cipher(&nonce, &aad, &mut graviola, &mut graviola_tag, true);
+                let mut vg = plain.clone();
+                let vg_tag = crate::mid::vg::chacha20poly1305_seal(&k.key, &nonce, &aad, &mut vg);
+                assert_eq!(graviola, vg);
+                assert_eq!(graviola_tag, vg_tag);
+
+                let mut opened = vg.clone();
+                k.decrypt_graviola(&nonce, &aad, &mut opened, &vg_tag).unwrap();
+                assert_eq!(opened, plain);
+                let mut opened = vg.clone();
+                k.decrypt_vg(&nonce, &aad, &mut opened, &vg_tag).unwrap();
+                assert_eq!(opened, plain);
+
+                let mut bad_tag = vg_tag;
+                bad_tag[i % 16] ^= 1 << (aad_len % 8);
+                for tag in [&bad_tag[..], &vg_tag[..15], &[]] {
+                    let mut g = vg.clone();
+                    let mut v = vg.clone();
+                    assert_eq!(
+                        k.decrypt_graviola(&nonce, &aad, &mut g, tag),
+                        Err(Error::DecryptFailed)
+                    );
+                    assert_eq!(
+                        k.decrypt_vg(&nonce, &aad, &mut v, tag),
+                        Err(Error::DecryptFailed)
+                    );
+                    assert!(g.iter().chain(v.iter()).all(|b| *b == 0));
+                }
+            }
+        }
     }
 }

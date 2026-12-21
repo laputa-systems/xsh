@@ -87,6 +87,55 @@ unsafe fn clear_avx512_registers() {
     }
 }
 
+/// Runs `f` with MXCSR at its default, `0x1F80`, and puts back the caller's
+/// MXCSR, control bits and status flags, when `f` returns or unwinds.
+///
+/// verified-garbage's x86-64 dispatchers for code with instructions whose timing
+/// Intel says may depend on MXCSR (its MCDT guidance) panic unless the control
+/// bits are the default, and enter that code by setting all six status flags.
+#[cfg(feature = "verified-garbage")]
+pub(crate) fn with_default_mxcsr<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(u32);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_mxcsr(self.0);
+        }
+    }
+
+    let _restore = Restore(mxcsr());
+    set_mxcsr(0x1f80);
+    f()
+}
+
+#[cfg(feature = "verified-garbage")]
+fn mxcsr() -> u32 {
+    let mut value = 0u32;
+    // SAFETY: `stmxcsr` writes MXCSR to the four bytes at `value`; every
+    // x86-64 CPU has it.
+    unsafe {
+        core::arch::asm!(
+            "stmxcsr [{}]",
+            in(reg) &mut value,
+            options(nostack, preserves_flags)
+        )
+    };
+    value
+}
+
+#[cfg(feature = "verified-garbage")]
+fn set_mxcsr(value: u32) {
+    // SAFETY: `ldmxcsr` reads the four bytes at `value`, which is either the
+    // default or a value `stmxcsr` stored, so sets no reserved bit.
+    unsafe {
+        core::arch::asm!(
+            "ldmxcsr [{}]",
+            in(reg) &value,
+            options(nostack, readonly, preserves_flags)
+        )
+    };
+}
+
 /// Effectively memset(ptr, 0, len), but not visible to optimiser
 ///
 /// # Safety

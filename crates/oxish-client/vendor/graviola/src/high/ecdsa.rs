@@ -807,6 +807,26 @@ mod tests {
         process_cavp("../thirdparty/cavp/ecdsa/SigVer.rsp", &mut State::default());
     }
 
+    #[cfg(feature = "verified-garbage")]
+    #[test]
+    fn p384_deterministic_signature_matches_verified_garbage() {
+        use verified_garbage::ec::{P384 as VgP384, PrivateKey as VgPrivateKey};
+        use verified_garbage::hashes::sha384::Sha384 as VgSha384;
+
+        for len in 0..64 {
+            let key = SigningKey::<curve::P384>::generate().unwrap();
+            let message = vec![len as u8; len * 7];
+            let mut signature = [0u8; 96];
+            let ours = key
+                .rfc6979_sign_with_random::<hash::Sha384>(&[&message], &[], &mut signature)
+                .unwrap();
+            let theirs = VgPrivateKey::<VgP384>::from_bytes(&key.private_key.as_bytes())
+                .sign::<VgSha384>(&message)
+                .unwrap();
+            assert_eq!(ours, &theirs[..]);
+        }
+    }
+
     fn pad(v: &mut Vec<u8>, l: usize) {
         while v.len() < l {
             v.insert(0, 0x00);

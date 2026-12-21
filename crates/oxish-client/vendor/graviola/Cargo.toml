@@ -31,7 +31,8 @@ repository = "https://github.com/ctz/graviola/"
 
 [features]
 __ctgrind = ["dep:crabgrind"]
-default = []
+default = ["verified-garbage"]
+verified-garbage = ["dep:verified-garbage"]
 
 [lib]
 name = "graviola"
@@ -46,6 +47,12 @@ optional = true
 
 [dependencies.getrandom]
 version = "0.4"
+
+[dependencies.verified-garbage]
+version = "=0.1.1"
+features = ["std"]
+default-features = false
+optional = true
 
 [lints.clippy]
 all = "allow"

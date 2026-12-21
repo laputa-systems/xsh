@@ -413,7 +413,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -599,6 +599,7 @@ dependencies = [
  "cfg-if",
  "crabgrind",
  "getrandom 0.4.2",
+ "verified-garbage",
 ]
 
 [[package]]
@@ -1722,7 +1723,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1796,7 +1797,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2104,7 +2105,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2295,6 +2296,65 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
+name = "verified-garbage"
+version = "0.1.1"
+dependencies = [
+ "verified-garbage-asm-aarch64",
+ "verified-garbage-asm-arm",
+ "verified-garbage-asm-powerpc64le",
+ "verified-garbage-asm-riscv64",
+ "verified-garbage-asm-x86",
+ "verified-garbage-asm-x86_64",
+ "verified-garbage-cpu",
+]
+
+[[package]]
+name = "verified-garbage-asm-aarch64"
+version = "0.1.1"
+dependencies = [
+ "verified-garbage-cpu",
+]
+
+[[package]]
+name = "verified-garbage-asm-arm"
+version = "0.1.1"
+dependencies = [
+ "verified-garbage-cpu",
+]
+
+[[package]]
+name = "verified-garbage-asm-powerpc64le"
+version = "0.1.1"
+dependencies = [
+ "verified-garbage-cpu",
+]
+
+[[package]]
+name = "verified-garbage-asm-riscv64"
+version = "0.1.1"
+dependencies = [
+ "verified-garbage-cpu",
+]
+
+[[package]]
+name = "verified-garbage-asm-x86"
+version = "0.1.1"
+dependencies = [
+ "verified-garbage-cpu",
+]
+
+[[package]]
+name = "verified-garbage-asm-x86_64"
+version = "0.1.1"
+dependencies = [
+ "verified-garbage-cpu",
+]
+
+[[package]]
+name = "verified-garbage-cpu"
+version = "0.1.1"
+
+[[package]]
 name = "vt100"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2407,7 +2467,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

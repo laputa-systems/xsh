@@ -15,6 +15,7 @@ mod precomp;
 #[derive(Clone, Debug)]
 pub struct PublicKey {
     point: AffineMontPoint,
+    #[cfg(not(feature = "verified-garbage"))]
     precomp_w5: JacobianMontPointTableW5,
 }
 
@@ -40,12 +41,44 @@ impl PublicKey {
 
     fn from_affine(point: AffineMontPoint) -> Self {
         Self {
+            #[cfg(not(feature = "verified-garbage"))]
             precomp_w5: point.public_precomp_w5(),
             point,
         }
     }
 
+    /// Runs `f` with the w5 table of this point. With verified-garbage active
+    /// the table is not kept, and only the Graviola paths kept for
+    /// differential testing build it.
+    #[cfg_attr(all(feature = "verified-garbage", not(test)), allow(dead_code))]
+    fn with_precomp_w5<R>(&self, f: impl FnOnce(&JacobianMontPointTableW5) -> R) -> R {
+        #[cfg(not(feature = "verified-garbage"))]
+        return f(&self.precomp_w5);
+        #[cfg(feature = "verified-garbage")]
+        f(&self.point.public_precomp_w5())
+    }
+
     pub(crate) fn raw_ecdsa_verify(&self, r: &Scalar, s: &Scalar, e: &Scalar) -> Result<(), Error> {
+        #[cfg(feature = "verified-garbage")]
+        return self.raw_ecdsa_verify_vg(r, s, e);
+        #[cfg(not(feature = "verified-garbage"))]
+        self.raw_ecdsa_verify_graviola(r, s, e)
+    }
+
+    #[cfg(feature = "verified-garbage")]
+    fn raw_ecdsa_verify_vg(&self, r: &Scalar, s: &Scalar, e: &Scalar) -> Result<(), Error> {
+        let mut signature = [0u8; Scalar::BYTES * 2];
+        signature[..Scalar::BYTES].copy_from_slice(&r.as_bytes());
+        signature[Scalar::BYTES..].copy_from_slice(&s.as_bytes());
+        match super::vg::p384_ecdsa_verify(&self.as_bytes_uncompressed(), &e.as_bytes(), &signature)
+        {
+            true => Ok(()),
+            false => Err(Error::BadSignature),
+        }
+    }
+
+    #[cfg_attr(all(feature = "verified-garbage", not(test)), allow(dead_code))]
+    fn raw_ecdsa_verify_graviola(&self, r: &Scalar, s: &Scalar, e: &Scalar) -> Result<(), Error> {
         // 4. Compute: u1 = e s^-1 mod n and u2 = r s^−1 mod n
         let s_inv = s.inv().as_mont();
         let u1 = s_inv.mont_mul(&e.as_mont()).demont();
@@ -54,7 +87,7 @@ impl PublicKey {
         // 5. Compute: R = (xR, yR) = u1 G + u2 QU
         //  If R = O, output "invalid" and stop.
         let lhs = JacobianMontPoint::public_base_multiply(&u1);
-        let rhs = JacobianMontPoint::public_multiply_w5(&u2, &self.precomp_w5);
+        let rhs = self.with_precomp_w5(|precomp| JacobianMontPoint::public_multiply_w5(&u2, precomp));
 
         // nb. if lhs == rhs, then we need a doubling rather than addition
         // (because `p384_montjadd` doesn't handle P + P.)
@@ -99,7 +132,7 @@ impl PrivateKey {
     /// X9.62 uncompressed encoding.
     pub fn public_key_uncompressed(&self) -> [u8; PublicKey::BYTES] {
         let _entry = low::Entry::new_secret();
-        self.public_point().as_bytes_uncompressed()
+        self.public_key_bytes()
     }
 
     /// Do the Diffie-Hellman operation.
@@ -110,7 +143,28 @@ impl PrivateKey {
     /// Returns a [`SharedSecret`].  May return an error in fault conditions.
     pub fn diffie_hellman(self, peer: &PublicKey) -> Result<SharedSecret, Error> {
         let _entry = low::Entry::new_secret();
-        let result = JacobianMontPoint::multiply_w5(&self.scalar, &peer.precomp_w5).as_affine();
+        #[cfg(feature = "verified-garbage")]
+        return self.diffie_hellman_vg(peer);
+        #[cfg(not(feature = "verified-garbage"))]
+        self.diffie_hellman_graviola(peer)
+    }
+
+    #[cfg(feature = "verified-garbage")]
+    fn diffie_hellman_vg(&self, peer: &PublicKey) -> Result<SharedSecret, Error> {
+        let mut d = self.scalar.as_bytes();
+        let result = super::vg::p384_diffie_hellman(&d, &peer.as_bytes_uncompressed());
+        low::zeroise(&mut d);
+        match result {
+            Some(x) if is_x_coordinate(&x) => Ok(SharedSecret(x)),
+            _ => Err(Error::NotOnCurve),
+        }
+    }
+
+    #[cfg_attr(all(feature = "verified-garbage", not(test)), allow(dead_code))]
+    fn diffie_hellman_graviola(&self, peer: &PublicKey) -> Result<SharedSecret, Error> {
+        let result = peer
+            .with_precomp_w5(|precomp| JacobianMontPoint::multiply_w5(&self.scalar, precomp))
+            .as_affine();
         match result.on_curve() {
             true => Ok(SharedSecret(util::u64x6_to_big_endian(
                 &result.x().demont().0,
@@ -119,6 +173,30 @@ impl PrivateKey {
         }
     }
 
+    /// `dG`, X9.62 uncompressed.
+    fn public_key_bytes(&self) -> [u8; PublicKey::BYTES] {
+        #[cfg(feature = "verified-garbage")]
+        return self.public_key_bytes_vg();
+        #[cfg(not(feature = "verified-garbage"))]
+        self.public_point().as_bytes_uncompressed()
+    }
+
+    #[cfg(feature = "verified-garbage")]
+    fn public_key_bytes_vg(&self) -> [u8; PublicKey::BYTES] {
+        let mut d = self.scalar.as_bytes();
+        let point = super::vg::p384_public_key(&d);
+        low::zeroise(&mut d);
+        let point = match point {
+            Some(point) => low::ct::into_public(point),
+            None => panic!("internal fault"),
+        };
+        match AffineMontPoint::from_x962_uncompressed(&point) {
+            Ok(_) => point,
+            Err(_) => panic!("internal fault"),
+        }
+    }
+
+    #[cfg_attr(all(feature = "verified-garbage", not(test)), allow(dead_code))]
     fn public_point(&self) -> AffineMontPoint {
         let point = JacobianMontPoint::base_multiply(&self.scalar).as_affine();
         let point = low::ct::into_public(point);
@@ -145,6 +223,21 @@ impl PrivateKey {
             scalar: low::ct::into_secret(scalar),
         })
     }
+}
+
+/// Whether `x`, big-endian, is the x coordinate of a curve point: the check
+/// of a shared secret that is only an x coordinate, where Graviola's own
+/// path checks the whole point is on the curve.
+///
+/// `x` is secret and is checked in constant time.  Only the outcome is
+/// public: it is true unless the computation was faulted.
+#[cfg(feature = "verified-garbage")]
+fn is_x_coordinate(x: &[u8; FieldElement::BYTES]) -> bool {
+    let x = FieldElement(util::big_endian_slice_to_u64x6(x).unwrap());
+    let x_mont = x.as_mont();
+    let below_p = low::bignum_eq(&x_mont.demont().0, &x.0);
+    let on_curve = x_mont.curve_rhs().is_square();
+    low::ct::into_public(below_p & on_curve)
 }
 
 impl fmt::Debug for PrivateKey {
@@ -189,7 +282,7 @@ impl StaticPrivateKey {
     /// X9.62 uncompressed encoding.
     pub fn public_key_uncompressed(&self) -> [u8; PublicKey::BYTES] {
         let _entry = low::Entry::new_secret();
-        self.0.public_point().as_bytes_uncompressed()
+        self.0.public_key_bytes()
     }
 
     /// Do the Diffie-Hellman operation.
@@ -208,7 +301,8 @@ impl StaticPrivateKey {
 
     pub(crate) fn public_key_x_scalar(&self) -> Scalar {
         let _entry = low::Entry::new_secret();
-        self.0.public_point().x_scalar()
+        let point = self.0.public_key_bytes();
+        Scalar::from_bytes_reduced(&point[1..1 + FieldElement::BYTES]).unwrap()
     }
 
     pub(crate) fn generate(rng: &mut dyn RandomSource) -> Result<Self, Error> {
@@ -280,11 +374,6 @@ impl AffineMontPoint {
         Ok(point)
     }
 
-    fn x_scalar(&self) -> Scalar {
-        let bytes = self.as_bytes_uncompressed();
-        Scalar::from_bytes_reduced(&bytes[1..1 + FieldElement::BYTES]).unwrap()
-    }
-
     fn from_xy(x: FieldElement, y: FieldElement) -> Self {
         let mut r = Self::default();
         r.xy[Self::X].copy_from_slice(&x.0[..]);
@@ -308,15 +397,10 @@ impl AffineMontPoint {
         // all in GF(p)
         //
 
-        let x = self.x();
-        let rhs = x.mont_sqr(); // x ^ 2
-        let rhs = rhs.add(&CURVE_A_MONT); // x ^ 2 + a
-        let rhs = rhs.mont_mul(&x); // (x ^ 2 + a) * x   equiv  x ^ 3 + ax
-        let rhs = rhs.add(&CURVE_B_MONT);
-
+        let rhs = self.x().curve_rhs();
         let lhs = self.y().mont_sqr();
 
-        lhs.public_eq(&rhs)
+        low::ct::into_public(low::bignum_eq(&lhs.0, &rhs.0))
     }
 
     fn as_bytes_uncompressed(&self) -> [u8; PublicKey::BYTES] {
@@ -599,6 +683,51 @@ struct FieldElement([u64; 6]);
 
 impl FieldElement {
     const BYTES: usize = 48;
+
+    /// `x ^ 3 + ax + b`, for `self` = `x`.
+    fn curve_rhs(&self) -> Self {
+        let rhs = self.mont_sqr(); // x ^ 2
+        let rhs = rhs.add(&CURVE_A_MONT); // x ^ 2 + a
+        let rhs = rhs.mont_mul(self); // (x ^ 2 + a) * x   equiv  x ^ 3 + ax
+        rhs.add(&CURVE_B_MONT)
+    }
+
+    /// Whether `self` is a square mod p, in constant time.  p is 3 mod 4,
+    /// so then `self ^ ((p + 1) / 4)` is a square root of it.
+    #[cfg(feature = "verified-garbage")]
+    fn is_square(&self) -> bool {
+        low::bignum_eq(&self.pow_p_plus_1_over_4().mont_sqr().0, &self.0)
+    }
+
+    /// `self ^ ((p + 1) / 4)`, where
+    /// `(p + 1) / 4 = 2^127 (2^255 - 1) + 2^94 (2^32 - 1) + 2^30`.
+    #[cfg(feature = "verified-garbage")]
+    fn pow_p_plus_1_over_4(&self) -> Self {
+        fn sqr_n(x: &FieldElement, n: usize) -> FieldElement {
+            let mut r = *x;
+            for _ in 0..n {
+                r = r.mont_sqr();
+            }
+            r
+        }
+
+        // x_k = self ^ (2^k - 1)
+        let x1 = *self;
+        let x2 = sqr_n(&x1, 1).mont_mul(&x1);
+        let x3 = sqr_n(&x2, 1).mont_mul(&x1);
+        let x6 = sqr_n(&x3, 3).mont_mul(&x3);
+        let x12 = sqr_n(&x6, 6).mont_mul(&x6);
+        let x15 = sqr_n(&x12, 3).mont_mul(&x3);
+        let x30 = sqr_n(&x15, 15).mont_mul(&x15);
+        let x32 = sqr_n(&x30, 2).mont_mul(&x2);
+        let x60 = sqr_n(&x30, 30).mont_mul(&x30);
+        let x120 = sqr_n(&x60, 60).mont_mul(&x60);
+        let x240 = sqr_n(&x120, 120).mont_mul(&x120);
+        let x255 = sqr_n(&x240, 15).mont_mul(&x15);
+        let r = sqr_n(&x255, 33).mont_mul(&x32);
+        let r = sqr_n(&r, 64).mont_mul(&x1);
+        sqr_n(&r, 30)
+    }
 
     fn inv(&self) -> Self {
         let mut r = Self::default();
@@ -1177,5 +1306,153 @@ mod tests {
 
         println!();
         println!("table size is {} bytes", size_of_val(&precomp));
+    }
+
+    #[cfg(feature = "verified-garbage")]
+    mod differential {
+        use super::*;
+        use crate::mid::rng::{RandomSource, SystemRandom};
+
+        const ORDER_MINUS_1: [u8; 48] = *b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xc7\x63\x4d\x81\xf4\x37\x2d\xdf\x58\x1a\x0d\xb2\x48\xb0\xa7\x7a\xec\xec\x19\x6a\xcc\xc5\x29\x72";
+
+        fn small(v: u8) -> [u8; 48] {
+            let mut r = [0u8; 48];
+            r[47] = v;
+            r
+        }
+
+        fn keys() -> impl Iterator<Item = PrivateKey> {
+            let edges = [small(1), small(2), small(3), ORDER_MINUS_1];
+            edges
+                .into_iter()
+                .map(|d| PrivateKey::from_bytes(&d).unwrap())
+                .chain((0..256).map(|_| PrivateKey::generate(&mut SystemRandom).unwrap()))
+        }
+
+        fn copy(s: &Scalar) -> Scalar {
+            Scalar::from_bytes_checked(&s.as_bytes()).unwrap()
+        }
+
+        #[test]
+        fn public_key() {
+            for key in keys() {
+                assert_eq!(
+                    key.public_key_bytes_vg(),
+                    key.public_point().as_bytes_uncompressed()
+                );
+            }
+        }
+
+        #[test]
+        fn diffie_hellman() {
+            let peers: Vec<PublicKey> = keys()
+                .map(|k| PublicKey::from_x962_uncompressed(&k.public_key_bytes_vg()).unwrap())
+                .collect();
+            for (key, peer) in keys().zip(peers.iter().rev()) {
+                assert_eq!(
+                    low::ct::into_public(key.diffie_hellman_vg(peer).unwrap().0),
+                    low::ct::into_public(key.diffie_hellman_graviola(peer).unwrap().0)
+                );
+            }
+        }
+
+        /// `v ^ ((p - 1) / 2)` by square-and-multiply over the exponent's
+        /// bits, an oracle for `is_square` by Euler's criterion.
+        fn euler(v: &FieldElement) -> FieldElement {
+            const P_MINUS_1_OVER_2: [u64; 6] = [
+                0x0000_0000_7fff_ffff,
+                0x7fff_ffff_8000_0000,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_ffff,
+                0x7fff_ffff_ffff_ffff,
+            ];
+            let mut r = CURVE_ONE_MONT;
+            for bit in (0..384).rev() {
+                r = r.mont_sqr();
+                if (P_MINUS_1_OVER_2[bit / 64] >> (bit % 64)) & 1 == 1 {
+                    r = r.mont_mul(v);
+                }
+            }
+            r
+        }
+
+        fn is_square_by_euler(v: &FieldElement) -> bool {
+            let e = euler(v);
+            e.public_eq(&CURVE_ONE_MONT) || e.public_eq(&FieldElement::default())
+        }
+
+        #[test]
+        fn square_roots() {
+            let minus_one = CURVE_ONE_MONT.negate_mod_p();
+            assert!(!minus_one.is_square());
+            let two = CURVE_ONE_MONT.add(&CURVE_ONE_MONT);
+            let four = two.mont_sqr();
+            assert!(four.is_square());
+            let root = four.pow_p_plus_1_over_4();
+            assert!(root.public_eq(&two) || root.public_eq(&two.negate_mod_p()));
+            assert!(FieldElement::default().is_square());
+
+            let mut v = CURVE_ONE_MONT;
+            for _ in 0..64 {
+                assert_eq!(v.is_square(), is_square_by_euler(&v), "{v:x?}");
+                v = v.add(&two).mont_mul(&v);
+            }
+        }
+
+        #[test]
+        fn x_coordinate_check() {
+            let mut rejected = 0;
+            for key in keys().take(32) {
+                let point = key.public_key_bytes_vg();
+                let x: [u8; 48] = point[1..49].try_into().unwrap();
+                assert!(is_x_coordinate(&x));
+                for delta in 1..4u8 {
+                    let mut faulted = x;
+                    faulted[47] ^= delta;
+                    let fe = FieldElement(util::big_endian_slice_to_u64x6(&faulted).unwrap());
+                    let expected = is_square_by_euler(&fe.as_mont().curve_rhs());
+                    assert_eq!(is_x_coordinate(&faulted), expected);
+                    rejected += usize::from(!expected);
+                }
+            }
+            assert!(rejected > 0);
+            assert!(!is_x_coordinate(&[0xff; 48]));
+        }
+
+        fn agree(public: &PublicKey, r: &Scalar, s: &Scalar, e: &Scalar) -> Result<(), Error> {
+            let vg = public.raw_ecdsa_verify_vg(r, s, e);
+            assert_eq!(vg, public.raw_ecdsa_verify_graviola(r, s, e));
+            vg
+        }
+
+        #[test]
+        fn ecdsa_verify() {
+            for (i, key) in keys().enumerate() {
+                let key = StaticPrivateKey(key);
+                let public =
+                    PublicKey::from_x962_uncompressed(&key.public_key_uncompressed()).unwrap();
+                let mut e_bytes = [0u8; 48];
+                SystemRandom.fill(&mut e_bytes).unwrap();
+                let e = Scalar::from_bytes_reduced(&e_bytes).unwrap();
+                let k = StaticPrivateKey::generate(&mut SystemRandom).unwrap();
+                let r = k.public_key_x_scalar();
+                let s = key.raw_ecdsa_sign(&k, &e, &r);
+
+                agree(&public, &r, &s, &e).unwrap();
+
+                let mut tampered = e.as_bytes();
+                tampered[i % 48] ^= 1 << (i % 8);
+                let tampered = Scalar::from_bytes_reduced(&tampered).unwrap();
+                agree(&public, &r, &s, &tampered).unwrap_err();
+                agree(&public, &s, &r, &e).unwrap_err();
+
+                let one = Scalar::from_bytes_checked(&small(1)).unwrap();
+                let top = Scalar::from_bytes_checked(&ORDER_MINUS_1).unwrap();
+                agree(&public, &one, &copy(&s), &e).unwrap_err();
+                agree(&public, &copy(&r), &top, &e).unwrap_err();
+                agree(&public, &top, &one, &Scalar::default()).unwrap_err();
+            }
+        }
     }
 }
