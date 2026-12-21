@@ -2245,6 +2245,7 @@ fn fs_module() -> ModuleSig {
                     param("path", Type::Path),
                     default_param("shared", Type::Bool),
                     default_param("nonblocking", Type::Bool),
+                    default_param("mode", Type::Int),
                 ],
                 result(fs_lock_type()),
                 false,

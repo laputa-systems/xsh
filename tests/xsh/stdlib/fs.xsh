@@ -1018,6 +1018,53 @@ proc refused_lock(link: Path, eloop: Int) [fs, error] {
   if let Err(failure) = locked { assert failure.errno == eloop }
 }
 
+test test_fs_lock_applies_mode_only_at_creation { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-create-mode")?
+  let umask = fs.umask()?
+  let default = fp"{dir}/default"
+  let default_lock = fs.lock(default)?
+  assert default.metadata()?.mode % 4096 == 0o666.clear_bits(umask)
+  fs.unlock(default_lock)
+
+  let private = fp"{dir}/private"
+  let private_lock = fs.lock(private, mode: 0o600)?
+  assert private.metadata()?.mode % 4096 == 0o600.clear_bits(umask)
+  fs.unlock(private_lock)
+
+  let existing = fp"{dir}/existing"
+  existing.write("keep", mode: 0o640)
+  let existing_lock = fs.lock(existing, true, true, mode: 0o600)?
+  assert existing_lock.shared
+  assert existing.metadata()?.mode % 4096 == 0o640
+  assert existing.read_text()? == "keep"
+  fs.unlock(existing_lock)
+}
+
+test test_fs_lock_create_mode_respects_child_umask { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("child umask override requires Linux")
+    return
+  }
+  let dir = test.temp_dir(ctx, name: "lock-create-umask")?
+  let script = fp"{dir}/lock.xsh"
+  script.write("""
+let lock = fs.lock(p"private", mode: 0o600)?
+fs.unlock(lock)
+""")
+  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script], cwd: dir)
+  assert process.run(command, umask: 0o200)?.ok
+  assert fp"{dir}/private".metadata()?.mode % 4096 == 0o400
+}
+
+test test_fs_lock_rejects_out_of_range_create_modes_before_open { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-invalid-mode")?
+  let path = fp"{dir}/never-created"
+  for mode in [-1, 0o10000] {
+    test.error_kind(fs.lock(path, mode:), "fs-lock", message: "mode is out of range")
+    assert ! path.exists()?
+  }
+}
+
 test test_fs_lock_identity_matches_open_directory { |ctx|
   let dir = test.temp_dir(ctx, name: "locked-dir")?
   let other = test.temp_dir(ctx, name: "other-dir")?

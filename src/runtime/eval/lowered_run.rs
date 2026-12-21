@@ -6437,12 +6437,13 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsLock if (1..=3).contains(&values.len()) => {
+            callable; RuntimeOp::FsLock if (1..=4).contains(&values.len()) => {
+                let mode = lowered_int_arg_or(values.get(3).cloned(), 0o666, "fs.lock", span)?;
                 let nonblocking =
                     lowered_bool_arg_or(values.get(2).cloned(), false, "fs.lock", span)?;
                 let shared = lowered_bool_arg_or(values.get(1).cloned(), false, "fs.lock", span)?;
                 let path = lowered_path_arg(values.remove(0), "fs.lock", span)?;
-                match fs_module::lock_path(self.host_path(&path), shared, nonblocking, span) {
+                match fs_module::lock_path(self.host_path(&path), shared, nonblocking, mode, span) {
                     Ok(file) => {
                         let id = self.push_host_capability(super::HostCapability::Lock(file));
                         lowered_result_ok(LoweredValue::FsLock(Box::new(super::FsLockValue {

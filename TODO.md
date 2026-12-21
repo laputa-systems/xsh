@@ -919,15 +919,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-538 · P4 · `fs.lock` creates a missing lock file with the process umask and takes no mode
-
-- **Area:** Stdlib, fs
-- **Where:** `fs.lock` (src/modules/fs.rs); niceforge scripts/test-controller-pilot.xsh works around it with write_new then chmod
-- **Problem:** A script that needs a 0600 lock file must create it with `write_new`, `chmod` it, then lock it, which leaves a window where the file has the umask's mode.
-- **Recommendation:** Add `mode:` to `fs.lock`, applied with O_CREAT so the file is created private.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-540 · P4 · `FsRoot.mkdir(mode:)` clears an inherited setgid bit
 
 - **Area:** Stdlib, fs
