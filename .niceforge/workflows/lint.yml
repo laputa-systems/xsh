@@ -1,0 +1,104 @@
+version: 1
+
+workflow:
+  name: lint
+  timeout: 55m
+  env:
+    RUSTUP_HOME: /opt/xsh-ci/rustup
+    CARGO_HOME: /opt/xsh-ci/cargo
+    CARGO_INCREMENTAL: "0"
+    RUSTC_WRAPPER: kache
+    KACHE_CACHE_DIR: /opt/xsh-ci-kache
+    KACHE_MAX_SIZE: 3GiB
+
+on:
+  manual: {}
+  push:
+    branches: [master]
+
+runner:
+  platform: linux/arm64
+
+runtime:
+  world: .niceforge/.smolworld
+  runner-machine: runner
+  workspace: /workspace
+
+jobs:
+  lint:
+    target:
+      platform: linux/arm64
+    timeout: 50m
+    steps:
+      - id: checkout
+        name: Check out the sealed commit
+        uses: niceforge/checkout
+      - id: restore-toolchain
+        name: Restore the toolchain archive
+        cache-restore:
+          namespace: toolchain
+          paths:
+            - /cache/toolchain
+          files:
+            - rust-toolchain.toml
+            - .github/tools.lock.json
+          dimensions:
+            - runner.platform
+      - id: restore-store
+        name: Restore the compile cache
+        cache-restore:
+          namespace: kache
+          paths:
+            - /cache/kache
+          files:
+            - Cargo.lock
+            - rust-toolchain.toml
+          dimensions:
+            - runner.platform
+      - id: toolchain
+        name: Install the pinned toolchain
+        shell: bash
+        timeout: 20m
+        run: sh .niceforge/toolchain install
+        outputs: [fresh, fresh_store]
+      - id: gate
+        name: Build the products, then xsht check and xsht lint
+        shell: bash
+        timeout: 45m
+        run: sh .niceforge/gate lint
+      - id: pack-toolchain
+        name: Archive the toolchain
+        if: steps.toolchain.outputs.fresh == 'true'
+        shell: bash
+        timeout: 10m
+        run: sh .niceforge/toolchain pack-toolchain
+      - id: save-toolchain
+        name: Save the toolchain archive
+        if: steps.toolchain.outputs.fresh == 'true'
+        cache-save:
+          namespace: toolchain
+          paths:
+            - /cache/toolchain
+          files:
+            - rust-toolchain.toml
+            - .github/tools.lock.json
+          dimensions:
+            - runner.platform
+      - id: pack-store
+        name: Archive the compile cache
+        if: steps.toolchain.outputs.fresh_store == 'true'
+        shell: bash
+        timeout: 10m
+        run: sh .niceforge/toolchain pack-store
+      - id: save-store
+        name: Save the compile cache
+        if: steps.toolchain.outputs.fresh_store == 'true'
+        cache-save:
+          namespace: kache
+          paths:
+            - /cache/kache
+          files:
+            - Cargo.lock
+            - rust-toolchain.toml
+          dimensions:
+            - runner.platform

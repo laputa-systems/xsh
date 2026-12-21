@@ -1,0 +1,91 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+prefix=/opt/xsh-ci
+store=/opt/xsh-ci-kache
+toolchain_archive=/cache/toolchain/xsh-ci.tar.gz
+store_archive=/cache/kache/store.tar.gz
+rustup_version=1.29.4
+rustup_sha256=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
+kache_release=release-3d0942f75e6cc7827b4555790680af8d42d29d63
+kache_sha256=abb691e8c2b115206ed08a2215e95c8143dbf59760ea97fae63133ca6a89c76c
+kache_engine_sha256=36b7b2fcdfd9789a45848e4bab59959de689d5070ff8a2ea2ba091df95ad05e3
+started=$(date +%s)
+took() {
+    now=$(date +%s)
+    printf 'toolchain: %s took %ss\n' "$1" "$((now - started))"
+    started=$now
+}
+
+restore() {
+    if [ -f "$1.part-aa" ]; then
+        cat "$1".part-* | tar -C / -xzf -
+        return 0
+    fi
+    return 1
+}
+
+fetch() {
+    curl --fail --silent --show-error --location --max-time 300 -o "$2" "$1"
+}
+
+install_kache() {
+    work=$(mktemp -d)
+    base=https://github.com/joshuarli/kache/releases/download/$kache_release
+    fetch "$base/kache-aarch64-unknown-linux-musl-static.tar.xz" "$work/kache.tar.xz"
+    fetch "$base/kache-engine-aarch64-unknown-linux-musl-static.tar.xz" "$work/engine.tar.xz"
+    printf '%s  %s\n%s  %s\n' "$kache_sha256" "$work/kache.tar.xz" "$kache_engine_sha256" "$work/engine.tar.xz" | sha256sum -c -
+    mkdir -p "$prefix/bin"
+    tar -C "$work" -xJf "$work/kache.tar.xz"
+    tar -C "$work" -xJf "$work/engine.tar.xz"
+    install -m 0755 "$work/kache-aarch64-unknown-linux-musl-static" "$prefix/bin/kache"
+    install -m 0755 "$work/kache-engine-aarch64-unknown-linux-musl-static" "$prefix/bin/kache-engine"
+    rm -rf "$work"
+}
+install_toolchain() {
+    toolchain_fresh=true
+    store_fresh=true
+    if restore "$toolchain_archive"; then toolchain_fresh=false; fi
+    if restore "$store_archive"; then store_fresh=false; fi
+    mkdir -p "$store"
+    took restore
+
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y --no-install-recommends cmake pkg-config zip zstd xz-utils >/dev/null
+    took apt
+
+    export RUSTUP_HOME=$prefix/rustup CARGO_HOME=$prefix/cargo
+    if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+        staging=$(mktemp -d)
+        init=$staging/rustup-init
+        fetch "https://static.rust-lang.org/rustup/archive/$rustup_version/aarch64-unknown-linux-gnu/rustup-init" "$init"
+        printf '%s  %s\n' "$rustup_sha256" "$init" | sha256sum -c -
+        chmod 700 "$init"
+        "$init" -y --no-modify-path --profile minimal --default-toolchain none
+        rm -rf "$staging"
+    fi
+    took rustup
+
+    (cd "$root" && "$CARGO_HOME/bin/rustup" toolchain install)
+    if [ ! -x "$prefix/bin/kache" ]; then install_kache; fi
+    ln -sf "$CARGO_HOME"/bin/* "$prefix"/bin/* /usr/local/bin/
+    (cd "$root" && rustc --version && cargo --version)
+    kache --version
+    took rust
+
+    printf 'fresh=%s\nfresh_store=%s\n' "$toolchain_fresh" "$store_fresh" >> "$NICEFORGE_OUTPUT"
+}
+
+pack() {
+    mkdir -p "$(dirname -- "$2")"
+    tar -C / -czf - "${1#/}" | split -b 60m - "$2.part-"
+    took "pack $1"
+}
+
+case "${1:?install, pack-toolchain or pack-store}" in
+    install) install_toolchain ;;
+    pack-toolchain) pack "$prefix" "$toolchain_archive" ;;
+    pack-store) pack "$store" "$store_archive" ;;
+    *) exit 2 ;;
+esac

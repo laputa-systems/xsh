@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$(dirname -- "$0")/.."
+release=target/release
+started=$(date +%s)
+took() {
+    now=$(date +%s)
+    printf 'gate: %s took %ss\n' "$1" "$((now - started))"
+    started=$now
+}
+case "${1:?lint}" in
+    lint)
+        cargo build --release --locked -p xsh --bin xsh -p xsht --bin xsht
+        took build
+        "$release/xsht" check
+        took check
+        "$release/xsht" lint
+        took lint
+        rm -rf target
+        ;;
+    *) exit 2 ;;
+esac
