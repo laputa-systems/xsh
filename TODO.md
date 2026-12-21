@@ -246,15 +246,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-550 · P3 · A method called on a list comprehension can fail to lower
-
-- **Area:** Runtime, lowering
-- **Where:** `src/runtime/eval/indexed/full.rs` ("checked method has no exact receiver type")
-- **Problem:** `let items = [k for k in range(3)].to_queue()` passes `xsht check` and then stops at run time with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: checked method has no exact receiver type`. The same comprehension works when it is bound to a name first, and `[k for k in range(3)].len()` works as written.
-- **Recommendation:** Record the element type the checker found for a comprehension receiver, so that a generic method such as `to_queue` lowers from it. Test each generic list method on a comprehension receiver.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
 
 - **Area:** Allocator, platform policy
