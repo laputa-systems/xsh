@@ -337,7 +337,9 @@ each worker slot across executions, not RSS and not a concurrent live total.
 Cross-thread frees debit the freeing thread, not the allocating site.
 `unobserved` lists the remaining gaps.
 
-Ordinary `par-map` merges worker profiles into the parent report. The fused
+Ordinary and queue-fed `par-map` merge worker calls into the parent report.
+Queue-fed stages report callback attribution but not worker lifetime timings.
+The fused
 `par-map`/`reduce` route omits worker attribution and increments
 `completeness.dropped`.
 "#,
