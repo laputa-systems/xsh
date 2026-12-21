@@ -235,7 +235,7 @@ pub(crate) fn handles(op: RuntimeOp) -> bool {
 }
 
 pub(crate) fn call(op: RuntimeOp, args: &Args<'_>) -> Result<Value, RuntimeError> {
-    match op {
+    let outcome = match op {
         RuntimeOp::ProcessSignals => Ok(signals()),
         RuntimeOp::ProcessParentPid => parent_pid(),
         RuntimeOp::ProcessGroupId => group_id(args),
@@ -249,7 +249,11 @@ pub(crate) fn call(op: RuntimeOp, args: &Args<'_>) -> Result<Value, RuntimeError
         RuntimeOp::ProcessSignalAction => signal_action(args),
         RuntimeOp::ProcessSetSignalAction => set_signal_action(args),
         _ => unreachable!("process primitive expected"),
+    };
+    if matches!(op, RuntimeOp::ProcessSetPriority | RuntimeOp::ProcessNice) {
+        crate::runtime::worker_pool::retire_idle_threads();
     }
+    outcome
 }
 
 pub(super) fn ok(value: Value) -> Result<Value, RuntimeError> {

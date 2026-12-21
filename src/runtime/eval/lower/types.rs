@@ -245,7 +245,7 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
                 || (arg_count == 1 && crate::runtime::eval::lowered_ops::BitOp::method(name.as_str().as_str()).is_some())
         }
         Type::Float => match name.as_str().as_str() {
-            "floor" | "ceil" | "round" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "abs" => {
+            "floor" | "ceil" | "round" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" => {
                 arg_count == 0
             }
             "format" => arg_count <= 1,

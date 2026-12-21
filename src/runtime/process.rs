@@ -4778,6 +4778,12 @@ thread_local! {
         RefCell::new(FxHashMap::default());
 }
 
+/// Forgets the executables this thread found on `PATH`, so its next lookups
+/// see executables added since, as a new thread would.
+pub(crate) fn forget_executable_lookups() {
+    EXECUTABLE_CACHE.with(|c| c.borrow_mut().clear());
+}
+
 fn invocation_program(invocation: &ProcessInvocation) -> Result<PathBuf, RunError> {
     match invocation.rooted_executable {
         Some(_) => Ok(path_from_target(&invocation.target)),
@@ -4809,7 +4815,10 @@ pub fn resolve_executable(invocation: &ProcessInvocation) -> Result<PathBuf, Run
     };
     let cache_key = (path_bytes.clone(), invocation.target.clone());
     if let Some(cached) = EXECUTABLE_CACHE.with(|c| c.borrow().get(&cache_key).cloned()) {
-        return Ok(cached);
+        if validate_executable(&cached).is_ok() {
+            return Ok(cached);
+        }
+        EXECUTABLE_CACHE.with(|c| c.borrow_mut().remove(&cache_key));
     }
 
     let mut found_non_executable = false;

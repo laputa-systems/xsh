@@ -79,6 +79,7 @@ impl SignalCapture {
             if error != 0 {
                 return Err(io::Error::from_raw_os_error(error));
             }
+            crate::runtime::worker_pool::retire_idle_threads();
             self.previous_mask = None;
         }
         Ok(())
@@ -139,6 +140,7 @@ pub(crate) fn signal_setup(names: &[String], span: Span) -> Result<SignalCapture
     if error != 0 {
         return Err(host(io::Error::from_raw_os_error(error), span));
     }
+    crate::runtime::worker_pool::retire_idle_threads();
     guard.previous_mask = Some(previous);
     Ok(guard)
 }
@@ -188,6 +190,7 @@ pub(crate) fn daemon_start(
     if error != 0 {
         return Err(host(io::Error::from_raw_os_error(error), span));
     }
+    crate::runtime::worker_pool::retire_idle_threads();
     capture.previous_mask = Some(previous);
     let mut blocked = Vec::new();
     for signal in 1..=MAX_SIGNAL {

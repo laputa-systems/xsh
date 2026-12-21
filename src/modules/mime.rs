@@ -2,7 +2,7 @@ use crate::runtime::value::{RecordMap, RuntimeError, Value};
 use crate::source::Span;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MimeEntry {
@@ -11,20 +11,36 @@ pub(crate) struct MimeEntry {
 }
 
 pub(crate) fn lookup_ext(ext: &str) -> Option<Value> {
-    let key = normalize_ext(ext);
+    lookup_ext_with(ext, read_host_mime_types)
+}
+
+fn lookup_ext_with(ext: &str, read_overlay: impl FnOnce() -> Option<String>) -> Option<Value> {
+    let key = ext.trim_start_matches('.');
     if key.is_empty() {
         return None;
     }
-    mime_table().get(&key).cloned().map(mime_entry_value)
+    if let Some(text) = read_overlay()
+        && let Some(entry) = host_mime_entry(&text, key)
+    {
+        return Some(mime_entry_value(&entry));
+    }
+
+    let table = builtin_table();
+    if key.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        table.get(&key.to_ascii_lowercase()).map(mime_entry_value)
+    } else {
+        table.get(key).map(mime_entry_value)
+    }
 }
 
 pub(crate) fn lookup_path(path: &str) -> Option<Value> {
-    for ext in path_extensions(path) {
-        if let Some(value) = lookup_ext(&ext) {
-            return Some(value);
-        }
-    }
-    None
+    lookup_path_with(path, read_host_mime_types)
+}
+
+fn lookup_path_with(path: &str, mut read_overlay: impl FnMut() -> Option<String>) -> Option<Value> {
+    let name = path.rsplit('/').next()?;
+    name.match_indices('.')
+        .find_map(|(index, _)| lookup_ext_with(&name[index + 1..], &mut read_overlay))
 }
 
 pub(crate) fn parse(value: &str, span: Span) -> Result<Value, RuntimeError> {
@@ -40,18 +56,18 @@ pub(crate) fn parse(value: &str, span: Span) -> Result<Value, RuntimeError> {
     ])))
 }
 
-// Rebuild for every extension lookup: the host overlay is observed at each
-// call, including each suffix that lookup_path tries. Later rows replace
-// earlier entries for the same normalized extension.
-fn mime_table() -> FxHashMap<String, MimeEntry> {
-    let mut table = builtin_table();
-    if let Ok(text) = std::fs::read_to_string("/etc/mime.types") {
-        apply_mime_types(&mut table, &text);
-    }
-    table
+// Observe the host overlay afresh for each extension, including every
+// nonempty suffix lookup. Only the built-in table persists between calls.
+fn read_host_mime_types() -> Option<String> {
+    std::fs::read_to_string("/etc/mime.types").ok()
 }
 
-fn builtin_table() -> FxHashMap<String, MimeEntry> {
+fn builtin_table() -> &'static FxHashMap<String, MimeEntry> {
+    static TABLE: OnceLock<FxHashMap<String, MimeEntry>> = OnceLock::new();
+    TABLE.get_or_init(build_builtin_table)
+}
+
+fn build_builtin_table() -> FxHashMap<String, MimeEntry> {
     let mut table = FxHashMap::default();
     for (mime, exts) in [
         ("application/gzip", &["gz"][..]),
@@ -78,24 +94,25 @@ fn builtin_table() -> FxHashMap<String, MimeEntry> {
     table
 }
 
-fn apply_mime_types(table: &mut FxHashMap<String, MimeEntry>, text: &str) {
-    for line in text.lines() {
-        let raw = line
-            .split_once('#')
-            .map_or(line, |(before, _)| before)
-            .trim();
-        if raw.is_empty() {
-            continue;
+fn host_mime_entry(text: &str, key: &str) -> Option<MimeEntry> {
+    // Later valid rows replace earlier rows for the same normalized key.
+    // Scan in that order and allocate only for the row that wins.
+    text.lines().rev().find_map(|line| {
+        let raw = line.split_once('#').map_or(line, |(before, _)| before);
+        let mut fields = raw.split_whitespace();
+        let mime = fields.next()?;
+        if !fields
+            .clone()
+            .any(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case(key))
+            || parse_media_type(mime).is_none()
+        {
+            return None;
         }
-        let parts = raw.split_whitespace().collect::<Vec<_>>();
-        let Some((mime, exts)) = parts.split_first() else {
-            continue;
-        };
-        if exts.is_empty() || parse_media_type(mime).is_none() {
-            continue;
-        }
-        insert_entry(table, &mime.to_ascii_lowercase(), exts.iter().copied());
-    }
+        Some(MimeEntry {
+            mime: mime.to_ascii_lowercase(),
+            exts: fields.map(normalize_ext).filter(|ext| !ext.is_empty()).collect(),
+        })
+    })
 }
 
 fn insert_entry<'a>(
@@ -119,16 +136,16 @@ fn insert_entry<'a>(
     }
 }
 
-fn mime_entry_value(entry: MimeEntry) -> Value {
+fn mime_entry_value(entry: &MimeEntry) -> Value {
     Value::Record(RecordMap::from([
-        (Arc::from("mime"), Value::Str(entry.mime.into())),
+        (Arc::from("mime"), Value::Str(entry.mime.as_str().into())),
         (
             Arc::from("exts"),
             Value::List(
                 entry
                     .exts
-                    .into_iter()
-                    .map(|ext| Value::Str(ext.into()))
+                    .iter()
+                    .map(|ext| Value::Str(ext.as_str().into()))
                     .collect(),
             ),
         ),
@@ -137,21 +154,6 @@ fn mime_entry_value(entry: MimeEntry) -> Value {
 
 fn normalize_ext(ext: &str) -> String {
     ext.trim_start_matches('.').to_ascii_lowercase()
-}
-
-fn path_extensions(path: &str) -> Vec<String> {
-    let Some(name) = path.rsplit('/').next() else {
-        return Vec::new();
-    };
-    let parts = name.split('.').collect::<Vec<_>>();
-    if parts.len() < 2 {
-        return Vec::new();
-    }
-    let mut exts = Vec::new();
-    for index in 1..parts.len() {
-        exts.push(parts[index..].join(".").to_ascii_lowercase());
-    }
-    exts
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -231,11 +233,14 @@ fn is_token(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_mime_types, builtin_table, lookup_path, parse_media_type};
+    use super::{builtin_table, host_mime_entry, lookup_ext_with, lookup_path_with, parse_media_type};
 
     #[test]
     fn lookup_path_prefers_known_multi_extensions() {
-        let value = lookup_path("dist/package.tar.gz").unwrap();
+        let value = lookup_path_with("dist/package..TAR.GZ", || {
+            Some("text/vnd.demo gz\n".to_owned())
+        })
+        .unwrap();
         assert_eq!(value.get_field("mime"), Some("application/tar+gzip"));
     }
 
@@ -258,11 +263,42 @@ mod tests {
 
     #[test]
     fn host_mime_types_override_builtins_by_extension() {
-        let mut table = builtin_table();
-        apply_mime_types(&mut table, "text/vnd.demo txt demo\n");
-        let entry = table.get("txt").unwrap();
-        assert_eq!(entry.mime, "text/vnd.demo");
-        assert_eq!(entry.exts, vec!["txt", "demo"]);
+        let text = concat!(
+            "text/earlier txt\n",
+            "Text/Vnd.Demo ..TXT demo TXT ... ÄBC äBC # txt\n",
+            "not-a-mime TXT\n",
+            "text/final other # txt\n",
+        );
+        let actual = lookup_ext_with("..TxT", || Some(text.to_owned())).unwrap();
+        assert_eq!(actual.get_field("mime"), Some("text/vnd.demo"));
+        let entry = host_mime_entry(text, "TxT").unwrap();
+        assert_eq!(entry.exts, ["txt", "demo", "txt", "Äbc", "äbc"]);
+        assert!(host_mime_entry("text/plain ÄBC", "äbc").is_none());
+        assert!(host_mime_entry("text/plain ÄBC", "Äbc").is_some());
+    }
+
+    #[test]
+    fn path_observes_the_overlay_at_each_tried_suffix() {
+        let first = Some("text/first gz\n".to_owned());
+        let second = Some("text/latest gz\n".to_owned());
+        let mut reads = [first, second].into_iter();
+        let value = lookup_path_with("dir.with.dots/out.unknown.gz", || {
+            reads.next().expect("read only for the two suffixes")
+        })
+        .unwrap();
+        assert_eq!(value.get_field("mime"), Some("text/latest"));
+        assert!(reads.next().is_none());
+
+        assert!(lookup_path_with("dir.with.dots/no-suffix.", || {
+            panic!("an empty suffix must not read the overlay")
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn unreadable_overlay_falls_back_to_builtins() {
+        let value = lookup_ext_with(".GZ", || String::from_utf8(vec![0xff]).ok()).unwrap();
+        assert_eq!(value.get_field("mime"), Some("application/gzip"));
     }
 
     #[test]
