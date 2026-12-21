@@ -819,4 +819,7 @@ pub enum RuntimeOp {
     IntWordShl,
     IntWordShr,
     IntWordSar,
+    FloatAsin,
+    FloatAcos,
+    FloatAtan,
 }

@@ -2527,7 +2527,10 @@
         "IntWordXor",
         "IntWordShl",
         "IntWordShr",
-        "IntWordSar"
+        "IntWordSar",
+        "FloatAsin",
+        "FloatAcos",
+        "FloatAtan"
       ]
     },
     "types.callable_contract": {

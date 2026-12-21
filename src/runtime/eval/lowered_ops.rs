@@ -2164,6 +2164,15 @@ fn lowered_float_method_value(
         "tan" if args.is_empty() => Ok(LoweredValue::Float(
             crate::runtime::value::FloatValue::new(value.0.tan()),
         )),
+        "asin" if args.is_empty() => Ok(LoweredValue::Float(
+            crate::runtime::value::FloatValue::new(value.0.asin()),
+        )),
+        "acos" if args.is_empty() => Ok(LoweredValue::Float(
+            crate::runtime::value::FloatValue::new(value.0.acos()),
+        )),
+        "atan" if args.is_empty() => Ok(LoweredValue::Float(
+            crate::runtime::value::FloatValue::new(value.0.atan()),
+        )),
         "abs" if args.is_empty() => Ok(LoweredValue::Float(
             crate::runtime::value::FloatValue::new(value.0.abs()),
         )),
