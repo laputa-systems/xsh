@@ -909,15 +909,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-471 · P4 · Keep Python-port text compatibility only where native semantics differ
-
-- **Area:** stdlib · text
-- **Where:** `dev/performance/census.xsh` and Python compatibility in the Code Mode harness
-- **Problem:** XSH now documents and tests `Bytes.decode_lossy()`, `Str.trim_end()`, `Str.ord()`, and `Float.format(precision: …)`. The census still replaces invalid bytes one by one; native lossy decoding instead emits one replacement for a valid prefix of an interrupted multibyte sequence. The Code Mode compatibility trim includes Python's U+001C–U+001F whitespace, which native `trim_end()` does not remove.
-- **Recommendation:** Preserve both observable behaviors unless the owning consumer explicitly changes its output contract. Use the native methods where their behavior already matches.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
 
 - **Area:** stdlib · process
