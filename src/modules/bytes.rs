@@ -221,15 +221,6 @@ pub(crate) fn human(size: i64) -> String {
     format!("{amount:.0}{unit}")
 }
 
-pub(crate) fn concat(chunks: Vec<Vec<u8>>) -> Vec<u8> {
-    let len = chunks.iter().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(len);
-    for chunk in chunks {
-        out.extend_from_slice(&chunk);
-    }
-    out
-}
-
 pub(crate) fn pack_int_le(value: i64, width: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
     pack_int(value, width, true, span)
 }

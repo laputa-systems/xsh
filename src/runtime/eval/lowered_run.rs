@@ -2692,44 +2692,34 @@ pub(super) fn lowered_int_list_arg(
     Ok(ints)
 }
 
-fn lowered_bytes_list_arg(
-    value: Option<LoweredValue>,
-    operation: &str,
-    span: Span,
-) -> Result<Vec<Vec<u8>>, RuntimeError> {
-    let Some(value) = value else {
-        return Err(
-            RuntimeError::new("type-error", format!("{operation} expected List[Bytes]"))
-                .with_span(span),
-        );
-    };
+fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
     let items = match value {
-        LoweredValue::List(items) => items,
-        LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::List(items) => items.as_slice(),
+        LoweredValue::SharedList(items) => items.as_slice(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
-                format!("{operation} expected List[Bytes]"),
+                "bytes.concat expected List[Bytes]",
             )
             .with_span(span));
         }
     };
-    let mut chunks = Vec::new();
+    let mut chunks = Vec::with_capacity(items.len());
     for item in items {
-        if let Some(bytes) = lowered_bytes_value(&item) {
-            chunks.push(bytes.to_vec());
+        if let Some(bytes) = lowered_bytes_value(item) {
+            chunks.push(bytes);
         } else {
             return Err(RuntimeError::new(
                 "type-error",
                 format!(
-                    "{operation} expected List[Bytes], found List containing {}",
+                    "bytes.concat expected List[Bytes], found List containing {}",
                     item.type_name()
                 ),
             )
             .with_span(span));
         }
     }
-    Ok(chunks)
+    Ok(chunks.concat())
 }
 
 fn lowered_record_arg(
@@ -6844,8 +6834,8 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::BytesConcat if values.len() == 1 => {
-                let chunks = lowered_bytes_list_arg(values.pop(), "bytes.concat", span)?;
-                LoweredValue::Bytes(bytes_module::concat(chunks).into())
+                let value = values.first().expect("checked value length");
+                LoweredValue::Bytes(lowered_bytes_concat(value, span)?.into())
             }
             callable; RuntimeOp::BytesPackLe if values.len() == 2 => {
                 let width = lowered_int_arg(values.pop(), "bytes.pack_le", span)?;
