@@ -55,6 +55,18 @@ EOF
     rm /tmp/forge.tar.xz /tmp/forge.sha256
 }
 
+# Niceforge's file actions (cache-restore, cache-save, upload) list files with
+# GNU find -printf, which BusyBox find lacks, so GNU findutils comes first.
+# The mirror and key are the ones Dockerfile.test builds this image from.
+install_guest() {
+    apk add --no-cache \
+        --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main \
+        --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community \
+        findutils
+    find --version
+    took findutils
+}
+
 install_tools() {
     tools_fresh=true
     store_fresh=true
@@ -81,7 +93,8 @@ pack() {
     took "pack $*"
 }
 
-case "${1:?install, pack-tools or pack-store}" in
+case "${1:?guest, install, pack-tools or pack-store}" in
+    guest) install_guest ;;
     install) install_tools ;;
     pack-tools) pack "$tools_archive" opt/xsh opt/forge-install ;;
     pack-store)
