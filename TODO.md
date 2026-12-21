@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 556
+Next: 558
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -54,6 +54,61 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-556 · P2 · Threading a record through a pure function copies its list and map fields on every call
+
+- **Area:** Runtime · value ownership
+- **Where:** record field compound assignment (`r.items += [i]`, `r.names[k] = v`) on a record passed into a `pure` function and returned, called as `s = f(s)`
+- **Problem:** Each call copies the whole field because the caller's `s` still holds a reference while the callee mutates its copy, so state-threading code is quadratic. On 6c3cd5e9, 20,000 appends take 2.5 s (list), 7.4 s (map) and 3.7 s (through a wrapper function); 40,000 take 9.8 s, 29.3 s and 14.9 s, about 4x for 2x. XTS hit this in its regex validator and had to keep names as delimited strings, because sets and in-place appends did not help. Repro (`xsh cow.xsh -- N list|map|inner`):
+
+```xsh
+type S = {n: Int, items: List[Int], names: Map[Int]}
+
+pure add(state: S, i: Int) -> S {
+  var r = state
+  r.items += [i]
+  r.n += 1
+  r
+}
+
+pure add_name(state: S, i: Int) -> S {
+  var r = state
+  r.names[f"k{i}"] = 1
+  r
+}
+
+pure inner(state: S, i: Int) -> S {
+  add(state, i)
+}
+
+let size = args[0].parse_int() ?? 1000
+let mode = args[1]
+var s = S(n: 0, items: [], names: {})
+for i in range(size) {
+  if mode == "list" { s = add(s, i) } else if mode == "map" { s = add_name(s, i) } else { s = inner(s, i) }
+}
+print f"{s.n}"
+```
+
+- **Recommendation:** Treat `x = f(x)` where `x` is a local not otherwise used as a move into the call, so the callee holds the only reference and mutates in place. Prove it with the repro scaling linearly and a test that an aliased value is still copied.
+- **Effort:** M
+
+### XSH-557 · P3 · An untyped empty list in a nested script block reports an internal error
+
+- **Area:** Checker · lowering
+- **Where:** a `var x = []` inside an `if` or `for` block at script level (not in a function), followed by a method call on it
+- **Problem:** On 6c3cd5e9 this fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': condition producer has no checked contract ... ExprMethod` instead of the `err[check.local-inference]: local type needs an annotation` the same code gives inside a `pure` function. Top level and `var levels: List[Int] = []` are fine. Repro:
+
+```xsh
+if true {
+  var levels = []
+  print f"{levels.len()}"
+}
+```
+
+  The same happens with `for item in [1, 2] { var levels = []; ... }`.
+- **Recommendation:** Run local inference on nested script blocks as it runs in functions, so the annotation diagnostic fires before lowering.
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
