@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 561
+Next: 562
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,16 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-561 · P2 · Darwin packaging rejects a concurrent cache writer receipt
+
+- **Area:** Release tests
+- **Owner:** Dot (XSH backlog)
+- **Where:** `tests/runtime/prepared_cache.rs`, `prepared_cache_serves_concurrent_misses_a_killed_writer_and_an_unwritable_directory`
+- **Problem:** [Automatic Darwin packaging](https://github.com/laputa-systems/xsh/actions/runs/50881881592/job/157055565918) at `a3e09403` stopped at 347 passing Rust integration tests, one failure. One writer passed status and output checks but recorded `rejected/stored` where the fixture requires `miss/stored` or `hit/none`. The assertion text says “partial state”; the receipt alone does not establish partial bytes or the rejection reason. The [same named test passed](https://github.com/laputa-systems/xsh/actions/runs/50826780885/job/156880110589) on Darwin at `915295bf`. The merge into `a3e09403` changed three CI configuration files and no runtime or test sources.
+- **Recommendation:** Keep the existing assertion and release gate. Obtain the bounded rejection reason from a real release runner, establish why an ordinary writer rejected the entry, then qualify the root-cause fix on Apple Silicon with the unchanged fixture and normal release checks. Do not infer a fix from a green retry.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
 
