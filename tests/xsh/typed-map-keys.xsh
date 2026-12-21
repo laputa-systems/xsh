@@ -469,6 +469,46 @@ assert lookup(Call(1), [2, 7]) is Ok(7)
   )?
 }
 
+test test_index_receivers_bound_by_patterns_preserve_the_error_contract { |ctx|
+  test.expect(
+    ctx,
+    r"""enum Input { Values(List[Int]), Table(Map[UInt, Int]) }
+pure read(input: Input, key: UInt) -> Result[Int, Str] {
+  match input {
+    Values(items) => Ok(items[0])
+    Table(entries) => Ok(entries[key])
+  }
+}
+pure conditional(input: Input) -> Result[Int, Str] {
+  if let Values(items) = input { return Ok(items[1]) }
+  Err("missing")
+}
+pure heads(inputs: List[Input]) -> Result[List[Int], Str] {
+  let values = collect {
+    for input in inputs {
+      if let Values(items) = input { yield items[0] }
+    }
+  }
+  Ok(values)
+}
+let table: Map[UInt, Int] = {[1]: 11}
+assert read(Values([2, 7]), 1) is Ok(2)
+assert read(Table(table), 1) is Ok(11)
+assert conditional(Values([2, 7])) is Ok(7)
+assert conditional(Table(table)) is Err("missing")
+assert heads([Values([3]), Table(table), Values([5])]) is Ok([3, 5])
+""",
+    status: 0,
+  )?
+  let rejected = test.run_script(ctx, r"""enum Input { Table(Map[UInt, Int]) }
+pure read(input: Input, key: Int) -> Result[Int, Str] {
+  match input { Table(entries) => Ok(entries[key]) }
+}
+""")?
+  assert ! rejected.success
+  assert "[check.index-type]" in rejected.stderr, rejected.stderr
+}
+
 test test_generic_map_key_validation_preserves_return_contract { |ctx|
   for operation in [
     "let _ = values.get(key)",
