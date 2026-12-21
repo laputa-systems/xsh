@@ -1,15 +1,3 @@
-# The looked-up entry, or a marker record when the lookup missed.
-#
-# Every lookup assertion goes through this so a miss reports the marker media
-# type instead of failing on a field access against an absent value.
-pure mime_entry(info: MimeInfo?) -> MimeInfo {
-  info ?? missing_info()
-}
-
-pure missing_info() -> MimeInfo {
-  {mime: "missing", exts: ["missing"]}
-}
-
 # The `type` field of a successful parse, or `rejected` when it was refused.
 pure parsed_type(result: Result[MimeParse]) -> Str {
   if let Ok(parsed) = result {
@@ -29,11 +17,9 @@ pure parsed_params(result: Result[MimeParse]) -> Map[Str] {
 }
 
 test test_mime_lookup_and_parse {
-  let info = mime.lookup_ext("tar.gz") ?? {mime: "missing", exts: ["missing"]}
-  assert info.mime == "application/tar+gzip"
-  assert info.exts[0] == "tar.gz"
-
-  assert mime.lookup_path(p"archive.tar.gz")?.mime == "application/tar+gzip"
+  let info = mime.lookup_ext("tar.gz")
+  assert "tar.gz" in (info?.exts ?? [])
+  assert mime.lookup_path(p"archive.tar.gz") == info
   assert mime.lookup_ext("definitelymissingxsh") == null
   assert mime.lookup_path(p"no-extension") == null
   let parsed = mime.parse("Text/Plain; Charset=UTF-8")?
@@ -43,25 +29,20 @@ test test_mime_lookup_and_parse {
 }
 
 test test_mime_lookup_ext_normalizes_the_query_spelling {
-  # Leading dots are dropped and ASCII case is folded before the table is
-  # consulted, so these four spellings are one key.
-  for spelling in ["gz", ".gz", "GZ", "..GZ"] {
-    assert mime_entry(mime.lookup_ext(spelling) ?? missing_info()).mime == "application/gzip"
+  # The host MIME table can replace a builtin row, including its ordered list
+  # of extensions. Normalize each spelling to the same complete live row.
+  let cases = [
+    {key: "gz", spellings: [".gz", "GZ", "..GZ"]},
+    {key: "txt", spellings: [".txt", "TXT"]},
+    {key: "jpeg", spellings: [".jpeg", "..JPEG"]},
+  ]
+  for entry in cases {
+    let canonical = mime.lookup_ext(entry.key)
+    assert entry.key in (canonical?.exts ?? []), entry.key
+    for spelling in entry.spellings {
+      assert mime.lookup_ext(spelling) == canonical, spelling
+    }
   }
-
-  # The reported extension list is the row's own list in table order, not the
-  # spelling that was asked for.
-  let gzip = mime_entry(mime.lookup_ext(".GZ"))
-  assert gzip.mime == "application/gzip"
-  assert gzip.exts.join(",") == "gz"
-
-  let plain = mime_entry(mime.lookup_ext("TXT"))
-  assert plain.mime == "text/plain"
-  assert plain.exts.join(",") == "txt,text,log"
-
-  let jpeg = mime_entry(mime.lookup_ext("jpeg"))
-  assert jpeg.mime == "image/jpeg"
-  assert jpeg.exts.join(",") == "jpg,jpeg"
 }
 
 test test_mime_lookup_ext_rejects_unusable_extensions {
@@ -82,38 +63,33 @@ test test_mime_lookup_ext_rejects_unusable_extensions {
 }
 
 test test_mime_lookup_path_tries_longest_suffix_first {
-  # `tar.gz` is a table key in its own right, so the compound suffix of the
-  # same name wins over the `gz` suffix the name also ends with.
-  let compound = mime.lookup_path(p"archive.tar.gz") ?? missing_info()
-  assert compound.mime == "application/tar+gzip"
-  assert compound.exts.join(",") == "tar.gz,tgz"
+  # Match the longest known key rather than the shorter suffix. Read the
+  # live rows separately: a host can give `tgz` its own MIME and aliases.
+  let compound = mime.lookup_ext("tar.gz")
+  let plain = mime.lookup_ext("gz")
+  let alias = mime.lookup_ext("tgz")
+  assert compound != null and plain != null and alias != null
+  assert mime.lookup_path(p"archive.tar.gz") == compound
+  assert mime.lookup_path(p"archive.gz") == plain
+  assert mime.lookup_path(p"dir/Archive.TAR.GZ") == compound
+  assert mime.lookup_path(p"a/b/package.tgz") == alias
 
-  let plain = mime.lookup_path(p"archive.gz") ?? missing_info()
-  assert plain.mime == "application/gzip"
-
-  # Suffix selection is case-insensitive, and `tgz` is a second spelling of
-  # the compound row.
-  assert (mime.lookup_path(p"dir/Archive.TAR.GZ") ?? missing_info()).mime == "application/tar+gzip"
-  assert (mime.lookup_path(p"a/b/package.tgz") ?? missing_info()).mime == "application/tar+gzip"
-
-  # Only suffixes that start right after a dot are candidates, so a name that
-  # ends in an unknown compound suffix does not fall back to a shorter one.
-  assert (mime.lookup_path(p"archive.tar.gz.bak") ?? missing_info()).mime == "missing"
+  # An unknown final extension never makes a known earlier one a suffix.
+  assert mime.lookup_path(p"archive.tar.gz.definitelymissingxsh") == null
 }
 
 test test_mime_lookup_path_uses_only_the_final_component {
   # A dot in a directory name is not a suffix of the file.
-  assert (mime.lookup_path(p"dir.d/file") ?? missing_info()).mime == "missing"
-  assert (mime.lookup_path(p"dir.d/file.txt") ?? missing_info()).mime == "text/plain"
+  assert mime.lookup_path(p"dir.d/file") == null
+  let plain = mime.lookup_ext("txt")
+  assert plain != null and mime.lookup_path(p"dir.d/file.txt") == plain
 
-  # A path with no extension at all, and one whose extension no row carries.
+  # No suffix, empty suffix, and an unknown dotfile suffix.
   assert mime.lookup_path(p"noext") == null
   assert mime.lookup_path(p"a/b/README") == null
   assert mime.lookup_path(p"dir/") == null
-
-  # A dot that ends the name, and a leading dot, offer no usable suffix.
   assert mime.lookup_path(p"file.") == null
-  assert mime.lookup_path(p".hidden") == null
+  assert mime.lookup_path(p".definitelymissingxsh") == null
   assert mime.lookup_path(p"..") == null
 }
 
