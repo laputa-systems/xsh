@@ -620,6 +620,12 @@ giving `0`. `%` is integer-only. Non-negative bitset operations are methods:
 `.bit_and(mask)`, `.bit_or(mask)`, `.clear_bits(mask)`. A negative receiver or
 mask fails with `integer-bitset`.
 
+The `Int` methods `.word_and(other)`, `.word_or(other)` and `.word_xor(other)`
+combine all 64 bits of two two’s-complement words. `.word_shl(count)` shifts
+left, discarding high bits. `.word_shr(count)` shifts right with zero fill and
+`.word_sar(count)` shifts right with sign extension. Shift counts outside
+0 through 63 fail with `integer-bitset`. Each result is a signed `Int`.
+
 `UInt` shares `Int`'s representation and operators but is never negative. The
 constraint is enforced wherever a value is stored or crosses a typed boundary:
 assignment (including compound assignment), record fields, list elements, map

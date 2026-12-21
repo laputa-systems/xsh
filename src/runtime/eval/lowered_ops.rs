@@ -1977,12 +1977,53 @@ fn edit_distance(left: &str, right: &str) -> usize {
     previous[right.len()]
 }
 
-pub(super) fn check_int_bitset_operands(value: i64, mask: i64, span: Span) -> Result<(), RuntimeError> {
-    if value < 0 || mask < 0 {
-        return Err(RuntimeError::new("integer-bitset", "bitset methods require non-negative Int operands")
-            .with_span(span));
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BitOp {
+    MaskAnd,
+    MaskOr,
+    Clear,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Sar,
+}
+
+impl BitOp {
+    pub(super) fn method(name: &str) -> Option<(Self, &'static str)> {
+        Some(match name {
+            "bit_and" => (Self::MaskAnd, "bit_and"),
+            "bit_or" => (Self::MaskOr, "bit_or"),
+            "clear_bits" => (Self::Clear, "clear_bits"),
+            "word_and" => (Self::And, "word_and"),
+            "word_or" => (Self::Or, "word_or"),
+            "word_xor" => (Self::Xor, "word_xor"),
+            "word_shl" => (Self::Shl, "word_shl"),
+            "word_shr" => (Self::Shr, "word_shr"),
+            "word_sar" => (Self::Sar, "word_sar"),
+            _ => return None,
+        })
     }
-    Ok(())
+
+    pub(super) fn apply(self, value: i64, other: i64, span: Span) -> Result<i64, RuntimeError> {
+        match self {
+            Self::MaskAnd | Self::MaskOr | Self::Clear if value < 0 || other < 0 => Err(
+                RuntimeError::new("integer-bitset", "bitset methods require non-negative Int operands")
+                    .with_span(span),
+            ),
+            Self::Shl | Self::Shr | Self::Sar if !(0..64).contains(&other) => Err(
+                RuntimeError::new("integer-bitset", "word shift count must be between 0 and 63").with_span(span),
+            ),
+            Self::MaskAnd | Self::And => Ok(value & other),
+            Self::MaskOr | Self::Or => Ok(value | other),
+            Self::Clear => Ok(value & !other),
+            Self::Xor => Ok(value ^ other),
+            Self::Shl => Ok(value << other),
+            Self::Shr => Ok(((value as u64) >> other) as i64),
+            Self::Sar => Ok(value >> other),
+        }
+    }
 }
 
 fn lowered_int_method_value(
@@ -1995,7 +2036,10 @@ fn lowered_int_method_value(
         "float" if args.is_empty() => Ok(LoweredValue::Float(
             crate::runtime::value::FloatValue::new(value as f64),
         )),
-        "bit_and" | "bit_or" | "clear_bits" if args.len() == 1 => {
+        _ if args.len() == 1 => {
+            let Some((op, _)) = BitOp::method(name) else {
+                return Err(RuntimeError::new("unsupported-call", "unsupported lowered Int method").with_span(span));
+            };
             let mask = match args.into_iter().next() {
                 Some(LoweredValue::Int(mask)) => mask,
                 Some(other) => {
@@ -2007,13 +2051,7 @@ fn lowered_int_method_value(
                 }
                 None => unreachable!("one checked bitset argument"),
             };
-            check_int_bitset_operands(value, mask, span)?;
-            Ok(LoweredValue::Int(match name {
-                "bit_and" => value & mask,
-                "bit_or" => value | mask,
-                "clear_bits" => value & !mask,
-                _ => unreachable!("matched bitset method"),
-            }))
+            op.apply(value, mask, span).map(LoweredValue::Int)
         }
         _ => Err(
             RuntimeError::new("unsupported-call", "unsupported lowered Int method").with_span(span),

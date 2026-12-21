@@ -2609,6 +2609,16 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "The conversion follows the host numeric representation and does not parse display text.",
             &["numeric", "conversion"],
         )),
+        ("Int", "word_and" | "word_or" | "word_xor") => Some((
+            "Combines all 64 bits of two signed integers.",
+            "word_and keeps shared bits, word_or sets either bit, and word_xor keeps differing bits. The high bit is the sign bit.",
+            &["numeric", "bitwise"],
+        )),
+        ("Int", "word_shl" | "word_shr" | "word_sar") => Some((
+            "Shifts a 64-bit two's complement word.",
+            "word_shl discards high bits. word_shr zero-fills and word_sar sign-extends. Counts outside 0 through 63 fail with integer-bitset.",
+            &["numeric", "bitwise"],
+        )),
         ("Int", "bit_and" | "bit_or" | "clear_bits") => Some((
             "Combines a non-negative integer bitset with a mask.",
             "Both operands must be non-negative; bit_and keeps shared bits, bit_or sets mask bits, and clear_bits removes mask bits.",

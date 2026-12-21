@@ -13,7 +13,7 @@ use super::{
     BinaryOp, ExecutableOwner, FullExecution, FullProgram, FullTag, FxHashMap, IrBlockId,
     LoweredFunctionKey, PreparedInvocationBindings, PreparedInvocationLayouts, Span, verify_schemes,
 };
-use crate::runtime::eval::lowered_ops::{check_int_bitset_operands, checked_int_binary, lowered_str_value};
+use crate::runtime::eval::lowered_ops::{BitOp, checked_int_binary, lowered_str_value};
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
     ScriptArgumentWord,
@@ -334,13 +334,6 @@ impl ScalarCallSites {
                 .map(|plan| size_of::<ScalarBodyPlan>() + plan.retained_bytes())
                 .sum::<usize>()
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum BitOp {
-    Or,
-    And,
-    Xor,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -913,14 +906,7 @@ fn eval_observed_ops<O: ScalarCallObserver>(
                 sp -= 1;
                 let right = stack[sp];
                 let left = stack[sp - 1];
-                if matches!(op, BitOp::Or | BitOp::And) {
-                    check_int_bitset_operands(left, right, span)?;
-                }
-                stack[sp - 1] = match op {
-                    BitOp::Or => left | right,
-                    BitOp::And => left & right,
-                    BitOp::Xor => left ^ right,
-                };
+                stack[sp - 1] = op.apply(left, right, span)?;
             }
             IntBoolOp::BoolNot => {
                 stack[sp - 1] = i64::from(stack[sp - 1] == 0);
@@ -1241,12 +1227,7 @@ impl<'a> BodyCompiler<'a> {
                 Some(ExprKind::Int)
             }
             ExprView::Method { receiver, name, mut args, span } => {
-                let (bit_op, name) = match name {
-                    "bit_or" => (BitOp::Or, "bit_or"),
-                    "bit_and" => (BitOp::And, "bit_and"),
-                    "bit_xor" => (BitOp::Xor, "bit_xor"),
-                    _ => return None,
-                };
+                let (bit_op, name) = BitOp::method(name)?;
                 if args.len() != 1 {
                     return None;
                 }
@@ -2622,6 +2603,7 @@ pure invoke_err(value: Int) -> Int { explicit(value, 0) }
 pure other(value: Int) -> Int { multi(value) + generic(value) }
 pure bits_or(value: Int, mask: Int) -> Int { value.bit_or(mask) }
 pure bits_and(value: Int, mask: Int) -> Int { value.bit_and(mask) }
+pure word(value: Int, n: Int) -> Int { value.word_xor(-1).word_shr(n) }
 pure forward(value) { generic(value) }
 pure nonint(value: Str) -> Str { generic(value) }
 "#;
@@ -2846,6 +2828,9 @@ assert bits_and(5, 3) == 1", None),
                 ("let _ = bits_or(0, -1)", Some("integer-bitset")),
                 ("let _ = bits_and(-1, 0)", Some("integer-bitset")),
                 ("let _ = bits_and(0, -1)", Some("integer-bitset")),
+                ("assert word(0, 1) == 9223372036854775807", None),
+                ("let _ = word(-1, 64)", Some("integer-bitset")),
+                ("let _ = word(0, -1)", Some("integer-bitset")),
                 ("let _ = invoke_err(7)", Some("division-by-zero")),
                 ("let _ = invoke_err(-9223372036854775807 - 1)", Some("integer-overflow")),
             ] {
