@@ -1,0 +1,7 @@
+image = "oci.17166969.xyz/xsh/test@sha256:f74a0b6fc1ff6519c4e3e4f3fbd693de416eb8167184a53dda55c67d3fd42c17"
+platform = "linux/arm64"
+cpus = 8
+memory = 12288
+storage = 60
+overlay = 8
+workdir = "/workspace"

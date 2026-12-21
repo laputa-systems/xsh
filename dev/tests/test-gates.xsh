@@ -1364,6 +1364,28 @@ test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_librar
   }
 }
 
+test test_ci_skip_extends_only_the_xsh_package_test_units {
+  let plan = tests.rust_plan(fixtures.linux_aarch64_context(p"/repo")?, tests.Verification, privileged: true)?
+  let skips = ["--skip", "runtime::process::port", "--skip", "other"]
+  env ({XSH_CI_SKIP: " runtime::process::port  other "}) {
+    for spec in plan {
+      let adjusted = tests.with_ci_skips(spec)?
+      if spec.stage == "test-lib" {
+        assert adjusted == {...spec, argv: [@spec.argv, "--", @skips]}
+      } else if spec.stage.starts_with("test-rust-") or spec.stage.starts_with("test-linux-priv-") {
+        assert adjusted == {...spec, argv: [@spec.argv, @skips]}
+      } else {
+        assert adjusted == spec
+      }
+    }
+  }
+  env ({XSH_CI_SKIP: ""}) {
+    for spec in plan {
+      assert tests.with_ci_skips(spec)? == spec
+    }
+  }
+}
+
 test test_batch_preserves_rust_plan_and_bounds_native_case_admission { |ctx|
   let fixture_root = test.temp_dir(ctx, name: "batch-native-admission")?
   fixture_root.chmod(0o777)

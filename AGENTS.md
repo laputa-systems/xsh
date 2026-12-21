@@ -25,6 +25,7 @@ and add any reusable lessons from your port.
 - Cargo steps of the dev tooling compile with Forge when it is installed; dist, coverage and the Release workflow stay on LLVM. See [Codegen backend](docs/DEVELOPMENT.md#codegen-backend).
 - Linux amd64/arm64 is Tier 1, Asterinas a strategic Tier 1 target and macOS arm64 Tier 2; Tier 2 never constrains Tier 1 design or performance, macOS benchmarks are never authoritative, and glibc is out of scope. See [Platform policy](docs/ARCHITECTURE.md#platform-policy).
 - Linux `dist` products link Crabc from `dev/crabc.lock`; `XSH_LIBC=musl` builds the stock musl fallback, and every other build links musl. See [C library](docs/RELENG.md#c-library).
+- `.niceforge/` holds the Niceforge lint gate, which cannot yet be sealed; see [Niceforge](docs/DEVELOPMENT.md#niceforge).
 - Run Linux verification with `cargo dev test linux` through `Dockerfile.test`; see [Testing](docs/TESTING.md) for manual commands and profiles.
 - Native XSH tests own language behavior; Rust tests cover host boundaries the native harness cannot express.
 - Process tests use verification or release binaries; reserve release for final and performance checks.

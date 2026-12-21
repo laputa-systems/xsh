@@ -217,6 +217,46 @@ docker run -d --privileged --cgroupns private ubuntu:24.04 sh -c '
 These are nested-Docker details only; a normal host uses its default storage
 driver and cgroup layout.
 
+## Niceforge
+
+[`.niceforge/workflows/lint.yml`](../.niceforge/workflows/lint.yml) runs the static gates on a Niceforge runner, a
+linux/arm64 Debian VM, beside the unchanged GitHub workflows: `xsht check` and `xsht lint` on release builds of
+`xsh` and `xsht`. It has not run on a sealed commit of this repository (see below), so it is not a required check.
+
+- `.niceforge/toolchain` installs the toolchain named by `rust-toolchain.toml` through `rustup-init` pinned by
+  digest, and kache from the release pinned in the script, also by digest. `.niceforge/gate lint` builds and
+  runs the gates, then removes `target` so the step checkpoint stays small. The VM has 8 GiB of memory
+  (`.niceforge/runner.Smolfile`); the release build of `xsh` was killed for lack of memory at 4 GiB.
+- The toolchain and the kache store are two caches of tar.gz parts of at most 60 MiB, keyed by
+  `rust-toolchain.toml` with `.github/tools.lock.json`, and by `Cargo.lock` with `rust-toolchain.toml`.
+- The host target is glibc and the backend is LLVM. The Forge backend is not used.
+
+Measured on a clone of `16dc0dd` on an Apple Silicon host (4 CPUs, 8 GiB in the VM). GitHub's `lint` job takes about
+8 minutes with a warm Forge store.
+
+| Run | Wall | Toolchain | Build | `xsht check` | `xsht lint` |
+| --- | --- | --- | --- | --- | --- |
+| Cold, no cache | 28 min | 34 s | 668 s | 24 s | 15 s |
+| Warm, both caches restored | 15 min | 60 s | 44 s | 39 s | 13 s |
+
+Most of the wall time is checkpoint capture and publication, 0.5 to 2.5 GB per step.
+
+Not run natively, with the reason:
+
+- `docs check`: it failed with `StageError.MissingTool` for `target/release/xsh` from `dev/cargo_steps.xsh`
+  after the build, and the cause was not found.
+- Tests (`Dockerfile.test`, sharded): they need a privileged Docker daemon and an Alpine musl image. The guest has no
+  Docker or Podman.
+- Forge codegen: the backend loads only into a musl-host `rustc`, and the guest is glibc.
+- Lean formal: the inventory check needs `fetch-depth: 0`, and the sealed checkout has no history.
+- Release packaging: it needs Docker and a fat-LTO build that takes over an hour on GitHub.
+- amd64: the runner is linux/arm64.
+
+This repository cannot be sealed. A Niceforge source holds at most 4096 files, 64 MiB in total and 16 MiB per file,
+and with no symlinks. The tree has 12207 tracked files and 108 MB, so the controller refuses the push
+(`too_many_files`) and no workflow here is dispatched. The measurements above ran the same scripts in a small sealed
+repository that cloned this one at a pinned commit.
+
 ## Optional tools
 
 Lean 4.35.0 is required for `formal/` only. Install Lean using the
