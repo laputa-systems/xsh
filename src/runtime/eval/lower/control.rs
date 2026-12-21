@@ -1,8 +1,8 @@
 use super::{
     ArenaCommand, ArenaExprKind, ArenaExprOrRun, ArenaStmtKind, AssignOp, BlockId, BuildExprId, BuildExprRow,
     DeferKind, BuildPatternRow, BuildStmtId, BuildStmtRow, CompactLowerConstructProbe, ExprId, FxHashMap,
-    LoweredValue, Name, RuntimeOp, SlotScope, Span, StmtId, Type, cleanup_lowered_pattern_slots,
-     lowered_arena_run_capture_type,
+    LoweredValue, Name, RuntimeOp, SlotScope, Span, StmtId, Type, arena_run_tail_kind,
+    cleanup_lowered_pattern_slots,
 };
 
 enum ResourceScopeBody {
@@ -1603,7 +1603,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     /// Lower a single value-producing tail statement to an expression: a bare
-    /// expression, a captured run, a tail-bare-ident, or a value-producing `if`/`match` whose
+    /// expression, a value-producing run, a tail-bare-ident, or an `if`/`match` whose
     /// branch blocks retain ordinary lexical statements and a checked tail.
     pub(super) fn lower_tail_stmt_as_expr(
         &mut self,
@@ -1628,7 +1628,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let ArenaCommand::Run(run) = command.command else {
                     return None;
                 };
-                lowered_arena_run_capture_type(&self.program.arena, run)?;
+                arena_run_tail_kind(&self.program.arena, run)?;
                 self.lower_run_binding_value(run, slots, current_function, item_slot)
             }
             ArenaStmtKind::If {

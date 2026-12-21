@@ -246,15 +246,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-542 · P2 · A tail `run.status` inside `try { }` checks as Status but is Unit at runtime
-
-- **Area:** Runtime, checker
-- **Where:** try-block tail value lowering for run.status; repro on release 50bcdcc5 and 6e765720 (found porting niceforge smolvm builders)
-- **Problem:** `match try { run.status --timeout=5s sh -c "exit 3" } { Ok(built) => print f"ok={built.ok}"; Err(error) => ... }` passes `xsht check`, but `xsh` fails with `missing-field: ok` at `built.ok`: the try block's value is Unit at runtime, not the Status the checker typed. Checked code fails at runtime; binding the status with `let` first works around it.
-- **Recommendation:** Make the try block yield its tail `run.status` value (or reject it in check), and add the repro as a native test covering run.status, run.capture and plain expressions as try tails.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-550 · P3 · A method called on a list comprehension can fail to lower
 
 - **Area:** Runtime, lowering
@@ -444,15 +435,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-373 · P3 · A function returning a module contract from an `if` over a contract value and a static module fails to build
-
-- **Area:** Lowering, IR
-- **Where:** ground producer verification in `src/runtime/eval/indexed/full.rs` (`ground producer value disagrees with its checked contract`) for a branch join of module values
-- **Problem:** Reproduced on master `505fa50b6` with honest modules: `settings.xsh` (`export type Bare = {name: Str, level: Int}`), `goodtuner.xsh` and a copy `second.xsh`, each `export pure tune(s: settings.Bare) -> settings.Bare { s }`, so both modules meet `type C = module { export pure tune(s: settings.Bare) -> settings.Bare }`. `let cv: C = goodtuner; pure need(x: C) -> Int { 1 }; pure pick(b: Bool) -> C { if b { cv } else { second } }; print need(pick(false))` fails with `err[compact.indexed-build]: indexed IR could not encode `full_ir_verification`: ground producer value disagrees with its checked contract`. The checker accepts the program.
-- **Recommendation:** Trace which producer the verifier compares for the `if` tail of a contract-typed return, and give the static-module branch the checked contract type the join took (or record the join's checked type on both branches). Failing test first in `tests/xsh/module-contract-types.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-374 · P3 · Iterating a list that joins a contract value and a static module fails to build
 
 - **Area:** Lowering, IR
@@ -638,15 +620,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** process.run/process.spawn umask option; niceforge scripts/dogfood-ci.mjs runs children under umask 077 on macOS
 - **Problem:** The `umask:` option is rejected on macOS, so a portable script cannot start a child with a private umask; it blocks a faithful macOS port of niceforge's dogfood-ci.mjs.
 - **Recommendation:** Support `umask:` on Darwin in the child setup path (posix_spawn has no umask attribute, so set it in the pre-exec path the Linux backend uses), with a test on both platforms.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-541 · P3 · `lint.redundant-tail-return` turns `return .Variant` into a line the parser joins to the previous one
-
-- **Area:** Lint, parser
-- **Where:** lint.redundant-tail-return; leading-dot continuation in the parser; repro on release 50bcdcc5 (found by the repomod language-inventory lane)
-- **Problem:** In `pure classify(path: Str) -> Role { return .Oracle when path.ends_with(".py")\n  return .App }`, lint warns `tail return can supply its value implicitly`. Removing it as advised leaves `.App` on its own line, which the parser reads as a method chain on the previous line's `path.ends_with(".py")`, so check fails with check.field-access (field access requires a record-like value) and check.missing-return. Following the lint (or `--fix`, if it applies this rule) breaks valid code.
-- **Recommendation:** Suppress the lint when the tail value starts with `.` after a statement line, or make the parser stop a leading-dot continuation after a `return ... when ...` statement. Add the repro as a lint and parser test.
 - **Fix with:** none
 - **Effort:** S
 

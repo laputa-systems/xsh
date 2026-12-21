@@ -2225,7 +2225,14 @@ impl<'a> Parser<'a> {
         self.skip_separators();
         arena.begin_match_arms();
         let mut else_arm = None;
+        let mut attempted = 0usize;
         while !self.at(TokenKindMatch::RBrace) && !self.at(TokenKindMatch::Eof) {
+            if attempted != 0 && attempted & 255 == 0
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
+            {
+                checkpoint();
+            }
+            attempted += 1;
             if self
                 .parse_match_arm_arena_only(arena, &mut else_arm)
                 .is_none()
