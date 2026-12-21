@@ -57,6 +57,59 @@ print "done"
 """
 }
 
+test test_cd_status_tail_keeps_methods_fields_and_child_output { |ctx|
+  let root = test.temp_dir(ctx)?
+  let output = test.expect(
+    ctx,
+    r"""let root = Path(args[0])
+let original = fs.cwd()?
+let success = cd (root) { run.status true }?
+assert success.exited()
+if success.ok {
+  print "success"
+}
+let nested = cd (p"/") {
+  cd (root) {
+    assert fs.cwd()? == root
+    run.status sh -c "printf 'child\\n'; exit 7"
+  }?
+}?
+assert nested.exited_with(7)
+assert !nested.ok
+print f"{success.exit_code()?} {nested.exit_code()?}"
+assert fs.cwd()? == original
+""",
+    status: 0,
+    args: [root],
+  )?
+  assert output.stdout == "success\nchild\n0 7\n", output.stdout
+}
+
+test test_cd_status_tail_preserves_scope_and_asserted_command_errors { |ctx|
+  let root = test.temp_dir(ctx)?
+  let output = test.expect(
+    ctx,
+    r"""let root = Path(args[0])
+let original = fs.cwd()?
+let missing = fp"{root}/missing"
+let not_entered = cd (missing) {
+  print unexpected
+  run.status true
+}
+assert not_entered is Err(_)
+let asserted = try {
+  cd (root) { run.status sh -c "exit 6" ? }?
+}
+assert asserted is Err(_)
+assert fs.cwd()? == original
+print "restored"
+""",
+    status: 0,
+    args: [root],
+  )?
+  assert output.stdout == "restored\n", output.stdout
+}
+
 test test_scope_run_capture_assignment_to_outer_binding { |ctx|
   let repo = test.temp_dir(ctx)?
   let output = test.expect(
