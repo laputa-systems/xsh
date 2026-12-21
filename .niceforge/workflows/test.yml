@@ -32,9 +32,10 @@ workflow:
     HOST_GID: "1000"
     XSH_CI_TEST_PART: all
     XSH_CI_SHARD: 1/1
-    # libkrun hands guest sockets to the host, so /proc/<pid>/fd names a proxy
-    # socket that /proc/net/tcp does not list.
-    XSH_CI_SKIP: runtime::process::process_port_finds_visible_listener_and_example_prints_table
+    # Tests of what the libkrun guest lacks: its socket proxy keeps a listener's
+    # socket out of /proc/net/tcp and answers a closed listener with EACCES,
+    # its kernel has no ns_last_pid, and it has no loop devices.
+    XSH_CI_SKIP: runtime::process::process_port_finds_visible_listener_and_example_prints_table modules::net_socket::tests::a_dropped_listener_refuses_connections_while_a_copy_of_it_is_open linux_priv_fuser_separates_six_digit_holder_pids linux_priv_loop_attach_list_and_detach_release_device
 
 on:
   manual: {}

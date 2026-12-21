@@ -20,6 +20,7 @@ case "${1:?lint or test}" in
     lint) /opt/xsh/xsh dev/ci_container.xsh -- --lint-container ;;
     test)
         # GitHub gives the checkout to the test user before the privileged run.
+        mkdir -p .work/tmp
         chown -R "$HOST_UID:$HOST_GID" .
         enter_child_cgroup
         printf 'gate: cgroup %s\n' "$(cat /proc/self/cgroup)"
