@@ -388,6 +388,9 @@ impl Evaluator {
         jobs: usize,
         span: Span,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
+        let execution = execution.retained(self.indexed_program.as_ref()).ok_or_else(|| {
+            RuntimeError::new("indexed-ir", "a par-map stage lost its executable program owner").with_span(span)
+        })?;
         let stage_start = self.profile.as_ref().map(|_| std::time::Instant::now());
         self.profile_enter(crate::runtime::eval::SiteKind::ParMap, None, Some(span));
         let worker_count = jobs.min(items.len()).max(1);
@@ -397,11 +400,11 @@ impl Evaluator {
             items.iter().map(|item| { seen.clear(); crate::runtime::eval::retained_bytes(item, &mut seen) }).sum()
         } else { 0 };
         let setup_start = self.profile.as_ref().map(|_| std::time::Instant::now());
-        let items: Vec<_> = items.into_iter().map(|item| std::sync::Mutex::new(Some(item))).collect();
-        let next_item = std::sync::atomic::AtomicUsize::new(0);
+        let items: Arc<Vec<_>> = Arc::new(items.into_iter().map(|item| std::sync::Mutex::new(Some(item))).collect());
+        let next_item = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shared = self.lowered_shared_state();
         let symbols = execution.program().symbol_owner().clone();
-        let base_slots = slots.to_vec();
+        let base_slots: Arc<[LoweredValue]> = Arc::from(slots);
         let call_stack = self.call_stack.clone();
         let profiling = self.profile.is_some();
         let wait_start = profiling.then(std::time::Instant::now);
@@ -412,264 +415,212 @@ impl Evaluator {
         let mut worker_traces: Vec<(Vec<TraceEvent>, u64)> = (0..worker_count).map(|_| (Vec::new(), 0)).collect();
         // Set once any item fails or leaves a control flow, so no worker
         // starts another item.
-        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Set when the stage stops before its workers are done: when an item
         // fails, and when this evaluator gives the stage up at a deadline, on
         // cancellation, or while shutting down. A worker then stops the child
         // it is running and fails its item.
         let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut scope_start = None;
-        let mut spawn_end = None;
-        let outcome = std::thread::scope(|scope| {
-            scope_start = profiling.then(std::time::Instant::now);
-            let (sender, receiver) = std::sync::mpsc::sync_channel(worker_count);
-            let mut workers = Vec::with_capacity(worker_count);
-            for chunk_index in 0..worker_count {
-                let items = &items;
-                let next_item = &next_item;
-                let shared = &shared;
-                let stopped = &stopped;
-                let sender = sender.clone();
-                let symbols = symbols.clone();
-                let base_slots = base_slots.clone();
-                let call_stack = call_stack.clone();
-                let abandoned = Arc::clone(&abandoned);
-                let execution = execution.thread_local();
-                let worker = std::thread::Builder::new()
-                    .stack_size(super::super::super::debug_test_eval_stack_size(12 * 1024 * 1024))
-                    .spawn_scoped(scope, move || {
-                        let worker_start = std::time::Instant::now();
-                        let mut timing = crate::runtime::eval::profile::WorkerTiming::default();
-                        if let Some(start) = stage_start { timing.start_delay_ns = worker_start.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX); }
-                        let allocation_stage = crate::mem_track::begin_worker_stage();
-                        let _symbols = symbols.enter();
-                        let new_worker = || {
-                            let _setup = allocation_stage
-                                .scope(crate::mem_track::WorkerAllocationScope::Setup);
-                            let mut worker = Evaluator::new_lowered_worker(shared);
-                            worker.obey_stage_abandonment(Arc::clone(&abandoned));
-                            // A traceback built in the callback names the
-                            // functions that are running the stage.
-                            worker.call_stack = call_stack.clone();
-                            worker.trace_enabled = tracing;
-                            worker.trace_limit = trace_limit;
-                            (worker, base_slots.clone())
-                        };
-                        let (mut worker, mut worker_slots) = new_worker();
-                        if profiling { worker.profile = Some(Box::default()); }
-                        let mut output = WorkerOutput::default();
-                        let mut ownerships = Vec::with_capacity(1);
-                        let mut results = {
-                            let _results = allocation_stage
-                                .scope(crate::mem_track::WorkerAllocationScope::ParMapResults);
-                            Vec::with_capacity(item_count / worker_count)
-                        };
-                        let mut first_item = None;
-                        let mut last_item = None;
-                        {
-                            let _items = allocation_stage
-                                .scope(crate::mem_track::WorkerAllocationScope::ParMapItem);
-                            loop {
-                                if stopped.load(std::sync::atomic::Ordering::Relaxed) {
-                                    break;
-                                }
-                                let item_index = next_item.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let Some(item) = items.get(item_index) else { break; };
-                                let item = item.lock().expect("par-map item lock poisoned").take().expect("par-map item already claimed");
-                                if profiling { let now = std::time::Instant::now(); if first_item.is_none() { timing.setup_ns = now.duration_since(worker_start).as_nanos().try_into().unwrap_or(u64::MAX); first_item = Some(now); } timing.items += 1; }
-                                if tracing {
-                                    worker.trace_lowered_parallel_job(
-                                        TraceKind::ParallelJobStart,
-                                        "par-map",
-                                        item_index,
-                                        None,
-                                        span,
-                                    );
-                                }
-                                let result = worker.eval_indexed_par_map_item(
-                                    &execution,
-                                    applications,
-                                    callback,
-                                    &mut worker_slots,
-                                    item,
-                                    span,
-                                );
-                                if profiling { last_item = Some(std::time::Instant::now()); }
-                                if tracing {
-                                    worker.trace_lowered_parallel_job(
-                                        TraceKind::ParallelJobEnd,
-                                        "par-map",
-                                        item_index,
-                                        None,
-                                        span,
-                                    );
-                                }
-                                let flow = worker.pending_value_block_flow.take();
-                                let traceback = worker.pending_traceback.take();
-                                let interrupted = worker.take_stage_stop_observed();
-                                if result.is_err() || flow.is_some() {
-                                    stopped.store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
-                                if par_map_item_failed(&result, flow.as_ref()) {
-                                    abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
-                                if callback.settle && matches!(result, Ok(LoweredValue::ResultErr(_))) {
-                                    if let Some(error) = worker.finish_owned_resources() {
-                                        worker.report_cleanup_error(&error, span);
-                                    }
-                                    output.extend(&WorkerOutput::take(&mut worker));
-                                    ownerships.push(ParMapWorkerOwnership::capture(&worker));
-                                    let (next, next_slots) = new_worker();
-                                    let mut ended = std::mem::replace(&mut worker, next);
-                                    worker_slots = next_slots;
-                                    worker.profile = ended.profile.take();
-                                    worker.trace_events = std::mem::take(&mut ended.trace_events);
-                                    worker.trace_dropped_events = ended.trace_dropped_events;
-                                }
-                                results.push((
-                                    item_index,
-                                    ParMapItemOutcome {
-                                        result,
-                                        flow,
-                                        traceback,
-                                        interrupted,
-                                    },
-                                ));
-                            }
-                        }
-                        // The stage waits for every worker, so the receiver
-                        // is there. Were it gone, there would be no one to
-                        // report to and nothing to do about it.
-                        if let Some(error) = worker.finish_owned_resources() {
-                            worker.report_cleanup_error(&error, span);
-                        }
-                        if let (Some(first), Some(last)) = (first_item, last_item) { timing.busy_ns = last.duration_since(first).as_nanos().try_into().unwrap_or(u64::MAX); }
-                        timing.wall_ns = crate::runtime::eval::profile::nanos(worker_start);
-                        if profiling { timing.worker_alloc_peak_bytes = crate::mem_track::snapshot().peak_bytes as u64; }
-                        output.extend(&WorkerOutput::take(&mut worker));
-                        ownerships.push(ParMapWorkerOwnership::capture(&worker));
-                        let _ = sender.send((
-                            chunk_index,
-                            results,
-                            output,
-                            (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
-                            worker.profile.take(),
-                            timing,
-                            ownerships,
-                        ));
-                    })
-                    .expect("failed to spawn lowered par-map worker");
-                workers.push((chunk_index, worker));
-            }
-            spawn_end = profiling.then(std::time::Instant::now);
-            drop(sender);
-            let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, WorkerOutput, Vec<ParMapWorkerOwnership>)>> =
-                (0..workers.len()).map(|_| None).collect();
-            let mut remaining = workers.len();
-            // The stage never returns before its workers do: they borrow this
-            // frame, report on this channel, and own children that must be
-            // gone when the stage is. When this evaluator has to give the
-            // stage up, it raises `abandoned`, keeps waiting, and fails with
-            // the reason once every worker is back.
-            let mut gave_up: Option<RuntimeError> = None;
-            let since = std::time::Instant::now();
-            while remaining > 0 {
-                match receiver.recv_timeout(self.worker_wait(since)) {
-                    Ok((chunk_index, results, worker_output, events, profile, timing, ownerships)) => {
-                        worker_profiles.push((profile, timing.wall_ns));
-                        if profiling { worker_timings[chunk_index] = timing; }
-                        completed[chunk_index] = Some((results, worker_output, ownerships));
-                        worker_traces[chunk_index] = events;
-                        remaining -= 1;
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err(RuntimeError::new(
-                            "par-map",
-                            "worker exited without returning its results",
-                        )
-                        .with_span(span));
-                    }
-                }
-                if gave_up.is_some() {
-                    continue;
-                }
-                let reason = self
-                    .service_pending_signal(span)
-                    .and_then(|()| self.shutdown_abort(span))
-                    .err();
-                if let Some(reason) = reason {
-                    stopped.store(true, std::sync::atomic::Ordering::Relaxed);
-                    abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
-                    gave_up = Some(reason);
-                }
-            }
-            for (_, worker) in workers {
-                worker
-                    .join()
-                    .expect("lowered par-map worker thread panicked");
-            }
-            if let Some(reason) = gave_up {
-                return Err(reason);
-            }
-            let mut bindings_added = false;
-            for completed in &completed {
-                let Some((_, _, ownerships)) = completed else { continue };
-                for ownership in ownerships {
-                    bindings_added |= self.adopt_par_map_worker_ownership(ownership);
-                }
-            }
-            if bindings_added {
-                self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-            }
-            self.prune_binding_values();
-            let mut ordered: Vec<Option<ParMapItemOutcome>> =
-                (0..item_count).map(|_| None).collect();
-            let mut output = WorkerOutput::default();
-            for completed in completed {
-                let (mut results, worker_output, _) = completed.expect("par-map worker missing");
-                for (item_index, result) in results.drain(..) {
-                    ordered[item_index] = Some(result);
-                }
-                output.extend(&worker_output);
-            }
-            // Items skipped after a failure have no outcome, and an item the
-            // stage interrupted did not end on its own. Of the others, the
-            // earliest that failed or left a flow decides the stage.
-            let mut results = Vec::with_capacity(item_count);
-            for (item_index, outcome) in ordered.into_iter().enumerate() {
-                let Some(ParMapItemOutcome {
-                    result,
-                    flow,
-                    traceback,
-                    interrupted,
-                }) = outcome
-                else {
-                    continue;
+        let scope_start = profiling.then(std::time::Instant::now);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(worker_count);
+        let mut workers = Vec::with_capacity(worker_count);
+        for chunk_index in 0..worker_count {
+            let items = Arc::clone(&items);
+            let next_item = Arc::clone(&next_item);
+            let shared = Arc::clone(&shared);
+            let stopped = Arc::clone(&stopped);
+            let sender = sender.clone();
+            let symbols = symbols.clone();
+            let base_slots = Arc::clone(&base_slots);
+            let call_stack = call_stack.clone();
+            let abandoned = Arc::clone(&abandoned);
+            let execution = execution.thread_local();
+            let applications = applications.clone();
+            let work = move || {
+                let worker_start = std::time::Instant::now();
+                let mut timing = crate::runtime::eval::profile::WorkerTiming::default();
+                if let Some(start) = stage_start { timing.start_delay_ns = worker_start.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX); }
+                let allocation_stage = crate::mem_track::begin_worker_stage();
+                let _symbols = symbols.enter();
+                let new_worker = || {
+                    let _setup = allocation_stage
+                        .scope(crate::mem_track::WorkerAllocationScope::Setup);
+                    let mut worker = Evaluator::new_lowered_worker(&shared);
+                    worker.obey_stage_abandonment(Arc::clone(&abandoned));
+                    // A traceback built in the callback names the
+                    // functions that are running the stage.
+                    worker.call_stack = call_stack.clone();
+                    worker.trace_enabled = tracing;
+                    worker.trace_limit = trace_limit;
+                    (worker, base_slots.to_vec())
                 };
-                if interrupted && (result.is_err() || flow.is_some()) {
-                    continue;
+                let (mut worker, mut worker_slots) = new_worker();
+                if profiling { worker.profile = Some(Box::default()); }
+                let mut output = WorkerOutput::default();
+                let mut ownerships = Vec::with_capacity(1);
+                let mut results = {
+                    let _results = allocation_stage
+                        .scope(crate::mem_track::WorkerAllocationScope::ParMapResults);
+                    Vec::with_capacity(item_count / worker_count)
+                };
+                let mut first_item = None;
+                let mut last_item = None;
+                {
+                    let _items = allocation_stage
+                        .scope(crate::mem_track::WorkerAllocationScope::ParMapItem);
+                    loop {
+                        if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        let item_index = next_item.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(item_index) else { break; };
+                        let item = item.lock().expect("par-map item lock poisoned").take().expect("par-map item already claimed");
+                        if profiling { let now = std::time::Instant::now(); if first_item.is_none() { timing.setup_ns = now.duration_since(worker_start).as_nanos().try_into().unwrap_or(u64::MAX); first_item = Some(now); } timing.items += 1; }
+                        if tracing {
+                            worker.trace_lowered_parallel_job(
+                                TraceKind::ParallelJobStart,
+                                "par-map",
+                                item_index,
+                                None,
+                                span,
+                            );
+                        }
+                        let result = worker.eval_indexed_par_map_item(
+                            &execution,
+                            &applications,
+                            callback,
+                            &mut worker_slots,
+                            item,
+                            span,
+                        );
+                        if profiling { last_item = Some(std::time::Instant::now()); }
+                        if tracing {
+                            worker.trace_lowered_parallel_job(
+                                TraceKind::ParallelJobEnd,
+                                "par-map",
+                                item_index,
+                                None,
+                                span,
+                            );
+                        }
+                        let flow = worker.pending_value_block_flow.take();
+                        let traceback = worker.pending_traceback.take();
+                        let interrupted = worker.take_stage_stop_observed();
+                        if result.is_err() || flow.is_some() {
+                            stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if par_map_item_failed(&result, flow.as_ref()) {
+                            abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if callback.settle && matches!(result, Ok(LoweredValue::ResultErr(_))) {
+                            if let Some(error) = worker.finish_owned_resources() {
+                                worker.report_cleanup_error(&error, span);
+                            }
+                            output.extend(&WorkerOutput::take(&mut worker));
+                            ownerships.push(ParMapWorkerOwnership::capture(&worker));
+                            let (next, next_slots) = new_worker();
+                            let mut ended = std::mem::replace(&mut worker, next);
+                            worker_slots = next_slots;
+                            worker.profile = ended.profile.take();
+                            worker.trace_events = std::mem::take(&mut ended.trace_events);
+                            worker.trace_dropped_events = ended.trace_dropped_events;
+                        }
+                        results.push((
+                            item_index,
+                            ParMapItemOutcome {
+                                result,
+                                flow,
+                                traceback,
+                                interrupted,
+                            },
+                        ));
+                    }
                 }
-                let value = result.map_err(|error| {
-                    self.stream_item_runtime_error_before_unwind("par-map", item_index, error)
-                })?;
-                if let Some(flow) = flow {
-                    self.pending_value_block_flow = Some(flow);
-                    self.pending_traceback = traceback;
-                    return Ok((results, output));
+                if let Some(error) = worker.finish_owned_resources() {
+                    worker.report_cleanup_error(&error, span);
                 }
-                results.push(value);
+                if let (Some(first), Some(last)) = (first_item, last_item) { timing.busy_ns = last.duration_since(first).as_nanos().try_into().unwrap_or(u64::MAX); }
+                timing.wall_ns = crate::runtime::eval::profile::nanos(worker_start);
+                if profiling { timing.worker_alloc_peak_bytes = crate::mem_track::snapshot().peak_bytes as u64; }
+                output.extend(&WorkerOutput::take(&mut worker));
+                ownerships.push(ParMapWorkerOwnership::capture(&worker));
+                (
+                    results,
+                    output,
+                    (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
+                    worker.profile.take(),
+                    timing,
+                    ownerships,
+                )
+            };
+            // The stage waits for every worker, so the receiver is there.
+            // Were it gone, there would be no one to report to.
+            let deliver = move |report| {
+                let _ = sender.send((chunk_index, report));
+            };
+            let worker = crate::runtime::worker_pool::start(
+                super::super::super::debug_test_eval_stack_size(12 * 1024 * 1024),
+                work,
+                deliver,
+            )
+            .expect("failed to spawn lowered par-map worker");
+            workers.push(worker);
+        }
+        let spawn_end = profiling.then(std::time::Instant::now);
+        drop(sender);
+        let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, WorkerOutput, Vec<ParMapWorkerOwnership>)>> =
+            (0..workers.len()).map(|_| None).collect();
+        let mut remaining = workers.len();
+        let mut panicked = false;
+        // The stage never returns before its workers do: they report on this
+        // channel and own children that must be gone when the stage is. When
+        // this evaluator has to give the stage up, it raises `abandoned`,
+        // keeps waiting, and fails with the reason once every worker is back.
+        let mut gave_up: Option<RuntimeError> = None;
+        let since = std::time::Instant::now();
+        while remaining > 0 {
+            match receiver.recv_timeout(self.worker_wait(since)) {
+                Ok((chunk_index, Some((results, worker_output, events, profile, timing, ownerships)))) => {
+                    worker_profiles.push((profile, timing.wall_ns));
+                    if profiling { worker_timings[chunk_index] = timing; }
+                    completed[chunk_index] = Some((results, worker_output, ownerships));
+                    worker_traces[chunk_index] = events;
+                    remaining -= 1;
+                }
+                Ok((_, None)) => {
+                    panicked = true;
+                    remaining -= 1;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    gave_up = Some(
+                        RuntimeError::new("par-map", "worker exited without returning its results")
+                            .with_span(span),
+                    );
+                    break;
+                }
             }
-            // Every stop has a cause: an item that ended on its own, found
-            // above, or this evaluator giving the stage up, returned earlier.
-            if results.len() != item_count {
-                return Err(
-                    RuntimeError::new("par-map", "an item was skipped without a failure")
-                        .with_span(span),
-                );
+            if gave_up.is_some() {
+                continue;
             }
-            Ok((results, output))
-        });
+            let reason = self
+                .service_pending_signal(span)
+                .and_then(|()| self.shutdown_abort(span))
+                .err();
+            if let Some(reason) = reason {
+                stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
+                gave_up = Some(reason);
+            }
+        }
+        for worker in workers {
+            crate::runtime::worker_pool::release(worker);
+        }
+        assert!(!panicked, "lowered par-map worker thread panicked");
+        let outcome = match gave_up {
+            Some(reason) => Err(reason),
+            None => self.finish_par_map_stage(completed, item_count, span),
+        };
         let parent_wait_ns = spawn_end.map(crate::runtime::eval::profile::nanos).unwrap_or(0);
         self.profile_opaque("parallel-wait", span, wait_start, false);
         let parent_setup_ns = setup_start.zip(scope_start).map(|(start, end)| end.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX)).unwrap_or(0);
@@ -696,6 +647,74 @@ impl Evaluator {
         let (chunks, output) = outcome?;
         output.adopt(self);
         Ok(chunks)
+    }
+
+    /// Adopts what the workers of a finished stage own and returns their
+    /// values in input order, or the failure or flow of the earliest item
+    /// that ended on its own.
+    fn finish_par_map_stage(
+        &mut self,
+        completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, WorkerOutput, Vec<ParMapWorkerOwnership>)>>,
+        item_count: usize,
+        span: Span,
+    ) -> Result<(Vec<LoweredValue>, WorkerOutput), RuntimeError> {
+        let mut bindings_added = false;
+        for completed in &completed {
+            let Some((_, _, ownerships)) = completed else { continue };
+            for ownership in ownerships {
+                bindings_added |= self.adopt_par_map_worker_ownership(ownership);
+            }
+        }
+        if bindings_added {
+            self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
+        }
+        self.prune_binding_values();
+        let mut ordered: Vec<Option<ParMapItemOutcome>> =
+            (0..item_count).map(|_| None).collect();
+        let mut output = WorkerOutput::default();
+        for completed in completed {
+            let (mut results, worker_output, _) = completed.expect("par-map worker missing");
+            for (item_index, result) in results.drain(..) {
+                ordered[item_index] = Some(result);
+            }
+            output.extend(&worker_output);
+        }
+        // Items skipped after a failure have no outcome, and an item the
+        // stage interrupted did not end on its own. Of the others, the
+        // earliest that failed or left a flow decides the stage.
+        let mut results = Vec::with_capacity(item_count);
+        for (item_index, outcome) in ordered.into_iter().enumerate() {
+            let Some(ParMapItemOutcome {
+                result,
+                flow,
+                traceback,
+                interrupted,
+            }) = outcome
+            else {
+                continue;
+            };
+            if interrupted && (result.is_err() || flow.is_some()) {
+                continue;
+            }
+            let value = result.map_err(|error| {
+                self.stream_item_runtime_error_before_unwind("par-map", item_index, error)
+            })?;
+            if let Some(flow) = flow {
+                self.pending_value_block_flow = Some(flow);
+                self.pending_traceback = traceback;
+                return Ok((results, output));
+            }
+            results.push(value);
+        }
+        // Every stop has a cause: an item that ended on its own, found
+        // above, or this evaluator giving the stage up, returned earlier.
+        if results.len() != item_count {
+            return Err(
+                RuntimeError::new("par-map", "an item was skipped without a failure")
+                    .with_span(span),
+            );
+        }
+        Ok((results, output))
     }
 
     // Fused workers use the same projection as the ordinary reduce-by handler:

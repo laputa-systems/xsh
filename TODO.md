@@ -255,14 +255,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
+### XSH-192 · P3 · Repeated fused par-map stages create workers
 
 - **Area:** Runtime performance
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/pipeline.rs` (`eval_indexed_par_map_parallel`: per-stage shared state, slot clone and thread scope); `dev/performance/par_map/setup-{many,one}.xsh`; `dev/performance/par_map.xsh`
-- **Problem:** At equal work, 20 stages of 100 trivial items created 80 workers instead of 4 and cost 1.58x the CPU (range 1.54–1.62, busy host: paired ratio). The in-thread worker setup the profile measures is small (1.21 versus 0.88 ms in total), so the original profile left per-stage parent work unattributed: building the shared lowered state, cloning base slots, spawning threads and merging results, roughly 1 ms per stage. `par-map` is meant for heavy items, and Laputa's stages run once per command, so this matters only for many small stages. 2026-11-24 attribution: One verification-profile run per workload on a busy 32-CPU host (load average 20.85, 20.22, 20.69): `setup-many` (20 executions, 2,000 items, 80 workers) summed parent setup 27,674 ns, parent spawn 746,992 ns, parent wait 5,021,446 ns and worker setup 477,448 ns; `setup-one` (1 execution, 2,000 items, 4 workers) recorded 100,772 ns, 82,347 ns, 1,730,834 ns and 742,814 ns respectively. Parent spawn dominates the setup measures for `setup-many`; summed worker setup dominates for `setup-one`. Worker setup overlaps parent time, and this single profiled sample is not a performance comparison. Both scripts returned 101000 and complete profiles.
-- **Recommendation:** Decide between reusing threads across stages and making shared-state construction cheaper using the parent-side attribution. Preserve ordering, failure selection and cleanup.
-- **Fix with:** make-it-fast, lifecycle-concurrency
-- **Effort:** M
+- **Where:** `eval_indexed_par_map_flat_map_reduce_by` in `src/runtime/eval/lowered_run/indexed_run/pipeline.rs`
+- **Problem:** Ordinary par-map stages run their workers on threads the calling thread keeps between stages (`src/runtime/worker_pool.rs`). The fused `par-map |> flat-map |> reduce-by` stage still starts and joins one scoped thread per worker in every stage. No known consumer repeats it.
+- **Recommendation:** Run its workers through `worker_pool` as `eval_indexed_par_map_parallel` does once a consumer repeats the fused stage.
+- **Fix with:** make-it-fast
+- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
