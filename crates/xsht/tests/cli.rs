@@ -1360,6 +1360,18 @@ mod isolated_file_acceptance {
         }
     }
 
+    fn report_unavailable_positive_case(fixture: &str, missing: &str) {
+        // Rust CI must exercise the positive owned-process path; its test
+        // harness can hide stderr from an otherwise successful refusal.
+        let message = format!("{fixture} NOT EXECUTED: this Linux host lacks {missing}");
+        assert_ne!(
+            std::env::var_os("XSH_CI_TEST_PART").as_deref(),
+            Some(std::ffi::OsStr::new("rust")),
+            "{message}; Rust CI requires the positive isolation receipt",
+        );
+        eprintln!("{message}");
+    }
+
     fn rows(path: &Path) -> Vec<Value> {
         let contents = match fs::read_to_string(path) {
             Ok(contents) => contents,
@@ -1580,7 +1592,7 @@ test z_never_admitted { assert false, "pending fixture ran" }
 "#, released)).unwrap();
         let ids = [FIRST, ABORT, PENDING, PEER];
         if let Err(missing) = linux_capability() {
-            eprintln!("fixture-owned evaluator abort NOT EXECUTED: this Linux host lacks {missing}");
+            report_unavailable_positive_case("fixture-owned evaluator abort", missing);
             no_admission(root.path(), &events, &ids, missing);
             return;
         }
@@ -1653,7 +1665,7 @@ test z_never_admitted {{ assert false, "pending fixture ran" }}
         fs::write(root.path().join("tests/peer::second\nline.xsh"), "test unrelated_peer { assert true }\n").unwrap();
         let ids = [FIRST, ABORT, PENDING, PEER];
         if let Err(missing) = linux_capability() {
-            eprintln!("owned foreground-group interrupt NOT EXECUTED: this Linux host lacks {missing}");
+            report_unavailable_positive_case("owned foreground-group interrupt", missing);
             no_admission(root.path(), &events, &ids, missing);
             return;
         }
