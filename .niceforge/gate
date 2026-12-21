@@ -23,12 +23,16 @@ case "${1:?lint or test}" in
         mkdir -p .work/tmp
         chown -R "$HOST_UID:$HOST_GID" .
         enter_child_cgroup
-        printf 'gate: cgroup %s\n' "$(cat /proc/self/cgroup)"
-        wc -l /proc/net/tcp /proc/net/tcp6 || :
-        /opt/xsh/xsh dev/ci_container.xsh -- --test-container
+        # The Rust plan only. The native corpus needs what the guest lacks:
+        # libkrun's socket proxy hides sockets from ss, nc, sock_diag and the
+        # DHCP tests, /proc/modules and /sys/kernel/profiling are absent, and
+        # the sealed checkout has no .git.
+        for part in build-lib build-xsh rust; do
+            XSH_CI_TEST_PART=$part /opt/xsh/xsh dev/ci_container.xsh -- --test-container
+        done
         ;;
     *) exit 2 ;;
 esac
 printf 'gate: %s took %ss\n' "$1" "$(($(date +%s) - started))"
 # The build outputs are not cached, so they leave the job's final checkpoint.
-rm -rf target
+rm -rf target .work/lexer-corpus.jsonl .work/grammar-corpus.jsonl
