@@ -403,22 +403,61 @@ fn verify_uint_index_return_contract(decoder: &FullDecoder<'_>, index: usize) ->
     let Some(error) = crate::sema::sealed_operation::result_error_contract(&returned) else { return Ok(()); };
     if Type::Error.matches_expected(error) { return Ok(()); }
     let mut captures = BTreeMap::new();
+    let mut pending = BTreeMap::new();
     for instruction in decoder.instruction_range.clone() {
         if decoder.store.tags[instruction] != FullTag::ExprIndex || captures_error(decoder, instruction, &mut captures, |at| decoder.instruction_parent_of(at))? { continue; }
-        let schema::ExprView::Index { base, index, .. } = decoder.expression_view(instruction)? else { unreachable!() };
-        let receiver = decoder.derive_checked_expression_type(base.raw() as usize)?
-            .ok_or_else(|| IrVerifyError::new("ground UInt index receiver has no checked type"))?;
-        if !crate::sema::sealed_operation::is_uint_keyed_map(&receiver) { continue; }
-        let key = match index {
-            crate::runtime::eval::IndexOperand::Ordinary(index) => {
-                decoder.derive_checked_expression_type(index.raw() as usize)?
-                    .ok_or_else(|| IrVerifyError::new("ground UInt index key has no checked type"))?
-            }
-            crate::runtime::eval::IndexOperand::NegativeLiteral(_) => Type::Int,
-        };
-        if crate::sema::sealed_operation::requires_uint_key_validation(&receiver, &key) {
-            return Err(IrVerifyError::new("ground UInt map index can produce Error outside its Result return contract"));
+        let schema::ExprView::Index { base, .. } = decoder.expression_view(instruction)? else { unreachable!() };
+        let base = base.raw() as usize;
+        if let Some(receiver) = decoder.derive_checked_expression_type(base)? {
+            verify_uint_index_key(decoder, instruction, &receiver)?;
+        } else if let schema::ExprView::Param(slot) = decoder.expression_view(base)? {
+            pending.entry(slot).or_insert_with(Vec::new).push(instruction);
+        } else {
+            return Err(IrVerifyError::new("ground UInt index receiver has no checked type"));
         }
+    }
+    if pending.is_empty() { return Ok(()); }
+    let writers = decoder.temporary_slot_writers(&pending.keys().copied().collect())?;
+    for (slot, uses) in pending {
+        let Some(writes) = writers.get(&slot) else {
+            return Err(IrVerifyError::new("ground UInt index receiver has no checked type"));
+        };
+        if decoder.is_parameter_or_capture_slot(slot, &mut |_| Ok(()))?
+            || !writes.initializers.is_empty()
+            || writes.pattern_matches.is_empty()
+            || writes.other != writes.pattern_matches.len() + writes.condition_declarations
+            || writes.declaring_conditions.iter().any(|condition| !writes.pattern_matches.contains(condition))
+        {
+            return Err(IrVerifyError::new("ground UInt index receiver has no checked type"));
+        }
+        let mut receiver = None;
+        for &writer in &writes.pattern_matches {
+            let ty = decoder.checked_match_capture_type(writer, slot, &BTreeMap::new())?;
+            if receiver.as_ref().is_some_and(|prior| prior != &ty) {
+                return Err(IrVerifyError::new("ground UInt index receiver has conflicting pattern writers"));
+            }
+            receiver = Some(ty);
+        }
+        let receiver = receiver.expect("pattern matches are nonempty");
+        for instruction in uses {
+            verify_uint_index_key(decoder, instruction, &receiver)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_uint_index_key(decoder: &FullDecoder<'_>, instruction: usize, receiver: &Type) -> Result<(), IrVerifyError> {
+    if !crate::sema::sealed_operation::is_uint_keyed_map(receiver) { return Ok(()); }
+    let schema::ExprView::Index { index, .. } = decoder.expression_view(instruction)? else { unreachable!() };
+    let key = match index {
+        crate::runtime::eval::IndexOperand::Ordinary(index) => {
+            decoder.derive_checked_expression_type(index.raw() as usize)?
+                .ok_or_else(|| IrVerifyError::new("ground UInt index key has no checked type"))?
+        }
+        crate::runtime::eval::IndexOperand::NegativeLiteral(_) => Type::Int,
+    };
+    if crate::sema::sealed_operation::requires_uint_key_validation(receiver, &key) {
+        return Err(IrVerifyError::new("ground UInt map index can produce Error outside its Result return contract"));
     }
     Ok(())
 }

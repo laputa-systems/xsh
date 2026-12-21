@@ -12052,7 +12052,9 @@ impl<'a> FullDecoder<'a> {
             for slot in ready {
                 let (expected, matches) = pattern_bound.remove(&slot).expect("ready slot is pending");
                 for &instruction in &matches {
-                    self.verify_module_pattern_captures(instruction, slot, &expected, &proven)?;
+                    if self.checked_match_capture_type(instruction, slot, &proven)? != expected {
+                        return Err(IrVerifyError::new("temporary module pattern capture differs from its exact source type"));
+                    }
                 }
                 proven.insert(slot, expected);
             }
@@ -12078,15 +12080,7 @@ impl<'a> FullDecoder<'a> {
         }
     }
 
-    /// Prove that every arm of the match `instruction` that captures `slot`
-    /// binds a value whose checked type is exactly the module `expected`.
-    ///
-    /// A subject that reads a pattern-bound module slot takes the type this
-    /// rule proved for that slot; any other subject's type comes from its
-    /// checked fact or its structural producer, the same source the
-    /// direct-bind rule compares. Each arm pattern projects that type the way
-    /// the runtime match destructures the value.
-    fn verify_module_pattern_captures(&self, instruction: usize, slot: usize, expected: &Type, proven: &BTreeMap<usize, Type>) -> Result<(), IrVerifyError> {
+    fn checked_match_capture_type(&self, instruction: usize, slot: usize, proven: &BTreeMap<usize, Type>) -> Result<Type, IrVerifyError> {
         let (value, arms) = match self.store.tags[instruction] {
             FullTag::ExprMatch => {
                 let schema::ExprView::MatchExpr { value, arms, .. } = self.expression_view(instruction)? else {
@@ -12109,26 +12103,22 @@ impl<'a> FullDecoder<'a> {
                 None => self.derive_checked_expression_type(value)?,
             },
         };
-        let mut captured = false;
+        let mut captured = None;
         for (pattern, guarded) in arms {
             self.visit_pattern_writer_types(pattern, subject.as_ref(), (), |_, _| (), |bound, ty, _| {
                 if bound != slot {
                     return Ok(());
                 }
-                captured = true;
-                if ty == Some(expected) {
-                    Ok(())
-                } else {
-                    Err(IrVerifyError::new("temporary module pattern capture differs from its exact source type"))
+                let ty = ty.ok_or_else(|| IrVerifyError::new("pattern capture has no checked source type"))?;
+                if captured.as_ref().is_some_and(|prior| prior != ty) {
+                    return Err(IrVerifyError::new("pattern captures disagree on the slot type"));
                 }
+                captured = Some(ty.clone());
+                Ok(())
             }, |_| Ok(()))?;
             subject = self.subject_after_arm(pattern, guarded, subject)?;
         }
-        if captured {
-            Ok(())
-        } else {
-            Err(IrVerifyError::new("temporary module pattern writer does not capture its slot"))
-        }
+        captured.ok_or_else(|| IrVerifyError::new("pattern writer does not capture its slot"))
     }
 
     /// Group the writers of `temporaries` in one pass over the step.
