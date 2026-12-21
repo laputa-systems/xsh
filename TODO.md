@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 553
+Next: 554
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-553 · P3 · The consolidation harness termination-signal test fails intermittently
+
+- **Area:** Dev tooling, tests
+- **Where:** `dev/tests/test-consolidation-harness.xsh`, `test_a_termination_signal_cleans_the_group_of_the_running_child` (line 472)
+- **Problem:** On Threadripper (Linux x86_64, busy host) the test failed 2 of 3 runs on master 9dd11b932 with no change applied. The par-map worker reuse lane (xsh#959) found it during its full native run; the failure is not caused by that change.
+- **Recommendation:** Run it alone 20 times on master to measure the failure rate, then find the race: likely the signal arriving before the child's process group exists, or the cleanup check reading the group before the kernel reaps it. Make the test wait on the observable state instead of time.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-529 · P0 · Bring the Test workflow's bottleneck job to about 8 minutes at p90
 
