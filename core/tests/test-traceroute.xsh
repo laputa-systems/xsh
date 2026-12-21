@@ -26,7 +26,10 @@ proc open_udp(family: Str, address: Str, port: Int) [process, net, error] -> Res
   let c = linux.net_constants()
   let fd = linux.socket(if family == "inet6" { c.AF_INET6 } else { c.AF_INET }, c.SOCK_DGRAM)?
 
-  linux.bind(fd, {family: family, address: address, port: port})
+  if let Err(failure) = linux.bind(fd, {family: family, address: address, port: port}) {
+    unix.close_fd(fd)
+    return Err(failure)
+  }
 
   Ok(fd)
 }
@@ -169,6 +172,40 @@ test test_traceroute_only_skips_unavailable_ipv6_udp_or_loopback {
   }
 }
 
+# A fixture may accept a missing ICMP transport, not any failed applet run.
+pure ipv6_icmp_socket_unavailable(errno: Int?) -> Bool {
+  errno == 1 or errno == 13 or errno == 93 or errno == 97
+}
+
+proc ipv6_icmp_available() -> Result[Bool] {
+  let c = linux.net_constants()
+
+  # The default ICMP method tries datagram first, then raw only on refusal.
+  for kind in [c.SOCK_DGRAM, c.SOCK_RAW] {
+    match linux.socket(c.AF_INET6, kind, c.IPPROTO_ICMPV6) {
+      Ok(fd) => {
+        unix.close_fd(fd)
+        return Ok(true)
+      }
+      Err(failure) => {
+        assert ipv6_icmp_socket_unavailable(failure.errno), failure.message
+      }
+    }
+  }
+
+  Ok(false)
+}
+
+test test_traceroute_ipv6_icmp_accepts_only_known_socket_refusals {
+  for errno in [1, 13, 93, 97] {
+    assert ipv6_icmp_socket_unavailable(errno)
+  }
+  assert ! ipv6_icmp_socket_unavailable(null)
+  for errno in [9, 22, 24, 98, 99] {
+    assert ! ipv6_icmp_socket_unavailable(errno)
+  }
+}
+
 test test_traceroute_ipv6_loopback { |ctx|
   require_ipv6_udp_loopback()
 
@@ -179,11 +216,14 @@ test test_traceroute_ipv6_loopback { |ctx|
   assert lines[0] == "traceroute to ::1 (::1), 30 hops max, 80 byte packets"
   assert_hop(lines[1], 1, "::1", 3)
 
+  let icmp_available = ipv6_icmp_available()?
   let echo = traceroute(ctx, ["-6", "-I", "-n", "-q1", "::1"])?
 
-  if echo.status == 0 {
+  if icmp_available {
+    assert echo.status == 0, echo.stderr
     assert_hop(echo.stdout.lines()[1], 1, "::1", 1)
   } else {
+    assert echo.status == 1, echo.stderr
     assert echo.stderr.find("socket:") != null, echo.stderr
   }
 
@@ -257,14 +297,43 @@ test test_traceroute_packet_length_sets_the_payload { |ctx|
   assert drain(listener)?[0].is_empty()
 }
 
+# Linux EADDRINUSE means the adjacent local port is already occupied.
+pure udp_port_is_occupied(errno: Int?) -> Bool {
+  errno == 98
+}
+
+test test_traceroute_udp_collision_reports_address_in_use {
+  requires.linux_kernel("Linux socket families are unavailable on this host")
+  let listener = open_udp("inet", "127.0.0.1", 0)?
+  defer unix.close_fd(listener)
+  let port = local_port(listener)?
+
+  match open_udp("inet", "127.0.0.1", port) {
+    Ok(fd) => {
+      unix.close_fd(fd)
+      assert false, "an occupied local UDP port accepted a second listener"
+    }
+    Err(failure) => { assert udp_port_is_occupied(failure.errno), failure.message }
+  }
+  for errno in [1, 9, 13, 22, 24, 97, 99] {
+    assert ! udp_port_is_occupied(errno)
+  }
+  assert ! udp_port_is_occupied(null)
+}
+
 test test_traceroute_udp_port_advances_per_probe_unless_fixed { |ctx|
   requires.linux_kernel("Linux socket families are unavailable on this host")
   let first = open_udp("inet", "127.0.0.1", 0)?
   defer unix.close_fd(first)
   let port = local_port(first)?
 
+  guard port < 65535 else {
+    test.skip("the kernel assigned the last UDP port")
+    return
+  }
   match open_udp("inet", "127.0.0.1", port + 1) {
-    Err(_) => {
+    Err(failure) => {
+      guard udp_port_is_occupied(failure.errno) else { return Err(failure) }
       test.skip("the next port is not free")
       return
     }
