@@ -34,10 +34,14 @@ Usage:
 Runs one ordinary indexed script and writes thread-attributed allocation traffic
 to REPORT. Script stdout and stderr are preserved; the report is never mixed
 into stdout. process.script_path() returns SCRIPT as written, also a relative
-path or a symlink alias. Worker peaks are thread-local allocation-pressure evidence, not
-process RSS or an exact concurrent-live total. The report separately attributes
-worker allocation traffic to setup, result buffering, item evaluation, and
-fused reduction. The wall_time_ns object records diagnostic monotonic wall time
+path or a symlink alias. In phase records, live_bytes and peak_bytes track a
+saturating thread-local balance and its peak. Neither is a phase delta, live
+process heap bytes, or RSS. A cross-thread free may be missed or debited to
+the freeing thread. alloc_count and alloc_bytes measure allocation requests,
+not retained bytes. Worker peaks also reflect thread-local allocation pressure,
+not exact concurrent live bytes. Worker attribution covers setup, result
+buffering, item evaluation, and fused reduction.
+The wall_time_ns object records diagnostic monotonic wall time
 for actual preparation and execution boundaries. The cpu_time_ns object records
 process CPU across all XSH threads at the same boundaries, excluding descendants
 and blocking or scheduled-out time. Parallel CPU may exceed wall time; their
