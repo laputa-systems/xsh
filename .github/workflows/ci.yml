@@ -139,7 +139,7 @@ jobs:
           lock: .github/tools.lock.json
 
       - id: forge
-        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        uses: laputa-systems/buildlib/forge-restore@v0.16.1
         with:
           target: aarch64-unknown-linux-musl-${{ matrix.id }}
 
@@ -231,7 +231,7 @@ jobs:
       # master's, while one a pull request saves serves only that pull request and
       # counts against the repository's 10 GB cache limit, where its gigabytes
       # evicted master's and left later pull requests to build cold.
-      - uses: laputa-systems/buildlib/forge-save@v0.15.0
+      - uses: laputa-systems/buildlib/forge-save@v0.16.1
         if: github.ref == 'refs/heads/master'
         with:
           key: ${{ steps.forge.outputs.key }}
@@ -441,7 +441,7 @@ jobs:
           lock: .github/tools.lock.json
 
       - id: forge
-        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        uses: laputa-systems/buildlib/forge-restore@v0.16.1
         with:
           target: x86_64-unknown-linux-musl
 
@@ -475,7 +475,7 @@ jobs:
           XSH_CI_TEST_PART: ${{ matrix.part }}
         run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
-      - uses: laputa-systems/buildlib/forge-save@v0.15.0
+      - uses: laputa-systems/buildlib/forge-save@v0.16.1
         if: matrix.part == 'rust' && github.ref == 'refs/heads/master'
         with:
           key: ${{ steps.forge.outputs.key }}
