@@ -3787,7 +3787,7 @@ pub(crate) struct ScopedProducerContext {
 
 #[derive(Clone, Debug, Default)]
 struct RuntimeEnv {
-    values: Option<BTreeMap<Vec<u8>, Vec<u8>>>,
+    values: Option<Arc<BTreeMap<Vec<u8>, Vec<u8>>>>,
     par_map_depth: usize,
 }
 
@@ -3797,15 +3797,15 @@ impl RuntimeEnv {
     }
 
     fn from_snapshot(env: BTreeMap<Vec<u8>, Vec<u8>>) -> Self {
-        Self { values: Some(env), par_map_depth: 0 }
+        Self { values: Some(Arc::new(env)), par_map_depth: 0 }
     }
 
     fn snapshot(&mut self) -> &BTreeMap<Vec<u8>, Vec<u8>> {
-        self.snapshot_mut()
+        self.values.get_or_insert_with(|| Arc::new(initial_env()))
     }
 
     fn snapshot_mut(&mut self) -> &mut BTreeMap<Vec<u8>, Vec<u8>> {
-        self.values.get_or_insert_with(initial_env)
+        Arc::make_mut(self.values.get_or_insert_with(|| Arc::new(initial_env())))
     }
 
     fn snapshot_clone(&mut self) -> BTreeMap<Vec<u8>, Vec<u8>> {
@@ -3835,7 +3835,7 @@ impl RuntimeEnv {
     }
 
     fn into_snapshot(self) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        self.values.unwrap_or_else(initial_env)
+        self.values.map_or_else(initial_env, Arc::unwrap_or_clone)
     }
 }
 
@@ -10701,6 +10701,30 @@ mod runtime_env_route_witness_tests {
             assert_eq!(env.get_owned(&name), None);
         }
         assert_eq!(env.get_owned(&ordinary_name), Some(b"visible".to_vec()));
+    }
+
+    #[test]
+    fn cloned_environment_shares_its_entries_until_one_side_writes() {
+        let name = b"XSH_TEST_SHARED_NAME".to_vec();
+        let mut original = RuntimeEnv::from_snapshot(BTreeMap::from([(name.clone(), b"before".to_vec())]));
+        let mut copy = original.clone();
+        let shared = |left: &RuntimeEnv, right: &RuntimeEnv| match (&left.values, &right.values) {
+            (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+            _ => false,
+        };
+        assert!(shared(&original, &copy));
+        assert_eq!(copy.snapshot().get(&name), Some(&b"before".to_vec()));
+        assert_eq!(copy.snapshot_clone().len(), 1);
+        assert!(shared(&original, &copy), "reading must not copy the entries");
+
+        copy.insert(name.clone(), b"after".to_vec());
+        assert!(!shared(&original, &copy));
+        assert_eq!(original.get_owned(&name), Some(b"before".to_vec()));
+        assert_eq!(copy.get_owned(&name), Some(b"after".to_vec()));
+
+        original.insert(b"XSH_TEST_OTHER_NAME".to_vec(), b"x".to_vec());
+        assert_eq!(copy.get_owned(b"XSH_TEST_OTHER_NAME"), None);
+        assert_eq!(copy.into_snapshot().len(), 1);
     }
 }
 

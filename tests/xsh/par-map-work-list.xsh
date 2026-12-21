@@ -124,6 +124,21 @@ test test_each_item_starts_from_the_current_state {
   assert seen[4] == "4:4", seen.join(",")
 }
 
+# The environment an item changes is its own: the next item and the caller see
+# the environment the loop body was dispatched under.
+test test_an_items_environment_is_its_own {
+  let overlay = {XSH_TEST_ITEM_ENV: "caller"}
+  let seen: List[Str] = env (overlay) {
+    [1, 2, 3, 4] |> par-map(jobs: 2) { |n|
+      let before = e"XSH_TEST_ITEM_ENV" ?? "unset"
+      let inside = env ({XSH_TEST_ITEM_ENV: f"item{n}"}) { e"XSH_TEST_ITEM_ENV" ?? "unset" }
+      f"{n}:{before}:{inside ?? "failed"}"
+    }
+  } ?? []
+  assert seen == ["1:caller:item1", "2:caller:item2", "3:caller:item3", "4:caller:item4"], seen.join(",")
+  assert (e"XSH_TEST_ITEM_ENV" ?? "unset") == "unset"
+}
+
 test test_a_par_map_over_a_list_stays_in_input_order {
   var seen: List[Int] = []
   for n in [3, 1, 2] |> par-map(jobs: 3) { |n|
