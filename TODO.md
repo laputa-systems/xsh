@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 551
+Next: 553
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -236,6 +236,23 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Keep current behavior. Use live `defer` for cleanup during unwind, or capture stable state before arming the hook. Revisit only if a consumer must see live state before cancellation and cannot use either approach.
 - **Fix with:** architect
 - **Effort:** M
+
+### XSH-551 · P2 · Concatenating records that hold a proc field passes check but fails to lower
+
+- **Area:** Runtime lowering
+- **Where:** compact indexed build of `ExprBinary` on `List[Record]` whose record type has a `proc` field
+- **Problem:** On release-763c36a8 (Linux x86_64), `xsht check` accepts the program below, but `xsh` fails with `compact.indexed-build ... ExprBinary ... List[Record]`. The same program without the `proc` field prints 4. Found by XMCP's tool registry (laputa-systems/xmcp#8); Big Pile of XSH FB-17.
+
+  ```
+  type T = {name: Str, f: proc(x: Int) -> Int}
+  proc id(x: Int) -> Int { x }
+  let xs = [T(name: f"a{i}", f: id) for i in range(3)]
+  let ys = xs + [T(name: "z", f: id)]
+  print f"{ys.len()}"
+  ```
+- **Recommendation:** Make the indexed build lower list concatenation for records with callable fields, or have the checker reject what lowering cannot run. Add the program above as a runtime test.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
 
@@ -919,3 +936,23 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** architect
 - **Effort:** S
 
+### XSH-552 · P3 · runtime-stats counts freed memory as live for queue-fed par-map
+
+- **Area:** Tooling / runtime statistics
+- **Where:** `xsht runtime-stats` execution accounting (`execution.live_bytes`) for par-map fed by `to_queue()`
+- **Problem:** On release-763c36a8 (Linux x86_64), `xsht runtime-stats --json s.json q.xsh -- 16384` on the script below reports `execution.live_bytes` of 126 MB at exit, about 7.7 KB per item, while plain `xsh` keeps RssAnon at 2.6 MB through 65,536 items (511 MB reported). A par-map over a list of the same items, and a plain loop, report 0. Under runtime-stats a nested `par-map(jobs: 1, settle: true)` variant also grows RSS (3.3 to 9.9 MB over 65k items), which plain xsh does not, so the instrumentation itself retains something. Found while checking XMCP's stdio server for a leak (none: RSS flat at 22-25 MiB over 16,384 calls); Big Pile of XSH FB-18.
+
+  ```
+  let calls = args[0] as Int
+  var seen = 0
+  let first: List[Int] = [0]
+  let queue = first.to_queue()
+  for r in queue |> par-map(jobs: 10) { |i| f"Hello, n{i}!" } {
+    seen += 1
+    if seen < calls { queue.push(seen) }
+  }
+  print f"seen={seen}"
+  ```
+- **Recommendation:** Find where frees on worker threads of a queue-fed par-map escape the execution accounting (likely a cross-thread free or a skipped decrement) and add a runtime-stats test asserting live bytes return to baseline.
+- **Fix with:** root-cause
+- **Effort:** S
