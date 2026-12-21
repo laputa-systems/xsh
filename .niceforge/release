@@ -24,7 +24,10 @@ case "${1:?dist or package}" in
         dev release core
         dev release archive --targets "$target"
         (cd dist && sha256sum -c SHA256SUMS)
-        ls -l dist
+        # forge-release-from-run.xsh publishes only the top-level files of an
+        # artifact, and an upload keeps workspace-relative paths.
+        mv dist/*-release-* .
+        ls -l ./*-release-*
         rm -rf target
         ;;
     *) exit 2 ;;

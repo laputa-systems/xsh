@@ -88,9 +88,7 @@ jobs:
         upload:
           name: dist
           paths:
-            - dist/*
-          exclude:
-            - dist/SHA256SUMS
+            - "*-release-*"
       - id: pack-tools
         name: Archive the XSH runtime and Forge
         if: steps.toolchain.outputs.fresh == 'true'
