@@ -542,12 +542,13 @@ if true {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-382 · P3 · Check a generic function passed to utils.cache through a piped `_` argument or an inferred parameter
+### XSH-382 · P3 · Check inferred callable parameters passed to utils.cache
 
 - **Area:** sema
-- **Where:** src/sema/check/method.rs check_host_callable_arguments; value-pipeline call lowering
-- **Problem:** check_host_callable_arguments skips calls whose first argument comes from a value pipeline (checked_argument is Some), so `render |> utils.cache(_, args)` with a generic render still fails at runtime with 'generic callable has no checked invocation instance'. Likewise `proc k(f) { utils.cache(f, [1]) }` called as `k(render)` fails at runtime: inside `k`, `f` has an inferred type, so refusing it needs a must-be-instantiated constraint applied at the call.
-- **Recommendation:** Run the same generic-callable check on the piped argument, and add a constraint on an inferred callable parameter that reaches utils.cache so its callers must pass an instantiated function.
+- **Where:** `check_host_callable_arguments` in `src/sema/check/method.rs`; inferred callable parameters at their callers
+- **Done:** `273b73fb` added the generic-callable check for the value-pipeline `_` argument. The stdlib regressions cover a generic function and its alias being rejected, and a concrete piped callable succeeding.
+- **Remaining:** An inferred parameter forwarded to `utils.cache`, as in `proc k(f) { utils.cache(f, [1]) }`, must carry the requirement for a checked invocation instance to its callers. The reported `k(render)` case with an uninstantiated generic function is separate from the direct pipe fix.
+- **Recommendation:** Pin the inferred-wrapper failure and a concrete-callable control, then diagnose the unsupported generic at the wrapper call without changing direct or piped callable behavior.
 - **Fix with:** none
 - **Effort:** M
 
