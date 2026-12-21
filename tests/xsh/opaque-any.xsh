@@ -260,6 +260,9 @@ if value is Map[Any] {
   print ${passed(edited).join(",")} ${value.len()}
   let grown = value.set("z", 3)
   print ${passed(grown).join(",")} ${value.len()}
+  var pruned: Map[Any] = value
+  pruned = pruned.remove("a")
+  print ${passed(pruned).join(",")} ${passed(value).join(",")}
   for {key, value: member} in value {
     if member is Map[Any] { print ${key} ${passed(member).join(",")} }
   }
@@ -268,7 +271,7 @@ print ${passed(returned(value)).join(",")} ${returned(3).len()}
 """,
     status: 0,
   )?
-  assert output.stdout == "a,b 2 -1\na,b a,b\na,b\na,b,y 2\na,b,z 2\nb c\na,b 0\n"
+  assert output.stdout == "a,b 2 -1\na,b a,b\na,b\na,b,y 2\na,b,z 2\nb a,b\nb c\na,b 0\n"
 }
 
 test test_map_narrowing_still_checks_member_types { |ctx|
