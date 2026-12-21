@@ -909,15 +909,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-471 · P4 · Keep Python-port text compatibility only where native semantics differ
-
-- **Area:** stdlib · text
-- **Where:** `dev/performance/census.xsh` and Python compatibility in the Code Mode harness
-- **Problem:** XSH now documents and tests `Bytes.decode_lossy()`, `Str.trim_end()`, `Str.ord()`, and `Float.format(precision: …)`. The census still replaces invalid bytes one by one; native lossy decoding instead emits one replacement for a valid prefix of an interrupted multibyte sequence. The Code Mode compatibility trim includes Python's U+001C–U+001F whitespace, which native `trim_end()` does not remove.
-- **Recommendation:** Preserve both observable behaviors unless the owning consumer explicitly changes its output contract. Use the native methods where their behavior already matches.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-476 · P4 · Qualify a native child peak RSS measurement for the consolidation harness
 
 - **Area:** stdlib · process
@@ -952,15 +943,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Where:** `fs.lock` (src/modules/fs.rs); niceforge scripts/test-controller-pilot.xsh works around it with write_new then chmod
 - **Problem:** A script that needs a 0600 lock file must create it with `write_new`, `chmod` it, then lock it, which leaves a window where the file has the umask's mode.
 - **Recommendation:** Add `mode:` to `fs.lock`, applied with O_CREAT so the file is created private.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-539 · P4 · `xsht test` exposes `ctx.xsh_bin` only when CARGO_BIN_EXE_xsh is set
-
-- **Area:** xsht
-- **Where:** xsht test context `ctx.xsh_bin`; niceforge tests/xsh run under a released xsht
-- **Problem:** Consumers running a released xsht outside Cargo cannot get the interpreter path from `ctx.xsh_bin`, so their tests find xsh through their own launcher instead.
-- **Recommendation:** Default `ctx.xsh_bin` to the xsh shipped beside the running xsht (or current_exe's sibling), keeping the environment override.
 - **Fix with:** none
 - **Effort:** S
 
