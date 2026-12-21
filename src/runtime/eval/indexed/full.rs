@@ -15905,6 +15905,13 @@ impl<'a> FullDecoder<'a> {
                     ));
                 }
             }
+            schema::ExprView::Binary { op: BinaryOp::Add, left, right, .. } if matches!(ty, Type::List(_)) => {
+                if fact.function_ref().is_some() {
+                    return Err(IrVerifyError::new("list concatenation carries unrelated contract evidence"));
+                }
+                require_child(left.raw() as usize, &ty)?;
+                require_child(right.raw() as usize, &ty)?;
+            }
             schema::ExprView::ListComp { value, .. } => {
                 let Type::List(item) = &ty else {
                     return Err(IrVerifyError::new("checked list-comprehension fact is not a list"));

@@ -5778,6 +5778,10 @@ impl<'a> ProducerProof<'a> {
                         pending.push((owner, CallableProducer::Expression(value.raw() as usize), path));
                     }
                 }
+                schema::ExprView::Binary { op: super::super::BinaryOp::Add, left, right, .. } if matches!(path.last(), Some(FunctionProjection::Element | FunctionProjection::IterationItem)) => {
+                    pending.push((owner, CallableProducer::Expression(left.raw() as usize), path.clone()));
+                    pending.push((owner, CallableProducer::Expression(right.raw() as usize), path));
+                }
                 schema::ExprView::ListPipeline { .. } => {
                     let len = self.index.owners[&owner].pipeline_stages[&instruction].len();
                     let stage = self.pipeline_stage(&decoder, instruction, len - 1)?;

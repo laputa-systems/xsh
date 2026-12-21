@@ -792,3 +792,43 @@ print $low.min
   assert tail.stdout == "", tail.stdout
   assert "err[compact.indexed-build]" in tail.stderr, tail.stderr
 }
+
+test test_list_concatenation_of_records_holding_callable_fields { |ctx|
+  let ticket = test.expect(
+    ctx,
+    r"""type T = {name: Str, f: proc(x: Int) -> Int}
+proc id(x: Int) -> Int { x }
+let xs = [T(name: f"a{i}", f: id) for i in range(3)]
+let ys = xs + [T(name: "z", f: id)]
+print f"{ys.len()}"
+""",
+    status: 0,
+  )?
+  assert ticket.stdout == "4\n", ticket.stdout
+
+  let called = test.expect(
+    ctx,
+    r"""type T = {name: Str, f: proc(x: Int) -> Int}
+proc id(x: Int) -> Int { x }
+proc dbl(x: Int) -> Int { x * 2 }
+let none: List[T] = []
+let xs = [T(name: "a", f: id)]
+let ys = xs + none + [T(name: "z", f: dbl)] + xs
+for y in ys { print f"{y.name} {y.f(21)}" }
+""",
+    status: 0,
+  )?
+  assert called.stdout == "a 21\nz 42\na 21\n", called.stdout
+
+  let pure_fields = test.expect(
+    ctx,
+    r"""type T = {name: Str, f: pure(x: Int) -> Int}
+pure id(x: Int) -> Int { x }
+let xs = [T(name: "a", f: id)]
+let ys = xs + [T(name: "z", f: id)]
+print f"{ys.len()} {ys[1].f(3)}"
+""",
+    status: 0,
+  )?
+  assert pure_fields.stdout == "2 3\n", pure_fields.stdout
+}
