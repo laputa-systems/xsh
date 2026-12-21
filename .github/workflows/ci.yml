@@ -120,11 +120,18 @@ jobs:
           persist-credentials: false
 
       # The pull overlaps the tool install and the Forge restore.
-      - name: Start pulling the pinned Linux test image
+      - &start-test-image-pull
+        name: Start pulling the pinned Linux test image
         run: |
           mkdir -p .work/ci .work/tmp
           image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+          rm -f .work/ci/pull.status .work/ci/pull.status.tmp
+          (
+            status=0
+            timeout --kill-after=10s 180s docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null || status=$?
+            printf '%s\n' "$status" >.work/ci/pull.status.tmp
+            mv .work/ci/pull.status.tmp .work/ci/pull.status
+          ) >/dev/null 2>&1 </dev/null &
 
       - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
@@ -136,11 +143,25 @@ jobs:
         with:
           target: aarch64-unknown-linux-musl-${{ matrix.id }}
 
-      - name: Wait for the image pull
+      - &wait-test-image-pull
+        name: Wait for the image pull
         run: |
-          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
-          cat .work/ci/pull.log
-          test "$(cat .work/ci/pull.status)" = 0
+          deadline=$((SECONDS + 200))
+          while [ ! -f .work/ci/pull.status ] && (( SECONDS < deadline )); do sleep 1; done
+          if [ -f .work/ci/pull.log ]; then
+            tail -c 8192 .work/ci/pull.log | sed 's/^/image pull: /'
+          fi
+          if [ ! -f .work/ci/pull.status ]; then
+            echo 'Timed out waiting for the image pull result' >&2
+            exit 124
+          fi
+          status=$(cat .work/ci/pull.status)
+          if ! [[ "$status" =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( status > 255 )) ||
+             ! cmp -s .work/ci/pull.status <(printf '%s\n' "$status"); then
+            echo 'Invalid image pull result' >&2
+            exit 1
+          fi
+          exit "$status"
 
       # Cargo compares source times with its build outputs. A fixed time older
       # than every output keeps the build fresh in the jobs that unpack it.
@@ -257,11 +278,7 @@ jobs:
           persist-credentials: false
 
       # The image pull overlaps the downloads and the tool install.
-      - name: Start pulling the pinned Linux test image
-        run: |
-          mkdir -p .work/ci .work/tmp
-          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+      - *start-test-image-pull
 
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -294,11 +311,7 @@ jobs:
           tools: cpython forge
           lock: .github/tools.lock.json
 
-      - name: Wait for the image pull
-        run: |
-          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
-          cat .work/ci/pull.log
-          test "$(cat .work/ci/pull.status)" = 0
+      - *wait-test-image-pull
 
       - name: Allow unprivileged user namespaces
         run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
