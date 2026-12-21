@@ -292,6 +292,7 @@ pub fn begin_worker_stage() -> WorkerStage {
         .expect("worker allocation lock poisoned")
         .active;
     if active {
+        LIVE_BYTES.with(|live| live.set(0));
         begin_stage();
         WORKER_ALLOCATION_SCOPE.with(|scope| scope.set(None));
         WORKER_SCOPE_TRAFFIC

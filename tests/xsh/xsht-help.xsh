@@ -39,3 +39,16 @@ test xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer { |ctx
   let unknown = capture_help(tool, root, ["help", "nope"])?
   assert unknown.status.exited_with(2)
 }
+
+test xsht_runtime_stats_help_distinguishes_thread_traffic_from_process_memory { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let output = capture_help(tool, root, ["runtime-stats", "--help"])?
+  assert output.status.exited_with(0), output.stderr
+  assert output.stderr.is_empty()
+  assert "live_bytes and peak_bytes" in output.stdout
+  assert "saturating thread-local balance" in output.stdout
+  assert "process heap bytes, or RSS" in output.stdout
+  assert "A cross-thread free may be missed or debited" in output.stdout
+  assert "alloc_count and alloc_bytes measure allocation requests" in output.stdout
+}

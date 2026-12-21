@@ -9,3 +9,4 @@ pub(crate) mod signal;
 pub(crate) mod spawn;
 pub mod text_bytes;
 pub mod value;
+pub(crate) mod worker_pool;

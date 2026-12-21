@@ -46,7 +46,7 @@ pub(super) fn handles(op: RuntimeOp) -> bool {
 }
 
 pub(super) fn call(op: RuntimeOp, args: &Args<'_>) -> Result<Value, RuntimeError> {
-    match op {
+    let outcome = match op {
         RuntimeOp::ProcessAffinity => affinity(args),
         RuntimeOp::ProcessSetAffinity => set_affinity(args),
         RuntimeOp::ProcessScheduler => scheduler(args),
@@ -55,7 +55,11 @@ pub(super) fn call(op: RuntimeOp, args: &Args<'_>) -> Result<Value, RuntimeError
         RuntimeOp::ProcessIoPriority => io_priority(args),
         RuntimeOp::ProcessSetIoPriority => set_io_priority(args),
         _ => unreachable!("scheduling primitive expected"),
+    };
+    if matches!(op, RuntimeOp::ProcessSetAffinity | RuntimeOp::ProcessSetScheduler | RuntimeOp::ProcessSetIoPriority) {
+        crate::runtime::worker_pool::retire_idle_threads();
     }
+    outcome
 }
 
 /// The raw pid of a thread-or-process argument; omitted and 0 name the caller.
