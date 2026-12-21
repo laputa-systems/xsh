@@ -1743,6 +1743,69 @@ mod tests {
     }
 
     #[test]
+    fn preparation_run_tail_operands_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let redirect = length / 2;
+            let tail = (0..length)
+                .map(|index| if index == redirect {
+                    "> output.log".to_owned()
+                } else {
+                    format!("word_{index}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            for malformed in [false, true] {
+                let suffix = if malformed { " @" } else { "" };
+                let source = format!("run /bin/true {tail}{suffix}\nassert true\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                assert_eq!(
+                    CHECKS.with(|checks| checks.replace(0)),
+                    (length + usize::from(malformed) - 1) / 256,
+                    "{length}, {malformed}"
+                );
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+                let arena = &instrumented.arena.arena;
+                let first = instrumented.arena.statement_ids().next().expect("run statement");
+                let ArenaStmtKind::Command(cmd_id) = arena.stmt(first).kind else {
+                    panic!("expected command");
+                };
+                let ArenaCommand::Run(run_id) = &arena.command_stmt(cmd_id).command else {
+                    panic!("expected run");
+                };
+                let form = arena.run_form(*run_id);
+                let [segment] = arena.run_segments(form.segments) else {
+                    panic!("expected one run segment");
+                };
+                assert!(!segment.grouped);
+                let operands = arena.run_tail_operands(segment.tail);
+                assert_eq!(operands.len(), length);
+                for (index, operand) in operands.iter().enumerate() {
+                    assert_eq!(matches!(operand, ArenaRunTailOperand::Redirection(_)), index == redirect);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn parses_run_compound_word_and_result_operator() {
         let output =
             Parser::parse_source_arena_only(SourceId::new(0), "run make -j${cpu.count()} ?\n");
