@@ -25,9 +25,10 @@ case "${1:?lint or test}" in
         enter_child_cgroup
         # The Rust plan only. The native corpus needs what the guest lacks:
         # libkrun's socket proxy hides sockets from ss, nc, sock_diag and the
-        # DHCP tests, /proc/modules and /sys/kernel/profiling are absent, and
-        # the sealed checkout has no .git.
-        for part in build-lib build-xsh rust; do
+        # DHCP tests, and /proc/modules and /sys/kernel/profiling are absent.
+        # It and the build-xsh part also read the commit from .git, which the
+        # sealed checkout does not have.
+        for part in build-lib rust; do
             XSH_CI_TEST_PART=$part /opt/xsh/xsh dev/ci_container.xsh -- --test-container
         done
         ;;
