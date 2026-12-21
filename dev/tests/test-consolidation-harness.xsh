@@ -469,6 +469,13 @@ test test_consolidation_exec_replaces_image_environment_and_process { |ctx|
   assert output.read_text()? == f"{child.pid}"
 }
 
+proc signal_fixture_process_missing(pid: Int) [process, error] -> Bool {
+  let probe = process.kill(pid, "0")
+  return false when probe is Ok(_)
+  test.error_kind(probe, "process-missing")
+  true
+}
+
 test test_a_termination_signal_cleans_the_group_of_the_running_child { |ctx|
   let room = arena(ctx, "signal")?
   let wrapper = fp"{room.base}/wrapper.xsh"
@@ -487,23 +494,23 @@ test test_a_termination_signal_cleans_the_group_of_the_running_child { |ctx|
   )
   let started = spawn command
   let handle = started?
-  var waited = 0
-  while ! pids.exists() and waited < 100 {
-    time.sleep(100ms)
-    waited += 1
-  }
-
-  time.sleep(500ms)
+  # Existence only proves the shell opened the file for its first PID.
+  # The second newline means the sleeper's PID has also been published.
+  wait until pids.exists() and pids.read_text()?.split("\n").len() == 3 within 10s every 20ms
   let lines = pids.read_text()?.split("\n")
   let leader = lines[0] as Int
   let sleeper = lines[1] as Int
+  assert leader > 1 and sleeper > 1 and leader != sleeper
+  assert process.group_id(leader)? == leader and process.group_id(sleeper)? == leader
   process.kill(handle.pid, "TERM")
-  let finished = wait handle
-  assert finished?.shell_code()? == 143
+
+  guard let finished = process.wait_timeout([handle], 5s)? else {
+    test.fail("the wrapper did not exit after TERM")
+    return
+  }
+  assert finished.status.shell_code()? == 143
   assert out_path.read_text()? == "" and err_path.read_text()? == ""
-  time.sleep(300ms)
-  assert process.kill(leader, "0") is Err(_)
-  assert process.kill(sleeper, "0") is Err(_)
+  wait until signal_fixture_process_missing(leader) and signal_fixture_process_missing(sleeper) within 5s every 20ms
 }
 
 test test_an_escaped_descendant_holding_the_pipes_rejects_unresolved_cleanup { |ctx|
