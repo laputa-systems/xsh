@@ -2636,7 +2636,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "For fixed decimal precision inside an interpolated string, use value.format(precision: n) within the interpolation. The result is display text, not a lossless numeric serialization contract.",
             &["numeric", "display"],
         )),
-        ("Float", "sqrt" | "pow" | "exp" | "ln" | "log" | "sin" | "cos" | "tan" | "abs") => Some((
+        ("Float", "sqrt" | "pow" | "exp" | "ln" | "log" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs") => Some((
             "Computes a floating-point mathematical function.",
             "Domain errors follow the numeric result contract rather than being hidden as text or status values.",
             &["numeric", "math"],
