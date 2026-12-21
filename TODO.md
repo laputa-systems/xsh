@@ -137,14 +137,6 @@ if true {
 - **Recommendation:** Make the lowered producer for a nested optional field read carry the field's declared proc type, and add a regression that checks and runs the repro. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
 - **Effort:** M
 
-### XSH-560 · P3 · `xsht profile` records nothing that a queue-fed par-map runs
-
-- **Area:** Tooling · profiler
-- **Where:** `xsht profile` with a queue-fed `par-map`
-- **Problem:** Profiling XMCP's stdio server reports only the main-thread loop; every function `perform` runs inside the queue-fed `par-map` is missing, and the header lists "fused par-map/reduce workers" as unobserved. A server whose work runs in a work list cannot be profiled by function; XMCP had to profile a sequential copy (BPOX FB-24).
-- **Recommendation:** Record worker frames into the same profile, attributed per function, or run workers inline under `--profile`.
-- **Effort:** M
-
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
