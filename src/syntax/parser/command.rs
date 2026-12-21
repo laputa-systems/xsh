@@ -335,7 +335,14 @@ impl<'a> Parser<'a> {
                 "expected `)` after grouped run invocation",
             );
         } else {
+            let mut attempted = 0usize;
             while !self.at_run_segment_end() {
+                if attempted != 0 && attempted & 255 == 0
+                    && let Some(checkpoint) = self.nested_preparation_checkpoint
+                {
+                    checkpoint();
+                }
+                attempted += 1;
                 if let Some(redirection) = self.parse_run_redirection_arena_only(arena) {
                     tail.push(ArenaRunTailOperandInput::Redirection(redirection));
                 } else if let Some(arg) = self.parse_command_arg_arena_only(arena) {

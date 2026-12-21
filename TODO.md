@@ -955,15 +955,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-539 · P4 · `xsht test` exposes `ctx.xsh_bin` only when CARGO_BIN_EXE_xsh is set
-
-- **Area:** xsht
-- **Where:** xsht test context `ctx.xsh_bin`; niceforge tests/xsh run under a released xsht
-- **Problem:** Consumers running a released xsht outside Cargo cannot get the interpreter path from `ctx.xsh_bin`, so their tests find xsh through their own launcher instead.
-- **Recommendation:** Default `ctx.xsh_bin` to the xsh shipped beside the running xsht (or current_exe's sibling), keeping the environment override.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-540 · P4 · `FsRoot.mkdir(mode:)` clears an inherited setgid bit
 
 - **Area:** Stdlib, fs
