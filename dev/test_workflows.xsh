@@ -379,13 +379,15 @@ export proc run_unit(ctx: context.Context, spec: contract.CommandSpec) [fs, proc
   }
 }
 
-## Adds a `--skip` to each `test-rust-*` unit for every space-separated
-## libtest filter in `XSH_CI_SKIP`. A CI runner whose machine lacks something
-## a root crate test observes names that test there; GitHub sets none.
+## Adds a `--skip` to each `cargo test` unit of the `xsh` package for every
+## space-separated libtest filter in `XSH_CI_SKIP`. A CI runner whose machine
+## lacks something an `xsh` test observes names that test there; GitHub sets none.
 export proc with_ci_skips(spec: contract.CommandSpec) [env, error] -> Result[contract.CommandSpec, Error] {
   let filters = [filter for filter in env.get_or("XSH_CI_SKIP", "")?.split(" ") if filter != ""]
-  return spec when filters.is_empty() or ! spec.stage.starts_with("test-rust-")
-  var argv = spec.argv
+  let tests_xsh = spec.executable == "cargo" and spec.argv[1] == "test" and "--no-run" not in spec.argv
+    and (range(0, spec.argv.len() - 1) |> any { |index| spec.argv[index] == "-p" and spec.argv[index + 1] == "xsh" })
+  return spec when filters.is_empty() or ! tests_xsh
+  var argv = if "--" in spec.argv { spec.argv } else { [@spec.argv, "--"] }
   for filter in filters {
     argv += ["--skip", filter]
   }
