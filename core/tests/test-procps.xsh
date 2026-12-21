@@ -31,18 +31,14 @@ test test_procps_cli_selects_owned_child { |ctx|
   let ready = test.temp_path(ctx, name: "owned-child.ready")
   let release = test.temp_path(ctx, name: "owned-child.release")
   let fixture = test.temp_file(ctx, name: "owned-child.xsh", contents: bytes.from_text("""
-fp"{args[0]}".write(f"{process.current_pid()?}")
+fp"{args[0]}".write_atomic(f"{process.current_pid()?}")
 let release = fp"{args[1]}"
 while ! release.exists()? { time.sleep(10ms) }
 """))?
   let child = spawn run ${ctx.xsh_bin} $fixture -- $ready $release ?
-  # The marker is written after exec and interpreter naming; observing a process
-  # row alone can catch a command name that changes during program startup.
-  for _ in range(20) {
-    break when ready.exists()
-    time.sleep(10ms)
-  }
-  assert ready.exists()?, "owned child did not announce readiness"
+  # Publish the complete PID after interpreter naming; neither an empty file
+  # nor a process row alone proves the child finished startup.
+  wait until ready.exists() within 5s every 10ms
   assert ready.read_text()?.trim() == f"{child.pid}"
   let owned: List[ProcessEntry] = process.list()? |> where .pid == child.pid |> collect
   assert owned.len() == 1
