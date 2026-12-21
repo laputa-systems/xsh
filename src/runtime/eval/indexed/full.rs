@@ -14998,6 +14998,7 @@ impl<'a> FullDecoder<'a> {
         fact: FullCheckedExprType,
         constant_budget: &mut Option<verify_schemes::SchemeInstantiationBudget>,
         stream_read: &mut dyn FnMut(usize, usize, &Type) -> Result<bool, IrVerifyError>,
+        list_receiver: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
     ) -> Result<(), IrVerifyError> {
         let constant_budget = RefCell::new(constant_budget);
         let ty = self.semantic_type(fact.type_id)?;
@@ -15378,9 +15379,12 @@ impl<'a> FullDecoder<'a> {
                     .into_iter()
                     .map(|argument| argument.raw() as usize)
                     .collect::<Vec<_>>();
-                let Some(receiver_type) =
-                    self.derive_checked_expression_type(receiver.raw() as usize)?
-                else {
+                let receiver = receiver.raw() as usize;
+                let receiver_type = match self.derive_checked_expression_type(receiver)? {
+                    None if name == "to_queue" && args.is_empty() => list_receiver(receiver)?,
+                    known => known,
+                };
+                let Some(receiver_type) = receiver_type else {
                     return Err(IrVerifyError::new(
                         "checked method has no exact receiver type",
                     ));
@@ -15968,11 +15972,12 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn verify_checked_expression_facts(&self) -> Result<(), IrVerifyError> {
-        self.verify_checked_expression_facts_with_stream_reads(&mut |_, _, _| Ok(false))
+        self.verify_checked_expression_facts_with_producers(&mut |_, _, _| Ok(false), &mut |_| Ok(None))
     }
 
-    fn verify_checked_expression_facts_with_stream_reads(&self,
+    fn verify_checked_expression_facts_with_producers(&self,
         stream_read: &mut dyn FnMut(usize, usize, &Type) -> Result<bool, IrVerifyError>,
+        list_receiver: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
     ) -> Result<(), IrVerifyError> {
         let facts = &self.store.checked_expr_types;
         let first = facts
@@ -15983,7 +15988,7 @@ impl<'a> FullDecoder<'a> {
         for fact in &facts[first..last] {
             if !fact.is_contract() { continue; }
             let instruction = fact.instruction as usize;
-            self.verify_checked_expression_producer(instruction, *fact, &mut constant_budget, stream_read)?;
+            self.verify_checked_expression_producer(instruction, *fact, &mut constant_budget, stream_read, list_receiver)?;
         }
         for instruction in self.instruction_range.clone() {
             if self.store.tags[instruction] == FullTag::ExprUInt

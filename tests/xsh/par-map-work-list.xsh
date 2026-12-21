@@ -30,6 +30,35 @@ test test_a_queue_hands_out_items_in_the_order_they_were_pushed {
   assert seen == ["a", "b", "c"]
 }
 
+test test_comprehension_queue_uses_the_projected_element_type { |ctx|
+  let output = test.expect(ctx, r"""let numbers = [n for n in range(3)].to_queue()
+let words = [word for word in ["a", "skip", "c"] if word != "skip"]
+let filtered = words.to_queue()
+for n in numbers { print ${n + 1} }
+for word in filtered { print ${word + "!"} }
+""", status: 0)?
+  assert output.stdout == "1\n2\n3\na!\nc!\n", output.stdout
+}
+
+test test_comprehension_queue_still_rejects_a_mismatched_push { |ctx|
+  test.expect(ctx, r"""let work = [n for n in range(3)].to_queue()
+work.push("not a number")
+""", status: 2, stderr: ["[check.type-mismatch]"])?
+}
+
+test test_other_generic_list_methods_still_accept_comprehensions {
+  let collected = [n for n in range(3)].collect()
+  let selected = [n for n in range(3)].get(1)?
+  let set = [n for n in range(3)].to_set()
+  let pushed = [n for n in range(2)].push(2)
+  let extended = [n for n in range(2)].extend([2])
+  assert collected == [0, 1, 2]
+  assert selected == 1
+  assert 2 in set
+  assert pushed == [0, 1, 2]
+  assert extended == [0, 1, 2]
+}
+
 test test_a_drained_queue_refuses_more_items { |ctx|
   test.expect(ctx, """
 let work = [1].to_queue()
