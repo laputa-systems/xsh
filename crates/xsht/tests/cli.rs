@@ -1485,6 +1485,20 @@ test ordinary_timeout { |ctx| test.timeout(ctx, 40ms); time.sleep(2s) }
         None
     }
 
+    fn diagnostic_excerpt(path: &Path) -> String {
+        use std::io::Read;
+
+        const MAX: usize = 8192;
+        let mut bytes = Vec::new();
+        let result = fs::File::open(path)
+            .and_then(|file| file.take((MAX + 1) as u64).read_to_end(&mut bytes));
+        match result {
+            Ok(_) if bytes.len() <= MAX => String::from_utf8_lossy(&bytes).into_owned(),
+            Ok(_) => format!("{}\n[diagnostic truncated at {MAX} bytes]", String::from_utf8_lossy(&bytes[..MAX])),
+            Err(error) => format!("[unavailable: {error}]"),
+        }
+    }
+
     struct FixtureRunner {
         child: Child,
         fd: OwnedFd,
@@ -1524,6 +1538,15 @@ test ordinary_timeout { |ctx| test.timeout(ctx, 40ms); time.sleep(2s) }
         fn output(&self, status: ExitStatus) -> Output {
             Output { status, stdout: fs::read(&self.stdout).unwrap(), stderr: fs::read(&self.stderr).unwrap() }
         }
+
+        fn diagnostics(&self, events: &Path) -> String {
+            format!(
+                "\nstdout:\n{}\nstderr:\n{}\npublic ledger:\n{}",
+                diagnostic_excerpt(&self.stdout),
+                diagnostic_excerpt(&self.stderr),
+                diagnostic_excerpt(events),
+            )
+        }
     }
 
     impl Drop for FixtureRunner {
@@ -1551,8 +1574,8 @@ test z_never_admitted { assert false, "pending fixture ran" }
         let released = root.path().join("release-peer");
         fs::write(root.path().join("tests/peer::second\nline.xsh"), format!(r#"test unrelated_peer {{
   let released = p{:?}
-  while !released.exists() {{ time.sleep(10ms) }}
-  assert released.exists()
+  while !released.exists()? {{ time.sleep(10ms) }}
+  assert released.exists()?
 }}
 "#, released)).unwrap();
         let ids = [FIRST, ABORT, PENDING, PEER];
@@ -1578,14 +1601,22 @@ test z_never_admitted { assert false, "pending fixture ran" }
                     assert!(!has("case_finished", PEER));
                     break family;
                 }
-                assert!(runner.child.try_wait().unwrap().is_none(), "isolated fixture exited before fault admission");
-                assert!(Instant::now() < deadline, "owned worker family was not admitted before the fixture deadline");
+                if let Some(status) = runner.child.try_wait().unwrap() {
+                    panic!("isolated fixture exited before fault admission ({status}){}", runner.diagnostics(&events));
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "owned worker family was not admitted before the fixture deadline{}",
+                    runner.diagnostics(&events),
+                );
                 thread::sleep(Duration::from_millis(10));
             }
         };
         process::pidfd_send_signal(&ownership[0], Signal::KILL).expect("stop exactly the pinned fixture evaluator");
         fs::write(&released, "").unwrap();
-        let status = runner.wait(Duration::from_secs(8)).expect("owned abort did not drain before the fixture deadline");
+        let status = runner.wait(Duration::from_secs(8)).unwrap_or_else(|| {
+            panic!("owned abort did not drain before the fixture deadline{}", runner.diagnostics(&events))
+        });
         let output = runner.output(status);
         assert_exit(&output, 2);
         let (outcomes, summary) = reconciled_native_events(&events, 2);
