@@ -230,11 +230,11 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 ### XSH-533 · P2 · An `on SIGTERM` hook reads a top-level `var` as of its definition, not its current value
 
-- **Area:** Runtime, signals
+- **Area:** Language design, signals
 - **Where:** signal hook capture of module vars (`on SIGNAL [...]` blocks); found porting niceforge scripts on release 50bcdcc5 and 6e765720
-- **Problem:** With `var flag = false`, then `on SIGTERM [process, time, error] { print f"hook sees {flag}"; exit 7 }`, then `flag = true` and `time.sleep(5s)?`, a SIGTERM during the sleep prints `hook sees false` and exits 7. The hook reads a snapshot taken when it was defined, so cleanup hooks that consult state the main body updates (a child PID, a "deploy started" flag) act on stale values without any error.
-- **Recommendation:** Make hooks read module vars through the same cell main writes, or reject capturing a mutable top-level var in a hook at check time. Add a native test for the repro above.
-- **Fix with:** root-cause
+- **Problem:** The Niceforge use case needs cleanup to see a flag assigned after hook registration. The hook instead sees the registration-time value, as specified in [the signal model](formal/Xsh/Host/SignalShutdown.lean) and tested in [XSH-281](https://github.com/laputa-systems/xsh/pull/527). Outer cleanup can read live bindings. A native witness on release e9147045 confirmed both observations.
+- **Recommendation:** Keep current behavior. Use live `defer` for cleanup during unwind, or capture stable state before arming the hook. Revisit only if a consumer must see live state before cancellation and cannot use either approach.
+- **Fix with:** architect
 - **Effort:** M
 
 ### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
@@ -246,12 +246,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** delete
 - **Effort:** S
 
-### XSH-548 · P3 · Allocator page-geometry tests run only on x86-64 Linux
+### XSH-548 · P3 · Qualify allocator tests on larger-page ARM64 Linux
 
 - **Area:** Allocator, tests
-- **Where:** crates/xsh-allocator/arena.rs purge and record-page tests; crates/xsh-allocator/tests/allocator.rs (`cfg(all(target_os = "linux", target_arch = "x86_64"))`)
-- **Problem:** Page size is read at run time (AT_PAGESZ, sysconf), as the platform policy requires, but the tests that exercise purge and page records are gated to x86-64, so 16 KiB and 64 KiB arm64 Linux kernels are unproven. arm64 Linux is Tier 1.
-- **Recommendation:** Make the gate `target_os = "linux"` and run them in the hosted arm64 Linux job; add one 16 KiB or 64 KiB page kernel run when a host with one is available.
+- **Where:** `crates/xsh-allocator/arena.rs` purge and record-page tests and `crates/xsh-allocator/tests/allocator.rs` residency test
+- **Problem:** [XSH #955](https://github.com/laputa-systems/xsh/pull/955) enabled the tests on Linux ARM64, and all four ran successfully in hosted ARM64 CI. The 16 KiB and 64 KiB geometry is covered by a model, not exercised on a Linux kernel configured with either page size.
+- **Recommendation:** Run the existing allocator unit and residency tests on a 16 KiB or 64 KiB Linux ARM64 kernel when available. Record the actual page size and keep model results separate from kernel results.
 - **Fix with:** none
 - **Effort:** S
 
@@ -914,8 +914,8 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Area:** Stdlib, fs
 - **Where:** `FsRoot.mkdir` mode handling; usr tools/worktree-prepare `private_dir` works around it
-- **Problem:** mkdir(2) under a setgid directory keeps the setgid bit on the new directory; XSH's `mkdir(mode:)` drops it (apparently by applying the mode with chmod afterwards), so group-shared trees lose group inheritance.
-- **Recommendation:** Pass the mode to mkdir(2) and let the umask apply, or preserve S_ISGID when chmodding a directory created under a setgid parent; test under a setgid parent.
-- **Fix with:** none
+- **Problem:** The usr worktree-preparation use case exposed the difference between Linux mkdir inheritance and an explicit exact mode. The existing `FsRoot.mkdir` contract keeps inherited setgid with mode omitted and permits clearing it with explicit mode. Both the inherited setgid and umask controls passed in the Linux ARM64 tests for #955.
+- **Recommendation:** Keep the current API behavior. For inheritance, omit `mode:` and choose the process umask. Revisit only if a consumer needs an explicit permission mask while preserving inherited setgid and cannot use the existing API.
+- **Fix with:** architect
 - **Effort:** S
 
