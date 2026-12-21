@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 558
+Next: 561
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -109,6 +109,31 @@ if true {
   The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Run local inference on nested script blocks as it runs in functions, so the annotation diagnostic fires before lowering.
 - **Effort:** S
+
+### XSH-558 · P2 · Calls and record constructions with container arguments cost 10 to 30 times a scalar call
+
+- **Area:** Runtime · calls
+- **Where:** the call path outside the scalar call plan (`resolve_active_call`, `finish_call_with_cleanup_contexts`, `FullFunctionView::header`, `LoweredValue` clone/drop); record construction
+- **Problem:** Measured with `perf stat -e instructions:u` per iteration on 6c3cd5e9 (master e1b8d6867 in brackets), loop overhead 949: scalar `pure f(n: Int)` 1,312 (1,355); `pure f(m: Map[Any])` 9,998 (11,094); `proc f(n) -> Result[Int]` with `?` 13,198 (14,718); the same proc through a local binding 16,911 (19,197); a three-field record 12,345 (14,029), five fields 18,782 (21,090), five with two defaults 29,430 (34,059); a proc called through a record field 1.9 times the same call by name. XMCP spends about 1.3 million instructions per `tools/call`, mostly in about 30 such calls; it cut 24% only by calling fewer functions. Master is 8–25% slower than the release on these modes. Repros `call-cost.xsh` and `callable-cost.xsh` are in BPOX `docs/feedback-index.md#call-and-construction-cost` (FB-20, FB-21, FB-22).
+- **Recommendation:** Make a call whose arguments are shared containers, and a record construction, cost within a small factor of a scalar call: pass containers by reference count without a deep header copy, and precompute record layouts and defaults. Find the master regression in the same pass.
+- **Fix with:** make-it-fast
+- **Effort:** L
+
+### XSH-559 · P2 · An optional proc field read in a nested if-let passes the checker and fails at run time
+
+- **Area:** Lowering
+- **Where:** `if let w = a.b.c { return f(a, w) }` where `c` is an optional proc field
+- **Problem:** On 6c3cd5e9 and master e1b8d6867, `xsht check` passes and running fails with `compact.indexed-build: indexed IR could not encode 'full_ir_verification': ground producer parameter disagrees with its signature`. Binding the field first (`let found = a.b.c`, then `if let w = found`) runs, and so does removing the record's other `Map[Any]` field. XMCP works around it in `mcp/dispatch.xsh`. The repro is in BPOX `docs/feedback-index.md#optional-proc-field-in-a-nested-if-let` (FB-23). XSH-557 is another checked program that reaches the same internal error.
+- **Recommendation:** Make the lowered producer for a nested optional field read carry the field's declared proc type, and add a regression that checks and runs the repro. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
+- **Effort:** M
+
+### XSH-560 · P3 · `xsht profile` records nothing that a queue-fed par-map runs
+
+- **Area:** Tooling · profiler
+- **Where:** `xsht profile` with a queue-fed `par-map`
+- **Problem:** Profiling XMCP's stdio server reports only the main-thread loop; every function `perform` runs inside the queue-fed `par-map` is missing, and the header lists "fused par-map/reduce workers" as unobserved. A server whose work runs in a work list cannot be profiled by function; XMCP had to profile a sequential copy (BPOX FB-24).
+- **Recommendation:** Record worker frames into the same profile, attributed per function, or run workers inline under `--profile`.
+- **Effort:** M
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
