@@ -1313,3 +1313,417 @@ fn migrated_import_lints_preserve_cli_diagnostics_and_joint_fix() {
     assert!(clean.status.success(), "{clean:?}");
     assert_eq!(super::stderr_before_timing_line("lint", &clean.stderr), "");
 }
+
+#[cfg(target_os = "linux")]
+mod isolated_file_acceptance {
+    use super::{
+        native_event_field, native_event_number, native_event_text, reconciled_native_events,
+    };
+    use rustix::io::Errno;
+    use rustix::process::{self, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions};
+    use std::fs;
+    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, ExitStatus, Output, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use tempfile::TempDir;
+    use xsh::host::json::{self, Value};
+
+    const FIRST: &str = "tests/abort.xsh::a_previous_pass";
+    const ABORT: &str = "tests/abort.xsh::b_owned_evaluator";
+    const PENDING: &str = "tests/abort.xsh::z_never_admitted";
+    const PEER: &str = "tests/peer::second\nline.xsh::unrelated_peer";
+
+    fn fixture() -> TempDir {
+        let root = tempfile::Builder::new().prefix("xsht-i-").tempdir().unwrap();
+        fs::create_dir(root.path().join("tests")).unwrap();
+        fs::create_dir(root.path().join("workers")).unwrap();
+        root
+    }
+
+    fn command(root: &Path, events: &Path, ids: &[&str], isolate: bool) -> Command {
+        let mut cmd = Command::new(test_bin!("xsht"));
+        cmd.current_dir(root).env("TMPDIR", root.join("workers"))
+            .args(["test", "--jobs", "2", "--timeout", "25s", "--events-jsonl"]).arg(events);
+        if isolate { cmd.arg("--isolate-files"); }
+        for id in ids { cmd.args(["--exact-id", id]); }
+        cmd
+    }
+
+    fn linux_capability() -> Result<(), &'static str> {
+        fs::read_to_string("/proc/thread-self/children").map_err(|_| "procfs child metadata")?;
+        let fd = process::pidfd_open(process::getpid(), PidfdFlags::empty()).map_err(|_| "needs pidfds")?;
+        match process::waitid(WaitId::PidFd(fd.as_fd()), WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT | WaitIdOptions::EXITED) {
+            Err(Errno::CHILD) => Ok(()),
+            _ => Err("pidfd-based child waits"),
+        }
+    }
+
+    fn report_unavailable_positive_case(fixture: &str, missing: &str) {
+        // Rust CI must exercise the positive owned-process path; its test
+        // harness can hide stderr from an otherwise successful refusal.
+        let message = format!("{fixture} NOT EXECUTED: this Linux host lacks {missing}");
+        assert_ne!(
+            std::env::var_os("XSH_CI_TEST_PART").as_deref(),
+            Some(std::ffi::OsStr::new("rust")),
+            "{message}; Rust CI requires the positive isolation receipt",
+        );
+        eprintln!("{message}");
+    }
+
+    fn rows(path: &Path) -> Vec<Value> {
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("cannot read fixture's public events: {error}"),
+        };
+        contents.split_inclusive('\n').filter(|line| line.ends_with('\n'))
+            .map(|line| json::parse(line).unwrap()).collect()
+    }
+
+    fn assert_exit(output: &Output, status: i32) {
+        assert_eq!(output.status.code(), Some(status), "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+
+    fn no_admission(root: &Path, events: &Path, ids: &[&str], missing: &str) {
+        let output = command(root, events, ids, true).output().unwrap();
+        assert_exit(&output, 2);
+        assert!(String::from_utf8_lossy(&output.stderr).contains(missing));
+        let (results, summary) = reconciled_native_events(events, 2);
+        assert!(ids.iter().all(|id| results[*id] == "not_executed"));
+        assert!(!rows(events).iter().any(|row| row.get("event").and_then(|v| v.as_str()) == Some("case_started")));
+        assert_eq!(native_event_text(native_event_field(native_event_field(&summary, "reason"), "kind")), "runner_failure");
+        assert!(fs::read_dir(root.join("workers")).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn isolated_files_match_default_exact_outcomes_or_refuse_before_admission() {
+        let root = fixture();
+        fs::write(root.path().join("tests/ordinary.xsh"), r#"test pass { assert true }
+test ordinary_skip { test.skip("known fixture skip") }
+test ordinary_failure { assert false, "known fixture failure" }
+test ordinary_timeout { |ctx| test.timeout(ctx, 40ms); time.sleep(2s) }
+"#).unwrap();
+        fs::write(root.path().join("tests/extra.xsh"), "test peer { assert true }\n").unwrap();
+        let pass = "tests/ordinary.xsh::pass";
+        let peer = "tests/extra.xsh::peer";
+        let cases = [
+            ([pass, peer], 0, "passed"),
+            (["tests/ordinary.xsh::ordinary_skip", peer], 2, "skipped"),
+            (["tests/ordinary.xsh::ordinary_failure", peer], 1, "failed"),
+            (["tests/ordinary.xsh::ordinary_timeout", peer], 1, "timed_out"),
+        ];
+        let capability = linux_capability();
+        for (index, (ids, status, result)) in cases.into_iter().enumerate() {
+            let default_events = root.path().join(format!("default-{index}.jsonl"));
+            let output = command(root.path(), &default_events, &ids, false).output().unwrap();
+            assert_exit(&output, status);
+            let (ordinary, _) = reconciled_native_events(&default_events, status as u64);
+            assert_eq!(ordinary[ids[0]], result);
+            assert_eq!(ordinary[ids[1]], "passed");
+            let isolated_events = root.path().join(format!("isolated-{index}.jsonl"));
+            match capability {
+                Err(missing) => no_admission(root.path(), &isolated_events, &ids, missing),
+                Ok(()) => {
+                    let output = command(root.path(), &isolated_events, &ids, true).output().unwrap();
+                    assert_exit(&output, status);
+                    let (isolated, _) = reconciled_native_events(&isolated_events, status as u64);
+                    assert_eq!(isolated, ordinary);
+                    if result == "timed_out" {
+                        let receipt = rows(&isolated_events).into_iter()
+                            .find(|row| row.get("outcome").and_then(|v| v.as_str()) == Some("timed_out")).unwrap();
+                        assert_eq!(native_event_text(native_event_field(native_event_field(&receipt, "reason"), "limit")), "40ms");
+                    }
+                }
+            }
+        }
+    }
+
+    fn children_of(pid: Pid) -> Vec<Pid> {
+        let mut children = Vec::new();
+        let path = format!("/proc/{}/task", pid.as_raw_nonzero());
+        let Ok(threads) = fs::read_dir(path) else { return children; };
+        for thread in threads.flatten() {
+            let Ok(text) = fs::read_to_string(thread.path().join("children")) else { continue; };
+            children.extend(text.split_ascii_whitespace().filter_map(|pid| {
+                pid.parse::<i32>().ok().and_then(Pid::from_raw)
+            }));
+        }
+        children
+    }
+
+    fn pinned_pid(fd: &OwnedFd) -> i32 {
+        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).unwrap();
+        info.lines().find_map(|line| line.strip_prefix("Pid:")).unwrap().trim().parse().unwrap()
+    }
+
+    fn pin_owned_child(parent: Pid, child: Pid) -> Option<OwnedFd> {
+        if !children_of(parent).contains(&child) { return None; }
+        let fd = process::pidfd_open(child, PidfdFlags::empty()).ok()?;
+        if pinned_pid(&fd) != child.as_raw_nonzero().get() || !children_of(parent).contains(&child) {
+            return None;
+        }
+        Some(fd)
+    }
+
+    fn pinned_family(root: &Path, runner: Pid) -> Option<[OwnedFd; 3]> {
+        for entry in fs::read_dir(root.join("workers")).ok()?.flatten() {
+            let directory = entry.path();
+            let Ok(selection) = fs::read_to_string(directory.join("ids.json")) else { continue; };
+            let parsed = json::parse(&selection).ok()?;
+            if !parsed.as_seq()?.iter().map(|v| v.as_str()).eq([Some(FIRST), Some(ABORT), Some(PENDING)]) {
+                continue;
+            }
+            let worker = fs::read_to_string(directory.join("worker.pid")).ok()?
+                .parse::<i32>().ok().and_then(Pid::from_raw)?;
+            let supervisor = children_of(runner).into_iter().find(|pid| children_of(*pid).contains(&worker))?;
+            // Bracket opening the evaluator's pidfd with the parent check,
+            // and pin its ordinary nested test.run_script child and sleep.
+            let supervisor_fd = pin_owned_child(runner, supervisor)?;
+            let evaluator = pin_owned_child(supervisor, worker)?;
+            let script = children_of(worker).into_iter().next()?;
+            let script_fd = pin_owned_child(worker, script)?;
+            let sleep = children_of(script).into_iter().next()?;
+            let sleep_fd = pin_owned_child(script, sleep)?;
+            if pinned_pid(&supervisor_fd) != supervisor.as_raw_nonzero().get()
+                || !children_of(runner).contains(&supervisor) || !children_of(supervisor).contains(&worker)
+            {
+                return None;
+            }
+            return Some([evaluator, script_fd, sleep_fd]);
+        }
+        None
+    }
+
+    fn diagnostic_excerpt(path: &Path) -> String {
+        use std::io::Read;
+
+        const MAX: usize = 8192;
+        let mut bytes = Vec::new();
+        let result = fs::File::open(path)
+            .and_then(|file| file.take((MAX + 1) as u64).read_to_end(&mut bytes));
+        match result {
+            Ok(_) if bytes.len() <= MAX => String::from_utf8_lossy(&bytes).into_owned(),
+            Ok(_) => format!("{}\n[diagnostic truncated at {MAX} bytes]", String::from_utf8_lossy(&bytes[..MAX])),
+            Err(error) => format!("[unavailable: {error}]"),
+        }
+    }
+
+    struct FixtureRunner {
+        child: Child,
+        fd: OwnedFd,
+        stdout: PathBuf,
+        stderr: PathBuf,
+    }
+
+    impl FixtureRunner {
+        fn start(mut command: Command, root: &Path) -> Self {
+            let stdout = root.join("aborted.stdout");
+            let stderr = root.join("aborted.stderr");
+            let mut child = command.stdout(Stdio::from(fs::File::create(&stdout).unwrap()))
+                .stderr(Stdio::from(fs::File::create(&stderr).unwrap())).spawn().unwrap();
+            let fd = match process::pidfd_open(Pid::from_child(&child), PidfdFlags::empty()) {
+                Ok(fd) => fd,
+                Err(error) => {
+                    let _ = child.kill();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < deadline && child.try_wait().is_ok_and(|status| status.is_none()) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    panic!("cannot pin owned fixture runner: {error}");
+                }
+            };
+            Self { child, fd, stdout, stderr }
+        }
+
+        fn wait(&mut self, cap: Duration) -> Option<ExitStatus> {
+            let deadline = Instant::now() + cap;
+            while Instant::now() < deadline {
+                if let Some(status) = self.child.try_wait().unwrap() { return Some(status); }
+                thread::sleep(Duration::from_millis(10));
+            }
+            None
+        }
+
+        fn output(&self, status: ExitStatus) -> Output {
+            Output { status, stdout: fs::read(&self.stdout).unwrap(), stderr: fs::read(&self.stderr).unwrap() }
+        }
+
+        fn diagnostics(&self, events: &Path) -> String {
+            format!(
+                "\nstdout:\n{}\nstderr:\n{}\npublic ledger:\n{}",
+                diagnostic_excerpt(&self.stdout),
+                diagnostic_excerpt(&self.stderr),
+                diagnostic_excerpt(events),
+            )
+        }
+    }
+
+    impl Drop for FixtureRunner {
+        fn drop(&mut self) {
+            if self.child.try_wait().is_ok_and(|status| status.is_some()) { return; }
+            let _ = process::pidfd_send_signal(&self.fd, Signal::TERM);
+            if self.wait(Duration::from_secs(8)).is_none() {
+                let _ = process::pidfd_send_signal(&self.fd, Signal::KILL);
+                let _ = self.wait(Duration::from_secs(2));
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_files_reap_fixture_owned_abort_and_finish_peer_on_capable_linux() {
+        let root = fixture();
+        let events = root.path().join("abort.jsonl");
+        fs::write(root.path().join("tests/abort.xsh"), r#"test a_previous_pass { assert true }
+test b_owned_evaluator { |ctx|
+  let output = test.run_script(ctx, "run sleep 30\nprint \"nested sleeper finished\"", [])?
+  assert output.success
+}
+test z_never_admitted { assert false, "pending fixture ran" }
+"#).unwrap();
+        let released = root.path().join("release-peer");
+        fs::write(root.path().join("tests/peer::second\nline.xsh"), format!(r#"test unrelated_peer {{
+  let released = p{:?}
+  while !released.exists()? {{ time.sleep(10ms) }}
+  assert released.exists()?
+}}
+"#, released)).unwrap();
+        let ids = [FIRST, ABORT, PENDING, PEER];
+        if let Err(missing) = linux_capability() {
+            report_unavailable_positive_case("fixture-owned evaluator abort", missing);
+            no_admission(root.path(), &events, &ids, missing);
+            return;
+        }
+
+        let mut runner = FixtureRunner::start(command(root.path(), &events, &ids, true), root.path());
+        let ownership = {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let event_rows = rows(&events);
+                let has = |event, id| event_rows.iter().any(|row| {
+                    row.get("event").and_then(|v| v.as_str()) == Some(event)
+                        && row.get("case_id").and_then(|v| v.as_str()) == Some(id)
+                });
+                if has("case_finished", FIRST) && has("case_started", ABORT) && has("case_started", PEER)
+                    && let Some(family) = pinned_family(root.path(), Pid::from_child(&runner.child))
+                {
+                    assert!(!has("case_started", PENDING));
+                    assert!(!has("case_finished", PEER));
+                    break family;
+                }
+                if let Some(status) = runner.child.try_wait().unwrap() {
+                    panic!("isolated fixture exited before fault admission ({status}){}", runner.diagnostics(&events));
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "owned worker family was not admitted before the fixture deadline{}",
+                    runner.diagnostics(&events),
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        process::pidfd_send_signal(&ownership[0], Signal::KILL).expect("stop exactly the pinned fixture evaluator");
+        fs::write(&released, "").unwrap();
+        let status = runner.wait(Duration::from_secs(8)).unwrap_or_else(|| {
+            panic!("owned abort did not drain before the fixture deadline{}", runner.diagnostics(&events))
+        });
+        let output = runner.output(status);
+        assert_exit(&output, 2);
+        let (outcomes, summary) = reconciled_native_events(&events, 2);
+        assert_eq!(outcomes[FIRST], "passed");
+        assert_eq!(outcomes[ABORT], "failed");
+        assert_eq!(outcomes[PENDING], "not_executed");
+        assert_eq!(outcomes[PEER], "passed");
+        let abort = rows(&events).into_iter().find(|row| {
+            row.get("event").and_then(|v| v.as_str()) == Some("case_finished")
+                && row.get("case_id").and_then(|v| v.as_str()) == Some(ABORT)
+        }).unwrap();
+        assert_eq!(native_event_text(native_event_field(native_event_field(&abort, "reason"), "kind")), "missing_result");
+        assert_eq!(native_event_text(native_event_field(native_event_field(&summary, "reason"), "kind")), "runner_failure");
+        assert_eq!(native_event_number(native_event_field(&summary, "completed")), 4);
+        assert!(ownership.iter().all(|fd| pinned_pid(fd) == -1), "the evaluator or an owned descendant was not reaped");
+        assert!(fs::read_dir(root.path().join("workers")).unwrap().next().is_none(), "private worker state was not cleaned");
+    }
+
+    #[test]
+    fn isolated_files_forward_one_owned_foreground_interrupt_and_run_defer() {
+        use std::os::unix::process::CommandExt;
+
+        let root = fixture();
+        let events = root.path().join("foreground.jsonl");
+        let deferred = root.path().join("foreground-defer");
+        fs::write(root.path().join("tests/abort.xsh"), format!(r#"test a_previous_pass {{ assert true }}
+test b_owned_evaluator {{ |ctx|
+  defer p{:?}.write("finalized")?
+  let output = test.run_script(ctx, "run sleep 30\nprint \"nested sleeper finished\"", [])?
+  assert output.success
+}}
+test z_never_admitted {{ assert false, "pending fixture ran" }}
+"#, deferred)).unwrap();
+        fs::write(root.path().join("tests/peer::second\nline.xsh"), "test unrelated_peer { assert true }\n").unwrap();
+        let ids = [FIRST, ABORT, PENDING, PEER];
+        if let Err(missing) = linux_capability() {
+            report_unavailable_positive_case("owned foreground-group interrupt", missing);
+            no_admission(root.path(), &events, &ids, missing);
+            return;
+        }
+
+        // This is our private fixture group, never the invoking shell's
+        // foreground/session group. Only the product's outer CLI goes here.
+        let mut cmd = command(root.path(), &events, &ids, true);
+        cmd.process_group(0);
+        let mut runner = FixtureRunner::start(cmd, root.path());
+        let group = Pid::from_child(&runner.child);
+        let owned = {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let current = rows(&events);
+                let has = |event, id| current.iter().any(|row| {
+                    row.get("event").and_then(|v| v.as_str()) == Some(event)
+                        && row.get("case_id").and_then(|v| v.as_str()) == Some(id)
+                });
+                if has("case_finished", FIRST) && has("case_started", ABORT) && has("case_finished", PEER)
+                    && let Some(family) = pinned_family(root.path(), group)
+                {
+                    assert!(!has("case_started", PENDING));
+                    break family;
+                }
+                if let Some(status) = runner.child.try_wait().unwrap() {
+                    panic!("foreground fixture exited before interrupt ({status}){}", runner.diagnostics(&events));
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "foreground fixture did not reach owned evaluator admission{}",
+                    runner.diagnostics(&events),
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert!(!deferred.exists(), "the evaluator completed its defer before the interrupt");
+        assert_eq!(pinned_pid(&runner.fd), group.as_raw_nonzero().get());
+        assert_eq!(process::getpgid(Some(group)).unwrap(), group);
+        assert_ne!(group, process::getpgrp(), "never signal the invoking test process group");
+        let evaluator = Pid::from_raw(pinned_pid(&owned[0])).expect("pinned evaluator is still live");
+        assert_ne!(process::getpgid(Some(evaluator)).unwrap(), group, "the evaluator must not receive terminal INT directly");
+
+        process::kill_process_group(group, Signal::INT).expect("interrupt only the fixture CLI group");
+        let status = runner.wait(Duration::from_secs(8)).unwrap_or_else(|| {
+            panic!("owned foreground cancellation did not drain{}", runner.diagnostics(&events))
+        });
+        let output = runner.output(status);
+        assert_exit(&output, 130);
+        let (outcomes, summary) = reconciled_native_events(&events, 130);
+        assert_eq!(outcomes[FIRST], "passed");
+        assert_eq!(outcomes[ABORT], "cancelled");
+        assert_eq!(outcomes[PENDING], "not_executed");
+        assert_eq!(outcomes[PEER], "passed");
+        assert_eq!(native_event_text(native_event_field(native_event_field(&summary, "reason"), "kind")), "cancellation");
+        assert_eq!(fs::read_to_string(&deferred).unwrap(), "finalized");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("test result: CANCELLED. 2 passed; 0 failed; 0 skipped"), "{stdout}");
+        assert!(owned.iter().all(|fd| pinned_pid(fd) == -1), "an owned foreground process was not reaped");
+        assert!(fs::read_dir(root.path().join("workers")).unwrap().next().is_none(), "private worker state was not cleaned");
+    }
+}
