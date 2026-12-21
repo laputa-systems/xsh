@@ -1589,8 +1589,8 @@ test z_never_admitted { assert false, "pending fixture ran" }
         let ownership = {
             let deadline = Instant::now() + Duration::from_secs(12);
             loop {
-                let events = rows(&events);
-                let has = |event, id| events.iter().any(|row| {
+                let event_rows = rows(&events);
+                let has = |event, id| event_rows.iter().any(|row| {
                     row.get("event").and_then(|v| v.as_str()) == Some(event)
                         && row.get("case_id").and_then(|v| v.as_str()) == Some(id)
                 });
