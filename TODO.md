@@ -516,15 +516,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-### XSH-426 · P3 · A decoded JSON object matches `Map[Any]` but cannot be changed as one
-
-- **Area:** Runtime, stdlib JSON
-- **Where:** `json.decode` object values (`Record`) against `is Map[Any]`, index assignment and `Map.remove`
-- **Problem:** A decoded JSON object passes `is Map[Any]`, and the checker accepts it as a `var m: Map[Any]`. Then `m["c"] = "y"` fails at run time (`assignment path requires a compatible collection`), and `m = m.remove("c")` stops the build with `compact.indexed-build: ... checked value input disagrees with its contract`. `Record` has only `get` and `keys`, so a script cannot change a decoded document: the inventory tests write the changed document as JSON text and decode it again (`rewritten` in `formal/tests/scripts/test-check-inventory.xsh`). Repro: `let v = json.decode("{\"c\": \"x\"}")?; if v is Map[Any] { var m: Map[Any] = v; m["c"] = "y"; print json.encode(m)? }`.
-- **Recommendation:** Decide whether a decoded object is a `Map[Any]`. If it is, make assignment and `remove` work on it; if it is not, make `is Map[Any]` false for it and add a `Record` update (`with`/`without`). Add a native test that edits a decoded document.
-- **Fix with:** make-invalid-states-unrepresentable
-- **Effort:** M
-
 ### XSH-437 · P3 · A consumer defect test expects a stale rejection message
 
 - **Area:** Runtime verifier tests
