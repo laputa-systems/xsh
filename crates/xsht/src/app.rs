@@ -48,13 +48,6 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    #[cfg(feature = "native-tests")]
-    if args.first().is_some_and(|arg| arg == "test" || arg == "__test-file-worker")
-        && let Err(error) = install_test_cancellation_signal_handlers()
-    {
-        eprintln!("xsht: failed to install signal handlers: {error}");
-        return ExitCode::from(2);
-    }
     match parse_tool(args) {
         Ok(Command::Help(text) | Command::Text(text)) => {
             print!("{text}");
@@ -87,12 +80,25 @@ pub fn main() -> ExitCode {
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
         Ok(Command::Profile { options }) => finish_command(|| profile_script(options)),
         Ok(Command::Api { options }) => finish_command(|| api_command(&options)),
-        Ok(Command::Test { options }) => finish_command(|| test_scripts(options)),
+        Ok(Command::Test { options }) => {
+            // The isolation parent drains supervised workers even after a
+            // repeated interruption. Its private test worker still uses the
+            // normal native test cancellation behavior.
+            #[cfg(feature = "native-tests")]
+            if !options.isolate_files && let Err(error) = install_test_cancellation_signal_handlers() {
+                eprintln!("xsht: failed to install signal handlers: {error}");
+                return ExitCode::from(2);
+            }
+            finish_command(|| test_scripts(options))
+        }
         #[cfg(all(feature = "native-tests", target_os = "linux"))]
         Ok(Command::TestFileSupervisor { directory, timeout, parent }) => {
             match crate::xsht::test::supervise_test_file(&directory, timeout, parent) {
                 Ok(status) => ExitCode::from(status),
-                Err(error) => { eprintln!("xsht: {error}"); ExitCode::from(125) }
+                Err(error) => {
+                    eprintln!("xsht: {}", error.detail());
+                    ExitCode::from(error.exit_code())
+                }
             }
         }
         Ok(Command::Grep { pattern, files }) => finish_command(|| grep_scripts(&pattern, &files)),

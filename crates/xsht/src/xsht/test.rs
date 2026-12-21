@@ -236,6 +236,16 @@ fn duration_ns(duration: Duration) -> Result<xsh::host::json::Value, String> {
     u64::try_from(duration.as_nanos()).map(json_number).map_err(|_| "test duration exceeds the schema-1 nanosecond range".to_owned())
 }
 
+fn test_event_record(run_id: &str, event: &'static str, fields: impl IntoIterator<Item = (&'static str, xsh::host::json::Value)>) -> xsh::host::json::Value {
+    let mut record = BTreeMap::from([
+        ("schema".to_owned(), json_number(1)),
+        ("run_id".to_owned(), json_string(run_id)),
+        ("event".to_owned(), json_string(event)),
+    ]);
+    record.extend(fields.into_iter().map(|(key, value)| (key.to_owned(), value)));
+    record.into_iter().collect()
+}
+
 impl TestRunLedger {
     fn new(run_id: &str, ids: impl IntoIterator<Item = String>, path: Option<&Path>, workers: usize) -> Result<Self, String> {
         let mut cases = BTreeMap::new();
@@ -258,19 +268,15 @@ impl TestRunLedger {
     }
 
     fn emit(output: &mut EventOutput, run_id: &str, event: &'static str, fields: impl IntoIterator<Item = (&'static str, xsh::host::json::Value)>) -> Result<(), String> {
-        let mut record = BTreeMap::from([
-            ("schema".to_owned(), json_number(1)),
-            ("run_id".to_owned(), json_string(run_id)),
-            ("event".to_owned(), json_string(event)),
-        ]);
-        record.extend(fields.into_iter().map(|(key, value)| (key.to_owned(), value)));
+        if matches!(output, EventOutput::Disabled) { return Ok(()); }
+        let record = test_event_record(run_id, event, fields);
         match output {
             #[cfg(target_os = "linux")]
-            EventOutput::Worker(stream) => file_isolation::write_receipt(stream, &record.into_iter().collect()),
+            EventOutput::Worker(stream) => file_isolation::write_receipt(stream, &record),
             EventOutput::Disabled => Ok(()),
             EventOutput::Failed(message) => Err(message.clone()),
             EventOutput::Open(file) => {
-                let line = xsh::host::json::encode(&record.into_iter().collect())?;
+                let line = xsh::host::json::encode(&record)?;
                 if let Err(error) = file.write_all(line.as_bytes()).and_then(|()| file.write_all(b"\n")).and_then(|()| file.flush()) {
                     let message = format!("cannot write test events: {error}");
                     *output = EventOutput::Failed(message.clone());
@@ -302,10 +308,15 @@ impl TestRunLedger {
         };
         #[cfg(target_os = "linux")]
         if matches!(self.output, EventOutput::Worker(_)) {
-            return self.finish_case_fields(id, terminal, outcome.duration, outcome.kind.reason(), [
+            let mut extra = vec![
                 ("captured_stdout", json_string(file_isolation::bounded_output(&outcome.stdout))),
                 ("captured_stderr", json_string(file_isolation::bounded_output(&outcome.stderr))),
-            ]);
+            ];
+            if let TestOutcomeKind::TimedOut { limit, .. } = &outcome.kind {
+                extra.push(("limit_seconds", json_number(limit.as_secs())));
+                extra.push(("limit_subsec_nanos", json_number(u64::from(limit.subsec_nanos()))));
+            }
+            return self.finish_case_fields(id, terminal, outcome.duration, outcome.kind.reason(), extra);
         }
         self.finish_case(id, terminal, outcome.duration, outcome.kind.reason())
     }
@@ -684,7 +695,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     };
     #[cfg(target_os = "linux")]
     let run_result = if options.isolate_files {
-        file_isolation::run_files(cases, &options, &mut on_event)
+        let results = file_isolation::run_files(cases, &options, &mut on_event);
+        if let Some(error) = results.cleanup { cleanup_error.get_or_insert(error); }
+        results.runner.map_or(Ok(()), Err)
     } else {
         run_test_cases(cases, &run_id, &options, route_witness.as_ref(), &mut on_event)
     };

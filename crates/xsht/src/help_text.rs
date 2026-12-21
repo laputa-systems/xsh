@@ -423,9 +423,12 @@ or under the config's `test_roots` (see `xsht help config`). It does not take
 trace options. Selected declarations of one source module share one prepared
 program. On Linux, `--isolate-files` runs each file in an exact ID set in a
 separate, serial worker. A stopped worker leaves an incomplete result, but
-other files can finish. Isolation requires a finite timeout, procfs and
-pidfds. It cannot be combined with listing, coverage, fail-fast, live output
-or keeping test temp files.
+other files can finish. Isolation requires a finite timeout, procfs and pidfds.
+The file worker is capped at the command's timeout multiplied by its test
+count, plus startup and bounded cleanup. A shorter per-test timeout still
+applies; a longer override cannot extend the file worker's cap. Isolation
+cannot be combined with listing, coverage, fail-fast, live output or keeping
+test temp files.
 "#,
     },
     HelpSection {
