@@ -41,6 +41,8 @@ pub(crate) mod test {
         pub(crate) list_json: bool,
         pub(crate) exact: bool,
         pub(crate) exact_ids: Vec<String>,
+        pub(crate) isolate_files: bool,
+        pub(crate) worker_socket: Option<std::path::PathBuf>,
         pub(crate) exact_ids_file: Option<std::path::PathBuf>,
         pub(crate) events_jsonl: Option<std::path::PathBuf>,
         pub(crate) progress: bool,

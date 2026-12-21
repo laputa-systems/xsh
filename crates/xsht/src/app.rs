@@ -48,13 +48,6 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    #[cfg(feature = "native-tests")]
-    if args.first().is_some_and(|arg| arg == "test")
-        && let Err(error) = install_test_cancellation_signal_handlers()
-    {
-        eprintln!("xsht: failed to install signal handlers: {error}");
-        return ExitCode::from(2);
-    }
     match parse_tool(args) {
         Ok(Command::Help(text) | Command::Text(text)) => {
             print!("{text}");
@@ -87,7 +80,27 @@ pub fn main() -> ExitCode {
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
         Ok(Command::Profile { options }) => finish_command(|| profile_script(options)),
         Ok(Command::Api { options }) => finish_command(|| api_command(&options)),
-        Ok(Command::Test { options }) => finish_command(|| test_scripts(options)),
+        Ok(Command::Test { options }) => {
+            // The isolation parent drains supervised workers even after a
+            // repeated interruption. Its private test worker still uses the
+            // normal native test cancellation behavior.
+            #[cfg(feature = "native-tests")]
+            if !options.isolate_files && let Err(error) = install_test_cancellation_signal_handlers() {
+                eprintln!("xsht: failed to install signal handlers: {error}");
+                return ExitCode::from(2);
+            }
+            finish_command(|| test_scripts(options))
+        }
+        #[cfg(all(feature = "native-tests", target_os = "linux"))]
+        Ok(Command::TestFileSupervisor { directory, timeout, parent }) => {
+            match crate::xsht::test::supervise_test_file(&directory, timeout, parent) {
+                Ok(status) => ExitCode::from(status),
+                Err(error) => {
+                    eprintln!("xsht: {}", error.detail());
+                    ExitCode::from(error.exit_code())
+                }
+            }
+        }
         Ok(Command::Grep { pattern, files }) => finish_command(|| grep_scripts(&pattern, &files)),
         Ok(Command::Refactor {
             pattern,
@@ -163,6 +176,8 @@ enum Command {
     Test {
         options: TestOptions,
     },
+    #[cfg(all(feature = "native-tests", target_os = "linux"))]
+    TestFileSupervisor { directory: std::path::PathBuf, timeout: std::time::Duration, parent: rustix::process::Pid },
     Grep {
         pattern: String,
         files: Vec<String>,
@@ -206,6 +221,25 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
         "api" => parse_api(&args[1..]),
         "ir-tags" => parse_ir_tags(&args[1..]),
         "test" => parse_test(&args[1..]),
+        #[cfg(all(feature = "native-tests", target_os = "linux"))]
+        "__test-file-worker" => {
+            let Some(socket) = args.get(1) else { return Err("missing file worker socket".into()); };
+            match parse_test(&args[2..])? {
+                Command::Test { mut options } => {
+                    if options.isolate_files { return Err("a file worker cannot itself isolate files".into()); }
+                    options.worker_socket = Some(socket.into());
+                    Ok(Command::Test { options })
+                }
+                _ => Err("invalid file worker request".into()),
+            }
+        }
+        #[cfg(all(feature = "native-tests", target_os = "linux"))]
+        "__test-file-supervisor" => {
+            let [_, directory, timeout, parent] = args.as_slice() else { return Err("invalid file supervisor request".into()); };
+            let timeout = parse_test_timeout(timeout)?.ok_or("file supervisor timeout must be finite")?;
+            let parent = parent.parse::<i32>().ok().and_then(rustix::process::Pid::from_raw).ok_or("invalid file supervisor parent")?;
+            Ok(Command::TestFileSupervisor { directory: directory.into(), timeout, parent })
+        }
         "grep" => parse_grep(&args[1..]),
         "refactor" => parse_refactor(&args[1..]),
         #[cfg(feature = "native-tests")]
@@ -438,6 +472,8 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
                 list_json,
                 exact,
                 exact_ids,
+                isolate_files: parsed.flag("--isolate-files"),
+                worker_socket: None,
                 exact_ids_file,
                 events_jsonl,
                 progress: parsed.flag("--progress"),

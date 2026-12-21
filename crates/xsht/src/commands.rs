@@ -635,6 +635,12 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 description: "Select exact test IDs from a nonempty JSON string array (cannot combine with FILTER, --exact, or --exact-id)",
             },
             OptionSpec {
+                names: &["--isolate-files"],
+                arg: OptionArg::Flag,
+                repeatable: false,
+                description: "Run each exact-selected test file in its own Linux worker",
+            },
+            OptionSpec {
                 names: &["--progress"],
                 arg: OptionArg::Flag,
                 repeatable: false,
