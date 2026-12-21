@@ -204,7 +204,27 @@ proc check_publication_growth(ctx: TestContext, source: Str) [fs, process, error
       yield cost.bytes
     }
   }
-  assert allocated[1] < allocated[0] * 8, f"4x the appends allocated {allocated[1]} vs {allocated[0]} bytes"
+  assert allocated[1] < allocated[0] * 8, f"4x the iterations allocated {allocated[1]} vs {allocated[0]} bytes"
+}
+
+test test_reading_an_inline_enum_list_scales_linearly { |ctx|
+  check_publication_growth(ctx, r"""enum Rows { Empty, Loaded(List[Int]) }
+type State = {rows: Rows}
+pure read(state: State, index: Int) -> Result[Int] {
+  match state.rows {
+    Empty => Ok(-1)
+    Loaded(items) => items.get(index)
+  }
+}
+let n = SIZE
+var state = State(.Empty)
+state.rows = .Loaded([i for i in range(n)])
+var count = 0
+for i in range(n) {
+  if read(state, i)? == i { count += 1 }
+}
+print $count
+""")
 }
 
 test test_published_slices_share_large_backing { |ctx|

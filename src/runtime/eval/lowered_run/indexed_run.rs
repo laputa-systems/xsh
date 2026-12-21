@@ -1051,8 +1051,11 @@ pub(super) fn indexed_tag_value(
     type_name: Name,
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
     name: Arc<str>,
-    fields: Vec<LoweredValue>,
+    mut fields: Vec<LoweredValue>,
 ) -> LoweredValue {
+    for field in &mut fields {
+        lowered_freeze_large_slot_list(field);
+    }
     LoweredValue::Tag(Box::new(LoweredTagValue {
         type_name,
         wire,
