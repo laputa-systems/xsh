@@ -697,7 +697,7 @@ mod system {
     }
 
     #[test]
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(bun_debug)))]
+    #[cfg(all(target_os = "linux", not(bun_debug)))]
     fn an_untouched_buffer_of_16_kib_is_not_resident() {
         let (size, mut arena) = (64 * MIB, None);
         let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
