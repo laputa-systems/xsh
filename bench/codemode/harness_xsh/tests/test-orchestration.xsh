@@ -31,7 +31,7 @@ proc scripted(author: trial.Author, prompt: Str, index: Int, cell: trial.Cell, d
   }
   let code = match author {
     trial.Replay(lines) => lines[index]
-    trial.Live(_) => { fail "scripted calls cannot use the live route" }
+    trial.Live(_) | trial.Local(_) => { fail "scripted calls cannot use the live route" }
     trial.Pilot(_) => { fail "scripted calls cannot use the pilot route" }
   }
   if index > 0 and "public diagnostic" not in prompt {
