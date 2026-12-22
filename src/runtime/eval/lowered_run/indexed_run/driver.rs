@@ -609,6 +609,82 @@ impl Evaluator {
         Ok(snapshot)
     }
 
+    /// Commit one already context-checked map entry assignment to the live
+    /// binding. Selector/RHS evaluation happens before entering this function.
+    pub(super) fn commit_canonical_map_entry(
+        &mut self,
+        slots: &[LoweredValue],
+        slot: usize,
+        key: crate::map_key::MapKey,
+        mut value: LoweredValue,
+        check: Option<&LoweredTypeCheck>,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        use crate::runtime::eval::{BindingTargets, ResourceTransferWorklist, apply_map_edge_delta};
+        use super::super::module_utils::{internal_map_entry_namespaces, internalize_lowered_binding_value, retain_map_edit_external_leases};
+        let LoweredValue::Map(map) = self.canonical_root_map(slots, slot, span)? else {
+            unreachable!("root map location resolved to a map");
+        };
+        crate::runtime::eval::lowered_ops::require_lowered_map_key_domain(map, key.as_ref(), span)?;
+        if let Some(check) = check { super::assignments::validate_indexed_assignment(&value, check, span)?; }
+
+        let binding = self.indexed_root_slots.as_ref().expect("root map frame exists")
+            .bindings[slot].as_ref().expect("root map is tracked");
+        let identity = binding.identity.clone();
+        // Old roots can acquire canonical storage with legacy flat targets.
+        // Count their installed entries once, not once per subsequent write.
+        let initial_counts = if matches!(self.binding_values.graph.get(&identity), Some(BindingTargets::Value(_))) {
+            let mut counts = std::collections::BTreeMap::new();
+            for entry in map.values() {
+                apply_map_edge_delta(&mut counts, &[], &internal_map_entry_namespaces(entry));
+            }
+            Some(counts)
+        } else {
+            None
+        };
+        let old = map.get(&key).map_or_else(smallvec::SmallVec::new, internal_map_entry_namespaces);
+        crate::runtime::eval::lowered_ops::normalize_binding_item(&mut value);
+        let mut resources = ResourceTransferWorklist::default();
+        if !self.owned_scope_counts.is_empty() {
+            self.collect_lowered_resources(&value, &mut resources);
+        }
+
+        let leases = retain_map_edit_external_leases(&value);
+        let mut new = Vec::new();
+        internalize_lowered_binding_value(&mut value, &mut new);
+        new.sort_unstable();
+        new.dedup();
+
+        // The prepared edit has no user code or failing validation after here.
+        // Keep the old entry and incoming leases alive through publication.
+        let binding_store = Arc::make_mut(&mut self.binding_values);
+        let removed = {
+            let stored = binding_store.entries.get_mut(&identity).expect("resolved root still exists");
+            let LoweredValue::Map(map) = &mut stored.value else { unreachable!("resolved root is still a map"); };
+            let removed = Arc::make_mut(map).insert(key, value);
+            stored.revision = stored.revision.wrapping_add(1);
+            let root = self.indexed_root_slots.as_mut().expect("root map frame exists");
+            root.bindings[slot].as_mut().expect("root map is tracked").write_revision = stored.revision;
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+            root.scope_revision = self.scope_write_revision;
+            removed
+        };
+        if initial_counts.is_some() || old.as_slice() != new.as_slice() {
+            let graph = Arc::make_mut(&mut binding_store.graph);
+            let targets = graph.entry(identity.clone()).or_insert_with(|| BindingTargets::Map(std::collections::BTreeMap::new()));
+            if let Some(counts) = initial_counts { *targets = BindingTargets::Map(counts); }
+            let BindingTargets::Map(counts) = targets else { unreachable!("map commit has counted targets"); };
+            apply_map_edge_delta(counts, &old, &new);
+            if counts.is_empty() { graph.remove(&identity); }
+        }
+        if !resources.resources.is_empty() || !resources.streams.is_empty() {
+            self.apply_resource_transfer_worklist(resources, self.scope_ids[0]);
+        }
+        drop(removed);
+        drop(leases);
+        Ok(())
+    }
+
     /// Whether an expression that reads only slots must still synchronize the
     /// script's root bindings first: scopes were written since the last
     /// synchronization. A signal hook reads the bindings captured when it
@@ -671,7 +747,11 @@ impl Evaluator {
                     }
                     if !edges.is_empty() {
                         let graph = Arc::make_mut(&mut store.graph);
-                        let targets = graph.entry(binding.identity.clone()).or_default();
+                        let targets = graph.entry(binding.identity.clone())
+                            .or_insert_with(|| crate::runtime::eval::BindingTargets::Value(Vec::new()));
+                        let crate::runtime::eval::BindingTargets::Value(targets) = targets else {
+                            unreachable!("list binding has flat namespace targets");
+                        };
                         for edge in edges {
                             if let Err(index) = targets.binary_search(&edge) { targets.insert(index, edge); }
                         }

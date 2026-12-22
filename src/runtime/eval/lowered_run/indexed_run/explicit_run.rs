@@ -7859,6 +7859,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if self.root_write_through_blocked() {
             return Ok(Some(value));
         }
+        if matches!(self.calls[index].slots[slot], LoweredValue::CanonicalMapSlot) {
+            let key = match path {
+                [ResolvedAssignStep::Map(key)] if op == AssignOp::Set && !singleton => key.clone(),
+                [ResolvedAssignStep::List(key)] if op == AssignOp::Set && !singleton => crate::map_key::MapKey::Int(*key),
+                _ => return Err(RuntimeError::new("indexed-ir", "canonical map slot requires a single-key assignment").with_span(span)),
+            };
+            self.evaluator.commit_canonical_map_entry(&self.calls[index].slots, slot, key, value, check, span)?;
+            return Ok(None);
+        }
         let update = |root: &mut LoweredValue, value| apply_indexed_path_assignment(root, path, op, value, singleton, check, span);
         Ok(match self.evaluator.update_root_container(&mut self.calls[index].slots, slot, value, update)? {
             RootUpdate::Committed => None,
@@ -16296,6 +16305,38 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 assert!(!Arc::ptr_eq(stored, &snapshot));
                 assert!(snapshot.values().all(|value| matches!(value, LoweredValue::Callable(callback)
                     if callback.binding_lease().is_some())));
+
+                let edge_count = |eval: &Evaluator| {
+                    match eval.binding_values.graph.get(&identity) {
+                        Some(crate::runtime::eval::BindingTargets::Map(counts)) => counts.get(&namespace).copied(),
+                        None => None,
+                        Some(crate::runtime::eval::BindingTargets::Value(_)) => panic!("expected counted map owners"),
+                    }
+                };
+                evaluator.commit_canonical_map_entry(&slots, 0, MapKey::Int(1),
+                    LoweredValue::Callable(selected.clone()), None, span).unwrap();
+                assert_eq!(edge_count(&evaluator), Some(2), "same-owner replacement must not add a new edge");
+                let before_failure = evaluator.binding_values.get(&identity).unwrap().revision;
+                let error = evaluator.commit_canonical_map_entry(&slots, 0, MapKey::Str("wrong".into()),
+                    LoweredValue::Int(9), None, span).unwrap_err();
+                assert_eq!(error.kind, "type-error");
+                assert_eq!(evaluator.binding_values.get(&identity).unwrap().revision, before_failure);
+                assert_eq!(edge_count(&evaluator), Some(2), "failed key validation must not change edges");
+
+                evaluator.commit_canonical_map_entry(&slots, 0, MapKey::Int(1),
+                    LoweredValue::Int(9), None, span).unwrap();
+                assert_eq!(edge_count(&evaluator), Some(1));
+                let nested = LoweredValue::List(vec![
+                    LoweredValue::Callable(selected.clone()), LoweredValue::Callable(selected.clone()),
+                ]);
+                evaluator.commit_canonical_map_entry(&slots, 0, MapKey::Int(3), nested, None, span).unwrap();
+                assert_eq!(edge_count(&evaluator), Some(2), "one entry contributes a namespace once");
+                evaluator.commit_canonical_map_entry(&slots, 0, MapKey::Int(2),
+                    LoweredValue::Int(10), None, span).unwrap();
+                assert_eq!(edge_count(&evaluator), Some(1));
+                evaluator.commit_canonical_map_entry(&slots, 0, MapKey::Int(3),
+                    LoweredValue::Int(11), None, span).unwrap();
+                assert_eq!(edge_count(&evaluator), None, "replacing the final referring key removes the edge");
 
                 evaluator.assign_binding_identity(&identity,
                     LoweredValue::Map(Arc::new(std::collections::BTreeMap::new())), span).unwrap();

@@ -648,7 +648,42 @@ pub struct Propagation {
 }
 
 type BindingEntries = indexmap::IndexMap<RuntimeBindingIdentity, Binding, rustc_hash::FxBuildHasher>;
-type BindingGraph = FxHashMap<RuntimeBindingIdentity, Vec<u64>>;
+type BindingGraph = FxHashMap<RuntimeBindingIdentity, BindingTargets>;
+
+#[derive(Clone, Debug)]
+enum BindingTargets {
+    Value(Vec<u64>),
+    Map(BTreeMap<u64, usize>),
+}
+
+impl BindingTargets {
+    fn extend_targets(&self, out: &mut Vec<u64>) {
+        match self {
+            Self::Value(targets) => out.extend_from_slice(targets),
+            Self::Map(counts) => out.extend(counts.keys().copied()),
+        }
+    }
+}
+
+fn apply_map_edge_delta(counts: &mut BTreeMap<u64, usize>, old: &[u64], new: &[u64]) {
+    for &namespace in old {
+        if new.binary_search(&namespace).is_ok() { continue; }
+        let mut entry = match counts.entry(namespace) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry,
+            std::collections::btree_map::Entry::Vacant(_) => unreachable!("map edge counts include each installed entry"),
+        };
+        if *entry.get() == 1 {
+            entry.remove();
+        } else {
+            *entry.get_mut() -= 1;
+        }
+    }
+    for &namespace in new {
+        if old.binary_search(&namespace).is_err() {
+            *counts.entry(namespace).or_default() += 1;
+        }
+    }
+}
 
 /// A signal hook or worker captures binding values and their namespace
 /// edges together in one copy-on-write snapshot.
@@ -670,7 +705,7 @@ impl BindingStore {
     fn set_graph_targets(&mut self, identity: &RuntimeBindingIdentity, edges: Vec<u64>) {
         if !edges.is_empty() || self.graph.contains_key(identity) {
             let graph = Arc::make_mut(&mut self.graph);
-            if edges.is_empty() { graph.remove(identity); } else { graph.insert(identity.clone(), edges); }
+            if edges.is_empty() { graph.remove(identity); } else { graph.insert(identity.clone(), BindingTargets::Value(edges)); }
         }
     }
 }
@@ -8303,7 +8338,7 @@ impl Evaluator {
             let candidates: FxHashSet<_> = dead.iter().copied().collect();
             let mut graph: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
             for (identity, targets) in self.binding_values.graph.iter() {
-                graph.entry(identity.namespace).or_default().extend(targets.iter().copied());
+                targets.extend_targets(graph.entry(identity.namespace).or_default());
             }
             let mut reachable: FxHashSet<u64> = graph.keys().filter(|namespace| !candidates.contains(namespace)).copied().collect();
             let mut pending: Vec<_> = reachable.iter().copied().collect();
