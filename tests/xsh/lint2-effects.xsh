@@ -214,3 +214,74 @@ assert failing() is Err(_)
 """
   assert findings(script(ctx, earlier)?, code)? == 0
 }
+
+test test_try_result_match_reports_discarded_returned_errors { |ctx|
+  let code = "lint.try-result-match"
+  let setup = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+"""
+  let source = setup + """match try {
+  let _ = "1".parse_int()?
+  failing()
+} {
+  Ok(_) => print "outer"
+  Err(_) => print "error"
+}
+"""
+  let candidate = script(ctx, source)?
+  let checked = lint(candidate, ["--only", code])?
+  assert checked.status.exited_with(0), checked.stderr
+  assert "this `Ok(_)` arm discards the final call's Result" in checked.stderr, checked.stderr
+  assert "a returned Err reaches this match inside Ok" in checked.stderr
+  assert "add `?` to the call inside `try`" in checked.stderr
+  assert fixed(candidate, code)? == source
+  let ran = run.capture --text "xsh" $candidate
+  assert ran.status.exited_with(0), ran.stderr
+  assert ran.stdout == "outer\n"
+
+  let propagated = script(ctx, source.replace("  failing()\n", with: "  failing()?\n"))?
+  assert findings(propagated, code)? == 0
+  let corrected = run.capture --text "xsh" $propagated
+  assert corrected.status.exited_with(0), corrected.stderr
+  assert corrected.stdout == "error\n"
+
+  let write = """let file = p"state/item"
+match try {
+  file.parent().mkdir()?
+  file.write_atomic(json.encode(42)?)
+} {
+  Err(e) => eprint $e.message
+  Ok(_) => ()
+}
+"""
+  assert findings(script(ctx, write)?, code)? == 1
+
+  let inferred = """proc publish(tmp: Path, dest: Path) {
+  tmp.rename(to: dest, overwrite: true)?
+}
+match try { publish(p"tmp", p"live") } {
+  Ok(_) => exit 0
+  Err(e) => eprint $e.message
+}
+exit 3
+"""
+  assert findings(script(ctx, inferred)?, code)? == 1
+
+  let intentional = setup + """match try { failing() } {
+  Ok(inner) => assert inner is Err(_)
+  Err(_) => ()
+}
+match failing() {
+  Ok(_) => ()
+  Err(_) => ()
+}
+match try { 1 } {
+  Ok(_) => ()
+  Err(_) => ()
+}
+match try { Ok(1) } {
+  Ok(_) => ()
+  Err(_) => ()
+}
+"""
+  assert findings(script(ctx, intentional)?, code)? == 0
+}

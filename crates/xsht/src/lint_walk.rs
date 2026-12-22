@@ -1215,6 +1215,7 @@ impl<'a> Linter<'a> {
                 }
             }
             ArenaStmtKind::Match { value, arms } => {
+                rules::statement(self, stmt_id, rules::StatementSite::TryResultMatch, exported);
                 rules::statement(self, stmt_id, rules::StatementSite::AdjacentPatternArms, exported);
                 let old_regex_context = self.regex_recovery_context;
                 self.regex_recovery_context = true;
