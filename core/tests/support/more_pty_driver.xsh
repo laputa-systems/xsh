@@ -1,5 +1,6 @@
 # Separate parent process so a manual wait cannot reap unrelated test workers.
 type ChildExit = {pid: Int, status: Status}
+type ChildEnd = {status: Status, output: Bytes}
 
 proc terminal_bytes(master: Int) -> Result[Bytes] {
   let limit = time.monotonic()? + 2000000000
@@ -17,35 +18,51 @@ proc terminal_bytes(master: Int) -> Result[Bytes] {
   Ok(bytes.concat(chunks))
 }
 
-proc reap_pty_child(pid: Int) -> Result[Status] {
-  let limit = time.monotonic()? + 2000000000
+# macOS discards unread terminal output when the last replica descriptor closes.
+proc pending_bytes(master: Int) -> Result[Bytes] {
+  let chunks: List[Bytes] = collect {
+    while ! unix.poll_fd(master, ["readable"], 0)?.is_empty() {
+      match unix.read_fd(master, 1024) {
+        Ok(bytes) => { break when bytes.is_empty(); yield bytes }
+        Err(failure) => { break when failure.errno == 5; return Err(failure) }
+      }
+    }
+  }
+  Ok(bytes.concat(chunks))
+}
+
+# A macOS session leader cannot finish exiting until its terminal output is read.
+proc reap_pty_child(pid: Int, master: Int) -> Result[ChildEnd] {
+  let limit = time.monotonic()? + 8000000000
+  var output = b""
   while time.monotonic()? < limit {
+    output = bytes.concat([output, pending_bytes(master)?])
     let events: List[ChildExit] = unix.reap_child_events()?.collect()
     for event in events {
       assert event.pid == pid, "unexpected child in private PTY driver"
-      return Ok(event.status)
+      return Ok({status: event.status, output})
     }
     time.sleep(5ms)
   }
   fail "PTY child did not exit at file EOF"
 }
 
-proc controlling(command: Command, tty_name: Str, delay: Duration) -> Result[Status] {
+proc controlling(command: Command, tty_name: Str, master: Int, delay: Duration) -> Result[ChildEnd] {
   let child = unix.spawn_with_tty(command, tty: tty_name)?
   var reaped = false
   defer {
     if ! reaped {
       let _ = try { unix.kill_process_group(child.pid, "KILL")? }
-      let _ = try { reap_pty_child(child.pid)? }
+      let _ = try { reap_pty_child(child.pid, master)? }
     }
   }
   time.sleep(delay)
-  let status = reap_pty_child(child.pid)?
+  let ended = reap_pty_child(child.pid, master)?
   reaped = true
-  Ok(status)
+  Ok(ended)
 }
 
-proc attached(command: Command, master: Int, input: Bytes?, delay: Duration) -> Result[Status] {
+proc attached(command: Command, master: Int, input: Bytes?, delay: Duration) -> Result[ChildEnd] {
   let child = spawn command?
   time.sleep(delay)
   if let payload = input {
@@ -53,8 +70,8 @@ proc attached(command: Command, master: Int, input: Bytes?, delay: Duration) -> 
     assert unix.write_fd(master, payload)? == payload.len()
     assert unix.write_fd(master, b"\x04")? == 1
   }
-  guard let done = process.wait_timeout([child], 2s)? else { fail "PTY child did not exit at EOF" }
-  Ok(done.status)
+  guard let done = process.wait_timeout([child], 8s)? else { fail "PTY child did not exit at EOF" }
+  Ok({status: done.status, output: pending_bytes(master)?})
 }
 
 proc configure(tty: Int) {
@@ -86,11 +103,11 @@ proc run_pty(words: List[Bytes]) {
     xsh, argv, cwd: root, env: {LC_ALL: "C"},
     stdin: tty_path, stdout: tty_path, stderr: err, new_session: true,
   )
-  let status = if control { controlling(command, terminal.name, delay)? } else { attached(command, terminal.master, input, delay)? }
+  let ended = if control { controlling(command, terminal.name, terminal.master, delay)? } else { attached(command, terminal.master, input, delay)? }
   unix.close_fd(terminal.replica)
   replica_open = false
-  let output = terminal_bytes(terminal.master)?
-  print json.encode({status: status.exit_code()?, stdout: output.base64(), stderr: err.read_bytes()?.base64()})?
+  let output = bytes.concat([ended.output, terminal_bytes(terminal.master)?])
+  print json.encode({status: ended.status.exit_code()?, stdout: output.base64(), stderr: err.read_bytes()?.base64()})?
 }
 
 proc main(...words: List[Bytes]) {

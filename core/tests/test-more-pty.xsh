@@ -21,7 +21,7 @@ proc more_pty(
   let mode = if controlling { "controlling" } else { "attached" }
   let input_mode = if input == null { "none" } else { "input" }
   let payload = input ?? b""
-  let captured = run.capture --text --timeout=10s $xsh $driver -- drive $xsh $driver $root $mode $delay_ms $input_mode (payload as Path) @target
+  let captured = run.capture --text --timeout=30s $xsh $driver -- drive $xsh $driver $root $mode $delay_ms $input_mode (payload as Path) @target
   assert captured.status.exited_with(0), captured.stdout + captured.stderr
   let result = json.decode(captured.stdout)?.require(TerminalWire)?
   Ok({status: result.status, stdout: result.stdout.base64_decode()?, stderr: result.stderr.base64_decode()?})
