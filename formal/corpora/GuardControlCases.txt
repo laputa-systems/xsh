@@ -132,3 +132,12 @@ proc bad() [] { while true { defer { continue }; break } }
 
 defer-break-targets-inner-loop	-	-	-	-
 proc fine() [] { defer { while true { break } } }
+
+defer-return-cannot-leave-cleanup	check.defer-control-flow	-	-	-
+proc bad() [] { defer { return } }
+
+defer-return-at-script-scope	check.return-outside-callable,check.defer-control-flow	-	-	-
+defer { return }
+
+return-stays-in-callable	-	-	-	-
+proc fine() [] { return }
