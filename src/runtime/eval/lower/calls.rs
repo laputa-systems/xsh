@@ -1018,6 +1018,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     } else {
                         self.lower_call_argument(arg, slots, current_function, item_slot)?
                     };
+                if let crate::sema::arguments::ArgumentValueSource::Expression(expression) = arg.source
+                    && let Type::Record(schema_fields) = &schema
+                {
+                    self.record_empty_set_context(expression, lowered, schema_fields.get(&name)?)?;
+                }
                 fields.push(LoweredRecordEntry::Field(name, lowered));
             }
             for (name, value) in &construction.defaults {

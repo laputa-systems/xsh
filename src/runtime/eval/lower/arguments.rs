@@ -510,16 +510,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let ty = self.canonicalize_checked_type(arg.ty.clone());
                 if !self.scratch.borrow_mut().record_producer_context(value, ty) { return None; }
             }
-            if let ArgumentValueSource::Expression(expression) = arg.value
-                && self.bodies.api_calls.get(&expression).is_some_and(|call| call.sig.op == RuntimeOp::SetEmpty)
-                && matches!(arg.ty, Type::Set(_))
-                && compact_checked_type_is_concrete(&arg.ty)
-            {
-                let ty = self.canonicalize_checked_type(arg.ty.clone());
-                let mut scratch = self.scratch.borrow_mut();
-                if matches!(scratch.expressions[value.index()], BuildExprRow::ModuleCall { op: RuntimeOp::SetEmpty, .. })
-                    && !scratch.record_producer_context(value, ty)
-                { return None; }
+            if let ArgumentValueSource::Expression(expression) = arg.value {
+                self.record_empty_set_context(expression, value, &arg.ty)?;
             }
             let slot = slots.reserve("call argument");
             bindings.push((value, slot));
@@ -541,6 +533,19 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             });
         }
         Some(LoweredArgumentValues { arguments, bindings })
+    }
+
+    /// Gives a `set.empty()` argument, whose own type names no element, the
+    /// type of the parameter or field that consumes it.
+    pub(super) fn record_empty_set_context(&self, expression: ExprId, value: BuildExprId, ty: &Type) -> Option<()> {
+        if self.bodies.api_calls.get(&expression).is_none_or(|call| call.sig.op != RuntimeOp::SetEmpty)
+            || !matches!(ty, Type::Set(_))
+            || !compact_checked_type_is_concrete(ty)
+        { return Some(()); }
+        let ty = self.canonicalize_checked_type(ty.clone());
+        let mut scratch = self.scratch.borrow_mut();
+        (!matches!(scratch.expressions[value.index()], BuildExprRow::ModuleCall { op: RuntimeOp::SetEmpty, .. })
+            || scratch.record_producer_context(value, ty)).then_some(())
     }
 
     /// Sequence slot initialization around an ordinary value expression.
