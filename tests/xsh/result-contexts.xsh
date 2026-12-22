@@ -345,3 +345,37 @@ print "accepted"
 """, status: 0, stdout: ["accepted\n"])?
   assert accepted.stderr == "", accepted.stderr
 }
+
+test test_try_captures_inferred_pipeline_head_pulls { |ctx|
+  let prelude = INFERRED_STREAM_ERRORS + r"""
+proc captured(source) -> Result[Int, Error] {
+  try { source |> count() }
+}
+proc not_pulled(source) -> Result[Int, Error] {
+  try { source |> take(0) |> count() }
+}
+"""
+  let accepted = test.expect(ctx, prelude + r"""
+assert captured([1, 2]) == Ok(2)
+let wrapped: Result[List[Int]] = Ok([1, 2])
+assert captured(wrapped) == Ok(2)
+assert captured(steady_input()) == Ok(1)
+let failed = captured(bad_input())
+assert failed is Err(OtherInput.Unreadable)
+match failed {
+  Err(e) => print f"{e.message}"
+  Ok(_) => assert false, "expected the original stream failure"
+}
+assert not_pulled(bad_input()) == Ok(0)
+""", status: 0, stdout: ["original input failure\n"])?
+  assert accepted.stderr == "", accepted.stderr
+
+  let rejected = test.expect(ctx, prelude + r"""
+let refused: Result[List[Int], OtherInput] = Err(OtherInput.Unreadable("input refused"))
+let result = not_pulled(refused)
+""", status: 3, stderr: ["input refused"])?
+  assert rejected.stdout == ""
+
+  let invalid = test.expect(ctx, prelude + "let result = captured(42)\n", status: 2, stderr: ["check.type-mismatch", "found Int"])?
+  assert "compact.indexed-build" not in invalid.stderr, invalid.stderr
+}

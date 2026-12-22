@@ -7595,11 +7595,32 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge(query.memo.len())?;
         if completes {
             self.budget.charge(1)?;
-            if decoder.is_empty_list_literal_expression(input.raw() as usize)? { return Ok(()); }
-            let source = self.need_context(decoder, input.raw() as usize)?.ok_or_else(|| IrVerifyError::new("captured pipeline input has no executable contract"))?;
+            let source_instruction = input.raw() as usize;
+            if decoder.is_empty_list_literal_expression(source_instruction)? { return Ok(()); }
+            let Some(source) = self.need_context(decoder, source_instruction)? else {
+                let missing = || IrVerifyError::new("captured pipeline input has no executable contract");
+                if self.store.tags[source_instruction] != FullTag::ExprParam || !self.index.scheme_owners.contains_key(&decoder.owner) {
+                    return Err(missing());
+                }
+                let scopes = self.index.scheme_scopes(self.store)?;
+                let Some((source @ super::SchemeType::Parameter(_), scope)) =
+                    super::scoped_expression_in_scope(self.store, decoder, input.raw(), &scopes.scopes, &mut self.budget)?
+                else { return Err(missing()); };
+                // Use the same scoped iteration contract as generic body
+                // verification, rather than inventing a ground source type.
+                let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
+                if !iteration.policy.is_pipeline() { return Err(missing()); }
+                // The binder can admit a stream; a demanded pull can fail
+                // even when the concrete source has no ground contract here.
+                // Classify the pull, not the source's Result transport.
+                if !pulls[0].never && !matches!(iteration.policy, crate::sema::schemes::IterationPolicy::PipelineInfallible) {
+                    errors.push(Type::Error);
+                }
+                return Ok(());
+            };
             if matches!(source.unvalidated(), Type::Stream(_)) {
-                if !pulls[0].never && self.stream_may_propagate_error(decoder, StreamProducer::Value(input.raw() as usize))? { errors.push(Type::Error); }
-                self.expression(decoder.owner, input.raw() as usize, source, false);
+                if !pulls[0].never && self.stream_may_propagate_error(decoder, StreamProducer::Value(source_instruction))? { errors.push(Type::Error); }
+                self.expression(decoder.owner, source_instruction, source, false);
             }
         }
         Ok(())
