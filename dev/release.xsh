@@ -336,7 +336,8 @@ export proc package_archives(
 ## blocks the unprivileged user namespaces the suite creates, so the
 ## restriction is lifted first when the kernel has it. The dist profile checks
 ## the product receipt and runs the full native suite on the files
-## `cargo dev dist` built; only the unique split tests still build from source.
+## `cargo dev dist` built; the split tests and the test-capable xsh that
+## native-test children use still build from source.
 export proc test_runner_linux(
   ctx: context.Context,
   apparmor_flag = apparmor_userns_flag,

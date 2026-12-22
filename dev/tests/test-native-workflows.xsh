@@ -256,6 +256,35 @@ p"{log}".write(f"{{unix.id()?.euid}}|{{env.get("HOME")?}}|{{env.get("TMPDIR")?}}
   assert log.read_text()? == f"{identity.euid}|{home}|{temp}|test|--exact|native-workflow-contract"
 }
 
+test test_dist_native_tests_receive_the_verification_xsh { |ctx|
+  guard system.uname()?.sysname == "Linux" and unix.id()?.euid != 0 else {
+    test.skip("requires a non-root Linux native test runner")
+    return
+  }
+  let fixture_root = test.temp_dir(ctx, name: "native-dist-xsh")?
+  let target_dir = fp"{fixture_root}/target"
+  let workflow = {...fixtures.linux_context(fixture_root, "dist")?, target_dir: target_dir}
+  let product_dir = fp"{target_dir}/x86_64-unknown-linux-musl/dist"
+  product_dir.mkdir()
+  let log = fp"{fixture_root}/observed"
+  fp"{product_dir}/xsht".write(
+    f"""#!{ctx.xsh_bin}
+p"{log}".write(env.get_or("XSH_TEST_XSH_BIN", "")? + "|" + args.join("|"))?
+""",
+    mode: 0o755,
+  )
+  let test_xsh = test_workflows.dist_test_xsh(workflow)
+  test_xsh.parent().mkdir()
+  test_xsh.write("#!/bin/sh\n", mode: 0o755)
+  test_workflows.native(workflow, test_workflows.Dist, ["--exact", "child"])
+  assert log.read_text()? == f"{test_xsh}|test|--exact|child", log.read_text()?
+  test_xsh.remove()
+  match test_workflows.native(workflow, test_workflows.Dist, []) {
+    Ok(_) => test.fail("dist native tests accepted a missing verification xsh")
+    Err(_) => {}
+  }
+}
+
 test test_linux_root_caller_uses_a_private_unprivileged_test_home { |ctx|
   if system.uname()?.sysname != "Linux" or unix.id()?.euid != 0 {
     test.skip("requires a root Linux test process")

@@ -327,14 +327,14 @@ p"{log}".write(previous + args.join("|") + "\\n")?
   let runs = [line.split("|") for line in log.read_lines()? if line.starts_with("run|")]
   assert runs.len() == 3
   let target = workflow.target_dir.display()
-  assert "DIST_PROFILE=dist" in runs[0]
-  assert f"{target}:/work/target" in runs[0]
-  assert runs[0][-1] == "test-linux-ci"
-  assert runs[0][-5] == "/work/target/x86_64-unknown-linux-musl/dist/xsh"
-  assert "DIST_PROFILE=verification" in runs[1]
-  assert f"{target}/linux-test:/work/target" in runs[1]
-  assert f"{target}:/work/dist-target:ro" in runs[1]
-  assert runs[1][-1] == "test-linux-ci-split-build"
+  assert "DIST_PROFILE=verification" in runs[0]
+  assert f"{target}/linux-test:/work/target" in runs[0]
+  assert f"{target}:/work/dist-target:ro" in runs[0]
+  assert runs[0][-1] == "test-linux-ci-split-build"
+  assert "DIST_PROFILE=dist" in runs[1]
+  assert f"{target}:/work/target" in runs[1]
+  assert runs[1][-1] == "test-linux-ci"
+  assert runs[1][-5] == "/work/target/x86_64-unknown-linux-musl/dist/xsh"
   assert "DIST_PROFILE=verification" in runs[2]
   assert f"{target}/linux-test:/work/target" in runs[2]
   assert runs[2][-1] == "test-linux-ci-split"
@@ -834,7 +834,7 @@ test test_dev_main_target_override_reaches_context { |ctx|
   let root = fs.cwd()?
   let output = test.temp_path(ctx, name: "dev-target.stdout")
   let stderr = test.temp_path(ctx, name: "dev-target.stderr")
-  let status = run.status ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- gate --plan --json --target \
+  let status = run.status DIST_PROFILE=verification ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- gate --plan --json --target \
     aarch64-unknown-linux-musl crates/xsht/src/cli/grep.rs > $output 2> $stderr
   let exited_successfully = status.exited_with(0)
   let diagnostic = stderr.read_text()?

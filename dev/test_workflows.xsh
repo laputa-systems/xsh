@@ -110,6 +110,11 @@ export pure product_path(ctx: context.Context, profile: TestProfile, product: Pr
   fp"{ctx.target_dir}/{ctx.target.triple}/{profile_name(profile)}/{product_name(product)}"
 }
 
+## The verification `xsh` the Linux split build leaves for native-test children that need the test module, TestContext, fakes or fixture overrides.
+export pure dist_test_xsh(ctx: context.Context) -> Path {
+  fp"{ctx.target_dir}/linux-test/{ctx.target.triple}/verification/xsh"
+}
+
 ## Every Linux command uses the container's pinned static musl link contract.
 export pure cargo_environment(ctx: context.Context) -> Result[Record, Error] {
   return targets.docker_test_env(ctx.target.triple) when ctx.target.os == "linux"
@@ -421,9 +426,9 @@ export proc run_commands(plan: List[contract.CommandSpec]) [fs, process, env, er
   }
 }
 
-## Builds only the verification product and test executable the resource-limited
-## split container needs. The dist release native suite otherwise never builds
-## the verification tree, and this container's quota starts only for test
+## Builds the verification product and test executable the resource-limited
+## split container needs and the test-capable xsh the dist native suite gives to
+## children with native-test seams. This container's quota starts only for test
 ## execution, so its build runs in a separate container on the target root the
 ## split container mounts.
 export pure split_build_plan(ctx: context.Context) -> Result[List[contract.CommandSpec], Error] {
@@ -440,6 +445,37 @@ export pure split_build_plan(ctx: context.Context) -> Result[List[contract.Comma
 ## Prepares the split test executable in the target directory its container mounts.
 export proc prepare_split_build(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   run_commands(split_build_plan(ctx)?)
+}
+
+proc native_environment(
+  ctx: context.Context,
+  profile: TestProfile,
+  home: Path?,
+  temp: Path?,
+) [fs, env, error] -> Result[Record, Error] {
+  let base = codegen.test_environment()
+  let test_xsh = if profile == Dist {
+    let path = dist_test_xsh(ctx)
+    guard path.exists() else {
+      return Err(stages.StageError.Failed(
+        stage: "test-xsh",
+        target: ctx.target.triple,
+        detail: f"dist native tests require the verification xsh {path} built by the split build",
+      ))
+    }
+    path.display()
+  } else {
+    ""
+  }
+  if let home_dir = home {
+    let temp_dir = temp ?? home_dir.parent()
+    if profile == Dist {
+      return {...base, HOME: home_dir.display(), TMPDIR: temp_dir.display(), XDG_CACHE_HOME: fp"{home_dir}/.cache", XSH_TEST_XSH_BIN: test_xsh}
+    }
+    return {...base, HOME: home_dir.display(), TMPDIR: temp_dir.display(), XDG_CACHE_HOME: fp"{home_dir}/.cache"}
+  }
+  return {...base, XSH_TEST_XSH_BIN: test_xsh} when profile == Dist
+  base
 }
 
 ## Runs focused native tests, or the whole corpus when the caller requests it.
@@ -486,12 +522,13 @@ export proc native(
       [@as_host, "/bin/chmod", "u=rwx,go=,g-s", home.display(), temp.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-config-root", ctx.target.triple, "setpriv",
       [@as_host, "/bin/touch", fp"{scratch}/xsht-config.ini".display()], ctx.root, {}))
+    let environment = native_environment(ctx, profile, home, temp)?
     stages.execute(stages.command("test-xsh", ctx.target.triple, "setpriv",
-      [@as_host, xsht.display(), "test", @filters], ctx.root,
-      {...codegen.test_environment(), HOME: home.display(), TMPDIR: temp.display(), XDG_CACHE_HOME: fp"{home}/.cache".display()}))
+      [@as_host, xsht.display(), "test", @filters], ctx.root, environment))
   } else {
+    let environment = native_environment(ctx, profile, null, null)?
     stages.execute(stages.command("test-xsh", ctx.target.triple, xsht.display(),
-      [xsht.display(), "test", @filters], ctx.root, codegen.test_environment()))
+      [xsht.display(), "test", @filters], ctx.root, environment))
   }
 }
 
@@ -708,7 +745,6 @@ export proc linux_test(ctx: context.Context, ci: Bool) [fs, process, env, error,
     target: linux_test_target(ctx)?,
     profile: profile_name(profile),
   }
-  docker.run_internal(selected, if ci { "test-linux-ci" } else { "test-linux" }, true, [])
   let split = if profile == Dist {
     let verification = {...selected, profile: profile_name(Verification)}
     docker.run_internal(
@@ -721,6 +757,7 @@ export proc linux_test(ctx: context.Context, ci: Bool) [fs, process, env, error,
   } else {
     selected
   }
+  docker.run_internal(selected, if ci { "test-linux-ci" } else { "test-linux" }, true, [])
   docker.run_internal(split, if ci { "test-linux-ci-split" } else { "test-linux-split" }, true, [])
 }
 

@@ -1,12 +1,13 @@
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
-proc invoke(ctx: TestContext, args: List[Str], variables: Record, input = b"") [fs, process, error] -> Result[Ran] {
+proc invoke(ctx: TestContext, args: List[Str], variables: Record, input = b"") [fs, process, env, error] -> Result[Ran] {
   let root = test.temp_dir(ctx, name: "login-capture")?
   let output = fp"{root}/stdout"
   let errors = fp"{root}/stderr"
   let script = fp"{ctx.core_dir}/login.xsh"
-  let status = process.run(process.command_argv(ctx.xsh_bin,
-    [ctx.xsh_bin.display(), script.display(), "--"].extend(args),
+  let xsh = if variables.keys().is_empty() { ctx.xsh_bin } else { fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}" }
+  let status = process.run(process.command_argv(xsh,
+    [xsh.display(), script.display(), "--"].extend(args),
     root, variables, input, output, errors))?
   Ok({status: status.exit_code()?, stdout: output.read_text()?, stderr: errors.read_text()?})
 }

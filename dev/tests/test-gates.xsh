@@ -121,7 +121,7 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 """
   let result = test.expect(ctx, source, status: 0, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing", DIST_PROFILE: "verification"})?
   assert "docs/staged.md" in result.stdout, result.stdout
   assert "docs/line\\nbreak.md" in result.stdout, result.stdout
   let update = run.capture --text git -C $root update-index --assume-unchanged docs/staged.md
@@ -129,7 +129,7 @@ proc main() [fs, process, env, time, error, io] {{
   let flags = run.capture --text git -C $root ls-files -v
   assert flags.stdout.starts_with("h "), flags.stdout + flags.stderr
   let flagged = test.expect(ctx, source, status: 2, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing", DIST_PROFILE: "verification"})?
   assert "assume-unchanged" in flagged.stdout, flagged.stdout + flagged.stderr
   let explicit = f"""
 use gates
@@ -139,14 +139,14 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 """
   let explicit_plan = test.expect(ctx, explicit, status: 0, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing", DIST_PROFILE: "verification"})?
   assert "verification/results" in explicit_plan.stdout
   let _ = run.capture --text git -C $root update-index --no-assume-unchanged docs/staged.md
   let opaque = fp"{root}/docs/{b"\xff.md" as Path}"
   let created = opaque.write("")
   if created is Ok {
     let invalid = test.expect(ctx, source, status: 2, args: [],
-      env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
+      env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", DIST_PROFILE: "verification"})?
     assert "UTF-8" in invalid.stderr or "UTF-8" in invalid.stdout, f"stdout={invalid.stdout} stderr={invalid.stderr}"
     opaque.remove()
   } else {
@@ -155,7 +155,7 @@ proc main() [fs, process, env, time, error, io] {{
   }
   let _ = run.capture --text git -C $root update-ref -d HEAD
   let unborn = test.expect(ctx, source, status: 0, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", DIST_PROFILE: "verification"})?
   assert "docs/staged.md" in unborn.stdout, unborn.stdout
 }
 
@@ -1584,6 +1584,7 @@ main()?
 """, status: 0, stdout: ["every request was invalid"], args: [], env: {{
     PATH: f"{tools}:{inherited}",
     XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+    DIST_PROFILE: "verification",
     XSH_TOKEI_REFERENCE: "",
     XSH_TOKEI_CORPUS_ROOT: "",
   }})?
@@ -1607,6 +1608,7 @@ main()?
       TMPDIR: tools.display(),
       PATH: f"{tools}:{inherited}",
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+      DIST_PROFILE: "verification",
       XSH_TOKEI_REFERENCE: "",
       XSH_TOKEI_CORPUS_ROOT: "",
     }})?
@@ -2550,6 +2552,7 @@ main()?
 """, status:, stdout: [f"raw_status={status}"], args: [], env: {{
       PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home,
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+      DIST_PROFILE: "verification",
       XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture",
     }})?
     assert "--source-digest" in invocation.read_lines()?
@@ -2571,7 +2574,7 @@ proc main() [fs, process, env, time, error, io] {{
 main()?
 """
   let image_env = {PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(),
-    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_TEST_IMAGE_BUILD: "0"}
+    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", DIST_PROFILE: "verification", XSH_TEST_IMAGE_BUILD: "0"}
   for scenario in [{inspect: "1", identity: "0", expected: "unavailable 1"}, {inspect: "0", identity: "1", expected: "unavailable 1"}, {inspect: "130", identity: "0", expected: "cancelled 130"}, {inspect: "0", identity: "130", expected: "cancelled 130"}] {
     test.expect(ctx, inspect, status: 0, stdout: [scenario.expected], args: [], env: {
       ...image_env, INSPECT_STATUS: scenario.inspect, IDENTITY_STATUS: scenario.identity, XSH_TEST_IMAGE: "xsh-test:status-fixture",

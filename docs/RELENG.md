@@ -188,9 +188,10 @@ musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 
 Linux `dist` products link [Crabc](https://github.com/joshuarli/crabc)'s sealed
 static product. `XSH_LIBC=musl` builds the stock musl products instead, and
-they stay the fallback. Every other build links musl: tests, CI, `cargo dev install`
-and the Release workflow's split-test build. The Linux `test-runner` step runs
-the full native suite on the shipped `dist` products, so it exercises Crabc on
+they stay the fallback. Every other build links musl: tests, CI, `cargo dev install`,
+the Release workflow's split-test build and its native-test child runtime. The
+Linux `test-runner` step runs the full native suite on the shipped `dist`
+products, so it exercises Crabc on
 the default release and stock musl when `XSH_LIBC=musl` built them. `dev/libc.xsh` owns
 the selection.
 
@@ -379,17 +380,22 @@ receipt written by `cargo dev dist` (commit, tree, target, profile, native test
 inventory and each product's SHA-256), so a missing product or a product whose
 digest changed since the build fails the release. `xsht` is the one shipped
 product built with `xsht/native-tests,xsht/allocator-bun`; `xsh` and `xshi`
-stay without native-test seams. The native suite therefore exercises the
-shipped LLVM build, fat LTO, `immediate-abort`, `build-std`, target CPU
+stay without native-test seams. The few child scripts that need the `test`
+module, `TestContext`, test fakes or fixture environment overrides run a
+verification `xsh` built from source by the split build; the suite itself and
+every other child run the shipped files. The native suite therefore exercises
+the shipped LLVM build, fat LTO, `immediate-abort`, `build-std`, target CPU
 (`x86-64-v3` or `neoverse-n2` without SVE) and the selected C library (Crabc or
 stock musl).
 
 The Linux release keeps only the Rust test the native suite and CI do not
 cover: the `core_compat_extra` `split::` cases, which run under the
 resource-limited container. They are built in verification once in a separate
-non-privileged container, into the target directory that the split container
-mounts, so their quota starts only for test execution. The rest of the
-verification Rust suite and its product rebuild were dropped because the
+non-privileged container, before the native suite, into the target directory
+that the split container mounts, so their quota starts only for test execution.
+That build also supplies the verification `xsh` for the native suite's
+native-test children. The rest of the verification Rust suite and its product
+rebuild were dropped because the
 release preflight requires the latest exact-commit push run of Test and Lint to
 pass (`dev/release_ci.xsh`), and Test's `Test on Ubuntu (rust)` and `Test on
 Ubuntu (native)` gates require the Rust shards and native suite to have passed

@@ -64,7 +64,8 @@ export proc linux_ci_test(ctx: context.Context) [fs, process, env, time, error, 
 }
 
 ## Builds the verification products and test executable the split container runs,
-## in the target root that container mounts.
+## and the test-capable xsh for the dist native suite, in the target root that
+## container mounts.
 export proc linux_split_build(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   stages.ensure_dir(ctx.target_dir)
   defer docker.repair_mounted_outputs(ctx)
