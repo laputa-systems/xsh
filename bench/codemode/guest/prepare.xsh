@@ -31,7 +31,7 @@ let kernel = fp"{args[2]}"
 let fx = fp"{args[3]}"
 let here = process.script_path()?.resolve()?.parent()
 let paths = config.paths(fp"{here.parent()}/harness_xsh")?
-guard config.native_arch()? == .Aarch64 and env.get("CODEMODE_MODULE_REVISION")? == "61a68cd9f4e18931cd198e584bf93bf8f06a10f1" else {
+guard config.native_arch()? == .Aarch64 and env.get("CODEMODE_MODULE_REVISION")? == plan.MODULE_REVISION else {
   eprint "expected the arm64 development track"
   exit 2
 }

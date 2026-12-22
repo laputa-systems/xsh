@@ -10,6 +10,8 @@ use pyrandom
 use tasks
 
 const LUNA_SCHEMA = "codemode-luna-plan/1"
+## Source of the arm64 development binaries, generated guide and API.
+export const MODULE_REVISION = "b5a8b69a29b1f8e3aa75ed0c177e92cccfe6a808"
 const DEV_TASKS = ["dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs"]
 const DEV_SEED = 20261211
 const EXPLORE_SEED = 20261213
@@ -346,12 +348,12 @@ export pure luna_plan(inputs: Inputs, xsh: prompts.ConditionName) -> Result[Str,
 ## Module diagnostics can opt into an independently qualified Linux pair.
 export proc verify_module_toolchain(toolchain: Path, arch: config.Arch) [env, fs, error] {
   if let Ok(revision) = env.get("CODEMODE_MODULE_REVISION") {
-    guard revision == "61a68cd9f4e18931cd198e584bf93bf8f06a10f1" and arch == .Aarch64 else {
+    guard revision == MODULE_REVISION and arch == .Aarch64 else {
       fail f"unsupported module toolchain {revision} on {arch}"
     }
     let pins = config.ToolchainPins(
-      xsh: "b0401f15b5710b3793bdda638f352fffbd0b7f96d2b50dcd8aba8a2a0d6317d9",
-      xsht: "399fb0c62f889cd82763b296172ede2a7a439bf1764440dd9dde81257752b74b",
+      xsh: "a9ae147664db20b74f59da18039a124cb559c4b7833ec5438ccb98e272d433be",
+      xsht: "13ce230315d4566cf20c7165ccb22264ce762f364bb645c682524ddb6caea201",
     )
     verify_pair(toolchain, pins)
   } else {

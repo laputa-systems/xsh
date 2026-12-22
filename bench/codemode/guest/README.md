@@ -9,7 +9,7 @@ from the host.
 ## Prepare
 
 Use the [arm64 module toolchain](../README.md#local-development-trials)
-at 61a68cd9f4e18931cd198e584bf93bf8f06a10f1. Set CODEMODE_TOOLCHAIN and
+at b5a8b69a29b1f8e3aa75ed0c177e92cccfe6a808. Set CODEMODE_TOOLCHAIN and
 CODEMODE_MODULE_REVISION accordingly. Supply Buildlib's src/buildlib/xsh/vm.xsh
 at 3ac11fa2742e3ce4ff78797f3d07bc79e3959ad2, the arm64 ctrs kernel Image
 7.3.7, and FX 4b5ab46d83b41f42c7c35a362de2a440dce96111. Use a clean FX

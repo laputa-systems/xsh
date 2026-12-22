@@ -38,9 +38,9 @@ only for a static rejection. This separate offline check sees the submitted
 source alone, never the private driver, test inputs or execution output.
 
 Module diagnostics on Linux arm64 can select the toolchain at
-`61a68cd9f4e18931cd198e584bf93bf8f06a10f1` with CODEMODE_MODULE_REVISION
+`b5a8b69a29b1f8e3aa75ed0c177e92cccfe6a808` with CODEMODE_MODULE_REVISION
 set to that full commit and CODEMODE_TOOLCHAIN pointing at its executable pair.
-Use Setup with that source revision and SOURCE_DATE_EPOCH=1797915886.
+Use Setup with that source revision and SOURCE_DATE_EPOCH=1797962368.
 Both binaries must match their independent pins. Unset CODEMODE_MODULE_REVISION
 for the frozen module route. Registered trials and the original development
 split always require the frozen pair.
@@ -49,7 +49,10 @@ Pair the module toolchain with the generated `docs/agent-context.md` from
 its source revision. Query `xsht api` inside that same judge image. A newer
 guide can teach Float sort keys that an older checker rejects.
 
-For a separate guidance condition on modules, try this sentence verbatim.
+The current module guide includes the following advice. To reproduce the
+original pair without it, use the harness at
+`aadc9cab8a6330712048ff75741599877cec728c` with its corresponding tools
+at `61a68cd9f4e18931cd198e584bf93bf8f06a10f1`.
 
 > Use ##! for module documentation, ## immediately before an export, and ordinary # comments for private helpers.
 
@@ -57,7 +60,8 @@ Both local authors initially used export documentation on a private
 helper in a reduced scoring defect. Both passed the 400 input histories
 with the reminder. On a second defect involving Markdown fences, only
 Glimmer passed with the reminder. Each result comes from one submission.
-Keep the original guide intact for comparisons.
+Use `xsht lint` in the new guest to explain a discarded inner error
+when a match on a `try` block takes the outer `Ok(_)` arm.
 
 ## Luna Medium checkpoint
 
