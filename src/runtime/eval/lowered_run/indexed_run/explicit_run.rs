@@ -4884,6 +4884,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
             }
+            FullTag::ExprTry => {
+                let ExprView::Try { value, span: propagation } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("try tag has a try view")
+                };
+                self.eval_inline_try(index, value.raw(), span, propagation)
+            }
             FullTag::ExprField => {
                 let ExprView::Field { base, name, span: value_span } =
                     ExprView::decode(&execution, tag, payload)
@@ -6288,7 +6297,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 InlineOperand::Pending => {}
             }
         }
-        if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
+        // A method may consume the slot this overwrites, which only the frame
+        // route's assignment lets it do.
+        let method = match vtag {
+            FullTag::ExprTry => {
+                let (tag, payload) = indexed_value(execution.instruction_id(value_raw), value_span)?;
+                matches!(ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, value_span))?,
+                    ExprView::Try { value, .. } if execution.instruction_id(value.raw()).is_ok_and(|(tag, _)| tag == FullTag::ExprMethod))
+            }
+            tag => tag == FullTag::ExprMethod,
+        };
+        if !(op == AssignOp::Set && method) {
             let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
                 (value_raw, false)
             } else {
@@ -8129,8 +8148,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !self.can_eval_inline_expr(index, value.raw(), depth - 1) {
             return Ok(InlineOperand::Pending);
         }
+        self.eval_inline_try(index, value.raw(), span, propagation)
+    }
+
+    /// `?` on an operand that is known to run inline.
+    fn eval_inline_try(&mut self, index: usize, operand: u32, span: Span, propagation: Span) -> Result<InlineOperand, RuntimeError> {
         self.evaluator.pending_traceback = None;
-        let operand = match self.eval_inline_child(index, value.raw(), span)? {
+        let operand = match self.eval_inline_child(index, operand, span)? {
             InlineOperand::Value(value) => value,
             InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
             InlineOperand::Pending => unreachable!("checked inline try operand"),

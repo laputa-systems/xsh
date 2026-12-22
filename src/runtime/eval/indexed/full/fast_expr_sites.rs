@@ -182,6 +182,11 @@ impl FullExecution<'_> {
                 }
                 false
             }
+            // `?` on a call that needs a frame is a call site of its own.
+            ExprView::Try { value, .. } if !self.call_runs_on_frames(instruction) => {
+                child(value.raw())?;
+                false
+            }
             ExprView::Field { base, .. }
                 if self.store().wrapper_site(self.owner, instruction).ok()?.is_none() && !program.has_invocation(instruction) =>
             {

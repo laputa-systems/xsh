@@ -95,3 +95,21 @@ proc deep(n: Int) [error] -> Result[Int, Error] {
 test test_calls_nest_through_callers_that_are_not_small {
   assert deep(50)? == 50
 }
+
+proc parsed(words: List[Str]) [error] -> Result[Int, Error] {
+  var total = 0
+  var seen = 0
+  for word in words {
+    seen = word.parse_int()?
+    total += word.parse_int()? * 2 + [word.parse_int()?, seen].len()
+    total += bytes.unpack_signed(bytes.pack_signed(seen, 2, "little")?, 0, 2, "little")?
+  }
+
+  Ok(total)
+}
+
+test test_a_question_mark_inside_an_expression {
+  assert parsed(["1", "-2"])? == 4 - 2 - 1
+  assert parsed(["1", "x", "2"]) is Err(_)
+  assert parsed(["70000"]) is Err(_)
+}
