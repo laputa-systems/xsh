@@ -44,7 +44,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      test: ${{ steps.paths.outputs.test }}
+      test: ${{ toJSON(fromJSON(steps.paths.outputs.groups).test) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -54,13 +54,10 @@ jobs:
           sparse-checkout: dev
 
       - id: paths
-        env:
-          CHANGES_BEFORE: ${{ github.event.before }}
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_changes.xsh --
-          ci dev/ci-changed-paths.txt "$GITHUB_REPOSITORY" .github/workflows/ci.yml
-          >>"$GITHUB_OUTPUT"
+        uses: laputa-systems/buildlib/ci-filter@v0.16.1
+        with:
+          mode: changes
+          table: dev/ci-changed-paths.txt
 
   # A push to master whose tree a pull request run of this workflow already
   # passed (the merge that run tested is this commit's tree, and its head is
