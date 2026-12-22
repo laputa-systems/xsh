@@ -233,6 +233,7 @@ impl RawFullProgram {
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         }
