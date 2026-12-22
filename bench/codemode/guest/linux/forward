@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+exec 3<>/dev/vport0p1
+cr=$(printf '\r')
+IFS= read -r request
+test "$request" = "POST /v1/chat/completions HTTP/1.1$cr"
+bytes=
+while IFS= read -r line; do
+    case "$line" in
+        "$cr") break ;;
+        [Cc]ontent-[Ll]ength:\ *) bytes=${line#*: }; bytes=${bytes%"$cr"} ;;
+    esac
+done
+test "$bytes" -gt 0 && test "$bytes" -le 1048576 || exit 1
+snapshot=-
+if test -f /work/solution.xsh && test ! -L /work/solution.xsh; then
+    snapshot=$(head -c 16385 /work/solution.xsh | base64 | tr -d '\n')
+    snapshot=${snapshot:-!}
+fi
+printf '%s %s\n' "$bytes" "$snapshot" >&3
+head -c "$bytes" >&3
+printf 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n'
+while IFS= read -r line <&3; do
+    printf '%s\n\n' "$line"
+    if test "$line" = 'data: [DONE]'; then exit 0; fi
+done
+exit 1

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+export HOME=/home/probe FX_REQUIRED_PROVIDER=omlx FX_PROVIDER=omlx SHELL=/bin/sh
+if test "${1:-}" = check; then
+    test "$(id -u)" = 1001
+    test ! -e solution.xsh
+    if ip route get 192.0.2.1 || ip route get 10.0.2.2 || touch /outside; then exit 1; fi
+    if fx provider gateway; then exit 1; else test "$?" = 2; fi
+    exit 0
+fi
+nc -lk -s 127.0.0.1 -p 8000 -e /bin/forward &
+sleep 1
+kill -0 "$!"
+exec fx ask --json --stream-events --provider omlx --effort low "$(cat task.md)"
