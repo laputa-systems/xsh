@@ -224,7 +224,22 @@ pub(super) fn verify_key_domain(
     Err(IrVerifyError::new("generic pipeline key lacks its scoped canonical domain predicate"))
 }
 
-pub(super) fn has_type_predicate(
+pub(super) fn cache_callback_registry_argument(
+    store: &FullStore, scope: &SchemeScope, op: crate::modules::RuntimeOp, slot: usize,
+    operand: &SchemeType, budget: &mut SchemeInstantiationBudget,
+) -> Result<Option<SchemeType>, IrVerifyError> {
+    if op != crate::modules::RuntimeOp::UtilsCache || slot != 0 || !matches!(operand, SchemeType::Parameter(_)) {
+        return Ok(None);
+    }
+    if !has_type_predicate(store, scope, crate::sema::sealed_operation::TypeDomain::CacheCallback, operand, budget)? {
+        return Err(IrVerifyError::new("generic utils.cache callback lacks its scoped invocation predicate"));
+    }
+    // The predicate authorizes only this registry argument's erasure. The
+    // separately verified producer and its checked callable stay unchanged.
+    Ok(Some(SchemeType::Ground(Type::Any)))
+}
+
+fn has_type_predicate(
     store: &FullStore, scope: &SchemeScope, domain: crate::sema::sealed_operation::TypeDomain,
     operand: &SchemeType, budget: &mut SchemeInstantiationBudget,
 ) -> Result<bool, IrVerifyError> {

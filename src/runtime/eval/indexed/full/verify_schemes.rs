@@ -3640,19 +3640,13 @@ fn verify_body_expression(
                 ty.clone()
             } else if let Some(plan) = store.registered_calls.get(&(instruction as u32)) {
                 let mut verified_arguments = vec![None; arguments.len()];
-                if op == crate::modules::RuntimeOp::UtilsCache
-                    && let Some(Some(callback @ SchemeType::Parameter(_))) = arguments.first()
-                {
-                    if !operations::has_type_predicate(store, scheme_scope, crate::sema::sealed_operation::TypeDomain::CacheCallback, callback, budget)? {
-                        return Err(IrVerifyError::new("generic utils.cache callback lacks its scoped invocation predicate"));
-                    }
-                    // This is the registry's erased input, not a change to
-                    // the producer type or its verified callable instance.
-                    verified_arguments[0] = Some(SchemeType::Ground(Type::Any));
-                }
                 for (slot, actual) in arguments.iter().enumerate() {
                     let Some(actual @ SchemeType::Parameter(_)) = actual else { continue; };
                     let Some(parameter) = plan.signature.params.get(slot) else { continue; };
+                    if let Some(argument) = operations::cache_callback_registry_argument(store, scheme_scope, op, slot, actual, budget)? {
+                        verified_arguments[slot] = Some(argument);
+                        continue;
+                    }
                     if !matches!(parameter.ty, Type::Optional(_)) || parameter.ty.has_unsigned_constraint()
                         || parameter.ty.contains_any() || parameter.ty.contains_recovery()
                         || parameter.ty.contains_inference() || parameter.ty.contains_builtin_parameter() || parameter.ty.contains_scheme_callable()
