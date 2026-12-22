@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 576
+Next: 577
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -127,7 +127,7 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-568 · P2 · `test.mock` does not reach `par-map` workers, so a mocked call goes to the real host
+### XSH-576 · P2 · `test.mock` does not reach `par-map` workers, so a mocked call goes to the real host
 
 - **Area:** Testing, effects
 - **Where:** `src/runtime/eval.rs`, the evaluator built from shared state for a worker (`test_mocks: FxHashMap::default()`, `test_calls: Vec::new()`)

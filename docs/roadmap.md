@@ -19,7 +19,7 @@ effect handlers, generational references and a query-based compiler. Approved, i
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
    rewriting real Stuff tests with them saved too little.
 
-The same work found XSH-568 to XSH-571.
+The same work found XSH-569 to XSH-571 and XSH-576.
 
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
