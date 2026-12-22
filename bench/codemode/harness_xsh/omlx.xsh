@@ -4,7 +4,7 @@ use config
 use model
 
 ## Requested effort. The endpoint does not report effective effort.
-export const EFFORT = "low"
+export enum Effort: Str { Low = "low", Off = "off" }
 
 type Message = {role: Str, content: Str}
 type Completion = {model: Str, choices: List[Any], usage: Any}
@@ -39,11 +39,11 @@ export pure parse_reply(raw: Str, wall: Float) -> Result[model.Reply, Error] {
 }
 
 ## Each attempt sends only the system instruction and the harness's current prompt.
-export proc ask(id: Str, prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[model.Authored, Error] {
+export proc ask(id: Str, prompt: Str, room: Path, events: Path, effort: Effort) [fs, process, time, error] -> Result[model.Authored, Error] {
   let messages = [Message(role: "system", content: config.SYSTEM_PROMPT), Message(role: "user", content: prompt)]
   let request = fp"{room}/request.json"
   request.write(json.encode({model: id, messages, max_tokens: config.LUNA_OUTPUT_TOKEN_LIMIT, stream: false,
-    temperature: 1.0, top_p: 0.95, top_k: 20, chat_template_kwargs: {reasoning_effort: EFFORT, enable_thinking: true}})?)
+    temperature: 1.0, top_p: 0.95, top_k: 20, chat_template_kwargs: {reasoning_effort: effort, enable_thinking: effort != .Off}})?)
   let deadline = config.LUNA_AUTHOR_TIMEOUT_S
   let start = time.monotonic()?
   let payload = f"@{request}"

@@ -107,7 +107,7 @@ proc author_call(author: Author, prompt: Str, index: Int, cell: Cell, directory:
   match author {
     Local(id) => {
       let authored = tempdir room {
-        omlx.ask(id, prompt, room, events)?
+        omlx.ask(id, prompt, room, events, .Low)?
       }?
       Ok(Called(authored:, interruptions: []))
     }
@@ -143,7 +143,7 @@ export pure route_of(author: Author) -> config.AuthorRoute? {
 
 pure identity_of(author: Author) -> Identity {
   if let Local(id) = author {
-    return Identity(schema: "codemode-omlx-trial/1", model: f"omlx/{id}", thinking: omlx.EFFORT)
+    return Identity(schema: "codemode-omlx-trial/1", model: f"omlx/{id}", thinking: f"{omlx.Low}")
   }
   if let route = route_of(author) {
     let wanted = model.requested(route)
@@ -162,7 +162,7 @@ pure same_route(record: luna.TrialRecord, digest: Str?, wanted: Identity) -> Boo
 
 pure attest(author: Author, reply: model.Reply, source: model.Source, synthetic: Bool) -> model.Evidence? {
   if let Local(id) = author {
-    let wanted = model.Route(provider: "omlx", model: id, reasoning: omlx.EFFORT)
+    let wanted = model.Route(provider: "omlx", model: id, reasoning: f"{omlx.Low}")
     return model.attest_reply(wanted, null, reply, source, .Loopback, synthetic)
   }
   if let route = route_of(author) { model.attestation(route, reply, source, synthetic) } else { null }
