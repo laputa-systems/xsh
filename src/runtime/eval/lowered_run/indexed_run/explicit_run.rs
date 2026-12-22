@@ -6300,7 +6300,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     #[inline(never)]
     fn run_call_row(&mut self, index: usize, call: PendingCall) -> Result<SlotStore, RuntimeError> {
         let PendingCall { store, slot, op, value, span } = call;
-        if self.calls[index].execution.call_runs_on_frames(value) {
+        if self.calls[index].execution.inline_expr(value).runs_on_frames() {
             self.pending_call = Some(call);
             return Ok(SlotStore::Pending);
         }

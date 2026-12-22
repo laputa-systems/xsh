@@ -8136,10 +8136,20 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<(), RuntimeError> {
+        if self.captures_only_script_arguments(lowered) {
+            slots[lowered.captures[0].slot] = self.script_arguments.lowered();
+            return Ok(());
+        }
         for (slot, value) in self.lowered_capture_values(lowered, call_span)? {
             slots[slot] = value;
         }
         Ok(())
+    }
+
+    /// Whether the function's one capture is an argument list whose words have
+    /// the type it was checked with.
+    fn captures_only_script_arguments(&self, header: &FunctionHeader) -> bool {
+        super::ScriptArgumentWord::for_capture(header).is_some_and(|word| self.script_arguments.matches_word(word))
     }
 
     fn refresh_mutable_lowered_captures(
@@ -8159,11 +8169,7 @@ impl Evaluator {
         if header.captures.is_empty() { return Ok(()); }
         // The verified leaf reads only its integer parameters. An immutable
         // argument list of the checked word type needs no lowered slot.
-        if let Some(word) = super::ScriptArgumentWord::for_capture(header)
-            && self.script_arguments.matches_word(word)
-        {
-            return Ok(());
-        }
+        if self.captures_only_script_arguments(header) { return Ok(()); }
         self.lowered_capture_values(header, span).map(drop)
     }
 

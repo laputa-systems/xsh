@@ -106,21 +106,16 @@ impl FullExecution<'_> {
         Ok(site.get_or_init(|| call))
     }
 
-    /// Whether `instruction` is a call, perhaps under `?`, that nothing but
-    /// frames can run.
-    #[inline]
-    pub(in crate::runtime::eval) fn call_runs_on_frames(&self, instruction: u32) -> bool {
+    pub(super) fn call_runs_on_frames(&self, instruction: u32) -> bool {
         let store = self.store();
-        let call = match store.tags.get(instruction as usize) {
-            Some(FullTag::ExprTry) => match store.payload(store.data[instruction as usize].range()).ok().and_then(|words| words.first()) {
-                Some(operand) => *operand,
-                None => return false,
-            },
-            _ => instruction,
-        };
-        store.tags.get(call as usize).is_some_and(|tag| tag.is_static_call()
-            && (*tag != FullTag::ExprDirectPureCall || self.scalar_call(call).is_none())
-            && !self.inline_expr(call).is_available())
+        match store.tags.get(instruction as usize) {
+            Some(FullTag::ExprTry) => store.payload(store.data[instruction as usize].range()).ok()
+                .and_then(|words| words.first())
+                .is_some_and(|&operand| self.inline_expr(operand).runs_on_frames()),
+            Some(FullTag::ExprDirectPureCall) => self.scalar_call(instruction).is_none(),
+            Some(tag) => tag.is_static_call(),
+            None => false,
+        }
     }
 
     #[cold]

@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 const MAX_INLINE_DEPTH: u8 = 6;
 const SCALAR_CONTEXT: u8 = 16;
 const SCRIPT_ARGUMENT_WORD_SHIFT: u8 = 5;
-const UNAVAILABLE: u8 = u8::MAX;
+const FRAME_CALL: u8 = u8::MAX - 2;
+const UNAVAILABLE: u8 = u8::MAX - 1;
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::eval) struct InlineExpr(u8);
@@ -24,9 +25,11 @@ impl InlineExpr {
             && (words & ScriptArgumentWord::Bytes as u8 == 0 || args.matches_word(ScriptArgumentWord::Bytes))
     }
 
+    /// Whether the expression is a call, perhaps under `?`, that nothing but
+    /// frames can run.
     #[inline]
-    pub(in crate::runtime::eval) fn is_available(self) -> bool {
-        self.0 != UNAVAILABLE - 1
+    pub(in crate::runtime::eval) fn runs_on_frames(self) -> bool {
+        self.0 == FRAME_CALL
     }
 
     #[inline]
@@ -55,7 +58,9 @@ impl FullExecution<'_> {
 
     #[cold]
     fn learn_inline_expr(&self, instruction: u32, site: &AtomicU8) -> InlineExpr {
-        let proof = self.prove_inline_expr(instruction, MAX_INLINE_DEPTH).unwrap_or(InlineExpr(UNAVAILABLE - 1));
+        let proof = self.prove_inline_expr(instruction, MAX_INLINE_DEPTH).unwrap_or_else(|| {
+            InlineExpr(if self.call_runs_on_frames(instruction) { FRAME_CALL } else { UNAVAILABLE })
+        });
         site.store(proof.0 + 1, Ordering::Relaxed);
         proof
     }
