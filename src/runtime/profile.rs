@@ -158,14 +158,15 @@ impl ScalarCallRecorder {
         result
     }
 
-    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> (Result<T, E>, usize) {
         self.events.reserve(16);
         let result = evaluate(self);
+        let unwind = if result.is_err() { self.open } else { 0 };
         self.close_open();
-        result
+        (result, unwind)
     }
 
-    pub(in crate::runtime::eval) fn calls(&self) -> impl Iterator<Item = (Option<ScalarSite>, Instant)> + '_ {
+    pub(in crate::runtime::eval) fn calls(&self) -> impl ExactSizeIterator<Item = (Option<ScalarSite>, Instant)> + '_ {
         self.events.iter().map(|event| (event.site, event.at))
     }
 

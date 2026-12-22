@@ -204,7 +204,7 @@ impl Checker {
     /// A nested script declaration is not a callable inference seed. Report
     /// the unsupported material use without turning inert lists into holes or
     /// changing the selected operation's type and effects.
-    pub(super) fn note_script_empty_list_len(
+    pub(super) fn note_script_empty_list_method(
         &mut self,
         program: &ArenaProgram,
         receiver: ExprId,

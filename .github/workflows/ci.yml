@@ -125,7 +125,25 @@ jobs:
           rm -f .work/ci/pull.status .work/ci/pull.status.tmp
           (
             status=0
-            timeout --kill-after=10s 180s docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null || status=$?
+            # The whole pull, including one retry of an observed transient
+            # blob failure, shares the original timeout and kill grace.
+            timeout --kill-after=10s 180s bash -c '
+              image=$1
+              log=$2
+              docker pull --platform linux/arm64 "$image" >"$log" 2>&1 && exit 0
+              first_status=$?
+              [ "$first_status" -eq 1 ] || exit "$first_status"
+              repository=${image#*/}
+              prefix="unknown: failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://${image%%/*}/v2/${repository%@*}/blobs/sha256:"
+              last=$(tail -n 1 "$log")
+              transient="^[0-9a-f]{64}: (500|502|503|504|520)([[:blank:]].*)?$"
+              if [[ "$last" != "$prefix"* ]] || ! [[ "${last#"$prefix"}" =~ $transient ]]; then
+                exit "$first_status"
+              fi
+              printf "\n%s\n" "Retrying the same pinned image after a transient registry blob error" >>"$log"
+              sleep 2 || exit "$?"
+              docker pull --platform linux/arm64 "$image" >>"$log" 2>&1
+            ' _ "$image" .work/ci/pull.log </dev/null || status=$?
             printf '%s\n' "$status" >.work/ci/pull.status.tmp
             mv .work/ci/pull.status.tmp .work/ci/pull.status
           ) >/dev/null 2>&1 </dev/null &

@@ -3687,8 +3687,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(())
     }
 
-    fn begin_error_unwind(&mut self, mut error: RuntimeError) {
+    fn begin_error_unwind(&mut self, error: RuntimeError) {
+        self.begin_error_unwind_traced(error, &[]);
+    }
+
+    fn begin_error_unwind_traced(&mut self, mut error: RuntimeError, scalar_trace: &[ScalarCallSite]) {
         if error.abort.as_ref().is_some_and(|signal| signal.force) {
+            self.evaluator.trace_scalar_error_exits(scalar_trace);
             self.discard_calls();
             self.result = Some(Err(error));
             return;
@@ -3743,6 +3748,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         } else {
             self.pending_error = Some(error);
         }
+        self.evaluator.trace_scalar_error_exits(scalar_trace);
         let Some(index) = self.calls.len().checked_sub(1) else {
             self.result = Some(Err(self
                 .pending_error
@@ -7901,12 +7907,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.observe_call_enter(plan.function, name, CallEntry::ScalarPlan, caller.sources(), plan.definition_span, span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
+        let mut trace_unwind = Vec::new();
         let result = self.check_statement_interruptions(span).and_then(|()| {
             self.evaluator.pending_traceback = None;
             if self.evaluator.observes_scalar_calls() {
-                self.evaluator.observe_scalar_body(caller.sources(), |calls| {
+                let (result, unwind) = self.evaluator.observe_scalar_body(caller.sources(), |calls| {
                     plan.evaluate_input_observed(caller.program(), input, calls)
-                })
+                });
+                trace_unwind = unwind;
+                result
             } else {
                 plan.evaluate_input(caller.program(), input)
             }
@@ -7938,7 +7947,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     block_defer_offsets: Vec::new(),
                     return_to: Some(self.evaluator.frame_scratch.take_continuation(next)),
                 });
-                self.begin_error_unwind(error);
+                self.begin_error_unwind_traced(error, &trace_unwind);
                 return Ok(None);
             }
         };
