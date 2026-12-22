@@ -7495,7 +7495,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn slot_take_blocked(&self, index: usize, slot: usize, span: Span) -> bool {
         if self.evaluator.indexed_root_binds(&self.calls[index].slots, slot) {
-            self.root_list_append_blocked()
+            self.root_write_through_blocked()
         } else {
             self.slot_store_may_fail(index, slot, span)
         }
@@ -7506,12 +7506,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             || self.slot_outlives_context_scope(index, slot)
     }
 
-    fn root_list_append_blocked(&self) -> bool {
+    fn root_write_through_blocked(&self) -> bool {
         self.evaluator.indexed_root_publication_pending() || self.evaluator.par_map_depth() > 0
     }
 
     fn root_slot_take_unsafe(&self, index: usize) -> bool {
-        self.root_list_append_blocked() || self.calls[index].work.iter().any(FrameWork::is_context_scope)
+        self.root_write_through_blocked() || self.calls[index].work.iter().any(FrameWork::is_context_scope)
     }
 
     /// The right operand and span of `value` when it is `slot + rhs` over a list
@@ -7553,7 +7553,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self, index: usize, slot: usize, prefix: Arc<Vec<LoweredValue>>, value: LoweredValue,
     ) -> SlotAssignment {
         let suffix = value.into_list_items().expect("a successful list append returns a list");
-        let allow_take = !self.root_list_append_blocked();
+        let allow_take = !self.root_write_through_blocked();
         self.evaluator.append_root_list(&mut self.calls[index].slots, slot, prefix, suffix, allow_take)
     }
 
@@ -7580,8 +7580,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(SlotAssignment::Pending(prefix))
     }
 
-    /// Assign through a path into a root binding's container in place; the
-    /// value comes back when the binding cannot be updated in place.
+    /// Apply an already context-checked path assignment to the canonical
+    /// binding. Both callers evaluate the RHS and check scope escape first.
+    /// Unlike a consuming receiver expression this does not take a retained
+    /// prefix across argument evaluation. The transaction checks the current
+    /// binding and validates the entire path before editing it, so it can also
+    /// run inside a context scope. The incoming value comes back on refusal.
     fn update_root_path(
         &mut self,
         index: usize,
@@ -7593,7 +7597,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         check: Option<&LoweredTypeCheck>,
         span: Span,
     ) -> Result<Option<LoweredValue>, RuntimeError> {
-        if self.root_slot_take_unsafe(index) {
+        if self.root_write_through_blocked() {
             return Ok(Some(value));
         }
         let update = |root: &mut LoweredValue, value| apply_indexed_path_assignment(root, path, op, value, singleton, check, span);
@@ -8702,7 +8706,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
                             match (name, self.calls[index].slots.get(state.slot)) {
                                 ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
-                                    !self.root_list_append_blocked()
+                                    !self.root_write_through_blocked()
                                 }
                                 ("set", Some(LoweredValue::Map(_))) | ("add", Some(LoweredValue::Set(_))) => {
                                     !self.root_slot_take_unsafe(index)

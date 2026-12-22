@@ -1710,7 +1710,11 @@ impl Checker {
     }
 
     pub(super) fn restore_stream_mutable_state(&mut self, state: &BTreeMap<super::BindingId, StreamOrigins>) {
+        if state.is_empty() { return; }
         for scope in &mut self.scopes {
+            if !scope.values().any(|binding| binding.id.is_some_and(|identity| state.contains_key(&identity))) {
+                continue;
+            }
             for binding in scope.values_mut() {
                 if let Some(origin) = binding.id.and_then(|identity| state.get(&identity)) { binding.stream_origins = origin.clone(); }
             }

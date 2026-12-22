@@ -3458,6 +3458,9 @@ impl Checker {
                 initializer,
             } => {
                 self.check_binding_arena(arena, source, target, ty, initializer, false, stmt.span);
+                if ty.is_none() {
+                    self.record_script_empty_list(arena, target, initializer, stmt.span);
+                }
                 self.record_discardable_binding(arena, target, ty, initializer, stmt.span);
             }
             ArenaStmtKind::Const {
@@ -3493,6 +3496,9 @@ impl Checker {
                 initializer,
             } => {
                 self.check_binding_arena(arena, source, target, ty, initializer, true, stmt.span);
+                if ty.is_none() {
+                    self.record_script_empty_list(arena, target, initializer, stmt.span);
+                }
             }
             ArenaStmtKind::Assign { target, op, value } => {
                 self.check_assignment_arena(arena, source, target, op, value, stmt.span);
@@ -4953,6 +4959,10 @@ impl Checker {
     }
 
     pub(super) fn push_deferred_capture_scope(&mut self) {
+        if !self.scopes.iter().any(|scope| scope.values().any(|binding| binding.mutable)) {
+            self.push_scope();
+            return;
+        }
         let visible = self
             .scopes
             .iter()
