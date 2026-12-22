@@ -35,6 +35,13 @@ pure occurrences(text: Str, needle: Str) -> Int {
   text.split(needle).len() - 1
 }
 
+test test_api_path_mutations_explain_their_defaults {
+  api(["--strict", "method:Path.rename"])? |> assert_contains(
+    _, ["overwrite option defaults to false", "overwrite: true", "symbolic link", "separate"])
+  api(["--strict", "method:Path.mkdir"])? |> assert_contains(
+    _, ["parents option defaults to true", "parents: false", "existing directory"])
+}
+
 test test_api_fs_root_lists_native_receiver_operations {
   api(["method:FsRoot.read_bytes", "method:FsRoot.mkdir", "method:FsRoot.close"])? |> assert_contains(
     _,
