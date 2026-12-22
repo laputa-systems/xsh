@@ -470,7 +470,9 @@ fn check_entry(
         .expect("a check session is available for the entry");
     let view = session.view_for_root(statements, source_id);
     let mut checked = timings.time(Stage::Check, || {
-        session.check_view(&view, CheckOptions::for_check_cli())
+        let checked = session.check_view(&view, CheckOptions::for_check_cli());
+        session.release_root_record(source_id);
+        checked
     });
     checked.diagnostics.extend(view.program().symbol_owner().with_current(|| {
         Checker::check_public_module_docs_for(view.program(), view.root_statements())
