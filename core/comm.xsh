@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.text_a2 as text
 
 const USAGE = """Usage: comm [OPTION]... FILE1 FILE2
 Compare sorted files FILE1 and FILE2 line by line.
@@ -61,18 +62,23 @@ pure order(left: Bytes, right: Bytes) -> Int {
   1
 }
 
-proc read_input(name: Str) [fs, process, env, error, io] -> Bytes {
-  guard let data = gnu.read_operand(name) else { |failure|
-    gnu.name_error(name, failure)
+proc read_input(name: Bytes) [fs, process, env, error, io] -> Bytes {
+  guard let data = text.read_operand_bytes(name) else { |failure|
+    if let Ok(label) = name.utf8() {
+      gnu.name_error(label, failure)
+    } else {
+      text.name_error_bytes(name, failure)
+    }
     exit 1
   }
 
   data
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
+proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
+  let arguments = gnu.prepare_arguments(argv)
   let opts: CommOptions = cli.applet(
-    argv,
+    arguments.text,
     {
       gnu: {status: 1},
       hide1: {form: "-1", default: false},
@@ -104,37 +110,37 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
 
   if opts.files.len() == 1 {
-    gnu.missing_operand_after(opts.files[0])
+    let name = gnu.argument_bytes(opts.files[0], arguments.raw)
+    if let Ok(label) = name.utf8() {
+      gnu.missing_operand_after(label)
+    }
+    gnu.usage_error(f"missing operand after {gnu.quote_value_bytes(name)}")
   }
 
   if opts.files.len() > 2 {
-    gnu.extra_operand(opts.files[2])
+    let name = gnu.argument_bytes(opts.files[2], arguments.raw)
+    if let Ok(label) = name.utf8() {
+      gnu.extra_operand(label)
+    }
+    gnu.usage_error(f"extra operand {gnu.quote_value_bytes(name)}")
   }
 
-  var delim = "\t"
-
-  for index in range(opts.delimiter.len()) {
-    guard opts.delimiter[index] == opts.delimiter[0] else {
+  let requested_delimiter = gnu.argument_bytes(opts.delimiter.get(0) ?? "\t", arguments.raw)
+  for option in opts.delimiter {
+    guard gnu.argument_bytes(option, arguments.raw) == requested_delimiter else {
       gnu.error("multiple output delimiters specified")
       exit 1
     }
-
-    delim = opts.delimiter[0]
   }
-
-  if ! opts.delimiter.is_empty() and opts.delimiter[0] == "" {
-    delim = "\0"
-  }
+  let delim = if requested_delimiter.is_empty() { b"\0" } else { requested_delimiter }
 
   let sep = if opts.zero { 0 } else { 10 }
   let mark = bytes.from_ints([sep])?
-  let left = read_input(opts.files[0]) |> split_records(_, sep)
-  let right = read_input(opts.files[1]) |> split_records(_, sep)
+  let left = read_input(gnu.argument_bytes(opts.files[0], arguments.raw)) |> split_records(_, sep)
+  let right = read_input(gnu.argument_bytes(opts.files[1], arguments.raw)) |> split_records(_, sep)
 
-  let lead1 = if opts.hide1 { "" } else { delim }
-  let lead2 = if opts.hide2 { "" } else { delim }
-  let tab2 = bytes.from_text(lead1)
-  let tab3 = bytes.from_text(lead1 + lead2)
+  let tab2 = if opts.hide1 { b"" } else { delim }
+  let tab3 = if opts.hide2 { tab2 } else { bytes.concat([tab2, delim]) }
   let mode = if opts.check_order { "always" } else if opts.nocheck_order { "never" } else { "default" }
 
   var out = []
@@ -217,7 +223,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
 
   if opts.total {
-    out += [bytes.from_text(f"{only1}{delim}{only2}{delim}{both}{delim}total"), mark]
+    out += [bytes.from_text(f"{only1}"), delim, bytes.from_text(f"{only2}"), delim, bytes.from_text(f"{both}"), delim, b"total", mark]
   }
 
   gnu.write_bytes(bytes.concat(out))
