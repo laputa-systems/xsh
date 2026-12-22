@@ -1580,6 +1580,7 @@ assert flag(true, "bad")
         let facts = original.store.functions[owner].slot_type_facts;
         original.store.slot_type_facts[facts.start as usize..(facts.start + facts.len) as usize].fill(IR_NONE);
     }
+    original.store.in_place.take();
     FullVerifier::verify(&original).unwrap();
     execute_both(&original);
     for name in ["count", "flag"] {
@@ -2824,6 +2825,7 @@ assert keep(Item(null))? == 0
         let mut no_hints = program.clone();
         let facts = program.store.functions[owner].slot_type_facts;
         no_hints.store.slot_type_facts[facts.start as usize..(facts.start + facts.len) as usize].fill(IR_NONE);
+        no_hints.store.in_place.take();
         FullVerifier::verify(&no_hints).unwrap();
         execute_both(&no_hints);
         let source = r#"

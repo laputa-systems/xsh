@@ -4344,7 +4344,8 @@ impl FullProgram {
             instruction_states: Some(RefCell::new(vec![0; instruction_range.len()])),
             borrowed_instruction_parents: None,
             producer_prefix: None,
-            instruction_proof: Some(RefCell::new(in_place::InstructionProof::new(
+            instruction_proof: Some(RefCell::new(in_place::InstructionProof::for_owner(
+                owner,
                 instruction_range.clone(),
             ))),
             instruction_range,
@@ -8586,7 +8587,11 @@ impl<'p> FullExecution<'p> {
     /// The first decoded row of an admitted statement block.
     #[inline]
     pub(in crate::runtime::eval) fn immediate_block_rows(&self, raw: u32) -> Option<u32> {
-        let block = IrBlockId::from_raw(raw)?;
+        self.immediate_rows_of(IrBlockId::from_raw(raw)?)
+    }
+
+    #[inline]
+    pub(in crate::runtime::eval) fn immediate_rows_of(&self, block: IrBlockId) -> Option<u32> {
         let start = *self.store().in_place.get()?.immediate.blocks.get(block.index())?;
         (start != IR_NONE).then_some(start)
     }
@@ -9612,7 +9617,7 @@ impl<'a> FullDecoder<'a> {
             let looping = matches!(tag, FullTag::StmtWhile | FullTag::StmtWhileBool | FullTag::StmtPatternWhile | FullTag::StmtFor
                 | FullTag::StmtForRecord | FullTag::StmtForStrLines | FullTag::StmtScanLines | FullTag::StmtScanBytes | FullTag::StmtLoop);
             if tag.kind() == schema::InstructionKind::Stmt {
-                let row = if !proof.borrow().entering_loop_body() {
+                let row = if !proof.borrow().entering_driven_body() {
                     None
                 } else if self.store.resource_transfers.get(index).copied().unwrap_or(true) {
                     Some((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None))
@@ -9633,7 +9638,7 @@ impl<'a> FullDecoder<'a> {
                     proof.expect_range(iter, body, range);
                 }
             } else {
-                let immediate = proof.borrow().entering_loop_body() && !self.carries_scheme_callable_contract(index)?;
+                let immediate = proof.borrow().entering_driven_body() && !self.carries_scheme_callable_contract(index)?;
                 let lazy = immediate && scheduled_binary && matches!(self.expression_view(index)?, schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or, .. });
                 proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, lazy);
             }
@@ -22730,7 +22735,8 @@ impl FullVerifier {
                 instruction_states: Some(RefCell::new(vec![0; instruction_len])),
                 borrowed_instruction_parents: None,
             producer_prefix: None,
-                instruction_proof: Some(RefCell::new(in_place::InstructionProof::new(
+                instruction_proof: Some(RefCell::new(in_place::InstructionProof::for_owner(
+                    owner,
                     instructions.clone(),
                 ))),
                 block_states: Some(OwnedBlockStates::new(owner, &owned_blocks)),
@@ -27506,6 +27512,7 @@ assert nested({end: 7}, {end: -1}) == 7
                 let value_slot = words.start;
                 let mut unchecked_domain = (*program).clone();
                 unchecked_domain.store.extra[words.start] = 1;
+                unchecked_domain.store.in_place.take();
                 FullVerifier::verify(&unchecked_domain).unwrap();
                 let words = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap();
                 assert_eq!(program.store.extra[words.start + 3], 1);
@@ -27519,6 +27526,7 @@ assert nested({end: 7}, {end: -1}) == 7
                 let len = u32::try_from(unchecked_domain.store.extra.len()).unwrap() - start;
                 unchecked_domain.store.data[assignment] = IrData::from_range(IrRange::new(start, len));
                 unchecked_domain.store.extra[value_slot] = 0;
+                unchecked_domain.store.in_place.take();
                 FullVerifier::verify(&unchecked_domain).unwrap();
                 unchecked_domain.store.extra[value_slot] = 1;
                 let error = FullVerifier::verify(&unchecked_domain).unwrap_err();
@@ -40950,7 +40958,7 @@ proc printer(n: Int) [io] -> Int {
         assert!(marks.immediate.admits(admitted[0]));
         assert!(!function_instruction_indices(&program, "scalar", FullTag::StmtAssignBool).is_empty());
         let body = statement_blocks_of(&program, function_instruction_indices(&program, "scalar", FullTag::StmtLetInt)[0]);
-        assert!(body.iter().all(|block| !marks.immediate.admits(*block) || *block == admitted[0]));
+        assert!(body.iter().all(|block| marks.immediate.admits(*block)));
         let empty = program.store.blocks.iter().enumerate()
             .filter(|(_, block)| block.flags & BLOCK_SEQUENCE_KIND_MASK == BLOCK_STATEMENTS
                 && program.store.payload(block.instructions).unwrap().first() == Some(&0))
@@ -41326,20 +41334,26 @@ assert pick(2, \"b\") == 4\n");
     }
 
     #[test]
-    fn immediate_rows_cover_only_loop_bodies() {
+    fn immediate_rows_cover_function_and_loop_bodies() {
         run_with_large_stack(|| {
             let program = fixture("immediate-rows-loops.xsh", "\
 proc straight(n: Int, word: Str) -> Int {\n  var x = n\n  x += 1\n  if x > 2 { x += 2 }\n  match word { \"a\" => x += 3, else => x += 4 }\n  x\n}\n\
-proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    x += 1\n    if x > 2 { x += 2 }\n    match word { \"a\" => x += 3, else => x += 4 }\n  }\n  x\n}\n");
+proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    x += 1\n    if x > 2 { x += 2 }\n    match word { \"a\" => x += 3, else => x += 4 }\n  }\n  x\n}\n\
+var total = straight(1, \"a\")\nif total > 2 { total += 2 }\nassert total == 7\n");
             FullVerifier::verify(&program).unwrap();
             let table = &program.store.in_place.get().unwrap().immediate;
             let admitted = |function: &str, tag: FullTag| function_instruction_indices(&program, function, tag).into_iter()
                 .flat_map(|site| statement_blocks_of(&program, site)).filter(|&block| table.admits(block)).count();
             for tag in [FullTag::StmtAssignInt, FullTag::StmtStrMatch] {
-                assert_eq!(admitted("straight", tag), 0, "{tag:?} outside a loop has no rows");
+                assert!(admitted("straight", tag) > 0, "{tag:?} in a function body has rows");
                 assert!(admitted("looped", tag) > 0, "{tag:?} in a loop body has rows");
             }
-            assert_eq!(table.arms.len(), 1);
+            let top_level: Vec<_> = (0..program.store.driver_steps.len())
+                .flat_map(|step| program.store.driver_instruction_range(step).unwrap())
+                .filter(|&site| matches!(program.store.tags[site], FullTag::StmtAssignInt | FullTag::StmtAssign))
+                .flat_map(|site| statement_blocks_of(&program, site)).collect();
+            assert!(!top_level.is_empty() && top_level.iter().all(|&block| !table.admits(block)), "a branch of a top-level statement has no rows");
+            assert_eq!(table.arms.len(), 2);
             let pool = |(start, len): (u32, u32)| std::str::from_utf8(&program.store.string_bytes[start as usize..][..len as usize]).unwrap().to_owned();
             assert_eq!(pool(table.arms[0].key), "a", "an arm key refers to its verified spelling");
         });
@@ -41492,7 +41506,7 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
             FullVerifier::verify(&program).unwrap();
             let marks = program.store.in_place.get().unwrap();
             let let_int = function_instruction_indices(&program, "rows", FullTag::StmtLetInt).into_iter()
-                .find(|&statement| statement_blocks_of(&program, statement).iter().any(|&block| marks.immediate.admits(block)))
+                .rfind(|&statement| statement_blocks_of(&program, statement).iter().any(|&block| marks.immediate.admits(block)))
                 .expect("the loop body's let is admitted");
             let body = statement_blocks_of(&program, let_int);
             assert_eq!(body.len(), 1);
@@ -44339,6 +44353,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                     if program.store.extra[word] == number_slot as u32 { program.store.extra[word] = text_slot as u32; }
                 }
             }
+            program.store.in_place.take();
             FullVerifier::verify(&program).expect("disjoint lexical lifetimes may share one physical slot");
             let program = Arc::new(program);
             let _symbols = program.symbol_owner().enter();

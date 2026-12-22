@@ -113,6 +113,9 @@ impl StatementCursor {
         raw: u32,
         span: Span,
     ) -> Result<Self, RuntimeError> {
+        if let Some(row) = execution.immediate_block_rows(raw) {
+            return Ok(Self::Rows(row));
+        }
         StatementListPosition::open(execution, raw).map(Self::Block).map_err(|error| indexed_error(error, span))
     }
 
@@ -121,6 +124,9 @@ impl StatementCursor {
         id: IrBlockId,
         span: Span,
     ) -> Result<Self, RuntimeError> {
+        if let Some(row) = execution.immediate_rows_of(id) {
+            return Ok(Self::Rows(row));
+        }
         StatementListPosition::open_id(execution, id).map(Self::Block).map_err(|error| indexed_error(error, span))
     }
 
