@@ -4953,6 +4953,10 @@ impl Checker {
     }
 
     pub(super) fn push_deferred_capture_scope(&mut self) {
+        if !self.scopes.iter().any(|scope| scope.values().any(|binding| binding.mutable)) {
+            self.push_scope();
+            return;
+        }
         let visible = self
             .scopes
             .iter()
