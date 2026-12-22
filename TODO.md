@@ -463,15 +463,6 @@ if true {
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-319 · P3 · Binding a warm module's interface spends as much outside contract derivation as inside it
-
-- **Area:** Prepared cache, modules
-- **Where:** `module_tail_binding`, `source_function_definition` and the function identity lookups around `derived_ground_contract` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** Measured by lane 89 with per-phase instruction counters on lane 87's build (2026-12-06, warm, all hits): the 64-plugin fixture spends 399M instructions in tail binding, of which 201M is `derived_ground_contract`; the Laputa catalog 106M, of which 83M. The rest, about 5% of the 64-plugin run and 1.7% of the warm catalog, is per-function lookup around the derivation, not derivation. Unit images (roadmap item 13) remove the repeats across importers but not the per-function overhead. The review of lane 87's delta (2026-12-06) showed the cost is quadratic: `source_function_definition` in `src/runtime/eval/lowered_run.rs` is called once per image function from `module_tail_binding` and each call collects and scans every top-level statement of the module. A generated plugin of N one-line pure exports loads warm and bound in 0.05 s at N = 2,000, 0.54 s at 8,000 and 1.98 s at 16,000, against 0.58 s with no cache at 16,000; with a `test` declaration first (so the loop stops at once and the checker runs) the warm load takes 0.58 s.
-- **Recommendation:** Index the source's top-level definitions by namespace, name and kind once per binding, and the function identities once per module, instead of searching per function. Test that a 16,000-function module binds warm in less time than it loads with the cache off. Measure the 64-plugin hit and the warm catalog.
-- **Fix with:** make-it-fast
-- **Effort:** S
-
 ### XSH-354 · P3 · Verify that non-Linux FIFO copies can cancel before the first peer opens
 
 - **Area:** fs, signals
