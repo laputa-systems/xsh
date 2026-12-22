@@ -214,6 +214,23 @@ print $specialized
   )?
 }
 
+test test_cache_wrapper_rejects_uninstantiated_callback_through_forwarding { |ctx|
+  let result = test.expect(
+    ctx,
+    """
+pure render(value) { value }
+proc cached(f) -> Int { utils.cache(f, [1]).require(Int)? }
+proc next(f) -> Int { cached(f) }
+let out = next(render)
+print $out
+""",
+    status: 2,
+    stderr: ["err[check.callable-mismatch]", "utils.cache", "let out = next(render)"],
+  )?
+  assert result.stdout == "", result.stdout
+  assert "check.local-inference" not in result.stderr, result.stderr
+}
+
 test test_cache_wrapper_keeps_a_written_dynamic_boundary { |ctx|
   test.expect(
     ctx,
