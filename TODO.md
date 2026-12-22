@@ -118,15 +118,6 @@ if true {
 - **Recommendation:** Prove a read narrowed by an earlier sibling statement whose failing arm cannot complete, with the same preservation check over the statements between them, and extend the prefix proof to pipeline stages. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
 - **Effort:** M
 
-### XSH-565 · P2 · `match` on an enum value tests its arms in order
-
-- **Area:** Runtime, performance
-- **Where:** tag matches over payload variants in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`select_match_arm`)
-- **Problem:** Each arm passed over costs about 1,430 instructions on `fefd5975`. The BPOX Wasm interpreter dispatches 177 opcodes this way, so the match dominates a step. Repro: an enum of 180 variants with a payload, matching the first against the last (BPOX FB-31).
-- **Recommendation:** When every arm head is a plain variant of one enum, select the arm by tag once and bind its payload.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-566 · P3 · A byte conversion call costs about fourteen times a `byte_at`
 
 - **Area:** Runtime, performance
