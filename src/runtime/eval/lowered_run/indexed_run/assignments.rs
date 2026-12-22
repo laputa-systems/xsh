@@ -3,7 +3,7 @@ use super::{
     Arc, AssignOp, ExprView, FullExecution, FullTag, LoweredTypeCheck, LoweredValue, MapKey,
     Name, ResolvedAssignStep, RuntimeError, Span, indexed_error,
     indexed_value, lowered_assign_value, lowered_map_literal_key, lowered_record_field,
-    lowered_record_field_value, ValueView, value_matches_static_type,
+    lowered_freeze_large_slot_list, lowered_held_value, lowered_record_field_value, ValueView, value_matches_static_type,
 };
 
 // A singleton RHS carries its item directly through assignment execution,
@@ -247,7 +247,7 @@ pub(super) fn apply_indexed_path_assignment(
                 };
                 let map = Arc::make_mut(map);
                 if position + 1 == path.len() && op == AssignOp::Set {
-                    map.insert(key.clone(), replacement.expect("set replacement"));
+                    map.insert(key.clone(), lowered_held_value(replacement.expect("set replacement")));
                     return Ok(());
                 }
                 map.get_mut(key).expect("validated map key")
@@ -256,7 +256,7 @@ pub(super) fn apply_indexed_path_assignment(
                 LoweredValue::Map(map) => {
                     let map = Arc::make_mut(map);
                     if position + 1 == path.len() && op == AssignOp::Set {
-                        map.insert(MapKey::Int(*index), replacement.expect("set replacement"));
+                        map.insert(MapKey::Int(*index), lowered_held_value(replacement.expect("set replacement")));
                         return Ok(());
                     }
                     map.get_mut(&MapKey::Int(*index))
@@ -278,6 +278,7 @@ pub(super) fn apply_indexed_path_assignment(
             span,
         )?,
     };
+    lowered_freeze_large_slot_list(selected);
     Ok(())
 }
 

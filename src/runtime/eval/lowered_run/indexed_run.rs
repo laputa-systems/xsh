@@ -21,7 +21,7 @@ use super::{
     lowered_command_plan_value,
     lowered_contains_value,
     lowered_count_key, lowered_duration_arg,
-    lowered_error_message, lowered_freeze_large_slot_list, lowered_index_from_end_value,
+    lowered_error_message, lowered_freeze_large_slot_list, lowered_held_value, lowered_index_from_end_value,
     lowered_index_value, lowered_inline_stats_field_value, lowered_inline_stats_to_record_vec,
     lowered_map_literal_key, lowered_match_no_arm, lowered_nonnegative_count,
     lowered_path_arg, lowered_path_from_value, lowered_path_like_arg,
@@ -225,7 +225,7 @@ fn append_indexed_record_entry(
     span: Span,
 ) -> Result<(), RuntimeError> {
     if let RecordEntryView::Field(name, _) = entry {
-        lowered_record_vec_append_or_replace_unsorted(fields, name, value);
+        lowered_record_vec_append_or_replace_unsorted(fields, name, lowered_held_value(value));
         return Ok(());
     }
     match value {

@@ -795,6 +795,13 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
     *slot = LoweredValue::SharedList(Arc::new(items));
 }
 
+/// A value about to become part of a record, list or map. Reading it back out
+/// then shares a long list instead of copying it.
+pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    value
+}
+
 fn lowered_reduce_fields_owned(
     output: LoweredValue,
     key_field: &str,
