@@ -49,7 +49,7 @@ type JoinOptions = {
   ignore_case: Bool,
   both: List[Str],
   format: List[Str],
-  tab: Str?,
+  tab: List[Str],
   only: List[Str],
   first: List[Str],
   second: List[Str],
@@ -327,6 +327,19 @@ proc file_number(text: Str) [process, env] -> Int {
   exit 1
 }
 
+proc separator_value(raw: Bytes) -> Bytes {
+  return b"\n" when raw.is_empty()
+  return b"\0" when raw == b"\\0"
+  return raw when raw.len() == 1
+
+  if let Ok(text) = raw.utf8() {
+    return raw when utf8_locale() and text.count_chars() == 1
+  }
+
+  gnu.error(f"multi-character tab {gnu.quote_value_bytes(raw)}")
+  exit 1
+}
+
 proc parse_format(items: List[Str]) [process, env] -> List[Spec] {
   let specs: List[Spec] = collect {
     for item in items {
@@ -399,7 +412,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       ignore_case: {form: "-i --ignore-case", default: false},
       both: {form: "-j FIELD", repeated: true},
       format: {form: "-o FORMAT", repeated: true},
-      tab: {form: "-t CHAR"},
+      tab: {form: "-t CHAR", repeated: true},
       only: {form: "-v FILENUM", repeated: true},
       first: {form: "-1 FIELD", repeated: true},
       second: {form: "-2 FIELD", repeated: true},
@@ -422,6 +435,23 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       gnu.error("conflicting empty-field replacement strings")
       exit 1
     }
+  }
+
+  var separator = null
+  var out_sep = b" "
+  for text in opts.tab {
+    let raw = gnu.argument_bytes(text, prepared.raw)
+    let next = separator_value(raw)
+    if let prior = separator {
+      guard prior == next else {
+        gnu.error("incompatible tabs")
+        exit 1
+      }
+    }
+
+    separator = next
+    # An empty spelling selects whole records without replacing the output separator.
+    out_sep = next unless raw.is_empty()
   }
 
   if opts.help {
@@ -495,34 +525,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   }
 
   let pairable = opts.only.is_empty()
-  var mode = "blank"
-  var sep = b""
-
-  if opts.tab != null {
-    let tab = opts.tab
-    let tab_bytes = gnu.argument_bytes(tab, prepared.raw)
-
-    if tab == "" {
-      mode = "line"
-    } else if tab == "\\0" {
-      mode = "sep"
-      sep = b"\0"
-    } else if tab_bytes.len() == 1 {
-      mode = "sep"
-      sep = tab_bytes
-    } else if let Ok(valid_tab) = tab_bytes.utf8() {
-      if utf8_locale() and valid_tab.count_chars() == 1 {
-        mode = "sep"
-        sep = tab_bytes
-      } else {
-        gnu.error(f"multi-character tab {gnu.quote_value_bytes(tab_bytes)}")
-        exit 1
-      }
-    } else {
-      gnu.error(f"multi-character tab {gnu.quote_value_bytes(tab_bytes)}")
-      exit 1
-    }
-  }
+  let sep = separator ?? b""
+  let mode = if sep.is_empty() { "blank" } else if sep == b"\n" { "line" } else { "sep" }
 
   var autoformat = ! opts.format.is_empty()
   let items: List[Str] = collect {
@@ -546,13 +550,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   let layout: Layout = Layout(
     mode:,
     sep:,
-    out_sep: if mode == "sep" {
-      sep
-    } else if mode == "line" {
-      b"\n"
-    } else {
-      b" "
-    },
+    out_sep:,
     specs: parse_format(items),
     filler:,
     keys: [if key1 < 0 { 0 } else { key1 }, if key2 < 0 { 0 } else { key2 }],

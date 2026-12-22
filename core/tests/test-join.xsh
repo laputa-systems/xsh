@@ -255,3 +255,74 @@ test test_join_repeated_empty_filler_preserves_original_bytes { |ctx|
   assert conflict.status == 1 and conflict.stdout == b""
   assert conflict.stderr == "join: conflicting empty-field replacement strings\n", conflict.stderr
 }
+
+test test_join_repeated_separators_validate_each_occurrence { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-separator")?
+  fp"{root}/one".write(b"a:x\n")
+  fp"{root}/two".write(b"a:y\n")
+
+  for pair in [["-t:", "-t", ":"], ["-t", ":", "-t:"]] {
+    let same = join_run(ctx, root, [@pair, "one", "two"])?
+    assert same.status == 0 and same.stdout == b"a:x:y\n" and same.stderr == "", same.stderr
+  }
+
+  for argv in [
+    ["-t:", "-t,", "one", "two"],
+    ["-t", "", "-t:", "one", "two"],
+    ["-t", "\\0", "-t:", "one", "two"],
+    ["-t:", "-t,", "--help"],
+    ["-t:", "-t,", "missing", "two"],
+  ] {
+    let conflict = join_run(ctx, root, argv)?
+    assert conflict.status == 1 and conflict.stdout == b""
+    assert conflict.stderr == "join: incompatible tabs\n", conflict.stderr
+  }
+
+  for pair in [["-tzz", "-t:"], ["-t:", "-tzz"]] {
+    let invalid = join_run(ctx, root, [@pair, "one", "two"])?
+    assert invalid.status == 1 and invalid.stdout == b""
+    assert invalid.stderr == "join: multi-character tab 'zz'\n", invalid.stderr
+  }
+
+  let help = join_run(ctx, root, ["--help", "-t:", "-t,"])?
+  assert help.status == 0 and help.stdout.starts_with(b"Usage: join ") and help.stderr == "", help.stderr
+}
+
+test test_join_repeated_whole_record_separators_preserve_line_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-whole-row")?
+  fp"{root}/one".write(b"a\0a\nb\0")
+  fp"{root}/two".write(b"a\0a\nb\0")
+
+  for args in [["-t", "\n"], ["-t", "", "-t", "\n"], ["-t", "\n", "-t", ""]] {
+    let formatted = join_run(ctx, root, ["-z", @args, "-o0,0", "one", "two"])?
+    assert formatted.status == 0 and formatted.stderr == "", formatted.stderr
+    assert formatted.stdout == b"a\na\0a\nb\na\nb\0", formatted.stdout.base64()
+  }
+
+  let empty = join_run(ctx, root, ["-z", "-t", "", "-t", "", "-o0,0", "one", "two"])?
+  assert empty.status == 0 and empty.stderr == "", empty.stderr
+  assert empty.stdout == b"a a\0a\nb a\nb\0", empty.stdout.base64()
+
+  let nul = join_run(ctx, root, ["-z", "-t\\0", "-t", "\\0", "-o0,0", "one", "two"])?
+  assert nul.status == 0 and nul.stderr == "", nul.stderr
+  assert nul.stdout == b"a\0a\0a\nb\0a\nb\0", nul.stdout.base64()
+}
+
+test test_join_repeated_field_separators_compare_original_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-raw-separator")?
+  fp"{root}/one".write(b"a\xffx\n")
+  fp"{root}/two".write(b"a\xffy\n")
+  let same: List[Union[Str, Path]] = ["-t", b"\xff" as Path, b"-t\xff" as Path, "one", "two"]
+  let joined = join_run_mixed(ctx, root, same)?
+  assert joined.status == 0 and joined.stdout == b"a\xffx\xffy\n" and joined.stderr == "", joined.stderr
+
+  let different: List[Union[Str, Path]] = [b"-t\xff" as Path, "-t", b"\xfe" as Path, "one", "two"]
+  let conflict = join_run_mixed(ctx, root, different)?
+  assert conflict.status == 1 and conflict.stdout == b""
+  assert conflict.stderr == "join: incompatible tabs\n", conflict.stderr
+
+  fp"{root}/one".write("a§x\n")
+  fp"{root}/two".write("a§y\n")
+  let wide = join_run(ctx, root, ["-t§", "-t", "§", "one", "two"], locale: "C.utf8")?
+  assert wide.status == 0 and wide.stdout == bytes.from_text("a§x§y\n") and wide.stderr == "", wide.stderr
+}
