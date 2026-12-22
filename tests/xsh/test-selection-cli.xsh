@@ -9,14 +9,14 @@ proc project(ctx: TestContext, files: Map[Str, Str]) -> Result[Path] {
   Ok(root)
 }
 
-proc invoke(ctx: TestContext, root: Path, args: List[Str], timeout: Duration? = null) -> Result[Captured] {
+proc invoke(ctx: TestContext, root: Path, args: List[Str], timeout: Duration? = null, environment: Record = {}) -> Result[Captured] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
   let command = if let budget = timeout {
-    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err, timeout: budget)
+    process.command_argv(tool, [tool, "test", @args], cwd: root, env: environment, stdout: out, stderr: err, timeout: budget)
   } else {
-    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+    process.command_argv(tool, [tool, "test", @args], cwd: root, env: environment, stdout: out, stderr: err)
   }
   let status = process.run(command)?
   Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
@@ -303,6 +303,81 @@ test unstarted { |_| assert false }
 
 type FailureReason = {kind: Str}
 type CoverageFailure = {reason: FailureReason}
+
+test test_exact_set_events_reconcile_timeout_and_pass { |ctx|
+  let root = project(ctx, {
+    "cases.xsh": "test pass { |_| }\ntest timeout { |_| var n = 0; while true { n += 1 } }\n",
+  })?
+  let passed = "tests/cases.xsh::pass"
+  let timed = "tests/cases.xsh::timeout"
+  let output = invoke(ctx, root, ["--jobs", "2", "--events-jsonl", "timeout.jsonl", "--timeout", "100ms", "--exact-id", passed, "--exact-id", timed], timeout: 10s)?
+  assert output.status.exited_with(1), output.stdout + output.stderr
+  let _ = reconcile_events(fp"{root}/timeout.jsonl".read_text()?, [
+    {id: passed, outcome: "passed"},
+    {id: timed, outcome: "timed_out"},
+  ], 1)?
+}
+
+type FailureDetail = {kind: Str, detail: Str}
+type CleanupCoverageFailure = {reason: FailureDetail}
+
+test test_event_summary_does_not_pass_when_native_directory_cleanup_fails { |ctx|
+  # Only the nested runner's scratch directory is altered. Its fixture replaces
+  # the current case's temporary directory with an empty regular file.
+  let root = project(ctx, {"cleanup.xsh": r"""test interferes { |ctx| run sh -c "rmdir \"$1\"; : > \"$1\"" -- ${ctx.temp_root.display()} }
+test unstarted { |_| }
+"""})?
+  let temp = fp"{root}/runner-temp"
+  temp.mkdir()
+  let environment = {TMPDIR: temp.display()}
+  let id = "tests/cleanup.xsh::interferes"
+  let unstarted = "tests/cleanup.xsh::unstarted"
+  let cleanup = invoke(ctx, root, ["--jobs", "1", "--events-jsonl", "cleanup.jsonl", "--exact-id", id, "--exact-id", unstarted], timeout: 10s, environment:)?
+  assert cleanup.status.exited_with(2), cleanup.stdout + cleanup.stderr
+  let cleanup_end = reconcile_events(fp"{root}/cleanup.jsonl".read_text()?, [
+    {id, outcome: "passed"},
+    {id: unstarted, outcome: "not_executed"},
+  ], 2)?
+  assert cleanup_end.require(CoverageFailure)?.reason.kind == "cleanup_failure"
+
+  let source = fp"{root}/tests/cleanup.xsh"
+  source.write(r"""test interferes { |ctx| run sh -c "rmdir \"$1\"; : > \"$1\"" -- ${ctx.temp_root.display()}; assert false }
+""")
+  let failed = invoke(ctx, root, ["--jobs", "1", "--events-jsonl", "failed-cleanup.jsonl", "--exact-id", id], timeout: 10s, environment:)?
+  assert failed.status.exited_with(1), failed.stdout + failed.stderr
+  let failed_end = reconcile_events(fp"{root}/failed-cleanup.jsonl".read_text()?, [{id, outcome: "failed"}], 1)?
+  assert failed_end.require(CoverageFailure)?.reason.kind == "cleanup_failure"
+
+  source.write(r"""test interferes { |ctx| run sh -c "rmdir \"$1\"; : > \"$1\"" -- ${ctx.temp_root.display()} }
+""")
+  fp"{root}/coverage-directory".mkdir()
+  let coverage = invoke(ctx, root, ["--jobs", "1", "--events-jsonl", "coverage-cleanup.jsonl", "--exact-id", id, "--cov-json", "coverage-directory"], timeout: 10s, environment:)?
+  assert coverage.status.exited_with(1), coverage.stdout + coverage.stderr
+  let coverage_end = reconcile_events(fp"{root}/coverage-cleanup.jsonl".read_text()?, [{id, outcome: "passed"}], 1)?
+  let reason = coverage_end.require(CleanupCoverageFailure)?.reason
+  assert reason.kind == "coverage_failure"
+  assert "cleanup" in reason.detail, reason.detail
+}
+
+test test_event_write_failure_preserves_failed_case_status { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the event write limit fixture is qualified on Linux")
+    return
+  }
+  let message = "x".repeat(4096)?
+  let root = project(ctx, {"failed.xsh": f"test fails {{ assert false, \"{message}\" }}\n"})?
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let limit = r"""ulimit -f 1; trap '' XFSZ; exec "$@" """.trim()
+  # Keep stdout and stderr as pipes; the child's limit applies to regular
+  # files, so redirecting either stream to a file would change the witness.
+  let output = cd (root) {
+    run.capture --text --timeout=10s /bin/sh -c $limit limited $xsht test --exact-id "tests/failed.xsh::fails" --events-jsonl "limited-events.jsonl"
+  }?
+  assert output.status.exited_with(1), output.stdout + output.stderr
+  assert "FAILED" in output.stdout, output.stdout
+  assert "cannot write test events" in output.stderr, output.stderr
+  assert "run_finished" not in fp"{root}/limited-events.jsonl".read_text()?
+}
 
 test test_coverage_output_refusal_preserves_the_passing_case { |ctx|
   let root = project(ctx, {"pass.xsh": "test pass { |_| }\n"})?
