@@ -509,7 +509,7 @@ impl ScalarBodyPlan {
         let (kind, observed) = ObservedBody::split(compiled.kind, compiled.call_sites, compiled.forward_call);
         Some(Self {
             definition_span: view.definition_span().ok()?,
-            header,
+            header: Arc::clone(header),
             statement_spans: compiled.statement_spans.into_boxed_slice(),
             needs_frame_for_observation: compiled.needs_frame_for_observation,
             param_layouts: param_layouts.into_boxed_slice(),
@@ -2017,7 +2017,7 @@ impl ScalarCall {
             call_span,
             definition_span: view.definition_span().ok()?,
             statement_spans: compiled.statement_spans.into_boxed_slice(),
-            header,
+            header: Arc::clone(header),
             applications,
             needs_frame_for_observation: compiled.needs_frame_for_observation,
             arg_sources: arg_sources.into_boxed_slice(),

@@ -39,6 +39,8 @@ macro_rules! raw_full_rows {
                     in_place: std::sync::OnceLock::new(),
                     scalar_calls: std::sync::OnceLock::new(),
                     fast_pattern_ifs: std::sync::OnceLock::new(),
+                    static_calls: static_calls::StaticCallSites::default(),
+                    checked_types: DecodedRows::default(),
                 };
                 (store, symbols)
             }
@@ -215,7 +217,6 @@ impl RawFullProgram {
 
     pub(super) fn into_program(self) -> FullProgram {
         let (store, symbols) = self.rows.into_store();
-        let headers = (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect();
         let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         let statement_match_indexes = statement_matches::StatementMatchIndexes::from_tags(&store.tags);
         FullProgram {
@@ -229,7 +230,9 @@ impl RawFullProgram {
             dynamic_identities,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
-            headers,
+            headers: DecodedRows::default(),
+            parameter_contracts: DecodedRows::default(),
+            traceback_names: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         }

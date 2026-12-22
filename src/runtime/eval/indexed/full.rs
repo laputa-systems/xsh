@@ -12,6 +12,7 @@ mod scheme_values;
 mod value_materialization;
 pub(in crate::runtime::eval) mod statement_matches;
 pub(in crate::runtime::eval) mod scalar_calls;
+pub(in crate::runtime::eval) mod static_calls;
 mod structure;
 pub(in crate::runtime::eval) use structure::VerifiedProgram;
 use schemes::{
@@ -1166,6 +1167,34 @@ struct FullStore {
     in_place: std::sync::OnceLock<InstructionMarks>,
     scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
     fast_pattern_ifs: std::sync::OnceLock<scalar_calls::FastPatternIfSites>,
+    static_calls: static_calls::StaticCallSites,
+    /// The `Type` of each semantic pool entry a value check names.
+    checked_types: DecodedRows<Type>,
+}
+
+/// Values decoded from the rows of a verified table, each when it is first
+/// read. The rows do not change, so neither does a decoded value.
+#[derive(Clone, Debug)]
+struct DecodedRows<T>(std::sync::OnceLock<Box<[std::sync::OnceLock<T>]>>);
+
+impl<T> Default for DecodedRows<T> {
+    fn default() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
+
+impl<T> DecodedRows<T> {
+    fn get(&self, rows: usize, index: usize, decode: impl FnOnce() -> Result<T, IrVerifyError>) -> Result<&T, IrVerifyError> {
+        let slots = self.0.get_or_init(|| (0..rows).map(|_| std::sync::OnceLock::new()).collect());
+        let slot = slots.get(index).ok_or_else(|| IrVerifyError::new("decoded row is out of bounds"))?;
+        if let Some(value) = slot.get() { return Ok(value); }
+        let value = decode()?;
+        Ok(slot.get_or_init(|| value))
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.0.get().map_or(0, |slots| size_of_val(slots.as_ref()))
+    }
 }
 
 impl Default for FullStore {
@@ -1294,6 +1323,8 @@ impl Default for FullStore {
             in_place: std::sync::OnceLock::new(),
             scalar_calls: std::sync::OnceLock::new(),
             fast_pattern_ifs: std::sync::OnceLock::new(),
+            static_calls: static_calls::StaticCallSites::default(),
+            checked_types: DecodedRows::default(),
         }
     }
 }
@@ -1746,6 +1777,8 @@ impl FullStore {
             + self.in_place.get().map_or(0, InstructionMarks::retained_bytes)
             + self.scalar_calls.get().map_or(0, scalar_calls::ScalarCallSites::retained_bytes)
             + self.fast_pattern_ifs.get().map_or(0, scalar_calls::FastPatternIfSites::retained_bytes)
+            + self.static_calls.retained_bytes()
+            + self.checked_types.retained_bytes()
             + self
                 .semantic
                 .retained_bytes()
@@ -1957,7 +1990,11 @@ pub(in crate::runtime::eval) struct FullProgram {
     /// it is indexed by function and dies with the program, and the names it
     /// holds stay valid because the program owns the symbol owner that
     /// interned them.
-    headers: Vec<std::sync::OnceLock<Arc<FunctionHeader>>>,
+    headers: DecodedRows<Arc<FunctionHeader>>,
+    /// What a dynamic call checks its arguments against, for each function
+    /// whose contract is closed, retained as its header is.
+    parameter_contracts: DecodedRows<Arc<ParameterContracts>>,
+    traceback_names: DecodedRows<crate::trace::TracebackName>,
     /// Function identities are interned once into this program's symbol owner.
     /// A malformed directly constructed fixture leaves this empty so the
     /// fallback scan reports its original verification error.
@@ -1967,6 +2004,15 @@ pub(in crate::runtime::eval) struct FullProgram {
 }
 
 const _: () = assert!(std::mem::offset_of!(FullProgram, store) == 0);
+
+pub(in crate::runtime::eval) type SchemaContracts =
+    BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>;
+
+#[derive(Debug)]
+pub(in crate::runtime::eval) struct ParameterContracts {
+    pub(in crate::runtime::eval) types: Vec<Type>,
+    pub(in crate::runtime::eval) schemas: BTreeMap<usize, SchemaContracts>,
+}
 
 /// The installed targets of a program's link rows, keyed by the qualified
 /// name each `ExternalCall` names.
@@ -2437,7 +2483,9 @@ impl FullProgram {
             dynamic_identities: self.dynamic_identities.clone(),
             external_scopes: self.external_scopes.clone(),
             function_definition_spans: self.function_definition_spans.clone(),
-            headers: (0..self.headers.len()).map(|_| std::sync::OnceLock::new()).collect(),
+            headers: DecodedRows::default(),
+            parameter_contracts: DecodedRows::default(),
+            traceback_names: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -2982,9 +3030,24 @@ impl FullProgram {
         verify_schemes::invocation_parameter_types(&self.store, function, &invocation.substitution).map(Some)
     }
 
-    pub(in crate::runtime::eval) fn invocation_parameter_schema_contracts(
+    pub(in crate::runtime::eval) fn invocation_parameter_contracts(
+        &self, function: usize, invocation: &PreparedInvocationBindings,
+    ) -> Result<Arc<ParameterContracts>, IrVerifyError> {
+        let build = || {
+            let types = verify_schemes::invocation_parameter_types(&self.store, function, &invocation.substitution)?;
+            let schemas = self.invocation_parameter_schema_contracts(function, invocation, &types)?;
+            Ok(Arc::new(ParameterContracts { types, schemas }))
+        };
+        match self.store.functions.get(function).map(|function| function.contract) {
+            Some(FullCallableContract::Ground(_)) =>
+                self.parameter_contracts.get(self.store.functions.len(), function, build).map(Arc::clone),
+            _ => build(),
+        }
+    }
+
+    fn invocation_parameter_schema_contracts(
         &self, function: usize, invocation: &PreparedInvocationBindings, types: &[Type],
-    ) -> Result<BTreeMap<usize, BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>>, IrVerifyError> {
+    ) -> Result<BTreeMap<usize, SchemaContracts>, IrVerifyError> {
         self.symbols.with_current(|| {
             let mut contracts = BTreeMap::new();
             let mut identities = None;
@@ -4949,26 +5012,20 @@ impl<'a> FullFunctionView<'a> {
     /// slot; every later call — from any evaluator, including worker
     /// evaluators, which share the program — reads the same `Arc`. The store is
     /// immutable once verified, so there is nothing to invalidate.
-    pub(in crate::runtime::eval) fn header(&self) -> Result<Arc<FunctionHeader>, IrVerifyError> {
-        // A program built without slots — the verifier fixtures construct one
-        // directly — decodes without caching rather than failing.
-        let Some(slot) = self.program.headers.get(self.index) else {
-            return Ok(Arc::new(self.decode_header()?));
-        };
-        if let Some(header) = slot.get() {
-            return Ok(Arc::clone(header));
-        }
-        let decoded = Arc::new(self.decode_header()?);
-        // A concurrent worker may have filled the slot first; either value is
-        // the same header, so the stored one wins.
-        match slot.set(Arc::clone(&decoded)) {
-            Ok(()) => Ok(decoded),
-            Err(_) => Ok(Arc::clone(
-                slot.get().expect("a losing `set` means the slot is filled"),
-            )),
-        }
+    pub(in crate::runtime::eval) fn header(&self) -> Result<&'a Arc<FunctionHeader>, IrVerifyError> {
+        self.program.headers.get(self.program.store.functions.len(), self.index, || self.decode_header().map(Arc::new))
     }
 
+    /// The name a traceback shows for a frame of this function.
+    pub(in crate::runtime::eval) fn traceback_name(&self) -> Result<crate::trace::TracebackName, IrVerifyError> {
+        let program = self.program;
+        program.traceback_names.get(program.store.functions.len(), self.index, || {
+            program.symbols.with_current(|| program.function_identity(self.index).map(|(function, _)| function.traceback_name()))
+        }).cloned()
+    }
+
+    #[cold]
+    #[inline(never)]
     fn decode_header(&self) -> Result<FunctionHeader, IrVerifyError> {
         let function = self.program.store.functions[self.index];
         let execution = self.execution()?;
@@ -5664,9 +5721,6 @@ impl FullBuilder {
     ) -> Result<FullProgram, IrBuildError> {
         self.finish_scheme_callable_values()?;
         self.store.shrink_to_fit();
-        let headers = (0..self.store.functions.len())
-            .map(|_| std::sync::OnceLock::new())
-            .collect();
         let mut statement_spans = self.statement_spans;
         statement_spans.resize(self.store.tags.len(), None);
         let mut program = FullProgram {
@@ -5680,7 +5734,9 @@ impl FullBuilder {
             dynamic_identities: None,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
-            headers,
+            headers: DecodedRows::default(),
+            parameter_contracts: DecodedRows::default(),
+            traceback_names: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -8112,6 +8168,8 @@ pub(in crate::runtime::eval) struct TestStoreOwner<'p>(&'p FullStore);
 #[derive(Clone)]
 pub(in crate::runtime::eval) enum ProgramOwner<'p> {
     Borrowed(&'p FullProgram),
+    /// The program a frame machine was started for, which outlives its frames.
+    Root(&'p Arc<FullProgram>),
     Shared(Arc<FullProgram>),
     #[cfg(test)]
     TestStore(TestStoreOwner<'p>),
@@ -8121,6 +8179,7 @@ impl ProgramOwner<'_> {
     pub(in crate::runtime::eval) fn program(&self) -> &FullProgram {
         match self {
             Self::Borrowed(program) => program,
+            Self::Root(program) => program,
             Self::Shared(program) => program,
             #[cfg(test)]
             Self::TestStore(_) => unreachable!("test store has no executable program"),
@@ -8137,6 +8196,7 @@ impl ProgramOwner<'_> {
             Self::Borrowed(program) => root
                 .filter(|active| std::ptr::eq(active.as_ref(), *program))
                 .cloned(),
+            Self::Root(program) => Some(Arc::clone(program)),
             Self::Shared(program) => Some(Arc::clone(program)),
             #[cfg(test)]
             Self::TestStore(_) => None,
@@ -8147,6 +8207,7 @@ impl ProgramOwner<'_> {
     fn store(&self) -> &FullStore {
         match self {
             Self::Borrowed(program) => &program.store,
+            Self::Root(program) => &program.store,
             Self::Shared(program) => &program.store,
             #[cfg(test)]
             Self::TestStore(owner) => owner.0,
@@ -45042,7 +45103,7 @@ print $fallthrough_text
     }
 
     /// The per-program header cache: one decode per function, shared by every
-    /// later call, and a program built without slots still decodes.
+    /// later call.
     ///
     /// The header is what the call path binds arguments, hydrates captures, and
     /// checks returns against, so `Arc::ptr_eq` here is the evidence that a
@@ -45066,6 +45127,7 @@ print $fallthrough_text
                     .expect("the fixture declares `plus`")
                     .header()
                     .expect("the header decodes")
+                    .clone()
             })
         };
         let first = header(&program);
@@ -45076,13 +45138,6 @@ print $fallthrough_text
         );
         assert_eq!(first.params.len(), second.params.len());
         assert_eq!(first.slot_count, second.slot_count);
-
-        // A program that carries no slots — the verifier fixtures build one
-        // directly — decodes without caching instead of failing.
-        let mut unslotted = program.clone();
-        unslotted.headers.clear();
-        let decoded = header(&unslotted);
-        assert_eq!(decoded.params.len(), first.params.len());
     }
 
     #[test]
@@ -61980,7 +62035,9 @@ let rejected = captured(stopped)
             dynamic_identities: None,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: Vec::new(),
-            headers: Vec::new(),
+            headers: DecodedRows::default(),
+            parameter_contracts: DecodedRows::default(),
+            traceback_names: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };

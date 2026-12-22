@@ -5,6 +5,7 @@ use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, f
 use crate::modules::RuntimeOp;
 use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIndexKeyCheck};
 use crate::runtime::eval::indexed::full::in_place::{CallStore, ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, NO_NODE, OperandMode};
+use crate::runtime::eval::indexed::full::static_calls::{StaticArgument, StaticCall, StaticCallTarget};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, MAX_SCALAR_LOGICAL_FRAMES, ScalarCall, ScalarCallSite};
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
@@ -50,7 +51,7 @@ use super::{
 use crate::runtime::eval::indexed::full::ProgramOwner;
 use super::{LoweredMapCursor, LoweredScalarCursor};
 use crate::map_key::MapKey;
-use crate::runtime::eval::indexed::{IrBlockId, IrFunctionId};
+use crate::runtime::eval::indexed::IrBlockId;
 use crate::runtime::eval::indexed::full::schema::{
     BoolView, ExprView, ExprViewKind, InstructionKind, IntView, PatternView,
 };
@@ -1240,12 +1241,10 @@ struct ListCompIterState {
     }
 
 struct CallArgumentsState {
-        function: LoweredFunctionKey,
         kind: CallableKind,
-        external: bool,
         instruction: u32,
-        position: CallArgumentPosition,
-        mode: CallArgumentMode,
+        /// The argument being evaluated.
+        ordinal: usize,
         values: Vec<LoweredValue>,
         span: Span,
         next: Box<FrameContinuation>,
@@ -1320,7 +1319,6 @@ struct CodecSchemaFormatState { op: RuntimeOp, input: u32, check: LoweredTypeChe
 
 struct CheckedValueState {
         instruction: u32,
-        check: super::IndexedValueCheck,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -2225,6 +2223,12 @@ impl Drop for FrameMachineGuard {
 /// that was refused.
 const STACK_OVERFLOW_PATH_CALLS: usize = 5;
 
+enum CallArguments {
+    Values(Vec<LoweredValue>),
+    /// Checked arguments already placed in the callee's slots.
+    Slots(Vec<LoweredValue>),
+}
+
 pub(super) struct CallFrame<'p> {
     pub(super) owner: FrameOwner,
     /// Whether this frame is a stream producer, whose body ends by falling off
@@ -2261,66 +2265,6 @@ impl FrameNamespaceGuards {
     fn new(binding: Option<BindingNamespaceLease>, symbols: Option<crate::symbol::SymbolOwnerGuard>) -> Option<Box<Self>> {
         if binding.is_none() && symbols.is_none() { return None; }
         Some(Box::new(Self { binding_namespace: binding, _symbol_owner: symbols }))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FunctionIdentityTarget {
-    Reference(IrFunctionId),
-    Owner(usize),
-}
-
-struct FunctionIdentityEntry {
-    program: usize,
-    function: FunctionIdentityTarget,
-    key: LoweredFunctionKey,
-    kind: CallableKind,
-    traceback: crate::trace::TracebackName,
-    _symbols: crate::symbol::SymbolOwner,
-    _program: Option<std::sync::Weak<FullProgram>>,
-}
-
-#[derive(Default)]
-struct FunctionIdentities {
-    seen: [Option<(usize, FunctionIdentityTarget)>; 2],
-    next_seen: usize,
-    next_evict: usize,
-    entries: Vec<FunctionIdentityEntry>,
-}
-
-impl FunctionIdentities {
-    const CAPACITY: usize = 8;
-
-    fn lookup(&self, program: usize, function: FunctionIdentityTarget) -> Option<(LoweredFunctionKey, CallableKind)> {
-        self.entries
-            .iter()
-            .find(|entry| entry.program == program && entry.function == function)
-            .map(|entry| (entry.key, entry.kind))
-    }
-
-    fn traceback_name(&self, function: LoweredFunctionKey) -> crate::trace::TracebackName {
-        self.entries
-            .iter()
-            .find(|entry| entry.key == function)
-            .map_or_else(|| function.traceback_name(), |entry| entry.traceback.clone())
-    }
-
-    fn seen_before(&mut self, program: usize, function: FunctionIdentityTarget) -> bool {
-        if self.seen.contains(&Some((program, function))) {
-            return true;
-        }
-        self.seen[self.next_seen] = Some((program, function));
-        self.next_seen ^= 1;
-        false
-    }
-
-    fn insert(&mut self, entry: FunctionIdentityEntry) {
-        if self.entries.len() < Self::CAPACITY {
-            self.entries.push(entry);
-        } else {
-            self.entries[self.next_evict] = entry;
-            self.next_evict = (self.next_evict + 1) % Self::CAPACITY;
-        }
     }
 }
 
@@ -2381,7 +2325,6 @@ pub(super) struct ExplicitFrames<'a, 'p> {
     /// corrected by any collection that finds fewer.
     open_context_boundaries: usize,
     pipeline_frame_bound: usize,
-    identities: FunctionIdentities,
     /// While a block the driver runs hands a statement to frames: the
     /// statement, then the row each open block resumes at, innermost first.
     hand_off: smallvec::SmallVec<[u32; 4]>,
@@ -2470,7 +2413,7 @@ impl Evaluator {
         let view = program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
             .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?;
         let frame = frames.calls.last_mut().expect("a prepared call creates its frame");
-        frame.execution = FullExecution::for_function(ProgramOwner::Shared(Arc::clone(program)), view.index())
+        frame.execution = FullExecution::for_function(ProgramOwner::Root(program), view.index())
             .map_err(|error| indexed_error(error, call_span))?;
         frame.applications = invocation;
         frames.run()
@@ -2492,7 +2435,7 @@ impl Evaluator {
         let view = program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
             .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?;
         let frame = frames.calls.last_mut().expect("a prepared call creates its frame");
-        frame.execution = FullExecution::for_function(ProgramOwner::Shared(Arc::clone(program)), view.index())
+        frame.execution = FullExecution::for_function(ProgramOwner::Root(program), view.index())
                 .map_err(|error| indexed_error(error, call_span))?;
         frame.applications = invocation;
         frames.cli_entry = cli_entry;
@@ -2717,6 +2660,20 @@ struct PendingCall {
     op: AssignOp,
     value: u32,
     span: Span,
+}
+
+impl PendingCall {
+    fn assignment(self, singleton: bool) -> FrameContinuation {
+        FrameContinuation::Assign(AssignState {
+            root_prefix: None,
+            slot: self.slot,
+            op: self.op,
+            singleton,
+            check: None,
+            span: self.span,
+            transfers_resource: false,
+        })
+    }
 }
 
 /// Where a run of rows entered: a nested block of a row, the body the
@@ -3172,7 +3129,7 @@ impl<'p> CallFrame<'p> {
             .ok_or_else(|| RuntimeError::new("indexed-ir", "function frame has no function owner").with_span(span))
     }
 
-    fn function_header(&self, span: Span) -> Result<Arc<FunctionHeader>, RuntimeError> {
+    fn function_header(&self, span: Span) -> Result<&Arc<FunctionHeader>, RuntimeError> {
         self.function_view(span)?.header().map_err(|error| indexed_error(error, span))
     }
 
@@ -3338,40 +3295,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             pipeline_frame_bound: 0,
             hand_off: smallvec::SmallVec::new(),
             pending_call: None,
-            identities: FunctionIdentities::default(),
         }
-    }
-
-    fn static_call_identity(
-        &mut self,
-        index: usize,
-        function: FunctionIdentityTarget,
-        resolve: impl FnOnce(&FullExecution<'p>) -> Result<(LoweredFunctionKey, CallableKind), super::IrVerifyError>,
-    ) -> Result<(LoweredFunctionKey, CallableKind), super::IrVerifyError> {
-        let execution = &self.calls[index].execution;
-        let program = execution.program() as *const FullProgram as usize;
-        if let Some(identity) = self.identities.lookup(program, function) {
-            return Ok(identity);
-        }
-        if !self.identities.seen_before(program, function) {
-            return resolve(execution);
-        }
-        let symbols = execution.program().symbol_owner();
-        let (key, kind) = symbols.with_current(|| resolve(execution))?;
-        let retained = match execution.program_owner() {
-            ProgramOwner::Shared(program) => Some(Arc::downgrade(&program)),
-            _ => None,
-        };
-        self.identities.insert(FunctionIdentityEntry {
-            program,
-            function,
-            key,
-            kind,
-            traceback: key.traceback_name(),
-            _symbols: symbols.clone(),
-            _program: retained,
-        });
-        Ok((key, kind))
     }
 
     fn run(&mut self) -> Result<LoweredValue, RuntimeError> {
@@ -4200,10 +4124,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<ResolvedCall<'p>, RuntimeError> {
         let caller = self.calls[index].execution.program_owner();
-        if let Some(linked) = caller.program().linked_function(qualified).map_err(|error| indexed_error(error, span))? {
+        if let Some((program, linked)) = caller.linked_function(qualified).map_err(|error| indexed_error(error, span))? {
             return Ok(ResolvedCall {
                 applications: self.evaluator.frame_scratch.empty_applications.clone(),
-                program: ProgramOwner::Shared(Arc::clone(&linked.program)),
+                program,
                 function: linked.function,
                 kind: linked.kind,
                 index: linked.index,
@@ -4305,45 +4229,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .ok_or_else(|| RuntimeError::new("indexed-ir", "checked omitted argument has no prepared default").with_span(span))
     }
 
-    fn push_resolved_call(
-        &mut self,
-        index: usize,
-        function: LoweredFunctionKey,
-        kind: CallableKind,
-        mut values: Vec<LoweredValue>,
-        instruction: u32,
-        span: Span,
-        next: FrameContinuation,
-    ) -> Result<(), RuntimeError> {
-        if let Some(parameters) = self.calls[index].execution.script_main_splice_parameters(instruction)
-            .map_err(|error| indexed_error(error, span))?
-        {
-            for (value, parameter) in values.iter_mut().zip(parameters.iter()) {
-                if let Some(text) = super::lowered_str_value(value)
-                    && let Some(path) = crate::runtime::eval::script_main_path_argument(parameter, text)
-                { *value = LoweredValue::Path(path); }
-            }
-        }
-        let mut resolved = self.resolve_active_call(index, function, kind, true, span)?;
-        let program = self.calls[index].execution.program();
-        if program.has_invocation(instruction) {
-            resolved.applications = self.calls[index].instantiate_call(instruction, resolved.index, span)?;
-        }
-        self.push_resolved_target(index, resolved, values, None, span, next)
-    }
-
-    fn push_resolved_external(
-        &mut self,
-        index: usize,
-        qualified: crate::symbol::QualifiedName,
-        values: Vec<LoweredValue>,
-        span: Span,
-        next: FrameContinuation,
-    ) -> Result<(), RuntimeError> {
-        let resolved = self.resolve_active_external(index, qualified, span)?;
-        self.push_resolved_target(index, resolved, values, None, span, next)
-    }
-
     fn publish_caller_bindings(
         &mut self,
         index: usize,
@@ -4358,7 +4243,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameOwner::Function(..) => {
                 let header = self.calls[index].function_header(span)?;
                 self.evaluator
-                    .write_back_lowered_captures(&header, &self.calls[index].slots, span)
+                    .write_back_lowered_captures(header, &self.calls[index].slots, span)
             }
         }
     }
@@ -4376,6 +4261,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             FrameOwner::Function(..) => {
                 let header = self.calls[index].function_header(span)?;
+                if !header.captures.iter().any(|capture| capture.mutable) {
+                    return Ok(());
+                }
+                let header = Arc::clone(header);
                 let call = &mut self.calls[index];
                 self.evaluator
                     .refresh_mutable_lowered_captures(&header, &mut call.slots, span)
@@ -4387,15 +4276,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         resolved: ResolvedCall<'p>,
-        mut values: Vec<LoweredValue>,
-        slots: Option<Vec<LoweredValue>>,
+        mut arguments: CallArguments,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
-        self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
+        if let CallArguments::Values(values) = &mut arguments {
+            self.retain_cross_program_arguments(index, &resolved, values, span)?;
+        }
         self.publish_caller_bindings(index, span)?;
         if resolved.kind == CallableKind::Stream {
-            if let Some(slots) = slots { self.evaluator.recycle_lowered_slots(slots); }
+            let CallArguments::Values(values) = arguments else {
+                unreachable!("a stream call takes unbound arguments")
+            };
             let program = resolved
                 .program
                 .dispatch_arc(self.evaluator.indexed_program.as_ref())
@@ -4418,7 +4310,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(());
         }
-        self.push_call_in_owner(index, resolved, values, slots, span, Some(next))
+        self.push_call_in_owner(index, resolved, arguments, span, Some(next))
     }
 
     fn retain_cross_program_arguments(
@@ -4933,106 +4825,95 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map(InlineOperand::Value)
     }
 
-    fn push_static_arguments(
+    fn start_static_call(
         &mut self,
         index: usize,
+        execution: &FullExecution<'p>,
         instruction: u32,
-        mut position: CallArgumentPosition,
-        mut first: Option<CallArgumentOperand>,
-        mut arguments: Option<ListView<'_, LoweredCallArg>>,
-        function: LoweredFunctionKey,
-        kind: CallableKind,
-        external: bool,
-        mut values: Vec<LoweredValue>,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
-        loop {
-            let (argument, next_position) = if let Some(argument) = first.take() {
-                (argument, position)
-            } else if !position.is_exhausted() {
-                if let Some(arguments) = arguments.as_mut() {
-                    let Some(argument) = arguments
-                        .next()
-                        .transpose()
-                        .map_err(|error| indexed_error(error, span))?
-                    else { break };
-                    (call_argument_operand(argument), ListView::position(arguments))
-                } else {
-                    let Some(argument) = call_argument_at(
-                        &self.calls[index].execution, instruction, position, span,
-                    )? else { break };
-                    argument
+        let call = execution.static_call(instruction).map_err(|error| indexed_error(error, span))?;
+        let kind = match call.target {
+            StaticCallTarget::DynamicExternal(name) => self.external_kind(index, name, span)?,
+            _ => call.kind,
+        };
+        let mut values = self.evaluator.take_lowered_slots(0);
+        values.reserve(call.slot_count.max(call.arguments.len()));
+        self.push_static_arguments(index, execution, call, instruction, 0, kind, values, next)
+    }
+
+    /// Evaluates a static call's arguments from `first` on, then calls.
+    fn push_static_arguments(
+        &mut self,
+        index: usize,
+        execution: &FullExecution<'p>,
+        call: &StaticCall,
+        instruction: u32,
+        first: usize,
+        kind: CallableKind,
+        mut values: Vec<LoweredValue>,
+        next: FrameContinuation,
+    ) -> Result<(), RuntimeError> {
+        let span = call.span;
+        for (ordinal, argument) in call.arguments.iter().enumerate().skip(first) {
+            let (argument, splice) = match argument {
+                StaticArgument::Default(value) => {
+                    values.push(value.clone());
+                    continue;
                 }
-            } else {
-                break;
+                StaticArgument::DynamicDefault(slot) => {
+                    values.push(self.argument_default_for_active(index, call.function, kind, *slot, span)?);
+                    continue;
+                }
+                StaticArgument::Expression { instruction, splice } => (*instruction, *splice),
             };
-            match argument {
-                CallArgumentOperand::Default(slot) => {
-                    values.push(self.argument_default_for_active(
-                        index, function, kind, slot, span,
-                    )?);
-                    position = next_position;
+            let operand = self.eval_inline_operand(index, argument, span)?;
+            let evaluated = match operand {
+                InlineOperand::Escaped => return Ok(()),
+                InlineOperand::Value(value) if self.evaluator.pending_value_block_flow.is_none() => {
+                    append_call_argument(&mut values, u32::from(splice), value, span)?;
+                    continue;
                 }
-                CallArgumentOperand::Expression {
-                    instruction: argument,
-                    mode,
-                } => {
-                    match self.eval_inline_operand(index, argument, span)? {
-                        InlineOperand::Value(value) => {
-                            if self.evaluator.pending_value_block_flow.is_some() {
-                                self.push_value(
-                                    index,
-                                    FrameValue::Value(value),
-                                    FrameContinuation::CallArguments(Box::new(CallArgumentsState {
-                                        function,
-                                        kind,
-                                        external,
-                                        instruction,
-                                        position: next_position,
-                                        mode,
-                                        values,
-                                        span,
-                                        next: Box::new(next),
-                                    })),
-                                );
-                                return Ok(());
-                            }
-                            append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
-                            position = next_position;
-                            continue;
-                        }
-                        InlineOperand::Escaped => return Ok(()),
-                        InlineOperand::Pending => {}
-                    }
-                    self.push_expr(
-                        index,
-                        argument,
-                        span,
-                        FrameContinuation::CallArguments(Box::new(CallArgumentsState {
-                            function,
-                            kind,
-                            external,
-                            instruction,
-                            position: next_position,
-                            mode,
-                            values,
-                            span,
-                            next: Box::new(next),
-                        })),
-                    );
-                    return Ok(());
-                }
+                InlineOperand::Value(value) => Some(value),
+                InlineOperand::Pending => None,
+            };
+            let rest = FrameContinuation::CallArguments(Box::new(CallArgumentsState {
+                kind,
+                instruction,
+                ordinal,
+                values,
+                span,
+                next: Box::new(next),
+            }));
+            match evaluated {
+                Some(value) => self.push_value(index, FrameValue::Value(value), rest),
+                None => self.push_expr(index, argument, span, rest),
+            }
+            return Ok(());
+        }
+        if let Some(parameters) = &call.script_main {
+            for (value, parameter) in values.iter_mut().zip(parameters) {
+                if let Some(text) = super::lowered_str_value(value)
+                    && let Some(path) = crate::runtime::eval::script_main_path_argument(parameter, text)
+                { *value = LoweredValue::Path(path); }
             }
         }
-        if external {
-            let LoweredFunctionKey::Qualified(qualified) = function else {
-                unreachable!("external calls have qualified names")
-            };
-            self.push_resolved_external(index, qualified, values, span, next)
-        } else {
-            self.push_resolved_call(index, function, kind, values, instruction, span, next)
+        let mut resolved = match call.target {
+            StaticCallTarget::Program(target) => ResolvedCall {
+                applications: self.evaluator.frame_scratch.empty_applications.clone(),
+                program: execution.program_owner(),
+                function: call.function,
+                kind,
+                index: target,
+            },
+            StaticCallTarget::Dynamic => self.resolve_active_call(index, call.function, kind, true, span)?,
+            StaticCallTarget::Linked(name) | StaticCallTarget::DynamicExternal(name) => self.resolve_active_external(index, name, span)?,
+        };
+        if call.generic {
+            resolved.applications = self.calls[index].instantiate_call(instruction, resolved.index, span)?;
         }
+        self.push_resolved_target(index, resolved, CallArguments::Values(values), span, next)
     }
 
     fn push_dynamic_arguments(
@@ -5132,8 +5013,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.arrange_application_arguments(&resolved, values, group_ends, &layout, span)?
         } else { values };
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
-        let slots = self.evaluator.bind_and_validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &values, span)?;
-        self.push_resolved_target(index, resolved, values, slots, span, next)
+        let arguments = self.bind_dynamic_arguments(&resolved, values, span)?;
+        self.push_resolved_target(index, resolved, arguments, span, next)
+    }
+
+    fn bind_dynamic_arguments(
+        &mut self, resolved: &ResolvedCall<'_>, values: Vec<LoweredValue>, span: Span,
+    ) -> Result<CallArguments, RuntimeError> {
+        let program = resolved.program.program();
+        if resolved.kind == CallableKind::Stream {
+            self.evaluator.validate_prepared_arguments(program, resolved.index, &resolved.applications, values.clone(), span)?;
+            return Ok(CallArguments::Values(values));
+        }
+        self.evaluator.bind_and_validate_prepared_arguments(program, resolved.index, &resolved.applications, values, span)
+            .map(CallArguments::Slots)
     }
 
     fn argument_default_for_target(&self, target: &ResolvedCall<'_>, slot: usize, span: Span) -> Result<LoweredValue, RuntimeError> {
@@ -5219,8 +5112,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         caller_index: usize,
         resolved: ResolvedCall<'p>,
-        values: Vec<LoweredValue>,
-        slots: Option<Vec<LoweredValue>>,
+        arguments: CallArguments,
         call_span: Span,
         return_to: Option<FrameContinuation>,
     ) -> Result<(), RuntimeError> {
@@ -5236,7 +5128,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .function_view_at(resolved.index)
             .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", resolved.function.display_name()).with_span(call_span))?;
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
-        let slots = match slots { Some(slots) => slots, None => self.evaluator.bind_lowered_values_owned(&header, values, call_span)? };
+        let slots = match arguments {
+            CallArguments::Slots(slots) => slots,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(&header, values, call_span)?,
+        };
         let execution = FullExecution::for_function(resolved.program.clone(), resolved.index)
             .map_err(|error| indexed_error(error, call_span))?;
         self.push_call_with_header(
@@ -5285,7 +5180,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         view: FullFunctionView<'_>,
         execution: FullExecution<'p>,
         symbol_owner: Option<crate::symbol::SymbolOwnerGuard>,
-        header: Arc<FunctionHeader>,
+        header: &FunctionHeader,
         mut slots: Vec<LoweredValue>,
         applications: PreparedInvocationBindings,
         call_span: Span,
@@ -5294,7 +5189,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.check_call_depth(function, call_span)?;
         if !header.captures.is_empty() {
             self.evaluator
-                .hydrate_lowered_captures(&header, &mut slots, call_span)?;
+                .hydrate_lowered_captures(header, &mut slots, call_span)?;
         }
         let (body, _) = view
             .body(&execution)
@@ -5303,7 +5198,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let definition_span = view
             .definition_span()
             .map_err(|error| indexed_error(error, call_span))?;
-        self.observe_call_enter(function, CallEntry::Frame(kind), execution.sources(), definition_span, call_span);
+        let name = view.traceback_name().map_err(|error| indexed_error(error, call_span))?;
+        self.observe_call_enter(function, name, CallEntry::Frame(kind), execution.sources(), definition_span, call_span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let slot_scopes = self
             .evaluator
@@ -5374,6 +5270,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn observe_call_enter(
         &mut self,
         function: LoweredFunctionKey,
+        name: crate::trace::TracebackName,
         entry: CallEntry,
         sources: &crate::source::SourceMap,
         definition_span: Span,
@@ -5414,7 +5311,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.evaluator.pending_traceback = None;
         self.evaluator.call_stack.push(TracebackFrame {
             kind: frame_kind,
-            name: self.identities.traceback_name(function),
+            name,
             definition_span: Some(definition_span),
             call_span: Some(call_span),
         });
@@ -6125,18 +6022,25 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn push_call_operand(&mut self, index: usize, call: PendingCall) -> Result<(), RuntimeError> {
         match call.store {
             CallStore::Let => {
-                self.push_expr(index, call.value, self.calls[index].call_span, FrameContinuation::Store(call.slot));
-                Ok(())
+                let span = self.calls[index].call_span;
+                self.start_operand(index, call.value, span, FrameContinuation::Store(call.slot))
             }
             CallStore::Assign => {
                 let execution = self.calls[index].execution.thread_local();
-                self.push_assign_operand(index, &execution, call.slot, call.op, call.value, None, call.span, false)
+                let (value, singleton) = indexed_assignment_operand(&execution, call.value, call.op, call.span)?;
+                self.start_operand(index, value, call.span, call.assignment(singleton))
             }
-            CallStore::AssignInt => {
-                self.push_assign_int_operand(index, call.slot, call.op, call.value, call.span, false);
-                Ok(())
-            }
+            CallStore::AssignInt => self.start_operand(index, call.value, call.span, call.assignment(false)),
         }
+    }
+
+    /// Starts an operand on frames now rather than on the next step.
+    fn start_operand(&mut self, index: usize, instruction: u32, span: Span, next: FrameContinuation) -> Result<(), RuntimeError> {
+        if self.evaluator.root_refresh_pending {
+            self.push_expr(index, instruction, span, next);
+            return Ok(());
+        }
+        self.eval_expr(index, instruction, span, next)
     }
 
     #[inline(always)]
@@ -6396,6 +6300,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     #[inline(never)]
     fn run_call_row(&mut self, index: usize, call: PendingCall) -> Result<SlotStore, RuntimeError> {
         let PendingCall { store, slot, op, value, span } = call;
+        if self.calls[index].execution.call_runs_on_frames(value) {
+            self.pending_call = Some(call);
+            return Ok(SlotStore::Pending);
+        }
         let stored = match store {
             CallStore::Assign => {
                 let execution = self.calls[index].execution.thread_local();
@@ -7502,6 +7410,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         } else {
             next
         };
+        if tag.is_static_call() {
+            return self.start_static_call(index, &execution, instruction, span, next);
+        }
         let strategy = tag.frame_strategy();
         if tag.is_eager_atom() {
             let call = &mut self.calls[index];
@@ -7955,7 +7866,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.publish_caller_bindings(index, span)?;
         self.check_call_depth(plan.function, span)?;
         self.evaluator.validate_unused_scalar_captures(&plan.header, span)?;
-        self.observe_call_enter(plan.function, CallEntry::ScalarPlan, caller.sources(), plan.definition_span, span);
+        let name = caller.program().function_view_at(plan.index).expect("scalar call target is a verified function")
+            .traceback_name().map_err(|error| indexed_error(error, span))?;
+        self.observe_call_enter(plan.function, name, CallEntry::ScalarPlan, caller.sources(), plan.definition_span, span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
         let result = self.check_statement_interruptions(span).and_then(|()| {
@@ -8672,22 +8585,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             ExprViewKind::CheckedValue => {
                 let super::ExprView::CheckedValue {
                     value,
-                    check,
                     span: value_span,
+                    ..
                 } =
                     super::ExprView::decode(execution, tag, payload)
                         .map_err(|error| indexed_error(error, span))?
                 else {
                     unreachable!("checked-value tag has a checked-value view")
                 };
-                let check = super::indexed_value_check(check, span)?;
                 self.push_expr(
                     index,
                     value.raw(),
                     value_span,
                     FrameContinuation::CheckedValue(Box::new(CheckedValueState {
                         instruction,
-                        check,
                         span: value_span,
                         next: Box::new(next),
                     })),
@@ -9007,90 +8918,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     next,
                 )?;
             }
-            ExprViewKind::ExternalCall => {
-                let ExprView::ExternalCall {
-                    function: qualified,
-                    mut args,
-                    span: value_span,
-                } = ExprView::decode(execution, tag, payload)
-                    .map_err(|error| indexed_error(error, span))?
-                else {
-                    unreachable!("external call tag has a typed call view")
-                };
-                let capacity = args.len();
-                args.preflight()
-                    .map_err(|error| indexed_error(error, value_span))?;
-                let first = args.next().transpose()
-                    .map_err(|error| indexed_error(error, value_span))?
-                    .map(call_argument_operand);
-                let position = args.position();
-                let kind = self.external_kind(index, qualified, span)?;
-                let mut values = self.evaluator.take_lowered_slots(0);
-                values.reserve(capacity);
-                self.push_static_arguments(
-                    index,
-                    instruction,
-                    position,
-                    first,
-                    Some(args),
-                    LoweredFunctionKey::Qualified(qualified),
-                    kind,
-                    true,
-                    values,
-                    value_span,
-                    next,
-                )?;
-            }
-            ExprViewKind::Call | ExprViewKind::SelfCall | ExprViewKind::DirectPureCall => {
-                let view = ExprView::decode(execution, tag, payload)
-                    .map_err(|error| indexed_error(error, span))?;
-                let (function, kind, mut args, value_span) = match view {
-                    ExprView::Call {
-                        function,
-                        args,
-                        span,
-                    }
-                    | ExprView::DirectPureCall {
-                        function,
-                        args,
-                        span,
-                    } => {
-                        let (function, kind) = self
-                            .static_call_identity(index, FunctionIdentityTarget::Reference(function.id), |execution| function.identity(execution))
-                            .map_err(|error| indexed_error(error, span))?;
-                        (function, kind, args, span)
-                    }
-                    ExprView::SelfCall { args, span } => {
-                        let owner = self.calls[index].execution.owner_function().ok().flatten().map(|view| view.index());
-                        let (function, kind) = match owner {
-                            Some(owner) => self.static_call_identity(index, FunctionIdentityTarget::Owner(owner), |execution| execution.function_identity()),
-                            None => self.calls[index].execution.function_identity(),
-                        }
-                        .map_err(|error| indexed_error(error, span))?;
-                        (function, kind, args, span)
-                    }
-                    _ => unreachable!("static call tag has a typed call view"),
-                };
-                args.preflight()
-                    .map_err(|error| indexed_error(error, value_span))?;
-                let first = args.next().transpose()
-                    .map_err(|error| indexed_error(error, value_span))?
-                    .map(call_argument_operand);
-                let position = args.position();
-                let values = self.evaluator.take_lowered_slots(0);
-                self.push_static_arguments(
-                    index,
-                    instruction,
-                    position,
-                    first,
-                    Some(args),
-                    function,
-                    kind,
-                    false,
-                    values,
-                    value_span,
-                    next,
-                )?;
+            ExprViewKind::Call | ExprViewKind::SelfCall | ExprViewKind::DirectPureCall | ExprViewKind::ExternalCall => {
+                unreachable!("static calls start from their prepared site")
             }
             ExprViewKind::Null |
             ExprViewKind::Unit |
@@ -10895,31 +10724,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             } },
             FrameContinuation::CallArguments(state) => { let CallArgumentsState {
-                function,
                 kind,
-                external,
                 instruction,
-                position,
-                mode,
+                ordinal,
                 mut values,
                 span,
                 next,
             } = *state; match value {
                 FrameValue::Value(value) => {
-                    append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
-                    self.push_static_arguments(
-                        index,
-                        instruction,
-                        position,
-                        None,
-                        None,
-                        function,
-                        kind,
-                        external,
-                        values,
-                        span,
-                        *next,
-                    )?;
+                    let execution = self.calls[index].execution.thread_local();
+                    let call = execution.static_call(instruction).map_err(|error| indexed_error(error, span))?;
+                    let splice = matches!(call.arguments[ordinal], StaticArgument::Expression { splice: true, .. });
+                    append_call_argument(&mut values, u32::from(splice), value, span)?;
+                    self.push_static_arguments(index, &execution, call, instruction, ordinal + 1, kind, values, *next)?;
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
@@ -11010,9 +10827,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             },
-            FrameContinuation::CheckedValue(state) => { let CheckedValueState { instruction, check, span, next } = *state; match value {
+            FrameContinuation::CheckedValue(state) => { let CheckedValueState { instruction, span, next } = *state; match value {
                 FrameValue::Value(value) => {
-                    match super::finish_checked_value(self.evaluator, &self.calls[index].execution, &self.calls[index].applications, instruction, &check, value, span)? {
+                    let execution = &self.calls[index].execution;
+                    let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+                    let super::ExprView::CheckedValue { check, .. } = super::ExprView::decode(execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                    else {
+                        unreachable!("checked-value tag has a checked-value view")
+                    };
+                    match super::finish_checked_value(self.evaluator, execution, &self.calls[index].applications, instruction, &check, value, span)? {
                         super::CheckedValueOutcome::Value(value) => self.push_value(index, FrameValue::Value(value), *next),
                         super::CheckedValueOutcome::Propagate(value) => self.push_value(index, FrameValue::Value(value), FrameContinuation::Try { span, next }),
                     }
@@ -12205,20 +12029,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
         { return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span)); }
         self.retain_cross_program_arguments(index, &resolved, &mut call_values, span)?;
-        let slots = self.evaluator.bind_and_validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &call_values, span)?;
+        let arguments = self.bind_dynamic_arguments(&resolved, call_values, span)?;
         let program = resolved.program.dispatch_arc(self.evaluator.indexed_program.as_ref())
             .ok_or_else(|| RuntimeError::new("indexed-ir", "cache target lost its executable program owner").with_span(span))?;
         let key = super::super::module_utils::UtilsCacheKey::new(program, resolved.index, resolved.applications.clone(), encoded);
         if let Some(value) = self.evaluator.utils_cache.get(&key) {
             let result = Evaluator::lowered_utils_cache_value(value, span).map(|value| Some((value, next)));
-            if let Some(slots) = slots { self.evaluator.recycle_lowered_slots(slots); }
+            if let CallArguments::Slots(slots) = arguments { self.evaluator.recycle_lowered_slots(slots); }
             return result;
         }
         self.push_resolved_target(
             index,
             resolved,
-            call_values,
-            slots,
+            arguments,
             span,
             FrameContinuation::UtilsCacheResult(Box::new(UtilsCacheResultState {
                 key,
@@ -12838,7 +12661,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         debug_assert_eq!(index, self.calls.len() - 1);
         let active = &self.calls[index];
         let header = match active.owner {
-            FrameOwner::Function(..) => Some(active.function_header(active.call_span)?),
+            FrameOwner::Function(..) => Some(Arc::clone(active.function_header(active.call_span)?)),
             _ => None,
         };
         let mut returns_bound_result = false;
@@ -13103,7 +12926,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             (Some(next), Ok(value)) => {
                 let parent = self.calls.len() - 1;
                 self.refresh_caller_bindings(parent, call.call_span)?;
-                self.push_value(parent, FrameValue::Value(value), next);
+                self.deliver_call_value(parent, value, next)?;
             }
             (Some(next), Err(error)) => {
                 let parent = self.calls.len() - 1;
@@ -13117,6 +12940,40 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             (None, Ok(value)) => self.result = Some(Ok(value)),
         }
         Ok(())
+    }
+
+    /// Gives a returned value to the caller. A continuation that only stores
+    /// it runs here; one that can start more work goes on the work stack, so
+    /// a chain of returns takes no native stack.
+    fn deliver_call_value(&mut self, index: usize, mut value: LoweredValue, mut next: FrameContinuation) -> Result<(), RuntimeError> {
+        if self.evaluator.root_refresh_pending
+            || self.evaluator.pending_value_block_flow.is_some()
+            || self.evaluator.coverage.is_some()
+        {
+            self.push_value(index, FrameValue::Value(value), next);
+            return Ok(());
+        }
+        loop {
+            match next {
+                FrameContinuation::Try { next: rest, .. } if matches!(value, LoweredValue::ResultOk(_)) => {
+                    let LoweredValue::ResultOk(inner) = value else { unreachable!("the guard matched an ok result") };
+                    value = *inner;
+                    next = *rest;
+                }
+                FrameContinuation::Store(slot) => {
+                    self.calls[index].slots[slot] = value;
+                    self.declare_slot(index, slot);
+                    return Ok(());
+                }
+                FrameContinuation::Assign(state) if state.root_prefix.is_none() && state.check.is_none() && !state.transfers_resource => {
+                    return self.apply_fast_slot_assignment(index, state.slot, state.op, value, state.singleton, state.span);
+                }
+                next => {
+                    self.push_value(index, FrameValue::Value(value), next);
+                    return Ok(());
+                }
+            }
+        }
     }
 
     fn observe_call_return(&mut self, function: LoweredFunctionKey, kind: CallableKind, span: Span) {

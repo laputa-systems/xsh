@@ -449,26 +449,6 @@ pub(super) fn indexed_type_check(
     })
 }
 
-pub(in crate::runtime::eval) enum IndexedValueCheck {
-    MembershipKey(u32),
-    MapKey(u32),
-    FatalUIntKey,
-    Ground(LoweredTypeCheck),
-    Materialization(u32),
-    RecordConstructor,
-}
-
-pub(super) fn indexed_value_check(check: ValueCheckView<'_>, span: Span) -> Result<IndexedValueCheck, RuntimeError> {
-    match check {
-        ValueCheckView::MembershipKey(ordinal) => Ok(IndexedValueCheck::MembershipKey(ordinal)),
-        ValueCheckView::MapKey(ordinal) => Ok(IndexedValueCheck::MapKey(ordinal)),
-        ValueCheckView::FatalUIntKey => Ok(IndexedValueCheck::FatalUIntKey),
-        ValueCheckView::Ground(check) => indexed_type_check(check, span).map(IndexedValueCheck::Ground),
-        ValueCheckView::Materialization(id) => Ok(IndexedValueCheck::Materialization(id)),
-        ValueCheckView::RecordConstructor(_) => Ok(IndexedValueCheck::RecordConstructor),
-    }
-}
-
 fn integer_record_matches(fields: &[Name], value: &LoweredValue) -> bool {
     let LoweredValue::RecordVec(record) = value else { return false; };
     fields.iter().all(|name| record.iter().find(|(field, _)| field == name).is_some_and(|(_, value)| matches!(value, LoweredValue::Int(_))))
@@ -496,15 +476,15 @@ pub(super) fn finish_checked_value(
     execution: &FullExecution<'_>,
     invocation: &crate::runtime::eval::indexed::full::PreparedInvocationBindings,
     instruction: u32,
-    check: &IndexedValueCheck,
+    check: &ValueCheckView<'_>,
     value: LoweredValue,
     span: Span,
 ) -> Result<CheckedValueOutcome, RuntimeError> {
     match check {
-        IndexedValueCheck::MembershipKey(ordinal) | IndexedValueCheck::MapKey(ordinal) => {
+        ValueCheckView::MembershipKey(ordinal) | ValueCheckView::MapKey(ordinal) => {
             let mode = match check {
-                IndexedValueCheck::MembershipKey(_) => execution.membership_key_check(instruction, *ordinal, invocation),
-                IndexedValueCheck::MapKey(_) => execution.map_key_check(instruction, *ordinal, invocation),
+                ValueCheckView::MembershipKey(_) => execution.membership_key_check(instruction, *ordinal, invocation),
+                ValueCheckView::MapKey(_) => execution.map_key_check(instruction, *ordinal, invocation),
                 _ => unreachable!(),
             }.map_err(|error| indexed_error(error, span))?;
             let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
@@ -514,18 +494,18 @@ pub(super) fn finish_checked_value(
                 crate::runtime::eval::indexed::full::PreparedIndexKeyCheck::Ordinary => Ok(CheckedValueOutcome::Value(value)),
             }
         }
-        IndexedValueCheck::FatalUIntKey => fatal_uint_key(evaluator, value, span).map(CheckedValueOutcome::Value),
-        IndexedValueCheck::RecordConstructor => Ok(CheckedValueOutcome::Value(value)),
-        IndexedValueCheck::Ground(check) => {
+        ValueCheckView::FatalUIntKey => fatal_uint_key(evaluator, value, span).map(CheckedValueOutcome::Value),
+        ValueCheckView::RecordConstructor(_) => Ok(CheckedValueOutcome::Value(value)),
+        ValueCheckView::Ground(check) => {
             let value = materialize_indexed_scheme_value(execution, invocation, instruction, value, span)?;
-            super::checked_storage_value(evaluator, &value, check, span)?;
-            Ok(CheckedValueOutcome::Value(value.materialize_validated_list(&check.ty)))
+            let ty = check.ty.retained().map_err(|error| indexed_error(error, span))?;
+            super::checked_storage_value(evaluator, &value, ty, check.name, span)?;
+            Ok(CheckedValueOutcome::Value(value.materialize_validated_list(ty)))
         }
-        IndexedValueCheck::Materialization(id) => {
+        ValueCheckView::Materialization(id) => {
             let (value, ty) = execution.program().materialize_checked_value(*id, instruction, invocation, value).map_err(|error| indexed_error(error, span))?;
-            let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None };
-            super::checked_storage_value(evaluator, &value, &check, span)?;
-            Ok(CheckedValueOutcome::Value(value.materialize_validated_list(&check.ty)))
+            super::checked_storage_value(evaluator, &value, &ty, &ty.to_string(), span)?;
+            Ok(CheckedValueOutcome::Value(value.materialize_validated_list(&ty)))
         }
     }
 }
@@ -2026,7 +2006,6 @@ impl Evaluator {
                     if integer_record_matches(fields, &value) {
                         return Ok(ControlFlow::Continue(value));
                     }
-                    let check = indexed_value_check(check, call_span)?;
                     return match finish_checked_value(self, execution, &crate::runtime::eval::indexed::full::PreparedInvocationBindings::default(), instruction, &check, value, span)? {
                         CheckedValueOutcome::Value(value) => Ok(ControlFlow::Continue(value)),
                         CheckedValueOutcome::Propagate(value) => match self.indexed_question_value(value, span)? {
@@ -2035,7 +2014,6 @@ impl Evaluator {
                         },
                     };
                 }
-                let check = indexed_value_check(check, call_span)?;
                 let value = value.raw();
                 match self.eval_indexed_expr(execution, value, slots, span)? {
                     ControlFlow::Continue(value) => {

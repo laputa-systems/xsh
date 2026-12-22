@@ -25,6 +25,11 @@ impl InlineExpr {
     }
 
     #[inline]
+    pub(in crate::runtime::eval) fn is_available(self) -> bool {
+        self.0 != UNAVAILABLE - 1
+    }
+
+    #[inline]
     pub(in crate::runtime::eval) fn needs_scalar_context(self) -> bool {
         self.0 & SCALAR_CONTEXT != 0
     }
