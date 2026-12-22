@@ -408,7 +408,9 @@ native path in code, but the Darwin release runner's prebuilt proof is pending.
 XSH is the fleet's integration point, so a release should not wait on a busy
 queue. When the workflow cannot start or finish promptly, any maintainer may
 build and publish the same release from their own hosts. Run the workflow's
-steps for each target, with the workflow's environment: `XSH_CODEGEN=llvm`,
+steps for each target, on a commit whose push runs of Test and Lint both passed,
+because the Linux release does not repeat the Rust tests those runs cover. Use the
+workflow's environment: `XSH_CODEGEN=llvm`,
 `XSH_LIBC=crabc`, `CARGO_INCREMENTAL=0`, `XSH_SOURCE_REVISION=<sha>`, and
 `RELEASE_TAG=release-<sha>` for packaging.
 
