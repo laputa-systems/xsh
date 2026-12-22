@@ -1990,6 +1990,8 @@ pub(in crate::runtime::eval) struct FullProgram {
     headers: DecodedRows<Arc<FunctionHeader>>,
     parameter_contracts: DecodedRows<Arc<ParameterContracts>>,
     traceback_names: DecodedRows<crate::trace::TracebackName>,
+    /// The first row of each function that runs without the scheduler.
+    leaf_rows: DecodedRows<Option<u32>>,
     /// Function identities are interned once into this program's symbol owner.
     /// A malformed directly constructed fixture leaves this empty so the
     /// fallback scan reports its original verification error.
@@ -2488,6 +2490,7 @@ impl FullProgram {
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -3673,6 +3676,47 @@ impl FullProgram {
             identities.entry(identity).or_insert(index);
         }
         Ok(identities)
+    }
+
+    /// The first row of a function whose reachable rows all run in place and
+    /// that writes no capture back, so that calling it needs no frame work.
+    #[inline]
+    pub(in crate::runtime::eval) fn leaf_row(&self, index: usize) -> Option<u32> {
+        self.leaf_rows.get(self.store.functions.len(), index, || self.find_leaf_row(index)).ok().copied().flatten()
+    }
+
+    #[cold]
+    fn find_leaf_row(&self, index: usize) -> Result<Option<u32>, IrVerifyError> {
+        use in_place::ImmediateRow;
+        let Some(view) = self.function_view_at(index) else { return Ok(None) };
+        let header = view.header()?;
+        if header.return_kind == LoweredReturnKind::Erased || header.captures.iter().any(|capture| capture.mutable) {
+            return Ok(None);
+        }
+        let execution = view.execution()?;
+        let Some(first) = execution.immediate_rows_of(view.body(&execution)?.0) else { return Ok(None) };
+        let mut blocks = vec![first];
+        while let Some(mut row) = blocks.pop() {
+            loop {
+                match execution.immediate_row(row) {
+                    ImmediateRow::End => break,
+                    ImmediateRow::Let { .. } | ImmediateRow::Assign { .. } | ImmediateRow::AssignSum { .. } => {}
+                    // Nothing after a return in the same block runs.
+                    ImmediateRow::Return { .. } => break,
+                    ImmediateRow::If { branches, count, else_body } => {
+                        blocks.extend((branches..branches + count).map(|branch| execution.immediate_branch(branch).body));
+                        if else_body != IR_NONE { blocks.push(else_body); }
+                    }
+                    ImmediateRow::Select { arms, count, fallback, .. } => {
+                        blocks.extend(execution.immediate_arm_bodies(arms, count));
+                        if fallback != IR_NONE { blocks.push(fallback); }
+                    }
+                    ImmediateRow::Break | ImmediateRow::Continue | ImmediateRow::Frames | ImmediateRow::Call { .. } => return Ok(None),
+                }
+                row += 1;
+            }
+        }
+        Ok(Some(first))
     }
 
     pub(in crate::runtime::eval) fn function_view_at(
@@ -5740,6 +5784,7 @@ impl FullBuilder {
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -8628,6 +8673,11 @@ impl<'p> FullExecution<'p> {
             .map(|arm| arm.body)
     }
 
+    fn immediate_arm_bodies(&self, arms: u32, count: u32) -> impl Iterator<Item = u32> + '_ {
+        self.store().in_place.get().expect("an admitted block has installed rows").immediate.arms[arms as usize..(arms + count) as usize]
+            .iter().map(|arm| arm.body)
+    }
+
     pub(in crate::runtime::eval) fn immediate_lazy(&self, lazy: u32) -> in_place::ImmediateLazy {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.lazies[lazy as usize]
     }
@@ -9620,7 +9670,7 @@ impl<'a> FullDecoder<'a> {
             if tag.kind() == schema::InstructionKind::Stmt {
                 let row = if !proof.borrow().entering_driven_body() {
                     None
-                } else if self.store.resource_transfers.get(index).copied().unwrap_or(true) {
+                } else if tag != FullTag::StmtReturn && self.store.resource_transfers.get(index).copied().unwrap_or(true) {
                     Some((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None))
                 } else {
                     Some(self.immediate_row(index, tag)?.unwrap_or((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None)))
@@ -9704,7 +9754,9 @@ impl<'a> FullDecoder<'a> {
                     }
                     ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                 }
-                schema::StmtView::AssignInt { slot: target, op, value, span } if self.calls_in_statement(value.raw(), false) => {
+                schema::StmtView::AssignInt { slot: target, op, value, span }
+                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                {
                     call(CallStore::AssignInt, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
@@ -9718,7 +9770,9 @@ impl<'a> FullDecoder<'a> {
                     slot: slot(target)?, op: AssignOp::Set, value: self.immediate_operand(value.raw())?, singleton: false, span: None,
                 },
                 schema::StmtView::Assign { check: Some(_), .. } => return Ok(None),
-                schema::StmtView::Assign { slot: target, op, value, check: None, span } if self.calls_in_statement(value.raw(), false) => {
+                schema::StmtView::Assign { slot: target, op, value, check: None, span }
+                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                {
                     call(CallStore::Assign, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
@@ -9800,6 +9854,16 @@ impl<'a> FullDecoder<'a> {
             Some(FullTag::ExprTry) => try_value,
             _ => false,
         }
+    }
+
+    /// Whether `value` is `?` on a call of a function or a callable value.
+    fn tries_call(&self, value: u32) -> Result<bool, IrVerifyError> {
+        if self.store.tags.get(value as usize) != Some(&FullTag::ExprTry) {
+            return Ok(false);
+        }
+        let schema::ExprView::Try { value, .. } = self.expression_view(value as usize)? else { unreachable!("try tag has a try view") };
+        Ok(self.store.tags.get(value.raw() as usize)
+            .is_some_and(|tag| tag.is_static_call() || matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)))
     }
 
     /// The bounds of a `for` over `range(start, end)`, which the driver may
@@ -62054,6 +62118,7 @@ let rejected = captured(stopped)
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };

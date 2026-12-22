@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 564
+Next: 568
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -17,15 +17,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `dev/targets.xsh` (`aarch64-unknown-linux-musl`: `target-cpu=neoverse-n2`, `-sve,-sve2`); Graviola's `low/aarch64/cpu.rs` `dit::maybe_enable`
 - **Problem:** The aarch64 Linux release is compiled for Neoverse N2, so `is_aarch64_feature_detected!("dit")` and other N2 features are compile-time true. The released `xsht` executes `mrs`/`msr DIT` (offset 0x5475c0) with no runtime check, and the compiler may emit other Armv8.2+ instructions anywhere. An Armv8-A CPU with AES, PMULL and SHA2 but no DIT (Neoverse N1/Graviton2, Cortex-A72-class boards) gets SIGILL at the first TLS handshake or earlier, with no message. The arm64emu-user fork hit this and implemented FEAT_DIT; its guest profile is the fleet's Armv8-A-with-crypto floor. Unproven on real N1 hardware.
 - **Recommendation:** Decide the aarch64 Linux floor. Either document N2 as the release floor and fail at startup with a clear message on older CPUs, or build for the Armv8-A-plus-crypto floor and keep faster paths behind runtime detection. Measure the cost of the lower target on m1-max before choosing.
-- **Effort:** S
-
-### XSH-554 · P3 · The executable lookup cache ignores the working directory and earlier PATH entries
-
-- **Area:** Runtime, processes
-- **Where:** `src/runtime/process.rs` `EXECUTABLE_CACHE` (keyed by PATH and command name)
-- **Problem:** Found in the #959 review. Two gaps remain on master 3e3d1e27, on any thread. They are unrelated to the pool change. (1) A relative PATH entry such as `bin` resolves against the working directory, but the cache key omits it, so after `cd` a command runs the old directory's binary while that file still exists. (2) On a thread that keeps its cache, a binary added to an earlier PATH entry is not found while the cached later entry still exists.
-- **Recommendation:** Do not cache lookups through relative PATH entries (or key them by the working directory). Re-validate a cached hit against the earlier PATH entries, or drop the cache if a stat per entry costs no more than the measured saving. Add both cases to `tests/xsh/par-map-repeated-stages.xsh` or the process tests.
-- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-553 · P3 · The consolidation harness termination-signal test fails intermittently
@@ -110,12 +101,12 @@ if true {
 - **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
 - **Effort:** S
 
-### XSH-558 · P2 · Calls that need frames and record constructions cost 5 to 15 times a scalar call
+### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
 
 - **Area:** Runtime · calls
-- **Where:** the frame machine in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`push_call_in_owner`, `finish_call_with_cleanup_contexts`, result delivery); prepared call sites in `src/runtime/eval/indexed/full/static_calls.rs`; regression check `calls_and_record_constructions_allocate_only_their_values` in `tests/runtime/collections.rs`
-- **Problem:** User instructions per iteration (`perf stat -e instructions:u`, shipping profile, x86_64, N=20000 minus N=0), before and after call targets, arguments, defaults and type contracts were prepared once per site, named-argument records were built in place, and function bodies ran on the statement rows: scalar 1,313 to 1,301; `pure f(m: Map[Any])` 9,993 to 6,955; `proc f(n) -> Result[Int]` with `?` 13,192 to 11,363; the same proc through a local binding 16,905 to 14,033, by name with the result kept 15,853 to 14,612, through a record field 29,713 to 19,880; a three-field record 12,339 to 5,928, five fields 18,773 to 8,024, five with two defaults 29,429 to 12,415. XTS transpiling nine files fell 12.5% and one XMCP `tools/call` 16.7%, to 1.03 M instructions. The target of three scalar calls is unmet: a mapped call costs 5.3 and a three-field record 4.6. What remains of a mapped call is flat over more than 35 functions of the frame machine: frame setup, return and cleanup, delivery of the result, and the scheduler loop. The earlier report that master was 8 to 25% slower than the release was a different build profile: the published binaries of 6c3cd5e9, e1b8d6867, 915295bf and 46604308 execute the same counts. Header copies were not the cost either: function headers and Map, Record and SharedList payloads were already shared. Repros `call-cost.xsh` and `callable-cost.xsh` are in BPOX `docs/feedback-index.md#call-and-construction-cost` (FB-20, FB-21, FB-22).
-- **Recommendation:** Reduce the number of scheduler steps in a call instead of the cost of each: enter, run and leave a callee whose body is all statement rows without separate frame, cleanup and delivery steps, keeping depth limits, cancellation, defers and tracebacks. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
+- **Where:** the frame machine in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`push_call_in_owner`, `close_call`, result delivery; `run_leaf` for bodies that need no scheduler); `FullProgram::leaf_row` in `src/runtime/eval/indexed/full.rs`; prepared call sites in `src/runtime/eval/indexed/full/static_calls.rs`; regression check `calls_and_record_constructions_allocate_only_their_values` in `tests/runtime/collections.rs`
+- **Problem:** A function whose whole body runs in place on statement rows (`let`, assignment, `if`, `match` and `return` over in-place operands, no call or loop) now runs in one step with a frame that never reaches the scheduler. Guest instructions per iteration (callgrind, profiling profile, x86_64, N=20000 minus N=0) before and after: scalar 1,279 to 1,284; `pure f(m: Map[Any])` 7,634 to 4,880; `proc f(n) -> Result[Int]` with `?` 12,632 to 6,647; the same proc through a local binding 15,271 to 11,854, by name with the result kept 16,909 to 14,366, through a record field 22,227 to 19,688. Unchanged: a three-field record 6,502, five fields 8,678, five with two defaults 14,008. The target of three scalar calls (3,850) is unmet by all of them. A callee that calls or loops still pays the full frame, and a call through a value is resolved, checked and delivered on frames before its body runs.
+- **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, look at the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
@@ -127,6 +118,41 @@ if true {
 - **Recommendation:** Prove a read narrowed by an earlier sibling statement whose failing arm cannot complete, with the same preservation check over the statements between them, and extend the prefix proof to pipeline stages. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
 - **Effort:** M
 
+### XSH-564 · P2 · Two list shapes pass the checker and stop in the full IR verifier
+
+- **Area:** Lowering
+- **Where:** `expected_list_item` in `src/runtime/eval/indexed/full/verify_schemes.rs`; `ExprView::List` and `ExprView::MatchExpr` in `verify_schemes/producers.rs`
+- **Problem:** Both fail `xsht check` and `xsh` with `compact.indexed-build`. A list literal returned as `Any` reports "ground list producer has no item contract": `proc main() -> Result[Any] { [1, 2] }`, in a program that also has a function matching on an enum. An empty list field inside a comprehension that a constructor takes reports "ground match expression has no subject contract … ExprListComp": `type Item = {tags: List[Int], n: Int}`, `type Box = {items: List[Item]}`, `Box(items: [{tags: [], n: n} for n in ns])`. `tags: [0]` or `Item(…)` in place of the literal passes. Found by BPOX (FB-32).
+- **Recommendation:** Give a list expected as `Any` the item type `Any`, and carry the constructor's item type to the comprehension's literal. Anything the checker accepts must not fail in `compact.indexed-build`.
+- **Effort:** S
+
+### XSH-565 · P2 · `match` on an enum value tests its arms in order
+
+- **Area:** Runtime, performance
+- **Where:** tag matches over payload variants in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`select_match_arm`)
+- **Problem:** Each arm passed over costs about 1,430 instructions on `fefd5975`. The BPOX Wasm interpreter dispatches 177 opcodes this way, so the match dominates a step. Repro: an enum of 180 variants with a payload, matching the first against the last (BPOX FB-31).
+- **Recommendation:** When every arm head is a plain variant of one enum, select the arm by tag once and bind its payload.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-566 · P3 · A byte conversion call costs about fourteen times a `byte_at`
+
+- **Area:** Runtime, performance
+- **Where:** module calls such as `bytes.unpack_signed`; `step_module_arguments` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** On `fefd5975` one `bytes.unpack_signed(data, 8)` costs 15,838 instructions, 1,136 bytes and 13 allocations, one `data.byte_at(i)` 1,136 instructions and none. `bytes.from_text` is similar, so most of it is the module call. A 100,000-row Arrow decode spends about 40% of its instructions there (BPOX FB-33).
+- **Recommendation:** Find the 13 allocations in the module-call path first. A bulk conversion is new API and needs the owner.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-567 · P3 · The same loop costs nine times as much when the parameter type is inferred
+
+- **Area:** Runtime, performance
+- **Where:** generic instantiation of ground-looking helpers; loop rows over a scheme parameter
+- **Problem:** `pure nulls(values) { … for v in values { if v == null { count += 1 } } … }` costs about 17,500 instructions and 1,960 bytes per item against 1,900 and 32 with `values: List[Int?]`, on `fefd5975` (BPOX FB-34). Nothing tells the author.
+- **Recommendation:** Run the loop on rows for operands whose instantiated type is known, or add a lint that suggests the annotation when a body loops over an inferred parameter.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
@@ -136,12 +162,12 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-188 · P2 · Dynamic module loads re-lower their static import closure
+### XSH-188 · P2 · Reprofile remaining dynamic imported-unit preparation
 
 - **Area:** Runtime modules, performance
 - **Where:** `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** Distinct `module.load` preparations reuse unchanged imports' parsed and checked forms, but still lower each import's top level and functions for every importing program. O4 measurement gate (2026-11-24, busy host): Verification build at `fadb38504`, temporary `Instant` instrumentation, one successful run per workload. `load3 with 10`: imported function lowering 0.021240 s of 0.092873 s total lower (22.9%); function index 0.000753 s, encoding 0.006767 s, top level 0.000340 s, driver encoding 0.000541 s, finish 0.054995 s. `load2 20 distinct`: imports 0.031572 s of 0.164049 s (19.2%); root functions 0.003128 s, index 0.001353 s, encoding 0.012529 s, top level 0.001371 s, driver encoding 0.001687 s, finish 0.096638 s. Other preparation, including selection, is in the unclassified remainder. M1 fetch completed with 104 of 104 dynamic loads having empty scheme-callable tables; its import lowering was 0.101004 s of 0.539133 s. Both probes miss the required 35% import-lowering gate, so O4 body caching was not implemented. Finish dominates these measurements; investigate its verifier and decoding work before revisiting the design. Measurements: docs/measurements/XSH-188.md. O4 scheme attribution (2026-11-24): At `f4357dc0`, a host verification build with temporary counters loaded `load3 with 10` successfully in five processes. Each of the 50 dynamic loads had 69 ground functions, **zero schemes, zero scheme instantiations, zero generic body facts and zero scheme callable relationships**. The earlier 56.693 µs per function is the enclosing `verify_schemes::verify` phase, not a cost per inferred scheme. The `pm/make.xsh` functions use concrete parameter types. Per load, the instrumented phase counted 43,244 charged work units, 726 charged type-clone traversals, 9,255 explicit `Arc::clone` calls in producer verification, four instrumented type-match calls, zero instrumented module signature-index lookups, and 6,028 decoder owner-range comparisons. These counts do not cover every type comparison, clone or signature lookup. In a further process, the first `ProducerProof::finish` obligation drain took 3.50–4.37 ms of 3.81–4.71 ms in `producers::verify` per load. Timings include instrumentation and host noise. The probe has no schemes to reverify; a per-scheme cost is undefined. Real-workload attribution (2026-11-24, master `9dab2ab3c` verification build): `xsht profile` of Laputa's offline `pm repo plan --all` charges 1.78 s of a 3.04 s critical path to `load_recipe_module`; its 104 `module.load` preparations spent 646 ms checking, 820 ms lowering and verifying and 86 ms parsing. Twenty one-constant probe modules that import `pm.make`, `pm.target`, `pm.types` and `pm.util` cost 6.6 ms checking and 21.3 ms lowering each, against 0.1 ms and 0.02 ms for the same modules without imports, so nearly all of a small recipe's preparation is its imports. A frame-pointer profile of eighty such loads puts 73% in `FullBuilder::build_compact`: 41% in verification (25% in `ProducerProof::finish`) and 29% in function lowering; checking is 22%. Reusing verified imports therefore needs to cover verification, not only import lowering. Progress (2026-11-24): `64f8d4040` lowers and verifies only the import functions a loaded module can reach (name words in reachable code, `alias.name` references, whole modules whose namespace escapes as a value), and keeps earlier entries out of the dynamic load workspace: Laputa world plan -20.4% instructions, 80-load probe -70.6%, identical plan. Linking imports to cached prepared programs is blocked by the verifier: `ExternalCall` accepts only stdlib-registry effects, and each import's callables must be functions of the same program.
-- **Recommendation:** Remove the remaining per-load checking costs in `src/sema/check` (merging imported outputs in `module_driver.rs`, `infer_default_parameter_types` re-checking root statements, `CompactBodyFacts::collect` walking the whole program); then decide whether the verifier should accept cross-program user-function calls. Measure with the O4 load probe and the Laputa world plan.
+- **Problem:** Historical measurements below predate eligible unit linking. Distinct `module.load` preparations reused unchanged imports' parsed and checked forms but still lowered each import's top level and functions for every importing program. O4 measurement gate (2026-11-24, busy host): Verification build at `fadb38504`, temporary `Instant` instrumentation, one successful run per workload. `load3 with 10`: imported function lowering 0.021240 s of 0.092873 s total lower (22.9%); function index 0.000753 s, encoding 0.006767 s, top level 0.000340 s, driver encoding 0.000541 s, finish 0.054995 s. `load2 20 distinct`: imports 0.031572 s of 0.164049 s (19.2%); root functions 0.003128 s, index 0.001353 s, encoding 0.012529 s, top level 0.001371 s, driver encoding 0.001687 s, finish 0.096638 s. Other preparation, including selection, is in the unclassified remainder. M1 fetch completed with 104 of 104 dynamic loads having empty scheme-callable tables; its import lowering was 0.101004 s of 0.539133 s. Both probes miss the required 35% import-lowering gate, so O4 body caching was not implemented. Finish dominates these measurements; investigate its verifier and decoding work before revisiting the design. Measurements: docs/measurements/XSH-188.md. O4 scheme attribution (2026-11-24): At `f4357dc0`, a host verification build with temporary counters loaded `load3 with 10` successfully in five processes. Each of the 50 dynamic loads had 69 ground functions, **zero schemes, zero scheme instantiations, zero generic body facts and zero scheme callable relationships**. The earlier 56.693 µs per function is the enclosing `verify_schemes::verify` phase, not a cost per inferred scheme. The `pm/make.xsh` functions use concrete parameter types. Per load, the instrumented phase counted 43,244 charged work units, 726 charged type-clone traversals, 9,255 explicit `Arc::clone` calls in producer verification, four instrumented type-match calls, zero instrumented module signature-index lookups, and 6,028 decoder owner-range comparisons. These counts do not cover every type comparison, clone or signature lookup. In a further process, the first `ProducerProof::finish` obligation drain took 3.50–4.37 ms of 3.81–4.71 ms in `producers::verify` per load. Timings include instrumentation and host noise. The probe has no schemes to reverify; a per-scheme cost is undefined. Real-workload attribution (2026-11-24, master `9dab2ab3c` verification build): `xsht profile` of Laputa's offline `pm repo plan --all` charges 1.78 s of a 3.04 s critical path to `load_recipe_module`; its 104 `module.load` preparations spent 646 ms checking, 820 ms lowering and verifying and 86 ms parsing. Twenty one-constant probe modules that import `pm.make`, `pm.target`, `pm.types` and `pm.util` cost 6.6 ms checking and 21.3 ms lowering each, against 0.1 ms and 0.02 ms for the same modules without imports, so nearly all of a small recipe's preparation is its imports. A frame-pointer profile of eighty such loads puts 73% in `FullBuilder::build_compact`: 41% in verification (25% in `ProducerProof::finish`) and 29% in function lowering; checking is 22%. Reusing verified imports therefore needs to cover verification, not only import lowering. Progress (2026-11-24): `64f8d4040` lowers and verifies only the import functions a loaded module can reach (name words in reachable code, `alias.name` references, whole modules whose namespace escapes as a value), and keeps earlier entries out of the dynamic load workspace: Laputa world plan -20.4% instructions, 80-load probe -70.6%, identical plan. Linking imports to cached prepared programs is blocked by the verifier: `ExternalCall` accepts only stdlib-registry effects, and each import's callables must be functions of the same program.
+- **Recommendation:** Current units share eligible stateless import code once per workspace/process even with persistent cache off; the old blanket repeated-closure diagnosis is historical. Exact current Laputa catalog on fefd5975 loaded 99 recipes, default/forced identical; six repeated requests yielded three preparations with cache off. Historic 126 eligible edges link. Stateful, generic, escaping callable, stream/resource and contract-incompatible closures deliberately fall back. Reprofile actual remaining fallback costs and avoid altering cache identity or proof/admission assumptions without separately qualified work.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
@@ -231,7 +257,7 @@ if true {
 - **Area:** Tooling, test runner
 - **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
 - **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts. Progress: #577 flushes `case_started` before admission with `--events-jsonl`. Unfinished starts name the possibly active tests after an abort; this does not isolate them or complete the run. Evidence: On pinned Linux x86-64 musl XSHT `702157aa`, 16 real tests in 11 files had identical successful ID ledgers in seven warm alternating pairs. Re-executing the existing CLI once per file raised serial median wall/child CPU from 118/118 to 213/181 ms; at four slots, from 67/139 to 80/206 ms. This is a small cloud sample, not full-suite qualification.
-- **Recommendation:** The opt-in Linux exact-ID file-isolation worker has landed in #951/#952, with owned worker failure containment, cleanup, and exact lifecycle receipts tested. Keep shared preparation as the default. Remaining work is qualification of other selection modes, coverage and foreground interruption, and Darwin support; preserve exact selection, skip, failure and coverage semantics.
+- **Recommendation:** The opt-in Linux exact-ID file-isolation worker landed in #951. Hosted ARM64 musl job 156494401437 passed owned abort/reaping, peer isolation, exact parity, and one foreground-group INT (exit 130, active defer executed, all pidfds reaped, workers directory clean). Keep shared preparation as the default. Remaining scope is explicitly selected isolation policy, isolated coverage and Darwin support; preserve exact selection, skip, failure and coverage semantics.
 - **Fix with:** none
 - **Effort:** L
 
@@ -244,12 +270,12 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-461 · P2 · `spawn` opens a FIFO redirect in the parent and ignores TERM while it waits
+### XSH-461 · P2 · Qualify remaining FIFO redirect waits
 
 - **Area:** Runtime, process launch and signals
 - **Where:** `spawn run ... > $fifo` (redirect targets opened before the fork)
-- **Problem:** `spawn run sh -c "printf data; sleep 5" > p"/tmp/fifo"` blocks the script until some process opens the FIFO for reading, because the parent opens the redirect target itself. While it is blocked, a TERM from `timeout 3` neither runs the script's cancellation nor stops it: the script stays in `futex_do_wait` until it is killed. The Bun cleanup tests in `dev/tests/test-compression-bun.xsh` open each FIFO inside the child shell (`sh -c 'exec > "$1"; ...'`) to avoid it. Repro: `proc main() { let writer = spawn run sh -c "printf data; sleep 5" > p"/tmp/xsh-461.fifo" ?; print "spawned"; writer.cancel(signal: "TERM", kill_after: 1s) }`.
-- **Recommendation:** Open redirect targets in the child after the fork (or open with `O_NONBLOCK` and clear it), and keep the parent's wait cancellable; add the repro as a native test with a deadline.
+- **Problem:** In the original Linux report, `spawn run sh -c "printf data; sleep 5" > p"/tmp/fifo"` blocked the script until some process opens the FIFO for reading, because the parent opens the redirect target itself. While it is blocked, a TERM from `timeout 3` neither runs the script's cancellation nor stops it: the script stays in `futex_do_wait` until it is killed. The Bun cleanup tests in `dev/tests/test-compression-bun.xsh` open each FIFO inside the child shell (`sh -c 'exec > "$1"; ...'`) to avoid it. Repro: `proc main() { let writer = spawn run sh -c "printf data; sleep 5" > p"/tmp/xsh-461.fifo" ?; print "spawned"; writer.cancel(signal: "TERM", kill_after: 1s) }`.
+- **Recommendation:** The original Linux owned output-FIFO case is fixed in #678/#687: exact hosted Test/Lint and named TERM/INT and descriptor controls passed, repeated on released fefd5975 with no reader and exact delayed-reader append transfer. Remaining non-Linux, input and non-owned launch routes were explicitly deferred. Reproduce those independently before changing them; preserve blocking, append and cancellation semantics.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
@@ -349,7 +375,7 @@ if true {
 - **Area:** Runtime performance
 - **Where:** `eval_indexed_par_map_flat_map_reduce_by` in `src/runtime/eval/lowered_run/indexed_run/pipeline.rs`
 - **Problem:** Ordinary par-map stages run their workers on threads the calling thread keeps between stages (`src/runtime/worker_pool.rs`). The fused `par-map |> flat-map |> reduce-by` stage still starts and joins one scoped thread per worker in every stage. No known consumer repeats it.
-- **Recommendation:** Run its workers through `worker_pool` as `eval_indexed_par_map_parallel` does once a consumer repeats the fused stage.
+- **Recommendation:** Ordinary list `par-map` worker reuse landed in #959; residual fused par-map→reduce-by (or the identity-flat-map triple) still starts workers. Current Git-tree-verified census of 1,209 XSH/SX files in Laputa, XTS, BPOX and Buildlib found no reduce-by token; XSH tokei uses one fused stage per CLI invocation. Keep the remainder demand-driven until a real repeated fused consumer justifies worker-pool machinery and matched performance evidence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
@@ -651,12 +677,12 @@ if true {
 - **Fix with:** typed-values
 - **Effort:** M
 
-### XSH-527 · P3 · A warm program hit reopens and rereads each imported source once per import edge
+### XSH-527 · P3 · Reprofile warm per-edge source-open cost
 
 - **Area:** Modules, performance
 - **Where:** `replay_sources` in `src/prepared_cache.rs` (the `b'a'` alias rows)
-- **Problem:** On a warm hit, each manifest alias row (one per import edge) canonicalizes its path spelling, reopens the file, checks its identity and rereads its content to compare with the source already read through the `b'f'` row. iac's `validate` (40 sources, 573 KB) at iac `56b09b4` on release `a82cf23f` makes 177 opens of 39 `.xsh` sources and 370 `readlink` calls; `lib/inventory.xsh` is opened 26 times, `lib/check.xsh` 21. Release `a9b1734f` made 179 opens and 1,630 `readlink` calls. Measured with `strace -f -e trace=open,openat,readlink,readlinkat ... xsh bin/iac.xsh -- validate` after a warm-up run. Found by iac's fewer-and-faster baseline (iac `docs/roadmap.md`, FF-0); its direct `validate` wall is 60 to 80 ms.
-- **Recommendation:** Check each distinct spelling once per replay: memoize the canonical path and the identity already verified for a canonical file, and compare an alias row against the module's stored `(dev, ino)` and content without reopening it when the spelling maps to an already-verified canonical path. Keep the refusals for a changed file, a different identity and a spelling that now resolves elsewhere (XSH-307). Acceptance: one open and one read per distinct source on a warm iac `validate`, the same refusals in the prepared-cache tests, and opens and `readlink` counts recorded before and after.
+- **Problem:** Historically, on a warm hit, each manifest alias row (one per import edge) canonicalized its path spelling, reopened the file, checked its identity and reread its content to compare with the source already read through the `b'f'` row. iac's `validate` (40 sources, 573 KB) at iac `56b09b4` on release `a82cf23f` makes 177 opens of 39 `.xsh` sources and 370 `readlink` calls; `lib/inventory.xsh` is opened 26 times, `lib/check.xsh` 21. Release `a9b1734f` made 179 opens and 1,630 `readlink` calls. Measured with `strace -f -e trace=open,openat,readlink,readlinkat ... xsh bin/iac.xsh -- validate` after a warm-up run. Found by iac's fewer-and-faster baseline (iac `docs/roadmap.md`, FF-0); its direct `validate` wall is 60 to 80 ms.
+- **Recommendation:** Current static replay already reads a shared source body only once (historical exact 32 opens, one read). Each edge still observes spelling, canonical path, identity and ctime; skipping repeated opens could erase real changes or refusals. Current fefd5975 dynamic-cache tests passed including a retargeted alias forcing miss. Preserve those observations. Only pursue measured remaining open cost or separately demonstrated redundant byte allocations; do not claim repeated body reads from old evidence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
@@ -694,15 +720,6 @@ if true {
 - **Problem:** Before #963/#965/#993, MIME rebuilt its built-in table per suffix and shlex allocated per word. The old `mime_batch` workload attributed 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions to MIME. Those findings are historical after the fixes. Small records built through `RecordMap::from` can still take temporary Vec round trips; measure the current scope before broadening it. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
 - **Recommendation:** MIME table/overlay scanning and shlex buffer/borrowed-word optimizations landed in #963, #965 and #993, with matched GNU verification output parity and measured speedups. Keep host-overlay freshness. Reprofile the remaining RecordMap temporary allocations on current code before changing small-array construction; preserve ordering and last-wins duplicate semantics. Do not treat pre-fix allocation counts as present performance evidence.
 - **Fix with:** make-it-fast
-- **Effort:** S
-
-### XSH-562 · P3 · A record with an empty set field is refused as the body of an optional-returning function
-
-- **Area:** Lowering, verifier
-- **Where:** `record_empty_set_context` in `src/runtime/eval/lower/calls.rs`; `checked record field has no producer contract` in the full IR verifier
-- **Problem:** `type R = {a: Set[Str], b: Str}`, `pure f() -> R? { R(a: set.empty(), b: "x") }` and `print (f()?.b ?? "n")` pass the checker, then fail with `compact.indexed-build`. Release 6c3cd5e9 refuses it too, with another verifier message. `a: []` with a `List[Str]` field works, as does the same record behind `-> R` or `-> Result[R]`.
-- **Recommendation:** Give the field's `set.empty()` its declared type when the record is consumed through an optional, and add the case to `test_record_constructors_type_an_empty_set_field_wherever_the_record_goes`.
-- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-549 · P4 · The allocator's Darwin branch is unshipped and unqualified
@@ -1010,7 +1027,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** architect
 - **Effort:** S
 
-### XSH-552 · P3 · runtime-stats counts freed memory as live for queue-fed par-map
+### XSH-552 · P3 · Consider an opt-in process-wide allocation-request delta
 
 - **Area:** Tooling / runtime statistics
 - **Where:** `xsht runtime-stats` execution accounting (`execution.live_bytes`) for par-map fed by `to_queue()`
@@ -1027,6 +1044,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
   }
   print f"seen={seen}"
   ```
-- **Recommendation:** Separate instrumentation retention from counter meaning. #961 bounded worker diagnostic retention; #964 documents live/peak as evaluator-thread TLS accounting, not process RSS or retained heap, and cross-thread frees can be attributed elsewhere. Do not reinterpret or zero existing JSON counters. Qualify the remaining queue-fed observation and any distinct process-wide requested-byte metric against joined worker lifetime and independent RSS, with exact output/settlement and no sampling regression.
+- **Recommendation:** The historical instrumentation retention slope no longer reproduces on fefd5975: 4,096→65,536 nested settled queue items grow TLS live from 5.64→90.65 MB but sampled anonymous RSS stays 2,820 KiB, 12 exact successful runs across controls. #961 bounded worker samples, #964 documents TLS meaning and #977 is separate profile mode. Keep existing JSON fields unchanged. If a real consumer needs process-wide accounting, qualify an opt-in signed requested-byte delta (alloc/free/realloc across joined threads), not absolute heap or RSS; include old-allocation free, failed realloc, overflow and report-off controls. Do not treat the original sampled retention as a current bug.
 - **Fix with:** root-cause
 - **Effort:** S
