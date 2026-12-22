@@ -7600,38 +7600,56 @@ impl<'a> ProducerProof<'a> {
             let Some(source) = self.need_context(decoder, source_instruction)? else {
                 let missing = || IrVerifyError::new("captured pipeline input has no executable contract");
                 if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
-                // Generic lowering wraps even a bare input in a lazy value block.
-                // Admit only the physical parameter read, not an arbitrary tail
-                // of a block which may perform other work.
-                let read = match decoder.expression_view(source_instruction)? {
-                    schema::ExprView::Param(_) => input.raw(),
-                    schema::ExprView::ValueBlock { mut body, .. } if body.len() == 1 => {
-                        self.budget.charge(2)?;
-                        let statement = body.next().ok_or_else(missing)??.raw() as usize;
-                        if !decoder.instruction_range.contains(&statement) { return Err(missing()); }
-                        let schema::StmtView::Value { value } = decoder.statement_view(statement)? else { return Err(missing()); };
-                        let read = value.raw() as usize;
-                        if !decoder.instruction_range.contains(&read) { return Err(missing()); }
-                        let owner = &self.index.owners[&decoder.owner];
-                        if owner.parent(statement - decoder.instruction_range.start) != Some(source_instruction)
-                            || owner.parent(read - decoder.instruction_range.start) != Some(statement)
-                        { return Err(missing()); }
-                        value.raw()
+                // Generic lowering publishes even a bare input through a
+                // fresh temporary in a lazy value block. Authenticate that
+                // exact copy, not the arbitrary tail of an effectful block.
+                let owner = &self.index.owners[&decoder.owner];
+                let owns_child = |child: u32, parent: u32| {
+                    let child = child as usize;
+                    decoder.instruction_range.contains(&child)
+                        && owner.parent(child - decoder.instruction_range.start) == Some(parent as usize)
+                };
+                let (read, alias) = match decoder.expression_view(source_instruction)? {
+                    schema::ExprView::Param(_) => (input.raw(), None),
+                    schema::ExprView::ValueBlock { mut body, .. } if matches!(body.len(), 1 | 2) => {
+                        self.budget.charge(2 * body.len())?;
+                        let first = body.next().ok_or_else(missing)??.raw();
+                        let last = body.next().transpose()?.map(|statement| statement.raw());
+                        let tail = last.unwrap_or(first);
+                        if !owns_child(tail, input.raw()) { return Err(missing()); }
+                        let schema::StmtView::Value { value } = decoder.statement_view(tail as usize)? else { return Err(missing()); };
+                        let value = value.raw();
+                        if !owns_child(value, tail) { return Err(missing()); }
+                        if last.is_some() {
+                            if !owns_child(first, input.raw()) { return Err(missing()); }
+                            let schema::StmtView::Let { slot, value: initializer, annotation: None } = decoder.statement_view(first as usize)? else { return Err(missing()); };
+                            let initializer = initializer.raw();
+                            if !owns_child(initializer, first)
+                                || !matches!(decoder.expression_view(value as usize)?, schema::ExprView::Param(temp) if temp == slot)
+                            { return Err(missing()); }
+                            let binding = ProducerBinding::ScopedDeclaration(first as usize, slot);
+                            if owner.binding(self.store, decoder.owner, value as usize, slot)? != binding
+                                || owner.header_binding(self.store, decoder.owner, slot)?.is_some()
+                                || owner.storage_bindings.contains_key(&binding)
+                                || owner.writers.get(&binding).is_none_or(|writers| writers.as_slice() != [first as usize])
+                            { return Err(missing()); }
+                            (initializer, Some(value))
+                        } else { (value, None) }
                     }
                     _ => return Err(missing()),
                 };
                 let schema::ExprView::Param(slot) = decoder.expression_view(read as usize)? else { return Err(missing()); };
-                if self.binding(decoder.owner, read as usize, slot)? != ProducerBinding::HeaderParameter(slot) {
+                if owner.binding(self.store, decoder.owner, read as usize, slot)? != ProducerBinding::HeaderParameter(slot) {
                     return Err(missing());
                 }
                 let scopes = self.index.scheme_scopes(self.store)?;
                 let Some((source @ super::SchemeType::Parameter(_), scope)) =
                     super::scoped_expression_in_scope(self.store, decoder, read, &scopes.scopes, &mut self.budget)?
                 else { return Err(missing()); };
-                if read != input.raw() {
-                    let Some(block) = super::scoped_expression_type(self.store, decoder, input.raw(), &scopes.scopes, &mut self.budget)?
+                for instruction in [Some(input.raw()), alias].into_iter().flatten().filter(|&instruction| instruction != read) {
+                    let Some(actual) = super::scoped_expression_type(self.store, decoder, instruction, &scopes.scopes, &mut self.budget)?
                     else { return Err(missing()); };
-                    if block != source { return Err(missing()); }
+                    if actual != source { return Err(missing()); }
                 }
                 // Use the same scoped iteration contract as generic body
                 // verification, rather than inventing a ground source type.
