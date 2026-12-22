@@ -449,6 +449,12 @@ impl Evaluator {
     ) -> Result<Option<&'r crate::sema::check::CheckedCallableContract>, RuntimeError> {
         if let Some(requirement) = self.module_export_schema_requirement(context, value, requirement, span)? { return Ok(Some(requirement)); }
         let declaration = match value {
+            // A callable owned by the entry program has no dynamic module
+            // ledger entry. Keep the requirement so checked_callable_matches
+            // compares its already verified declaration schemas, rather than
+            // presuming that absent dynamic metadata means a structural schema.
+            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))
+                if callable.module_generation().is_none() => return Ok(requirement),
             ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable)) => callable.identity().as_qualified()
                 .and_then(|name| self.indexed_dynamic_functions.get(&name))
                 .and_then(|dynamic| dynamic.checked_contract.as_ref()),
