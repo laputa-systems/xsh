@@ -1,6 +1,6 @@
 # XSH-530: Scoped handlers for the built-in host effects
 
-Status: draft
+Status: rejected 2026-12-22 by its own [consumer gate](#consumer-gate-result-2026-12-22)
 
 ## Summary
 
@@ -206,8 +206,42 @@ If the rewrites do not remove real machinery, reject this RFC.
 - How to measure the agent-authoring cost of each stage in
   `bench/codemode` before it ships.
 
+## Consumer gate result (2026-12-22)
+
+Three consumers were rewritten on paper against Stuff `3cbc1dc7`. The line
+counts are estimates, since no checker accepts the syntax.
+
+| Consumer | Deleted | Added | Machinery removed |
+| --- | --- | --- | --- |
+| Stuff's merge policy test, coverage kept | 8 | 44 | none |
+| The same, every user moved in-process | 64, and 16 lines of CLI checks | 76 | one server entry point |
+| `repomod fix --dry-run` | 6 | 10 or more | none |
+| Stuff's todo sync retry test | 2 | 5 | none, about 6 s of sleeping |
+
+1. **Merge policy.** The fake server stays, because two checks run the CLI in a
+   child process that a handler cannot reach. The fake GitHub routes stay in
+   any case; they are the domain simulation and most of the file.
+2. **Dry run.** This RFC was wrong that the flag is passed through the code. It
+   is one early return after pure selection. A dry run by handler is also
+   unsafe: an operation without a clause reaches the host, so a new write would
+   be performed.
+3. **Clock.** A `pace` field on the GitHub client gives four tests the same gain
+   with about 8 changed lines.
+
+This RFC also overlooked `test.mock`, which already replaces `net` and `dns`
+calls in native tests, and iac's lifecycle tests, which have a virtual clock by
+passing functions in a record.
+
+The strongest argument for building it remains the timing one: a handler
+redirects calls without changing signatures, and adding dispatch after the
+native IR settles costs more. So that IR should not rule handlers out, but need
+not implement them.
+
+Reopen with a consumer that handlers make smaller while its coverage stays. A
+new proposal must refuse unhandled operations in a dry run and define handlers
+inside `par-map` and `spawn`.
+
 ## Decision
 
-None yet. On 2026-12-19 the owner approved filing this design and the staged
-path toward algebraic effects after stabilization. They have not approved an
-implementation of any stage.
+Rejected. The owner approved the test and its rule on 2026-12-22: if the
+rewrites remove no real machinery, reject.

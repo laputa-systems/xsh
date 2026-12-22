@@ -17836,7 +17836,10 @@ impl<'a> FullDecoder<'a> {
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
         self.checked_declared_type_matches_narrowed_fact_with_optional_proof(binding, declared, checked,
-            &mut |binding, payload, charge| self.checked_binding_path_is_narrowed(instruction, binding, payload, charge), charge)
+            &mut |binding, payload, charge| match &self.producer_prefix {
+                Some(prefix) => prefix.optional_path_is_narrowed(self, instruction, binding, payload, charge),
+                None => self.checked_binding_path_is_narrowed(instruction, binding, payload, charge),
+            }, charge)
     }
 
     fn checked_declared_type_matches_narrowed_fact_with_optional_proof(
@@ -18264,7 +18267,8 @@ impl<'a> FullDecoder<'a> {
         match &mut view {
             schema::ExprView::ListPipeline { input, .. } => {
                 operand!(*input);
-                return Err(IrVerifyError::new("checked guard path crosses an unproved pipeline stage prefix"));
+                // Stages interleave per item, so a write in any stage can run before the read in this one.
+                return self.checked_expression_preserves_binding_path(parent, target, charge);
             }
             schema::ExprView::IfExpr { branches, .. } => {
                 for branch in branches {
