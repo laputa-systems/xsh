@@ -341,7 +341,7 @@ impl Checker {
                 let Some((actual, _)) = module.module_type.get() else { return None };
                 let mut declarations = module.value_contracts.clone();
                 for (name, signature) in module.pures.iter().chain(&module.procs).chain(&module.streams) {
-                    declarations.insert(vec![SchemaComponent::Field(*name)], self.scheme_value_contract(program, signature));
+                    declarations.insert(vec![SchemaComponent::Field(*name)], vec![self.scheme_value_contract(program, signature)]);
                 }
                 if let (Type::Module(contract), Type::Module(module)) = (&contract, actual) {
                     for (name, entry) in contract.iter() {
@@ -360,34 +360,39 @@ impl Checker {
             }
             ContractMet::Contract(other) => {
                 let Some((actual, _, _, declarations)) = self.module_contract_requirements(program, other) else { return None };
-                (actual, declarations)
+                (actual, declarations.into_iter().map(|(path, contract)| (path, vec![contract])).collect())
             }
         };
         let mut reasons = Vec::new();
         for (path, requirement) in requirements {
             let Some(actual_path) = met_path(&contract, &actual, &path) else { continue };
             let written;
-            let declaration = match (declarations.get(&actual_path), met) {
-                (Some(declaration), _) => Some(declaration),
+            let candidates = match (declarations.get(&actual_path), met) {
+                (Some(declarations), _) => declarations.as_slice(),
                 (None, ContractMet::Static(_)) => continue,
                 (None, ContractMet::Contract(_)) => {
                     let Some(callable) = callable_at(&actual, &actual_path) else { continue };
                     written = CheckedCallableContract::module_requirement(&callable, &SchemaExpectation::default(),
                         Arc::clone(&identities), program.symbol_owner().clone());
-                    written.as_ref()
+                    written.as_slice()
                 }
             };
-            let generalized = declaration.is_some_and(CheckedCallableContract::is_generic);
-            if (generalized || requirement.keeps_schemas_of(declaration))
-                && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
-            {
-                if !matches!(path.first(), Some(SchemaComponent::Field(_))) { continue; }
-                let mut detail = "the export does not satisfy the contract's schema declarations".to_string();
-                if let Some(specific) = declaration.and_then(|declaration| self.module_contract_schema_difference(&requirement, declaration)) {
-                    detail.push_str("; ");
-                    detail.push_str(&specific);
+            // A value may be selected from multiple checked declarations.
+            // Every one must meet the requirement, just as every item of a
+            // loaded list must meet it.
+            for declaration in candidates.iter().map(Some).chain(candidates.is_empty().then_some(None)) {
+                let generalized = declaration.is_some_and(CheckedCallableContract::is_generic);
+                if (generalized || requirement.keeps_schemas_of(declaration))
+                    && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
+                {
+                    if !matches!(path.first(), Some(SchemaComponent::Field(_))) { continue; }
+                    let mut detail = "the export does not satisfy the contract's schema declarations".to_string();
+                    if let Some(specific) = declaration.and_then(|declaration| self.module_contract_schema_difference(&requirement, declaration)) {
+                        detail.push_str("; ");
+                        detail.push_str(&specific);
+                    }
+                    reasons.push((path.clone(), detail));
                 }
-                reasons.push((path, detail));
             }
         }
         reasons.dedup();
