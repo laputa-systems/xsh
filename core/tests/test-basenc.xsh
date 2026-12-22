@@ -2,11 +2,11 @@ use support.requires
 
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
 
-proc invoke(ctx: TestContext, args: List[Str], input = b"", sink: Path? = null) [fs, process, error] -> Result[Ran] {
+proc invoke(ctx: TestContext, args: List[Str], input = b"", sink: Path? = null, applet = "basenc") [fs, process, error] -> Result[Ran] {
   let root = test.temp_dir(ctx, name: "basenc")?
   let out = sink ?? fp"{root}/out"
   let err = fp"{root}/err"
-  let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/basenc.xsh".display()].extend(args)
+  let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/{applet}.xsh".display()].extend(args)
   let status = process.run(process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, input, out, err))?
   Ok({status: status.exit_code()?, stdout: if sink == null { out.read_bytes()? } else { b"" }, stderr: err.read_text()?})
 }
@@ -136,4 +136,38 @@ test test_basenc_byte_lookup_preserves_garbage_and_padding { |ctx|
   let hex = invoke(ctx, ["--base16", "-di"], b"61aB\xffCd")?
   assert hex.status == 0, hex.stderr
   assert hex.stdout == b"a\xab\xcd"
+}
+
+test test_basenc_only_line_feed_is_implicit_on_decode { |ctx|
+  for sample in [
+    {applet: "base64", kind: "", encoded: b"Zg==", decoded: b"f"},
+    {applet: "base32", kind: "", encoded: b"MY======", decoded: b"f"},
+    {applet: "basenc", kind: "base64", encoded: b"//8=", decoded: b"\xff\xff"},
+    {applet: "basenc", kind: "base64url", encoded: b"__8=", decoded: b"\xff\xff"},
+    {applet: "basenc", kind: "base32", encoded: b"MY======", decoded: b"f"},
+    {applet: "basenc", kind: "base32hex", encoded: b"CO======", decoded: b"f"},
+    {applet: "basenc", kind: "base16", encoded: b"666F", decoded: b"fo"},
+    {applet: "basenc", kind: "base2msbf", encoded: b"01100110", decoded: b"f"},
+    {applet: "basenc", kind: "base2lsbf", encoded: b"01100110", decoded: b"f"},
+    {applet: "basenc", kind: "z85", encoded: b"Hello", decoded: b"\x86O\xd2o"},
+    {applet: "basenc", kind: "base58", encoded: b"115R", decoded: b"\0\0\x01\0"},
+  ] {
+    let args = if sample.kind == "" { ["-d"] } else { [f"--{sample.kind}", "-d"] }
+    let head = sample.encoded[..1]
+    let tail = sample.encoded[1..]
+    let split_cr = bytes.concat([head, b"\r", tail])
+    let split_lf = bytes.concat([head, b"\n", tail])
+    let crlf = bytes.concat([sample.encoded, b"\r\n"])
+    let message = f"{sample.applet}: invalid input\n"
+
+    let invalid = invoke(ctx, args, split_cr, applet: sample.applet)?
+    assert invalid == {status: 1, stdout: b"", stderr: message}, sample.kind
+    let prefix = if sample.kind == "base58" { b"" } else { sample.decoded }
+    assert invoke(ctx, args, crlf, applet: sample.applet)? == {status: 1, stdout: prefix, stderr: message}, sample.kind
+
+    let good = {status: 0, stdout: sample.decoded, stderr: ""}
+    assert invoke(ctx, args, split_lf, applet: sample.applet)? == good, sample.kind
+    assert invoke(ctx, [@args, "-i"], split_cr, applet: sample.applet)? == good, sample.kind
+    assert invoke(ctx, [@args, "--ignore-garbage"], crlf, applet: sample.applet)? == good, sample.kind
+  }
 }
