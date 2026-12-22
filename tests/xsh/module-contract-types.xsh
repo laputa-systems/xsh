@@ -454,6 +454,32 @@ test test_static_contract_compares_retained_schemas_as_require_does { |ctx|
   assert loaded.stdout == "refused\n", loaded.stdout
 }
 
+# A static namespace reached through `Any` keeps the schema declarations a
+# loaded module's `.require` keeps.
+test test_static_any_require_compares_retained_schemas_as_load_does { |ctx|
+  let root = test.temp_dir(ctx, name: "module-any-static-schemas")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  fp"{root}/tuner.xsh".write(SCHEMA_TUNER)
+  for entry in [{schema: "Bare", outcome: "refused"}, {schema: "Same", outcome: "accepted"}] {
+    let source = f"""use settings
+use tuner
+type C = module {{ export pure tune(s: settings.{entry.schema}) -> settings.{entry.schema} }}
+let raw: Any = tuner
+match raw.require(C) {{
+  Ok(_) => print "static accepted"
+  Err(error) => {{ assert error is MismatchedExport; print "static refused" }}
+}}
+let loaded = module.load(Path(args[0]))?
+match loaded.require(C) {{
+  Ok(_) => print "loaded accepted"
+  Err(error) => {{ assert error is MismatchedExport; print "loaded refused" }}
+}}
+"""
+    let expected = f"static {entry.outcome}\nloaded {entry.outcome}\n"
+    expect_cached_and_uncached(ctx, source, root, [f"{root}/tuner.xsh"], expected)
+  }
+}
+
 const SCHEMA_FORWARD = """##! Forwards.
 use tuner
 ## The tuner.

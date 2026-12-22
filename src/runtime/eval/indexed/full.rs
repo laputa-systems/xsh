@@ -2533,15 +2533,15 @@ impl FullProgram {
         })
     }
 
-    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+    /// The checked declaration contract of a function this program owns,
+    /// built from the verified signature and schema expectations of its
+    /// ground function.
+    pub(in crate::runtime::eval) fn owned_schema_contract(
         &self, target: usize, invocation: &PreparedInvocationBindings,
-        expected: &crate::sema::types::TypedCallable,
-        requirement: &crate::sema::check::CheckedCallableContract,
-    ) -> Result<bool, IrVerifyError> {
+    ) -> Result<Option<crate::sema::check::CheckedCallableContract>, IrVerifyError> {
         self.symbols.with_current(|| {
             use crate::sema::constants::{SchemaComponent, SchemaExpectation};
             let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
-            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
             let parameters = verify_schemes::invocation_parameter_schemas(&self.store, target, &invocation.substitution)?;
             if parameters.len() != signature.ty.sig.params.len() { return Err(IrVerifyError::new("owned callable parameter schema count differs")); }
             let mut context = SchemaExpectation::default();
@@ -2551,9 +2551,21 @@ impl FullProgram {
             if let Some(schema) = verify_schemes::invocation_return_schema(&self.store, target, &invocation.substitution)? {
                 context.insert_child(SchemaComponent::CallableReturn, schema);
             }
-            let Some(actual) = crate::sema::check::CheckedCallableContract::module_requirement(
+            Ok(crate::sema::check::CheckedCallableContract::module_requirement(
                 &signature.ty, &context, Arc::new(self.store.schema_identities.clone()), self.symbols.clone(),
-            ) else { return Ok(false); };
+            ))
+        })
+    }
+
+    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+        expected: &crate::sema::types::TypedCallable,
+        requirement: &crate::sema::check::CheckedCallableContract,
+    ) -> Result<bool, IrVerifyError> {
+        self.symbols.with_current(|| {
+            let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
+            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
+            let Some(actual) = self.owned_schema_contract(target, invocation)? else { return Ok(false); };
             Ok(requirement.module_generalized_by(&actual).unwrap_or(false))
         })
     }

@@ -448,13 +448,29 @@ impl Evaluator {
         &self, context: Option<&FullProgram>, value: ValueView<'_>, requirement: Option<&'r crate::sema::check::CheckedCallableContract>, span: Span,
     ) -> Result<Option<&'r crate::sema::check::CheckedCallableContract>, RuntimeError> {
         if let Some(requirement) = self.module_export_schema_requirement(context, value, requirement, span)? { return Ok(Some(requirement)); }
-        let declaration = match value {
-            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable)) => callable.identity().as_qualified()
-                .and_then(|name| self.indexed_dynamic_functions.get(&name))
-                .and_then(|dynamic| dynamic.checked_contract.as_ref()),
-            _ => None,
+        let Some(requirement) = requirement else { return Ok(None) };
+        let callable = match value {
+            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable)) => callable,
+            _ => return Ok(requirement.keeps_schemas_of(None).then_some(requirement)),
         };
-        Ok(requirement.filter(|requirement| requirement.keeps_schemas_of(declaration)))
+        if let Some(declaration) = callable.identity().as_qualified()
+            .and_then(|name| self.indexed_dynamic_functions.get(&name))
+            .and_then(|dynamic| dynamic.checked_contract.as_ref())
+        {
+            return Ok(requirement.keeps_schemas_of(Some(declaration)).then_some(requirement));
+        }
+        if callable.module_generation().is_none()
+            && callable.identity().as_qualified().is_some()
+            && let Some(target) = self.actual_callable_target(context, value, span)?
+            && target.invocation.is_none()
+            && !target.program.function_requires_invocation(target.function)
+                .map_err(|error| super::indexed_run::indexed_error(error, span))?
+        {
+            let declaration = target.program.owned_schema_contract(target.function, &PreparedInvocationBindings::default())
+                .map_err(|error| super::indexed_run::indexed_error(error, span))?;
+            return Ok(requirement.keeps_schemas_of(declaration.as_ref()).then_some(requirement));
+        }
+        Ok(requirement.keeps_schemas_of(None).then_some(requirement))
     }
 
     pub(in crate::runtime::eval) fn retained_callable_type(
