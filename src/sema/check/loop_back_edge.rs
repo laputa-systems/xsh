@@ -81,6 +81,11 @@ impl Checker {
 
     pub(super) fn forget_binding_projection(&mut self, selected: &Binding, path: &[Name]) {
         for scope in &mut self.scopes {
+            if !scope.values().any(|binding| {
+                binding.mutable && binding.id == selected.id && binding.proof.same_binding(&selected.proof)
+            }) {
+                continue;
+            }
             for binding in scope.values_mut().filter(|binding| {
                 binding.id == selected.id && binding.proof.same_binding(&selected.proof)
             }) {

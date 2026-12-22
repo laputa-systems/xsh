@@ -27,10 +27,17 @@ fn push_quoted_word(output: &mut String, value: &str) {
     output.push('\'');
 }
 
-pub(crate) fn join(argv: &[String]) -> String {
-    let capacity = argv.iter().map(String::len).sum::<usize>() + argv.len().saturating_sub(1);
+pub(crate) fn join<'a, T, E>(
+    argv: &'a [T],
+    text: impl Fn(&'a T) -> Result<&'a str, E>,
+) -> Result<String, E> {
+    let mut capacity = argv.len().saturating_sub(1);
+    for word in argv {
+        capacity += text(word)?.len();
+    }
     let mut output = String::with_capacity(capacity);
     for (index, word) in argv.iter().enumerate() {
+        let word = text(word)?;
         if index != 0 {
             output.push(' ');
         }
@@ -40,7 +47,7 @@ pub(crate) fn join(argv: &[String]) -> String {
             push_quoted_word(&mut output, word);
         }
     }
-    output
+    Ok(output)
 }
 
 /// Split text like Python's default POSIX-mode shlex.split: quotes and escapes,

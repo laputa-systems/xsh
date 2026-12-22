@@ -57,14 +57,15 @@ proc pinky_run(
   w: World,
   sink: Path? = null,
   locale = "C",
-) [fs, process, error] -> Result[Ran] {
+) [fs, process, env, error] -> Result[Ran] {
   let root = test.temp_dir(ctx, name: "pinky-run")?
   let out = sink ?? fp"{root}/stdout"
   let err = fp"{root}/stderr"
   let script = fp"{ctx.core_dir}/pinky.xsh"
-  let argv = [ctx.xsh_bin.display(), script.display()].extend(args)
+  let xsh = fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}"
+  let argv = [xsh.display(), script.display()].extend(args)
   let vars = {LC_ALL: locale, TZ: "UTC", XSH_PASSWD_FILE: w.passwd.display(), XSH_UTMP_FILE: w.utmp.display()}
-  let plan = process.command_argv(ctx.xsh_bin, argv, root, vars, b"", out, err)
+  let plan = process.command_argv(xsh, argv, root, vars, b"", out, err)
   let status = process.run(plan)?
   Ok({status: status.exit_code()?, stdout: if sink == null { out.read_text()? } else { "" }, stderr: err.read_text()?})
 }

@@ -934,7 +934,7 @@ mod named_spread_lowering_tests {
             sources: Some(&sources),
             current_namespace: None,
             functions: None,
-            top_level_known: crate::runtime::eval::lower::FxHashMap::default(),
+            top_level_known: Default::default(),
             output: super::super::CompactLowerConstructProbeOutput::default(),
             last_blocker_detail: None,
             stdlib_linkage: super::super::StdlibLowerLinkage::Local,

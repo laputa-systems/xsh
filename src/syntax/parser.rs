@@ -197,12 +197,34 @@ impl<'a> Parser<'a> {
     ) -> ArenaParseFragment {
         let symbols = arena.symbol_owner().clone();
         symbols.with_current(|| {
-            Self::from_source(source_id, source, symbols.clone()).parse_into_arena_builder(arena)
+            Self::from_source_for_preparation(source_id, source, symbols.clone()).parse_into_arena_builder(arena)
         })
     }
 
     pub(crate) fn from_source(source_id: SourceId, source: &'a str, symbols: crate::symbol::SymbolOwner) -> Self {
-        let lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact();
+        Self::from_source_with_lexer_checkpoint(source_id, source, symbols, None)
+    }
+
+    pub(crate) fn from_source_for_preparation(
+        source_id: SourceId,
+        source: &'a str,
+        symbols: crate::symbol::SymbolOwner,
+    ) -> Self {
+        Self::from_source_with_lexer_checkpoint(
+            source_id,
+            source,
+            symbols,
+            crate::runtime::process::active_preparation_checkpoint(),
+        )
+    }
+
+    fn from_source_with_lexer_checkpoint(
+        source_id: SourceId,
+        source: &'a str,
+        symbols: crate::symbol::SymbolOwner,
+        checkpoint: Option<fn()>,
+    ) -> Self {
+        let lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact_with_checkpoint(checkpoint);
         let mut parser = Self::new_with_token_table(source_id, source, lexed.token_table);
         parser.tokens_match_source = true;
         parser.quoted = lexed.quoted;
@@ -1535,6 +1557,39 @@ mod tests {
                 assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
                 let instrumented = parse(true);
                 assert_eq!(CHECKS.with(|checks| checks.replace(0)), (length + usize::from(malformed) - 1) / 256);
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_record_schema_fields_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let fields = (0..length).map(|index| format!("field{index}: Int = {index}")).collect::<Vec<_>>().join(", ");
+            for (suffix, malformed) in [("", false), (",\n", false), (",\n:", true)] {
+                let source = format!("type Row = {{{fields}{suffix}}}\nassert true\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                let attempts = length + usize::from(malformed);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), (attempts - 1) / 256);
                 assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
                 assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
                 assert_eq!(instrumented.arena, standalone.arena);

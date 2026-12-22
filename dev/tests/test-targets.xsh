@@ -263,6 +263,83 @@ test test_docker_argv_applies_split_resource_limits_before_the_image { |ctx|
   assert fp"{root}/go".exists()?
 }
 
+test test_dist_native_tests_run_the_shipped_xsh_from_the_host_target_mount {
+  let ctx = fixtures.linux_context(p"/repo", "dist")?
+  let argv = docker_workflows.internal_argv(ctx, "xsh-test", "linux/amd64", "test-linux-ci", true, 1000, 1000, "", [])?
+  assert "/repo/target:/work/target" in argv
+  assert "/repo/target/linux-test:/work/target" not in argv
+  assert "DIST_PROFILE=dist" in argv
+  assert argv[argv.len() - 5..] == [
+    "/work/target/x86_64-unknown-linux-musl/dist/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "test-linux-ci",
+  ]
+  assert "cargo" not in argv
+  let split = fixtures.linux_context(p"/repo", "verification")?
+  let split_argv = docker_workflows.internal_argv(split, "xsh-test", "linux/amd64", "test-linux-ci-split", true, 1000, 1000, "", [])?
+  assert "/repo/target/linux-test:/work/target" in split_argv
+  assert split_argv[split_argv.len() - 5..] == [
+    "/work/target/x86_64-unknown-linux-musl/verification/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "test-linux-ci-split",
+  ]
+  let prepare_argv = docker_workflows.internal_argv(split, "xsh-test", "linux/amd64", "test-linux-ci-split-build", false, 1000, 1000, "", [])?
+  assert "/repo/target:/work/dist-target:ro" in prepare_argv
+  assert "/repo/target/linux-test:/work/target" in prepare_argv
+  assert prepare_argv[prepare_argv.len() - 5..] == [
+    "/work/dist-target/x86_64-unknown-linux-musl/dist/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "test-linux-ci-split-build",
+  ]
+}
+
+test test_linux_dist_tests_run_shipped_products_and_prepare_only_split { |ctx|
+  let root = test.temp_dir(ctx, name: "dist-linux-sequence")?
+  install_split_wrapper(root)
+  fp"{root}/dev/musl-linker.sh".write(fp"{fs.cwd()?}/dev/musl-linker.sh".read_bytes()?, mode: 0o755)
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  let log = fp"{root}/docker.log"
+  fp"{tools}/docker".write(
+    f"""#!{ctx.xsh_bin}
+let previous = if p"{log}".exists()? {{ p"{log}".read_text()? }} else {{ "" }}
+p"{log}".write(previous + args.join("|") + "\\n")?
+""",
+    mode: 0o755,
+  )
+  let workflow = {...fixtures.linux_context(root, "dist")?, target_dir: fp"{root}/target"}
+  let inherited_path = env.get_or("PATH", "")?
+  env ({
+    PATH: f"{tools}:{inherited_path}",
+    XSH_TEST_IMAGE_BUILD: "0",
+    XSH_TEST_IMAGE: "fixture",
+    XSH_CODEGEN: "llvm",
+    DIST_PROFILE: "dist",
+  }) {
+    workflows.linux_test(workflow, true)
+  }
+  let runs = [line.split("|") for line in log.read_lines()? if line.starts_with("run|")]
+  assert runs.len() == 3
+  let target = workflow.target_dir.display()
+  assert "DIST_PROFILE=verification" in runs[0]
+  assert f"{target}/linux-test:/work/target" in runs[0]
+  assert f"{target}:/work/dist-target:ro" in runs[0]
+  assert runs[0][-1] == "test-linux-ci-split-build"
+  assert "DIST_PROFILE=dist" in runs[1]
+  assert f"{target}:/work/target" in runs[1]
+  assert runs[1][-1] == "test-linux-ci"
+  assert runs[1][-5] == "/work/target/x86_64-unknown-linux-musl/dist/xsh"
+  assert "DIST_PROFILE=verification" in runs[2]
+  assert f"{target}/linux-test:/work/target" in runs[2]
+  assert runs[2][-1] == "test-linux-ci-split"
+}
+
 test test_linux_test_docker_argv_isolates_products_and_keeps_registry_cache {
   let ctx = {
     ...fixtures.linux_context(p"/repo", "verification")?,
@@ -757,7 +834,7 @@ test test_dev_main_target_override_reaches_context { |ctx|
   let root = fs.cwd()?
   let output = test.temp_path(ctx, name: "dev-target.stdout")
   let stderr = test.temp_path(ctx, name: "dev-target.stderr")
-  let status = run.status ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- gate --plan --json --target \
+  let status = run.status DIST_PROFILE=verification ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- gate --plan --json --target \
     aarch64-unknown-linux-musl crates/xsht/src/cli/grep.rs > $output 2> $stderr
   let exited_successfully = status.exited_with(0)
   let diagnostic = stderr.read_text()?

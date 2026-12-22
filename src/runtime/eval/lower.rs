@@ -26,6 +26,7 @@ use crate::syntax::node::{
     parse_command_word_reference,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -633,7 +634,7 @@ pub(in crate::runtime::eval) fn probe_compact_lower_constructed_bodies_in_scope(
         sources: None,
         current_namespace: None,
         functions: None,
-        top_level_known: FxHashMap::default(),
+        top_level_known: Cow::default(),
         output: CompactLowerConstructProbeOutput {
             expr_type_facts: declarations.bodies.expr_types.len(),
             ..CompactLowerConstructProbeOutput::default()
@@ -666,6 +667,8 @@ pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     root_statements: ArenaRange,
     modules: Vec<&'a ArenaUserModule>,
     unreachable_functions: Rc<FxHashSet<FunctionDefId>>,
+    // Tests are checked, but not callable by a dynamically loaded module.
+    test_only_functions: Rc<FxHashSet<FunctionDefId>>,
     /// Functions of other units this scope calls instead of lowering, with
     /// the contract each unit verified.
     links: Rc<FxHashMap<QualifiedName, super::indexed::full::LinkContract>>,
@@ -679,6 +682,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: program.statements,
             modules: program.modules.iter().collect(),
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: false,
@@ -690,10 +694,20 @@ impl<'a> CompactRootScope<'a> {
             root_statements: view.root_statements(),
             modules: view.modules().collect(),
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: false,
         }
+    }
+
+    pub(in crate::runtime::eval) fn without_dynamic_tests(mut self, program: &ArenaProgram) -> Self {
+        self.test_only_functions = Rc::new(program.arena.stmt_ids(self.root_statements)
+            .chain(self.modules.iter().flat_map(|module| program.module_statements(module)))
+            .filter_map(|statement| reachable_imports::module_function_definition(program, statement))
+            .filter(|&definition| program.arena.function_def(definition).test_declaration)
+            .collect());
+        self
     }
 
     /// The scope of one module's unit: every function of `root`, with the
@@ -707,6 +721,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: ArenaRange::default(),
             modules,
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::new(links),
             linked_modules: Rc::new(linked_modules),
             unit: true,
@@ -723,6 +738,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: ArenaRange::default(),
             modules,
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: true,
@@ -814,7 +830,7 @@ impl<'a> CompactRootScope<'a> {
     }
 
     fn reaches_function(&self, definition: FunctionDefId) -> bool {
-        !self.unreachable_functions.contains(&definition)
+        !self.unreachable_functions.contains(&definition) && !self.test_only_functions.contains(&definition)
     }
 
     pub(in crate::runtime::eval) fn root_statements(&self) -> ArenaRange {
@@ -904,7 +920,7 @@ pub(super) fn lower_compact_function_units_into(
         sources: Some(sources),
         current_namespace: None,
         functions: Some(&functions),
-        top_level_known: FxHashMap::default(),
+        top_level_known: Cow::default(),
         output: CompactLowerConstructProbeOutput::default(),
         last_blocker_detail: None,
         stdlib_linkage,
@@ -928,7 +944,8 @@ pub(super) fn lower_compact_function_units_into(
                 )
             });
         prefix.advance_to_recording(&recorder, function.id);
-        let top_level_known = prefix.known.clone();
+        // The namespace prefix only advances between synchronous function units.
+        let top_level_known = Cow::Borrowed(&prefix.known);
         let mut probe = CompactLowerConstructProbe {
             program,
             scope: Rc::clone(&scope),
@@ -1074,7 +1091,7 @@ pub(super) fn lower_compact_top_level_program_with_probe(
         sources: Some(sources),
         current_namespace: None,
         functions: Some(functions),
-        top_level_known: compact_top_level_known(
+        top_level_known: Cow::Owned(compact_top_level_known(
             program,
             &scope,
             declarations,
@@ -1083,7 +1100,7 @@ pub(super) fn lower_compact_top_level_program_with_probe(
             Some(sources),
             None,
             Some(functions),
-        ),
+        )),
         output: CompactLowerConstructProbeOutput::default(),
         last_blocker_detail: None,
         stdlib_linkage: StdlibLowerLinkage::Local,
@@ -1124,7 +1141,7 @@ fn compact_top_level_known(
         sources,
         current_namespace: namespace,
         functions,
-        top_level_known: FxHashMap::default(),
+        top_level_known: Cow::default(),
         output: CompactLowerConstructProbeOutput::default(),
         last_blocker_detail: None,
         stdlib_linkage: StdlibLowerLinkage::Local,
@@ -1161,7 +1178,7 @@ fn compact_function_top_level_known(
         sources,
         current_namespace: namespace,
         functions,
-        top_level_known: FxHashMap::default(),
+        top_level_known: Cow::default(),
         output: CompactLowerConstructProbeOutput::default(),
         last_blocker_detail: None,
         stdlib_linkage: StdlibLowerLinkage::Local,
@@ -1764,7 +1781,7 @@ struct CompactLowerConstructProbe<'a, 'defs> {
     sources: Option<&'a SourceMap>,
     current_namespace: Option<Name>,
     functions: Option<&'a LowerableFunctions<'defs>>,
-    top_level_known: FxHashMap<Name, LoweredTopLevelBinding>,
+    top_level_known: Cow<'a, FxHashMap<Name, LoweredTopLevelBinding>>,
     output: CompactLowerConstructProbeOutput,
     last_blocker_detail: Option<(Span, String)>,
     /// Where standard-library implementation calls in this program resolve.
@@ -2638,7 +2655,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .arena
             .stmt_ids(self.scope.root_statements)
             .collect::<Vec<_>>();
-        self.top_level_known = self.collect_top_level_known(&root);
+        self.top_level_known = Cow::Owned(self.collect_top_level_known(&root));
         self.lower_top_level_program(&root);
         for stmt in root {
             self.probe_function_stmt(stmt, false);
@@ -2647,7 +2664,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         for module in modules {
             let statements = self.program.module_statements(module).collect::<Vec<_>>();
             self.current_namespace = Some(module.name);
-            self.top_level_known = self.collect_top_level_known(&statements);
+            self.top_level_known = Cow::Owned(self.collect_top_level_known(&statements));
             self.lower_top_level_program(&statements);
             for stmt in statements {
                 self.probe_function_stmt(stmt, false);
@@ -2784,7 +2801,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.output.functions += 1;
                 let previous_known = std::mem::replace(
                     &mut self.top_level_known,
-                    compact_function_top_level_known(
+                    Cow::Owned(compact_function_top_level_known(
                         self.program,
                         &self.scope,
                         self.declarations,
@@ -2794,7 +2811,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.current_namespace,
                         def,
                         self.functions,
-                    ),
+                    )),
                 );
                 let function = CompactFunctionDef {
                     key: compact_function_key(
@@ -2826,7 +2843,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.output.functions += 1;
                 let previous_known = std::mem::replace(
                     &mut self.top_level_known,
-                    compact_function_top_level_known(
+                    Cow::Owned(compact_function_top_level_known(
                         self.program,
                         &self.scope,
                         self.declarations,
@@ -2836,7 +2853,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.current_namespace,
                         def,
                         self.functions,
-                    ),
+                    )),
                 );
                 let function = CompactFunctionDef {
                     key: compact_function_key(
@@ -6617,7 +6634,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         sources: self.sources,
                         current_namespace: Some(module.name),
                         functions: self.functions,
-                        top_level_known,
+                        top_level_known: Cow::Owned(top_level_known),
                         output: CompactLowerConstructProbeOutput::default(),
                         last_blocker_detail: None,
                         stdlib_linkage: StdlibLowerLinkage::Local,
@@ -11671,7 +11688,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
             sources: Some(&checked.sources),
             current_namespace: None,
             functions: None,
-            top_level_known: super::FxHashMap::default(),
+            top_level_known: Default::default(),
             output: super::CompactLowerConstructProbeOutput::default(),
             last_blocker_detail: Some((splice_span, "stale unrelated detail".to_string())),
             stdlib_linkage: super::StdlibLowerLinkage::Local,

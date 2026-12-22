@@ -22,7 +22,7 @@ const LARGEST_STEP: usize = 16 << 30;
 const COMMIT_AHEAD: usize = 7;
 pub(crate) const LIGHT_UNITS: u64 = 0b1111;
 
-/// A bit for each of 64 slices. Only the thread that set a bit of `used` changes that bit of the next five.
+/// A bit for each of 64 slices. Only the thread that set a bit of `used` changes that bit of the other bitmaps.
 #[repr(C, align(64))]
 struct Group {
     used: AtomicU64,
@@ -34,8 +34,8 @@ struct Group {
     stale: AtomicU64,
     /// Differs from `Arena::starts_uncommitted`.
     commit_changed: AtomicU64,
-    /// On Windows, counts against the commit limit until it is purged, even if it is not dirty.
-    charged: AtomicU64,
+    /// Unused slot kept so the supported backends retain the same metadata layout.
+    _reserved: AtomicU64,
     /// Purgeable since the last purge.
     aged: AtomicU64,
     is_a_home: AtomicBool,
@@ -308,15 +308,8 @@ impl Group {
     }
 
     #[inline]
-    fn charge(&self, mask: u64) {
-        if cfg!(windows) {
-            set_bits(&self.charged, mask);
-        }
-    }
-
-    #[inline]
     fn unpurged(&self) -> u64 {
-        self.dirty.get() | if cfg!(windows) { self.charged.get() } else { 0 }
+        self.dirty.get()
     }
 
     #[inline]
@@ -399,8 +392,6 @@ impl Arena {
             let is_committed = is_committed || unsafe { os::commit(start, set_aside, false) };
             let traits = Traits {
                 is_committed,
-                // There a purge would decommit it.
-                is_pinned: traits.is_pinned || (cfg!(windows) && is_committed),
                 is_exclusive: true,
                 ..traits
             };
@@ -576,7 +567,6 @@ impl Arena {
         for part in parts(index, committed) {
             let group = &self.groups[part.group];
             (group.commit_changed).fetch_xor(self.uncommitted(part), Relaxed);
-            group.charge(part.mask);
         }
         self.put_back(index + count, ahead);
         committed != 0
@@ -635,7 +625,6 @@ impl Arena {
                 (own << part.mask.trailing_zeros()) & part.mask
             };
             set_bits(&group.dirty, place(contents.resident));
-            group.charge(part.mask);
             match contents.is_light {
                 true => set_bits(&group.light, part.mask),
                 false => clear_bits(&group.light, place(contents.resident)),
@@ -690,15 +679,10 @@ impl Arena {
             }
             stats::COMMITTED.sub(bits::count(group.dirty.get() & mask) * SLICE);
             clear_bits(&group.dirty, mask);
-            clear_bits(&group.charged, mask);
             clear_bits(&group.aged, mask);
             match purged {
                 os::Purged::Undefined => set_bits(&group.stale, mask),
                 _ => clear_bits(&group.stale, mask),
-            }
-            #[cfg(windows)]
-            if purged == os::Purged::Decommitted {
-                group.commit_changed.fetch_xor(mask, Relaxed);
             }
             stats::did_purge(size);
         }
@@ -1189,47 +1173,6 @@ mod tests {
         };
         assert_eq!(misses.find(8, Want::Any, overtaken_by_a_release), None);
         assert_eq!(misses.find(9, Want::Any, || Some(1)), Some(1));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn the_last_resort_stays_committed() {
-        assert!(!crate::mi_malloc(8).is_null());
-        // SAFETY: the slice is not used.
-        unsafe { release(claim_as_last_resort().unwrap().span, Contents::WRITTEN) };
-        purge(true);
-        let arena = LAST_RESORT.get().unwrap();
-        assert!(parts(0, arena.slices).all(|part| arena.uncommitted(part) == 0));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn a_purge_decommits_slices_that_are_not_resident() {
-        let traits = Traits {
-            is_committed: false,
-            is_pinned: false,
-            is_zero: true,
-            is_exclusive: true,
-        };
-        let start = os::reserve(0, 16 * GROUP, false).unwrap();
-        // SAFETY: the range was just reserved.
-        let arena = unsafe { Arena::adopt(start, 16 * GROUP, traits) }.unwrap();
-        let heap = crate::mi_heap_new_in_arena(Some(arena)).unwrap();
-        let blocks: Vec<_> = (0..200)
-            .map(|_| crate::mi_heap_malloc(heap, 200_000))
-            .collect();
-        for others in blocks.chunks(8).map(|it| &it[1..]) {
-            // SAFETY: the blocks are not used.
-            others.iter().for_each(|&it| unsafe { crate::mi_free(it) });
-        }
-        for kept in blocks.iter().step_by(8) {
-            // SAFETY: only this thread uses the heap.
-            unsafe { Page::containing(kept.addr()).unwrap().punch_holes() };
-        }
-        // SAFETY: the blocks are not used.
-        unsafe { crate::mi_heap_destroy(heap) };
-        crate::mi_collect(true);
-        assert!(parts(0, arena.slices).all(|part| arena.uncommitted(part) == part.mask));
     }
 
     #[cfg(target_os = "linux")]

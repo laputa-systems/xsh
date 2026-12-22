@@ -8299,6 +8299,75 @@ proc main(...argv: List[Str]) [error] -> Result[Unit] {
     }
 
     #[test]
+    fn cache_callback_registry_erasure_needs_the_exact_operand_and_owner() {
+        use super::super::{operations::cache_callback_registry_argument, scoped_expression_type};
+        use crate::modules::RuntimeOp;
+        let program = prepare(r#"
+proc cached(callback, other) -> Int {
+    let _ = other
+    utils.cache(callback, [1]).require(Int)?
+}
+pure plain(value) { value }
+pure scaled(value) { -value }
+pure bump(value: Int) -> Int { value + 1 }
+assert cached(bump, "other") == 2
+assert plain(7) == 7
+assert scaled(7) == -7
+"#);
+        let store = &program.store;
+        let scopes = verify_function_schemes(store, &mut effects::EffectCoverage::new(store)).unwrap();
+        let mut budget = SchemeInstantiationBudget::new(store);
+        let find = |name| {
+            let owner = store.functions.iter().position(|function| store.string(function.name).unwrap() == name).unwrap();
+            let FullCallableContract::Scheme(id) = store.functions[owner].contract else {
+                panic!("{name} keeps its checked scheme");
+            };
+            (owner, id)
+        };
+        let (owner, id) = find("cached");
+        let decoder = decoder_for_function(store, owner).unwrap();
+        let instruction = store.function_instruction_range(owner).unwrap().find(|&instruction| {
+            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::ModuleCall { op: RuntimeOp::UtilsCache, .. }))
+        }).unwrap();
+        let schema::ExprView::ModuleCall { mut args, .. } = decoder.expression_view(instruction).unwrap() else {
+            unreachable!();
+        };
+        let producer = args.next().unwrap().unwrap().unwrap().raw();
+        let actual = scoped_expression_type(store, &decoder, producer, &scopes, &mut budget).unwrap().unwrap();
+        let scope = scopes[id.index()].as_ref().unwrap().at_instruction(instruction).unwrap();
+        assert!(matches!(actual, SchemeType::Parameter(_)));
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 0, &actual, &mut budget).unwrap(), Some(SchemeType::Ground(Type::Any)));
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 1, &actual, &mut budget).unwrap(), None);
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::JsonEncode, 0, &actual, &mut budget).unwrap(), None);
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 0, &SchemeType::Ground(Type::Int), &mut budget).unwrap(), None);
+
+        let parameters = bounded(store.scheme(id).unwrap().params, &store.scheme_params, "cache wrapper parameters").unwrap();
+        let unrelated = decode_scheme_type(store, &scope, parameters[1].ty, &mut budget, 0).unwrap();
+        assert!(matches!(unrelated, SchemeType::Parameter(_)));
+        assert_ne!(unrelated, actual);
+        let refuse = |scope: &SchemeScope, operand: &SchemeType, budget: &mut SchemeInstantiationBudget| {
+            let error = cache_callback_registry_argument(store, scope, RuntimeOp::UtilsCache, 0, operand, budget).unwrap_err();
+            assert_eq!(error.message, "generic utils.cache callback lacks its scoped invocation predicate");
+        };
+        refuse(&scope, &unrelated, &mut budget);
+
+        // Both scopes are decoded from real, unmodified source. The same
+        // program's callback predicate must not become visible to either.
+        for name in ["plain", "scaled"] {
+            let (peer_owner, peer_id) = find(name);
+            let peer_scope = scopes[peer_id.index()].as_ref().unwrap();
+            let parameters = bounded(store.scheme(peer_id).unwrap().params, &store.scheme_params, "peer parameters").unwrap();
+            let peer = decode_scheme_type(store, peer_scope, parameters[0].ty, &mut budget, 0).unwrap();
+            assert!(matches!(peer, SchemeType::Parameter(_)));
+            assert_eq!(peer_scope.operations.len, if name == "plain" { 0 } else { 1 });
+            refuse(peer_scope, &peer, &mut budget);
+            let peer_decoder = decoder_for_function(store, peer_owner).unwrap();
+            let error = scoped_expression_type(store, &peer_decoder, producer, &scopes, &mut budget).unwrap_err();
+            assert_eq!(error.message, "scoped expression belongs to another executable owner");
+        }
+    }
+
+    #[test]
     fn generic_ordering_predicates_require_their_scoped_domain() {
         use crate::sema::sealed_operation::{SealedOperationSignature, TypeDomain};
         use crate::sema::schemes::SealedOperationBinding;

@@ -1,5 +1,5 @@
 use crate::sema::types::Composite;
-use super::{BTreeMap, BTreeSet, CheckBundleView, Checker, Diagnostic, Label, Span, Type};
+use super::{BTreeMap, BTreeSet, BindingId, CheckBundleView, Checker, Diagnostic, Label, Span, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::constraints::TypeVariableId;
 use crate::syntax::arena::{
@@ -13,6 +13,8 @@ pub(super) struct LocalInference {
     pub(super) host_obligations: super::method::HostObligations,
     seeds: BTreeSet<Span>,
     bindings: BTreeMap<Span, LocalBindingInference>,
+    script_empty_lists: BTreeMap<BindingId, Span>,
+    script_empty_list_uses: BTreeMap<Span, Span>,
     nullable_seed_cells: BTreeSet<TypeVariableId>,
     aggregate_scopes: Vec<AggregateSeedScope>,
     fixed_storage_checks: Vec<FixedStorageCheck>,
@@ -125,6 +127,8 @@ impl LocalInference {
         assert!(
             !other.collecting
                 && other.bindings.is_empty()
+                && other.script_empty_lists.is_empty()
+                && other.script_empty_list_uses.is_empty()
                 && other.nullable_seed_cells.is_empty()
                 && other.aggregate_scopes.is_empty()
                 && other.fixed_storage_checks.is_empty()
@@ -168,6 +172,74 @@ impl LocalInference {
 }
 
 impl Checker {
+    fn in_nested_entry_script_block(&self) -> bool {
+        self.boundary.block_depth > 0
+            && self.boundary.current_return.is_none()
+            && self.current_namespace.is_none()
+            && self.module_depth == 0
+            && self.options.interactive_commands.is_none()
+    }
+
+    pub(super) fn record_script_empty_list(
+        &mut self,
+        program: &ArenaProgram,
+        target: BindingTargetId,
+        initializer: ArenaExprOrRun,
+        declaration: Span,
+    ) {
+        let ArenaExprOrRun::Expr(expression) = initializer else { return; };
+        if !matches!(program.arena.expr_kind(expression), ArenaExprKind::List(items) if items.is_empty())
+            || !self.in_nested_entry_script_block()
+            || !matches!(program.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
+            || !matches!(self.local_inference.checked_bindings.get(&declaration),
+                Some(Type::List(item)) if item.as_ref() == &Type::Unknown)
+        {
+            return;
+        }
+        if let Some(binding) = self.resolved_bindings.target(target) {
+            self.local_inference.script_empty_lists.insert(binding, program.arena.expr_span(expression));
+        }
+    }
+
+    /// A nested script declaration is not a callable inference seed. Report
+    /// the unsupported material use without turning inert lists into holes or
+    /// changing the selected operation's type and effects.
+    pub(super) fn note_script_empty_list_method(
+        &mut self,
+        program: &ArenaProgram,
+        receiver: ExprId,
+        call: Span,
+    ) {
+        if self.local_inference.script_empty_lists.is_empty()
+            || !self.in_nested_entry_script_block()
+            || !matches!(program.arena.expr_kind(receiver), ArenaExprKind::Ident(_))
+        {
+            return;
+        }
+        if let Some(binding) = self.resolved_bindings.expressions.get(&receiver)
+            && let Some(&initializer) = self.local_inference.script_empty_lists.get(binding)
+        {
+            self.local_inference.script_empty_list_uses.entry(initializer).or_insert(call);
+        }
+    }
+
+    pub(super) fn report_script_empty_list_uses(&mut self) {
+        if self.local_inference.script_empty_list_uses.is_empty()
+            || self.diagnostics.iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
+        {
+            return;
+        }
+        for (&initializer, &call) in &self.local_inference.script_empty_list_uses {
+            self.diagnostics.push(
+                Diagnostic::error("local type needs an annotation")
+                    .with_code(DiagnosticCode::CheckLocalInference)
+                    .with_label(Label::primary(initializer, "no unique concrete type is established for this initializer"))
+                    .with_label(Label::secondary(call, "this list method requires a concrete receiver type"))
+                    .with_note("add a List[T] annotation to the binding, using the intended element type"),
+            );
+        }
+    }
+
     pub(super) fn seeded_local_inference_type(&self, initializer: Span) -> Option<Type> {
         self.local_inference.bindings.values()
             .find(|inference| inference.initializer == initializer)
@@ -623,6 +695,7 @@ impl Checker {
         let projections = std::mem::take(&mut self.projections);
         let record_constructor_instances = std::mem::take(&mut self.record_constructor_instances);
         let checked_schema_origins = std::mem::take(&mut self.checked_schema_origins);
+        let export_schema_alternatives = std::mem::take(&mut self.export_schema_alternatives);
         let requirement_targets = std::mem::take(&mut self.requirement_targets);
         let requirement_expected_targets = std::mem::take(&mut self.requirement_expected_targets);
         let condition_proofs = std::mem::take(&mut self.condition_proofs);
@@ -670,6 +743,7 @@ impl Checker {
         self.projections = projections;
         self.record_constructor_instances = record_constructor_instances;
         self.checked_schema_origins = checked_schema_origins;
+        self.export_schema_alternatives = export_schema_alternatives;
         self.requirement_targets = requirement_targets;
         self.requirement_expected_targets = requirement_expected_targets;
         self.condition_proofs = condition_proofs;

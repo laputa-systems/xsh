@@ -224,3 +224,60 @@ test test_a_removed_executable_is_looked_up_again { |ctx|
   }?
   assert outputs == ["one", "two"]
 }
+
+test test_relative_and_empty_path_entries_follow_the_working_directory { |ctx|
+  let root = test.temp_dir(ctx, name: "lookup-cwd")?
+  let first = fp"{root}/first"
+  let second = fp"{root}/second"
+  for dir in [first, second] {
+    dir.mkdir()
+    fp"{dir}/bin".mkdir()
+  }
+  let first_tool = fp"{first}/bin/tool"
+  let second_tool = fp"{second}/bin/tool"
+  first_tool.write("#!/bin/sh\nprintf one\n", mode: 0o755)
+  second_tool.write("#!/bin/sh\nprintf two\n", mode: 0o755)
+
+  for entry in ["bin", ""] {
+    env ({PATH: entry}) {
+      cd (if entry == "" { fp"{first}/bin" } else { first }) {
+        let output = run.text tool
+        assert output == "one", output
+        assert process.which("tool")? == first_tool
+      }
+      cd (if entry == "" { fp"{second}/bin" } else { second }) {
+        let output = run.text tool
+        assert output == "two", output
+        assert process.which("tool")? == second_tool
+      }
+    }
+  }
+}
+
+test test_a_newly_executable_earlier_path_entry_beats_a_live_later_one { |ctx|
+  let root = test.temp_dir(ctx, name: "path-precedence")?
+  install_tools(root)
+  let earlier = fp"{root}/d1/tool"
+  let later = fp"{root}/d2/tool"
+  earlier.remove()
+
+  env ({PATH: f"{root}/d1:{root}/d2"}) {
+    let first = run.text tool |> trim()
+    assert first == "two", first
+    assert process.which("tool")? == later
+
+    earlier.write("#!/bin/sh\necho three\n", mode: 0o644)
+    assert process.which("tool")? == later
+    earlier.chmod(0o755)
+    assert process.which("tool")? == earlier
+    let refreshed = run.text tool |> trim()
+    assert refreshed == "three", refreshed
+
+    earlier.remove()
+    assert process.which("tool")? == later
+    earlier.write("#!/bin/sh\necho four\n", mode: 0o755)
+    assert process.which("tool")? == earlier
+    let replacement = run.text tool |> trim()
+    assert replacement == "four", replacement
+  }
+}

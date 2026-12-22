@@ -441,7 +441,6 @@ impl Evaluator {
                 let mut timing = crate::runtime::eval::profile::WorkerTiming::default();
                 if let Some(start) = stage_start { timing.start_delay_ns = worker_start.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX); }
                 let allocation_stage = crate::mem_track::begin_worker_stage();
-                crate::runtime::process::forget_executable_lookups();
                 let _symbols = symbols.enter();
                 let new_worker = || {
                     let _setup = allocation_stage

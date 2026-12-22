@@ -158,14 +158,15 @@ impl ScalarCallRecorder {
         result
     }
 
-    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> (Result<T, E>, usize) {
         self.events.reserve(16);
         let result = evaluate(self);
+        let unwind = if result.is_err() { self.open } else { 0 };
         self.close_open();
-        result
+        (result, unwind)
     }
 
-    pub(in crate::runtime::eval) fn calls(&self) -> impl Iterator<Item = (Option<ScalarSite>, Instant)> + '_ {
+    pub(in crate::runtime::eval) fn calls(&self) -> impl ExactSizeIterator<Item = (Option<ScalarSite>, Instant)> + '_ {
         self.events.iter().map(|event| (event.site, event.at))
     }
 
@@ -498,6 +499,28 @@ mod tests {
         let phase = &state.sites[0];
         assert_eq!((phase.calls, phase.inclusive_ns, phase.exclusive_ns), (1, 17, 17));
         assert_eq!((phase.alloc_count, phase.alloc_bytes), (2, 24));
+    }
+
+    #[test]
+    fn sleep_attribution_counts_only_recorded_host_waits() {
+        let start = Instant::now();
+        let end = start + std::time::Duration::from_millis(200);
+        let mut state = ProfileState::default();
+        let caller = state.site_id(key(SiteKind::Proc));
+        let operation = state.site_id(key(SiteKind::NativeOperation(xsh_registry::RuntimeOp::TimeSleep)));
+        state.push_frame(caller, CallRoute::Frame, || (start, 0, 0));
+        state.push_frame(operation, CallRoute::Frame, || (start, 0, 0));
+        // The 35 ms between these observed windows is not reported blocked.
+        state.opaque("sleep", None, 70_000_000, false);
+        state.opaque("sleep", None, 95_000_000, false);
+        state.pop_frame(end, 0, 0);
+        state.pop_frame(end, 0, 0);
+        let stats = &state.sites[operation as usize];
+        assert_eq!((stats.inclusive_ns, stats.exclusive_ns, stats.blocked_ns), (200_000_000, 35_000_000, 165_000_000));
+        let stats = &state.sites[caller as usize];
+        assert_eq!((stats.inclusive_ns, stats.exclusive_ns, stats.blocked_ns), (200_000_000, 0, 165_000_000));
+        let [region] = state.opaque.as_slice() else { panic!("expected one combined sleep region") };
+        assert_eq!((region.kind, region.overlapping, region.count, region.wall_ns), ("sleep", false, 2, 165_000_000));
     }
 
     #[test]

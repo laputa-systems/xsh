@@ -281,8 +281,8 @@ impl Checker {
         {
             self.require_set_element_type(item, span);
         }
-        if matches!(base_ty, Type::List(_)) {
-            return self.check_registered_method_arena(
+        if let Type::List(item) = &base_ty {
+            let result = self.check_registered_method_arena(
                 arena,
                 source,
                 call_source.clone(),
@@ -295,6 +295,24 @@ impl Checker {
                 expected,
                 self.schema_expectation_for_expr(arena, base),
             );
+            if item.as_ref() == &Type::Unknown
+                && let HostCallSource::Expression(call) = call_source
+                && let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = arena.arena.expr_kind(call)
+                && matches!(arena.arena.expr_kind(callee), crate::syntax::arena::ArenaExprKind::Field { base: receiver, .. } if receiver == base)
+                && self.api_calls.get(&span).is_some_and(|call| {
+                    use xsh_registry::RuntimeOp;
+                    match (name, call.sig.op, &result) {
+                        ("len", RuntimeOp::ListLen, Type::Int)
+                        | ("is_empty", RuntimeOp::ListIsEmpty, Type::Bool) => args.is_empty(),
+                        ("join", RuntimeOp::TextJoin, Type::Str) => matches!(args,
+                            [] | [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }]),
+                        _ => false,
+                    }
+                })
+            {
+                self.note_script_empty_list_method(arena, base, span);
+            }
+            return result;
         }
         if matches!(base_ty, Type::Set(_)) {
             return self.check_registered_method_arena(
@@ -935,7 +953,7 @@ impl Checker {
         }
     }
 
-    fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
+    pub(super) fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
         let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
         if let Some(target) = self.resolve_callable_alias_target(arena, expression)
             && let Some((quantifiers, rendered)) = super::callable_contract::generic_scheme_parameters(target.signature.scheme(), &callables)

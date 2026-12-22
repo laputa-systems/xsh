@@ -5,11 +5,16 @@ use lib.text_a2 as text
 type Options = {bytes: List[Str], characters: List[Str], fields: List[Str], merged: List[Str], whitespace: Str?, delimiter: Str?, output: Str?, complement: Bool, separated: Bool, no_split: Bool, zero: Bool, help: Bool, version: Bool, paths: List[Str]}
 type Span = {first: Int, last: Int}
 
-proc bound(raw: Str, remaining: Str, fields: Bool) -> Int {
+proc bound(raw: Str, spec: Str, start: Int, fields: Bool) -> Int {
   if ! rx"^[0-9]+$".matches(raw) {
+    let data = bytes.from_text(raw)
     var at = 0
-    while at < remaining.byte_len() and rx"^[0-9]$".matches(remaining.byte_slice(at, length: 1)) { at += 1 }
-    gnu.usage_error(f"invalid {if fields { "field value" } else { "byte/character position" }} {gnu.quote_value(remaining.byte_slice(at))}")
+    while at < data.len() {
+      let byte = data.byte_at(at) ?? 0
+      break when byte < 48 or byte > 57
+      at += 1
+    }
+    gnu.usage_error(f"invalid {if fields { "field value" } else { "byte/character position" }} {gnu.quote_value(spec.byte_slice(start + at))}")
   }
   guard let value = raw.parse_int() else { |_|
     gnu.usage_error(f"{if fields { "field number" } else { "byte/character offset" }} {gnu.quote_value(raw)} is too large")
@@ -19,21 +24,26 @@ proc bound(raw: Str, remaining: Str, fields: Bool) -> Int {
 }
 
 proc ranges(spec: Str, fields: Bool) -> List[Span] {
-  if spec == "" { gnu.usage_error(if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }) }
+  let numbered = if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }
+  # Only each comma or blank separates positions; adjacent separators retain an empty item.
+  let words = spec.replace(" ", with: ",").replace("	", with: ",").split(",")
+  var offset = 0
   let spans: List[Span] = collect {
-    for word in spec.replace(",", with: " ").fields() {
+    for word in words {
+      if word == "" { gnu.usage_error(numbered) }
+      let begin = offset
+      offset += word.byte_len() + 1
       let parts = word.split("-")
       if parts.len() > 2 { gnu.usage_error(if fields { "invalid field range" } else { "invalid byte or character range" }) }
       if word == "-" { gnu.usage_error("invalid range with no endpoint: -") }
-      let first = if parts[0] == "" { 1 } else { bound(parts[0], word, fields) }
+      let first = if parts[0] == "" { 1 } else { bound(parts[0], spec, begin, fields) }
       # Only the start of a range (or a lone number) is numbered from 1; a zero end is a decreasing range instead.
-      if first == 0 { gnu.usage_error(if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }) }
-      let last =if parts.len() == 1 { first } else if parts[1] == "" { 9223372036854775807 } else { bound(parts[1], parts[1], fields) }
+      if first == 0 { gnu.usage_error(numbered) }
+      let last = if parts.len() == 1 { first } else if parts[1] == "" { 9223372036854775807 } else { bound(parts[1], spec, begin + parts[0].byte_len() + 1, fields) }
       if first > last { gnu.usage_error("invalid decreasing range") }
       yield {first: first, last: last}
     }
   }
-  if spans.is_empty() { gnu.usage_error(if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }) }
   var merged: List[Span] = []
   for span in spans |> sort-by .first {
     if ! merged.is_empty() and span.first <= merged[-1].last {

@@ -1012,7 +1012,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     | crate::sema::arguments::ArgumentValueSource::PositionalSplice(_)
                     | crate::sema::arguments::ArgumentValueSource::CheckedType => None,
                 };
-                let lowered =
+                let mut lowered =
                     if let (Some(literal), Type::Record(schema_fields)) = (literal, &schema) {
                         let contextual = literal.clone().in_type(schema_fields.get(&name)?);
                         if contextual != literal && arg.lowered.is_none() {
@@ -1026,7 +1026,39 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 if let crate::sema::arguments::ArgumentValueSource::Expression(expression) = arg.source
                     && let Type::Record(schema_fields) = &schema
                 {
-                    self.record_empty_set_context(expression, lowered, schema_fields.get(&name)?)?;
+                    let field = schema_fields.get(&name)?;
+                    // A field still needs its concrete type when this image
+                    // does not retain separate producer contexts. Lower it as
+                    // the equivalent field-local typed let, not as an untyped call.
+                    let typed_empty_set = current_function.is_some()
+                        && arg.lowered.is_none()
+                        && self.scratch.borrow().producer_demand == Some(super::super::ProducerDemand::Absent)
+                        && matches!(field, Type::Set(_))
+                        && super::compact_checked_type_is_concrete(field)
+                        && self.bodies.api_calls.get(&expression).is_some_and(|call| call.sig.op == RuntimeOp::SetEmpty)
+                        && matches!(&self.scratch.borrow().expressions[lowered.index()],
+                            BuildExprRow::ModuleCall { op: RuntimeOp::SetEmpty, args, .. } if args.is_empty());
+                    if typed_empty_set {
+                        let snapshot = slots.enter();
+                        let slot = slots.reserve("contextual empty set field");
+                        let ty = self.canonicalize_checked_type(field.clone());
+                        if !slots.record_checked_slot_type(slot, ty.clone()) {
+                            slots.exit(snapshot);
+                            return None;
+                        }
+                        let declaration = push_build_row!(self, stmt, super::BuildStmtRow::Let {
+                            slot, value: lowered, annotation: Some(ty),
+                        });
+                        let read = push_build_row!(self, expr, BuildExprRow::Param(slot));
+                        let value = push_build_row!(self, stmt, super::BuildStmtRow::Value { value: read });
+                        slots.exit(snapshot);
+                        let field_span = self.program.arena.expr_span(expression);
+                        lowered = push_build_row!(self, expr, BuildExprRow::ValueBlock {
+                            body: vec![declaration, value], span: field_span,
+                        });
+                    } else {
+                        self.record_empty_set_context(expression, lowered, field)?;
+                    }
                 }
                 fields.push(LoweredRecordEntry::Field(name, lowered));
             }

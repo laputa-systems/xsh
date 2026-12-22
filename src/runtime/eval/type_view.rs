@@ -305,7 +305,7 @@ impl<'a> ValueView<'a> {
                 | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)))
     }
 
-    fn field(self, name: Name) -> Option<Self> {
+    pub(super) fn field(self, name: Name) -> Option<Self> {
         match self {
             Self::Runtime(Value::Record(fields) | Value::Module(fields)) => fields.get_name(name).map(Self::Runtime),
             Self::Lowered(LoweredValue::Record(fields) | LoweredValue::Module(fields)) => name.with_str(|name| fields.get::<str>(name).map(Self::Lowered)),

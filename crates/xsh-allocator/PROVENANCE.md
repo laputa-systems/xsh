@@ -19,6 +19,9 @@ Extraction changes:
 - The existing `os/` boundary owns platform calls and TLS. macOS uses
   compiler-managed thread-local storage instead of libpthread's private
   numbered TLS slot. Thread-exit cleanup remains on the donor's pthread key.
+- The donor's Windows backend and Android- and FreeBSD-only code are not
+  retained, in keeping with XSH's [platform policy](../../docs/ARCHITECTURE.md#platform-policy).
+  Linux and macOS allocation semantics and allocator metadata layout are unchanged.
 
 This is an application allocator, not a libc implementation. It uses pthread
 and other OS/libc facilities and has not been qualified for interposition.

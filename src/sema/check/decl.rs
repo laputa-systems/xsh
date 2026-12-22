@@ -1987,7 +1987,21 @@ impl Checker {
                                     let ty = binding.ty.clone();
                                     let checked = binding.schemas.expectation.clone();
                                     if ty.contains_typed_callable() {
-                                        exports.value_contracts.extend(self.value_export_contracts(program, module.name, name, annotation, checked, &ty));
+                                        let alternatives = if annotation.is_none()
+                                            && let ArenaExprOrRun::Expr(expression) = initializer
+                                        {
+                                            self.export_schemas_at(program.arena.expr_span(expression))
+                                        } else { &[] };
+                                        let schemas = if alternatives.is_empty() { vec![checked] }
+                                            else { alternatives.iter().cloned().map(Some).collect() };
+                                        for schema in schemas {
+                                            for (path, contract) in self.value_export_contracts(program, module.name, name, annotation, schema, &ty) {
+                                                let contracts = exports.value_contracts.entry(path).or_default();
+                                                if !contracts.iter().any(|existing| existing.same_requirement(&contract)) {
+                                                    contracts.push(contract);
+                                                }
+                                            }
+                                        }
                                         // Materialized inferred fields still carry their actual
                                         // declaration's schema identity, not a structural guess.
                                         if annotation.is_none()
@@ -2001,7 +2015,7 @@ impl Checker {
                                                     use crate::sema::constants::SchemaComponent::Field;
                                                     exports.value_contracts.insert(
                                                         vec![Field(name), Field(field)],
-                                                        self.scheme_value_contract(program, &alias.signature),
+                                                        vec![self.scheme_value_contract(program, &alias.signature)],
                                                     );
                                                 }
                                             }

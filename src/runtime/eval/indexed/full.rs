@@ -519,6 +519,9 @@ struct TemporarySlotWriters {
     /// names the slot, proven or not. It only rules out a second writer of a
     /// structurally initialized slot; it never counts as a writer's proof.
     other: usize,
+    /// The physical `StmtFor` writer, usable only when it is the sole
+    /// counted writer of a statement-local module slot.
+    for_writer: Option<usize>,
     /// The `MatchExpr` or match statement of each `other` write that is an
     /// arm pattern capture, one entry per counted write.
     pattern_matches: Vec<usize>,
@@ -1990,6 +1993,8 @@ pub(in crate::runtime::eval) struct FullProgram {
     headers: DecodedRows<Arc<FunctionHeader>>,
     parameter_contracts: DecodedRows<Arc<ParameterContracts>>,
     traceback_names: DecodedRows<crate::trace::TracebackName>,
+    /// The first row of each function that runs without the scheduler.
+    leaf_rows: DecodedRows<Option<u32>>,
     /// Function identities are interned once into this program's symbol owner.
     /// A malformed directly constructed fixture leaves this empty so the
     /// fallback scan reports its original verification error.
@@ -2488,6 +2493,7 @@ impl FullProgram {
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -3673,6 +3679,47 @@ impl FullProgram {
             identities.entry(identity).or_insert(index);
         }
         Ok(identities)
+    }
+
+    /// The first row of a function whose reachable rows all run in place and
+    /// that writes no capture back, so that calling it needs no frame work.
+    #[inline]
+    pub(in crate::runtime::eval) fn leaf_row(&self, index: usize) -> Option<u32> {
+        self.leaf_rows.get(self.store.functions.len(), index, || self.find_leaf_row(index)).ok().copied().flatten()
+    }
+
+    #[cold]
+    fn find_leaf_row(&self, index: usize) -> Result<Option<u32>, IrVerifyError> {
+        use in_place::ImmediateRow;
+        let Some(view) = self.function_view_at(index) else { return Ok(None) };
+        let header = view.header()?;
+        if header.return_kind == LoweredReturnKind::Erased || header.captures.iter().any(|capture| capture.mutable) {
+            return Ok(None);
+        }
+        let execution = view.execution()?;
+        let Some(first) = execution.immediate_rows_of(view.body(&execution)?.0) else { return Ok(None) };
+        let mut blocks = vec![first];
+        while let Some(mut row) = blocks.pop() {
+            loop {
+                match execution.immediate_row(row) {
+                    ImmediateRow::End => break,
+                    ImmediateRow::Let { .. } | ImmediateRow::Assign { .. } | ImmediateRow::AssignSum { .. } => {}
+                    // Nothing after a return in the same block runs.
+                    ImmediateRow::Return { .. } => break,
+                    ImmediateRow::If { branches, count, else_body } => {
+                        blocks.extend((branches..branches + count).map(|branch| execution.immediate_branch(branch).body));
+                        if else_body != IR_NONE { blocks.push(else_body); }
+                    }
+                    ImmediateRow::Select { arms, count, fallback, .. } => {
+                        blocks.extend(execution.immediate_arm_bodies(arms, count));
+                        if fallback != IR_NONE { blocks.push(fallback); }
+                    }
+                    ImmediateRow::Break | ImmediateRow::Continue | ImmediateRow::Frames | ImmediateRow::Call { .. } => return Ok(None),
+                }
+                row += 1;
+            }
+        }
+        Ok(Some(first))
     }
 
     pub(in crate::runtime::eval) fn function_view_at(
@@ -5216,6 +5263,41 @@ impl<'a> FullFunctionView<'a> {
         })
     }
 
+    /// Executable targets called or named as values by this body; linked units keep their owning program.
+    pub(in crate::runtime::eval) fn referenced_functions(&self) -> Result<Vec<(Option<Arc<FullProgram>>, usize)>, IrVerifyError> {
+        let _symbols = self.program.symbol_owner().enter();
+        let execution = self.execution()?;
+        let decoder = execution.decoder();
+        let mut targets = Vec::new();
+        for instruction in self.program.store.function_instruction_range(self.index)? {
+            match self.program.store.tags[instruction] {
+                FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprFunctionRef | FullTag::ExprExternalCall => {}
+                _ => continue,
+            }
+            match decoder.decode_expression_view(instruction)? {
+                schema::ExprView::Call { function, .. } | schema::ExprView::DirectPureCall { function, .. } => {
+                    targets.push((None, function.id.index()));
+                }
+                schema::ExprView::FunctionRef { function, kind } => {
+                    let key = match function {
+                        decode::FunctionNameView::Name(name) => LoweredFunctionKey::Name(name),
+                        decode::FunctionNameView::Qualified(name) => LoweredFunctionKey::Qualified(name),
+                    };
+                    if let Some(function) = self.program.function_view(key, kind)? {
+                        targets.push((None, function.index()));
+                    }
+                }
+                schema::ExprView::ExternalCall { function, .. } => {
+                    if let Some(link) = self.program.linked_function(function)? {
+                        targets.push((Some(Arc::clone(&link.program)), link.index));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(targets)
+    }
+
     pub(in crate::runtime::eval) fn execution(&self) -> Result<FullExecution<'a>, IrVerifyError> {
         FullExecution::for_function(ProgramOwner::Borrowed(self.program), self.index)
     }
@@ -5740,6 +5822,7 @@ impl FullBuilder {
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -8628,6 +8711,11 @@ impl<'p> FullExecution<'p> {
             .map(|arm| arm.body)
     }
 
+    fn immediate_arm_bodies(&self, arms: u32, count: u32) -> impl Iterator<Item = u32> + '_ {
+        self.store().in_place.get().expect("an admitted block has installed rows").immediate.arms[arms as usize..(arms + count) as usize]
+            .iter().map(|arm| arm.body)
+    }
+
     pub(in crate::runtime::eval) fn immediate_lazy(&self, lazy: u32) -> in_place::ImmediateLazy {
         self.store().in_place.get().expect("an admitted block has installed rows").immediate.lazies[lazy as usize]
     }
@@ -9620,7 +9708,7 @@ impl<'a> FullDecoder<'a> {
             if tag.kind() == schema::InstructionKind::Stmt {
                 let row = if !proof.borrow().entering_driven_body() {
                     None
-                } else if self.store.resource_transfers.get(index).copied().unwrap_or(true) {
+                } else if tag != FullTag::StmtReturn && self.store.resource_transfers.get(index).copied().unwrap_or(true) {
                     Some((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None))
                 } else {
                     Some(self.immediate_row(index, tag)?.unwrap_or((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None)))
@@ -9704,7 +9792,9 @@ impl<'a> FullDecoder<'a> {
                     }
                     ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                 }
-                schema::StmtView::AssignInt { slot: target, op, value, span } if self.calls_in_statement(value.raw(), false) => {
+                schema::StmtView::AssignInt { slot: target, op, value, span }
+                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                {
                     call(CallStore::AssignInt, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
@@ -9718,7 +9808,9 @@ impl<'a> FullDecoder<'a> {
                     slot: slot(target)?, op: AssignOp::Set, value: self.immediate_operand(value.raw())?, singleton: false, span: None,
                 },
                 schema::StmtView::Assign { check: Some(_), .. } => return Ok(None),
-                schema::StmtView::Assign { slot: target, op, value, check: None, span } if self.calls_in_statement(value.raw(), false) => {
+                schema::StmtView::Assign { slot: target, op, value, check: None, span }
+                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                {
                     call(CallStore::Assign, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
@@ -9800,6 +9892,16 @@ impl<'a> FullDecoder<'a> {
             Some(FullTag::ExprTry) => try_value,
             _ => false,
         }
+    }
+
+    /// Whether `value` is `?` on a call of a function or a callable value.
+    fn tries_call(&self, value: u32) -> Result<bool, IrVerifyError> {
+        if self.store.tags.get(value as usize) != Some(&FullTag::ExprTry) {
+            return Ok(false);
+        }
+        let schema::ExprView::Try { value, .. } = self.expression_view(value as usize)? else { unreachable!("try tag has a try view") };
+        Ok(self.store.tags.get(value.raw() as usize)
+            .is_some_and(|tag| tag.is_static_call() || matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)))
     }
 
     /// The bounds of a `for` over `range(start, end)`, which the driver may
@@ -12059,6 +12161,11 @@ impl<'a> FullDecoder<'a> {
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
+                    if let Some(writer) = writes.and_then(|writes| writes.for_writer)
+                        && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected)?
+                    {
+                        continue;
+                    }
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
                     })?
@@ -12127,6 +12234,57 @@ impl<'a> FullDecoder<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A driver's sole root statement may bind a list item for its own loop
+    /// body. The checked driver payload and instruction ownership make that
+    /// body the only part of the owner outside the iterable expression.
+    fn verify_driver_module_for_writer(
+        &self,
+        owner: usize,
+        writer: usize,
+        slot: usize,
+        expected: &Type,
+    ) -> Result<bool, IrVerifyError> {
+        let step = self.store.driver_steps[owner];
+        if step.tag != FullDriverTag::Stmt {
+            return Ok(false);
+        }
+        let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+        let root = payload.raw()? as usize;
+        payload.finish()?;
+        if root != writer {
+            return Ok(false);
+        }
+        let schema::StmtView::For { slot: bound, iter, .. } = self.statement_view(writer)? else {
+            return Err(IrVerifyError::new("temporary module loop writer is not a for statement"));
+        };
+        if bound != slot {
+            return Err(IrVerifyError::new("temporary module loop writer binds another slot"));
+        }
+        let iter = iter.raw();
+        // Direct module contracts are not the typed-callable storage class.
+        // Prove the exact list item from its physical source instead of a
+        // typed-callable writer marker or a contextual expression fact.
+        let iterable = match self.expression_view(iter as usize)? {
+            schema::ExprView::Param(source) => self.checked_slot_type(source)?
+                .map(|id| self.semantic_type(id)).transpose()?,
+            schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
+            _ => return Ok(false),
+        };
+        if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
+            return Ok(false);
+        }
+        // Re-use the structural slot verifier on the actual iterable input:
+        // reading the loop binder here would precede assignment of an item.
+        let mut input = verify_schemes::decoder_for_driver_step(self.store, owner)?;
+        input.unavailable_slot = Some(slot);
+        input.instruction_states = Some(RefCell::new(vec![0; input.instruction_range.len()]));
+        let words = [iter];
+        let mut cursor = FullCursor::new(&words);
+        BuildExprId::verify(&input, &mut cursor)?;
+        cursor.finish()?;
+        Ok(true)
     }
 
     fn module_pattern_subject(&self, instruction: usize) -> Result<usize, IrVerifyError> {
@@ -12355,7 +12513,11 @@ impl<'a> FullDecoder<'a> {
             for slot in written.drain(..) {
                 charge(1)?;
                 if temporaries.contains(&slot) {
-                    writers.entry(slot).or_default().other += 1;
+                    let entry = writers.entry(slot).or_default();
+                    entry.other += 1;
+                    if tag == FullTag::StmtFor {
+                        entry.for_writer = Some(instruction);
+                    }
                 }
             }
             for slot in pattern_written.drain(..) {
@@ -62054,6 +62216,7 @@ let rejected = captured(stopped)
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };

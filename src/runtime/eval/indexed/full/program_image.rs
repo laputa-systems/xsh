@@ -233,6 +233,7 @@ impl RawFullProgram {
             headers: DecodedRows::default(),
             parameter_contracts: DecodedRows::default(),
             traceback_names: DecodedRows::default(),
+            leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         }
@@ -856,7 +857,7 @@ image_unit_enums! {
     crate::sema::callable_application::CallableKindRequirement { Pure, Effectful }
     crate::sema::schemes::IterationSourceKind { Direct, DirectOrResult }
     crate::sema::schemes::InstantiationRole { Call, Value }
-    crate::sema::sealed_operation::TypeDomain { SortKey, CountKey, CollectItem, MinMaxItem, OrderingOperand, NegationOperand }
+    crate::sema::sealed_operation::TypeDomain { SortKey, CountKey, CollectItem, MinMaxItem, OrderingOperand, NegationOperand, CacheCallback }
     crate::sema::sealed_operation::SliceBounds { Unbounded, Start, End, Both }
     xsh_registry::signature::ArithmeticOperator { Add, Subtract, Multiply, Divide, Remainder }
     xsh_registry::signature::ArithmeticSignature { Integer, Float, StringConcatenation, ListConcatenation, SetDifference, DurationPair, DurationScale, IntegerScale, DurationRatio }

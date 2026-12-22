@@ -5,7 +5,6 @@ use crate::runtime::spawn::{WaitEvent, wait4};
 use crate::runtime::value::{ErrorContext, RunError, Value};
 use rustc_hash::FxHashMap;
 use rustix::{event as revent, fs as rfs, io as rio, process as rprocess, stdio, termios};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
@@ -18,7 +17,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use crate::runtime::spawn::{Child, ChildStdio, Command, SignalReset};
 use std::process::ChildStdout;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
@@ -174,8 +173,8 @@ impl ChildStatusAuthority {
     }
 
     fn check_signal_action(&self, action: &libc::sigaction) -> io::Result<()> {
-        // A pending reaper keeps its clone of the stream's identity, so the
-        // guard outlives the stream if the child still needs to be collected.
+        // Pending reaping keeps its clone of a stream or timed capture's identity,
+        // so the guard outlives the caller if the child still needs collecting.
         if !signal_action_retains_child_status(action)
             && self.identities.values().any(|entry| entry.stream && entry.valid.strong_count() != 0)
         {
@@ -538,6 +537,11 @@ impl Drop for Preparation {
     fn drop(&mut self) {
         PREPARING.store(false, Ordering::SeqCst);
     }
+}
+
+/// A polling callback for bulk work only while the CLI owns preparation.
+pub(crate) fn active_preparation_checkpoint() -> Option<fn()> {
+    PREPARING.load(Ordering::Relaxed).then_some(preparation_checkpoint)
 }
 
 #[inline]
@@ -1476,6 +1480,7 @@ thread_local! {
     static LOSE_AFTER_GROUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DIRECT_SIGNAL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static EXPIRE_STREAM_CANCEL_DEADLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_CAPTURE_REAPER_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_STREAM_REAPER_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1839,7 +1844,7 @@ fn run_capture_stdio(
     } else {
         ChildStdio::Inherit
     };
-    let mut child = command_with_stdio(
+    let command = command_with_stdio(
         invocation,
         executable,
         ChildStdio::Inherit,
@@ -1847,9 +1852,16 @@ fn run_capture_stdio(
         stderr,
         ProcessGroupConfig::NewRoot,
         1 | if capture_stderr { 0 } else { 4 },
-    )?
-    .spawn()
-    .map_err(|error| map_exec_error(error, &invocation.target))?;
+    )?;
+    let reservation = invocation.timeout.map(|_| CaptureReaperReservation::acquire()).transpose()?;
+    let mut launch_authority = invocation.timeout
+        .map(|_| begin_waitable_child_launch())
+        .transpose()
+        .map_err(map_wait_error)?;
+    let mut child = command.spawn()
+        .map_err(|error| map_exec_error(error, &invocation.target))?;
+    let identity = launch_authority.as_mut().map(|authority| authority.register(child.id(), true));
+    drop(launch_authority);
     let pid = Some(child.id());
     let group = ProcessGroup::from_child(&child);
     assign_child_to_process_group(&child, group);
@@ -1910,7 +1922,7 @@ fn run_capture_stdio(
         // Otherwise a leader that exits on the first signal can leave a
         // descendant alive, and its group ID is no longer safe to signal.
         if (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed))
-            && let Some(status) = child.try_wait().map_err(map_wait_error)?
+            && let Some((status, usage)) = poll_capture_child(&mut child, identity.as_ref())?
         {
             if !capture_limit_hit {
                 if let Some(stdout_fd) = stdout_fd {
@@ -1932,18 +1944,28 @@ fn run_capture_stdio(
                     );
                 }
             }
-            break process_status(status, 0, &invocation.target, pid, child.usage());
+            break process_status(status, 0, &invocation.target, pid, usage);
         }
 
         if timeout_elapsed(deadline) {
-            group.kill();
-            let status = child.wait().map_err(map_wait_error)?;
-            let status = process_status(status, 0, &invocation.target, pid, child.usage());
-            return Err(RunError::new("timeout", "process timed out").with_status(status));
+            let identity = identity.as_ref().expect("timed capture has a child identity");
+            let mut error = RunError::new("timeout", "process timed out");
+            let mut consumed = false;
+            match terminate_stream_child(group, identity, &mut consumed, false) {
+                Ok(Some((status, usage))) => {
+                    error = error.with_status(process_status(status, 0, &invocation.target, pid, usage));
+                }
+                Ok(None) => {}
+                Err(cleanup) => error = with_cleanup_error(error, cleanup),
+            }
+            if !consumed {
+                reservation.as_ref().expect("timed capture reserved reaping").hand_off(identity);
+            }
+            return Err(error);
         }
 
         if !capture_limit_hit {
-            check_cancellation(group, &mut cancellation, policy);
+            check_cancellation_with_identity(group, identity.as_ref(), &mut cancellation, policy);
         }
 
         let mut pollfds = Vec::new();
@@ -1995,6 +2017,21 @@ fn run_capture_stdio(
         stdout: captured_stdout,
         stderr: captured_stderr,
     })
+}
+
+fn poll_capture_child(
+    child: &mut Child,
+    identity: Option<&TimedChildIdentity>,
+) -> Result<Option<(std::process::ExitStatus, Option<ChildUsage>)>, RunError> {
+    let Some(identity) = identity else {
+        return child.try_wait().map(|status| status.map(|status| (status, child.usage()))).map_err(map_wait_error);
+    };
+    match identity.poll_wait(rprocess::WaitOptions::NOHANG)? {
+        ChildWait::Event(event) if wifexited(event.status) || wifsignaled(event.status) =>
+            Ok(Some((std::process::ExitStatus::from_raw(event.status), Some(event.usage)))),
+        ChildWait::Running | ChildWait::Event(_) => Ok(None),
+        ChildWait::OwnershipLost => Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD))),
+    }
 }
 
 fn drain_capture_fd(
@@ -3715,16 +3752,24 @@ pub fn release_to_reaper(mut child: ManagedChild) {
 struct StreamReaper {
     pending: Vec<TimedChildIdentity>,
     worker: Option<std::thread::JoinHandle<()>>,
+    running: bool,
+    capture_reservations: usize,
 }
 
-fn release_stream_to_reaper(identity: &TimedChildIdentity) -> Result<(), RunError> {
-    static REAPER: Mutex<StreamReaper> = Mutex::new(StreamReaper {
-        pending: Vec::new(),
-        worker: None,
-    });
-    let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
-    if reaper.pending.is_empty() {
-        if let Some(finished) = reaper.worker.take() {
+static REAPER: Mutex<StreamReaper> = Mutex::new(StreamReaper {
+    pending: Vec::new(),
+    worker: None,
+    running: false,
+    capture_reservations: 0,
+});
+static REAPER_WAKE: Condvar = Condvar::new();
+
+impl StreamReaper {
+    fn ensure_worker(&mut self) -> Result<(), RunError> {
+        if self.running {
+            return Ok(());
+        }
+        if let Some(finished) = self.worker.take() {
             finished.join().expect("stream reaper panicked");
         }
         #[cfg(test)]
@@ -3733,26 +3778,73 @@ fn release_stream_to_reaper(identity: &TimedChildIdentity) -> Result<(), RunErro
                 "injected stream reaper worker start failure",
             )));
         }
-        let worker = std::thread::Builder::new().spawn(|| loop {
-            {
-                let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
-                reaper.pending.retain(|child| match child.poll_wait(rprocess::WaitOptions::NOHANG) {
-                    Ok(ChildWait::Running) => true,
-                    Ok(ChildWait::Event(event)) => {
-                        !wifexited(event.status) && !wifsignaled(event.status)
-                    }
-                    Ok(ChildWait::OwnershipLost) => false,
-                    Err(_) => true,
-                });
-                if reaper.pending.is_empty() {
-                    return;
-                }
-            }
-            std::thread::sleep(WAIT_POLL);
-        }).map_err(map_wait_error)?;
-        reaper.worker = Some(worker);
+        let worker = std::thread::Builder::new().spawn(reaper_worker).map_err(map_wait_error)?;
+        self.worker = Some(worker);
+        self.running = true;
+        Ok(())
     }
+}
+
+fn reaper_worker() {
+    loop {
+        {
+            let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+            // A timed capture has pre-admitted the worker but may never need
+            // to hand off a child. Park instead of polling an empty backlog.
+            while reaper.pending.is_empty() && reaper.capture_reservations != 0 {
+                reaper = REAPER_WAKE.wait(reaper).unwrap_or_else(|error| error.into_inner());
+            }
+            reaper.pending.retain(|child| match child.poll_wait(rprocess::WaitOptions::NOHANG) {
+                Ok(ChildWait::Running) => true,
+                Ok(ChildWait::Event(event)) => {
+                    !wifexited(event.status) && !wifsignaled(event.status)
+                }
+                Ok(ChildWait::OwnershipLost) => false,
+                Err(_) => true,
+            });
+            if reaper.pending.is_empty() && reaper.capture_reservations == 0 {
+                reaper.running = false;
+                return;
+            }
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+}
+
+struct CaptureReaperReservation;
+
+impl CaptureReaperReservation {
+    fn acquire() -> Result<Self, RunError> {
+        #[cfg(test)]
+        if FAIL_CAPTURE_REAPER_ADMISSION.with(|hook| hook.replace(false)) {
+            return Err(map_wait_error(io::Error::other("injected capture reaper admission failure")));
+        }
+        let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+        reaper.ensure_worker()?;
+        reaper.capture_reservations += 1;
+        Ok(Self)
+    }
+
+    fn hand_off(&self, identity: &TimedChildIdentity) {
+        let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+        reaper.pending.push(identity.clone());
+        REAPER_WAKE.notify_one();
+    }
+}
+
+impl Drop for CaptureReaperReservation {
+    fn drop(&mut self) {
+        let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+        reaper.capture_reservations -= 1;
+        REAPER_WAKE.notify_one();
+    }
+}
+
+fn release_stream_to_reaper(identity: &TimedChildIdentity) -> Result<(), RunError> {
+    let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+    reaper.ensure_worker()?;
     reaper.pending.push(identity.clone());
+    REAPER_WAKE.notify_one();
     Ok(())
 }
 
@@ -4772,18 +4864,6 @@ fn managed_stdio(stdio: ManagedStdio) -> ChildStdio {
     }
 }
 
-thread_local! {
-    #[allow(clippy::type_complexity)]
-    static EXECUTABLE_CACHE: RefCell<FxHashMap<(Vec<u8>, Vec<u8>), PathBuf>> =
-        RefCell::new(FxHashMap::default());
-}
-
-/// Forgets the executables this thread found on `PATH`, so its next lookups
-/// see executables added since, as a new thread would.
-pub(crate) fn forget_executable_lookups() {
-    EXECUTABLE_CACHE.with(|c| c.borrow_mut().clear());
-}
-
 fn invocation_program(invocation: &ProcessInvocation) -> Result<PathBuf, RunError> {
     match invocation.rooted_executable {
         Some(_) => Ok(path_from_target(&invocation.target)),
@@ -4813,37 +4893,24 @@ pub fn resolve_executable(invocation: &ProcessInvocation) -> Result<PathBuf, Run
     let Some(path_bytes) = invocation.env.get(b"PATH".as_slice()) else {
         return Err(missing_executable(&invocation.target));
     };
-    let cache_key = (path_bytes.clone(), invocation.target.clone());
-    if let Some(cached) = EXECUTABLE_CACHE.with(|c| c.borrow().get(&cache_key).cloned()) {
-        if validate_executable(&cached).is_ok() {
-            return Ok(cached);
-        }
-        EXECUTABLE_CACHE.with(|c| c.borrow_mut().remove(&cache_key));
-    }
-
+    // Search in order every time: both the cwd and the contents of earlier
+    // PATH entries can change while a previously selected program still exists.
+    let target = OsStr::from_bytes(&invocation.target);
     let mut found_non_executable = false;
-    {
-        let path_env = os_string_from_bytes(path_bytes);
-        for dir in std::env::split_paths(&path_env) {
-            let base = if dir.as_os_str().is_empty() {
-                invocation.cwd.clone()
-            } else if dir.is_absolute() {
-                dir
-            } else {
-                invocation.cwd.join(dir)
-            };
-            let candidate = base.join(os_string_from_bytes(&invocation.target));
-            match validate_executable(&candidate) {
-                Ok(()) => {
-                    EXECUTABLE_CACHE.with(|c| {
-                        c.borrow_mut().insert(cache_key, candidate.clone());
-                    });
-                    return Ok(candidate);
-                }
-                Err(error) if error.kind == "not-executable" => found_non_executable = true,
-                Err(error) if error.kind == "permission-denied" => found_non_executable = true,
-                Err(_) => {}
-            }
+    for dir in std::env::split_paths(OsStr::from_bytes(path_bytes)) {
+        let base = if dir.as_os_str().is_empty() {
+            invocation.cwd.clone()
+        } else if dir.is_absolute() {
+            dir
+        } else {
+            invocation.cwd.join(dir)
+        };
+        let candidate = base.join(target);
+        match validate_executable(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind == "not-executable" => found_non_executable = true,
+            Err(error) if error.kind == "permission-denied" => found_non_executable = true,
+            Err(_) => {}
         }
     }
 
@@ -5531,6 +5598,42 @@ mod tests {
                 Err(error) => panic!("waitid failed while waiting for reaper: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn capture_reaper_admission_failure_does_not_launch_child() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("started");
+        let mut invocation = sleep_invocation();
+        invocation.target = b"/bin/sh".to_vec();
+        invocation.argv0 = invocation.target.clone();
+        invocation.argv = vec![
+            b"-c".to_vec(), b"echo started > \"$1\"".to_vec(), b"sh".to_vec(),
+            marker.as_os_str().as_bytes().to_vec(),
+        ];
+        invocation.timeout = Some(Duration::from_secs(1));
+        FAIL_CAPTURE_REAPER_ADMISSION.with(|hook| hook.set(true));
+        let error = run_capture(&invocation).unwrap_err();
+        assert!(error.message.contains("injected capture reaper admission failure"));
+        assert!(!marker.exists(), "capture launched without a reaper reservation");
+        run_capture(&invocation).unwrap();
+        assert!(marker.exists(), "admitted control did not launch child");
+    }
+
+    #[test]
+    fn capture_timeout_missed_deadline_transfers_reap_to_background() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut invocation = sleep_invocation();
+        invocation.timeout = Some(Duration::from_millis(20));
+        DIRECT_SIGNAL.with(|hook| hook.set(None));
+        EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
+        let error = run_capture(&invocation).unwrap_err();
+        assert_eq!(error.kind, "timeout");
+        assert!(error.contexts.iter().any(|context| {
+            context.message.as_deref() == Some("could not reap canceled process stream after SIGKILL")
+        }));
+        let pid = DIRECT_SIGNAL.with(|hook| hook.get()).expect("direct child was signaled");
+        wait_until_reaped(rprocess::Pid::from_raw(pid as i32).unwrap());
     }
 
     #[test]

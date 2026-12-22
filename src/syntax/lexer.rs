@@ -5,6 +5,8 @@ use crate::syntax::grammar;
 use crate::syntax::literal::{self, QuotedLiteralKind, QuotedScan};
 use crate::syntax::token::{Keyword, TokenKind, TokenTable, TokenTableBuilder, TokenTag};
 
+const PREPARATION_WINDOW_BYTES: usize = 64 * 1024;
+
 #[derive(Clone, Debug, Default)]
 pub struct CompactLexerOutput {
     pub token_table: TokenTable,
@@ -81,14 +83,14 @@ pub(crate) fn interpolation_end(source: &str, start: usize) -> InterpolationEnd 
     };
     let mut depth = 0usize;
     loop {
-        lexer.lex_whitespace();
+        lexer.lex_whitespace(None);
         let token_start = lexer.offset;
         match lexer.peek_byte() {
             None => return InterpolationEnd::Unclosed,
             Some(b'#') => return InterpolationEnd::Comment(token_start),
             _ => {}
         }
-        lexer.lex_token();
+        lexer.lex_token(None);
         if literal::InterpolationScan::unwinding() {
             return InterpolationEnd::Unclosed;
         }
@@ -138,9 +140,16 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    pub fn lex_compact(mut self) -> CompactLexerOutput {
+    pub fn lex_compact(self) -> CompactLexerOutput {
+        self.lex_compact_with_checkpoint(None)
+    }
+
+    pub(crate) fn lex_compact_with_checkpoint(
+        mut self,
+        checkpoint: Option<fn()>,
+    ) -> CompactLexerOutput {
         let symbols = self.symbols.clone();
-        symbols.with_current(|| self.lex_source());
+        symbols.with_current(|| self.lex_source(checkpoint));
         CompactLexerOutput {
             token_table: std::mem::take(&mut self.token_builder).finish(),
             diagnostics: self.diagnostics,
@@ -150,39 +159,55 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_source(&mut self) {
+    fn lex_source(&mut self, checkpoint: Option<fn()>) {
         literal::InterpolationScan::take_refused();
-        while !self.is_eof() {
-            let start = self.offset;
-            self.lex_token();
-            if literal::InterpolationScan::take_refused() {
-                // The token's end was not found, so what follows it cannot be
-                // told apart from its text: lexing stops here, and the parser
-                // reports this diagnostic alone.
-                self.diagnostics.push(
-                    Diagnostic::error(format!(
-                        "nesting is deeper than {} levels",
-                        crate::syntax::arena::MAX_NESTING_DEPTH
-                    ))
-                    .with_code(DiagnosticCode::ParseNestingDepth)
-                    .with_label(Label::primary(
-                        self.span(start, self.source.len()),
-                        "the interpolations in this string are nested too deeply; bind an inner string with `let`",
-                    )),
-                );
-                self.offset = self.source.len();
+        let source_end = self.source.len();
+        // Only the preparation route uses multiple windows. Tokens still
+        // emit indivisibly, so spans and literal scans can cross a window.
+        while self.offset < source_end {
+            let window_start = self.offset;
+            let window_end = if checkpoint.is_some() {
+                window_start.saturating_add(PREPARATION_WINDOW_BYTES).min(source_end)
+            } else {
+                source_end
+            };
+            while self.offset < window_end {
+                let start = self.offset;
+                self.lex_token(checkpoint);
+                if literal::InterpolationScan::take_refused() {
+                    // The token's end was not found, so what follows it cannot be
+                    // told apart from its text: lexing stops here, and the parser
+                    // reports this diagnostic alone.
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "nesting is deeper than {} levels",
+                            crate::syntax::arena::MAX_NESTING_DEPTH
+                        ))
+                        .with_code(DiagnosticCode::ParseNestingDepth)
+                        .with_label(Label::primary(
+                            self.span(start, self.source.len()),
+                            "the interpolations in this string are nested too deeply; bind an inner string with `let`",
+                        )),
+                    );
+                    self.offset = self.source.len();
+                }
+            }
+            if self.offset - window_start >= PREPARATION_WINDOW_BYTES
+                && let Some(checkpoint) = checkpoint
+            {
+                checkpoint();
             }
         }
 
         self.push(TokenKind::Eof, self.offset, self.offset);
     }
 
-    fn lex_token(&mut self) {
+    fn lex_token(&mut self, checkpoint: Option<fn()>) {
         {
             let start = self.offset;
             let quoted = grammar::quoted_literal_at(self.source.as_bytes(), start);
             match self.peek_byte() {
-                Some(b' ' | b'\t') => self.lex_whitespace(),
+                Some(b' ' | b'\t') => self.lex_whitespace(checkpoint),
                 Some(b'\\') => self.lex_line_continuation(),
                 Some(b'\r') if self.peek_next_byte() == Some(b'\n') => {
                     self.offset += 2;
@@ -192,7 +217,7 @@ impl<'a> Lexer<'a> {
                     self.offset += 1;
                     self.push(TokenKind::Newline, start, self.offset);
                 }
-                Some(b'#') => self.lex_comment(),
+                Some(b'#') => self.lex_comment(checkpoint),
                 Some(_) if let Some(form) = quoted => {
                     self.offset += form.prefix.len();
                     match form.kind {
@@ -349,9 +374,30 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_whitespace(&mut self) {
-        while matches!(self.peek_byte(), Some(b' ' | b'\t')) {
-            self.offset += 1;
+    fn lex_whitespace(&mut self, checkpoint: Option<fn()>) {
+        self.skip_trivia_run(checkpoint, |byte| matches!(byte, b' ' | b'\t'));
+    }
+
+    // Still find the end of one complete trivia run. Poll at byte offsets
+    // without emitting tokens or slicing text midway through a code point.
+    #[inline]
+    fn skip_trivia_run(&mut self, checkpoint: Option<fn()>, accepts: impl Fn(u8) -> bool) {
+        let Some(checkpoint) = checkpoint else {
+            while self.peek_byte().is_some_and(&accepts) {
+                self.offset += 1;
+            }
+            return;
+        };
+        let bytes = self.source.as_bytes();
+        while self.offset < bytes.len() {
+            let end = self.offset.saturating_add(PREPARATION_WINDOW_BYTES).min(bytes.len());
+            while self.offset < end && accepts(bytes[self.offset]) {
+                self.offset += 1;
+            }
+            if self.offset != end || !self.peek_byte().is_some_and(&accepts) {
+                return;
+            }
+            checkpoint();
         }
     }
 
@@ -394,12 +440,10 @@ impl<'a> Lexer<'a> {
         );
     }
 
-    fn lex_comment(&mut self) {
+    fn lex_comment(&mut self, checkpoint: Option<fn()>) {
         let start = self.offset;
         self.offset += 1;
-        while !matches!(self.peek_byte(), None | Some(b'\n' | b'\r')) {
-            self.offset += 1;
-        }
+        self.skip_trivia_run(checkpoint, |byte| !matches!(byte, b'\n' | b'\r'));
         self.push(TokenKind::Comment, start, self.offset);
     }
 
@@ -856,10 +900,6 @@ impl<'a> Lexer<'a> {
     fn peek_next_byte(&self) -> Option<u8> {
         self.source.as_bytes().get(self.offset + 1).copied()
     }
-
-    fn is_eof(&self) -> bool {
-        self.offset >= self.source.len()
-    }
 }
 
 /// The tokens of `source`, without the end-of-file token, with their text.
@@ -1005,6 +1045,84 @@ mod tests {
                 .map(|flags| (flags.has_interpolation, flags.raw_literal)),
             Some((false, false))
         );
+    }
+
+    #[test]
+    fn preparation_checks_between_lexing_windows_without_changing_output() {
+        use super::PREPARATION_WINDOW_BYTES;
+        use crate::symbol::SymbolOwner;
+
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        let line = "#µ\n";
+        assert_eq!(PREPARATION_WINDOW_BYTES % line.len(), 0);
+        for windows in [0, 1, 2] {
+            let comments = line.repeat(windows * (PREPARATION_WINDOW_BYTES / line.len()));
+            for tail in ["let value = \"ok\"\n", "let value = b\"\\u{41}\"\n"] {
+                let source = format!("{comments}{tail}");
+                let source_id = SourceId::new(0);
+                let symbols = SymbolOwner::new();
+                let plain = Lexer::new_with_symbols(source_id, &source, symbols.clone()).lex_compact();
+                let polled = Lexer::new_with_symbols(source_id, &source, symbols)
+                    .lex_compact_with_checkpoint(Some(checkpoint));
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), windows);
+                assert_eq!(polled.token_table, plain.token_table);
+                assert_eq!(polled.token_ends, plain.token_ends);
+                assert_eq!(polled.quoted, plain.quoted);
+                assert_eq!(format!("{:?}", polled.diagnostics), format!("{:?}", plain.diagnostics));
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_polls_inside_long_trivia_without_splitting_tokens() {
+        use super::PREPARATION_WINDOW_BYTES;
+        use crate::symbol::SymbolOwner;
+        use std::cell::Cell;
+        use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+
+        std::thread_local! {
+            static CHECKS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn count() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+        #[derive(Debug)]
+        struct Canceled;
+        fn cancel() {
+            panic_any(Canceled);
+        }
+
+        // The comment's ASCII byte before its repeated multibyte characters
+        // makes the internal checkpoint fall between bytes of a code point.
+        let comment = format!("#x{}", "µ".repeat(PREPARATION_WINDOW_BYTES));
+        let whitespace = " \t".repeat(PREPARATION_WINDOW_BYTES);
+        let source_id = SourceId::new(0);
+        for (trivia, first_offset) in [(&comment, PREPARATION_WINDOW_BYTES + 1), (&whitespace, PREPARATION_WINDOW_BYTES)] {
+            let mut interrupted = Lexer::new(source_id, trivia);
+            let canceled = catch_unwind(AssertUnwindSafe(|| interrupted.lex_source(Some(cancel)))).unwrap_err();
+            assert!(canceled.is::<Canceled>());
+            assert_eq!(interrupted.offset, first_offset);
+            assert!(interrupted.offset < trivia.len());
+
+            for tail in ["", "\r\nlet value = \"ok\"\n", "\nlet value = b\"\\u{41}\"\n"] {
+                let source = format!("{trivia}{tail}");
+                let symbols = SymbolOwner::new();
+                let plain = Lexer::new_with_symbols(source_id, &source, symbols.clone()).lex_compact();
+                let polled = Lexer::new_with_symbols(source_id, &source, symbols)
+                    .lex_compact_with_checkpoint(Some(count));
+                assert!(CHECKS.with(|checks| checks.replace(0)) >= 2);
+                assert_eq!(polled.token_table, plain.token_table);
+                assert_eq!(polled.token_ends, plain.token_ends);
+                assert_eq!(polled.quoted, plain.quoted);
+                assert_eq!(format!("{:?}", polled.diagnostics), format!("{:?}", plain.diagnostics));
+            }
+        }
     }
 
     // Strings nested in interpolations past the limit are one diagnostic,

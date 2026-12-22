@@ -1843,7 +1843,7 @@ pub(super) struct UserModuleSig {
     streams: FxHashMap<Name, FunctionSig>,
     /// The callable requirement at each path below a value export, from
     /// the schemas its annotation names.
-    value_contracts: BTreeMap<Vec<super::constants::SchemaComponent>, CheckedCallableContract>,
+    value_contracts: BTreeMap<Vec<super::constants::SchemaComponent>, Vec<CheckedCallableContract>>,
     types: BTreeMap<Name, TypeDefBody>,
     resolved_types: BTreeMap<Name, Type>,
     tag_variants: BTreeMap<Name, TagVariantInfo>,
@@ -2018,6 +2018,7 @@ pub struct Checker {
     record_constructors: RecordConstructors,
     record_constructor_instances: BTreeMap<Span, super::constants::CheckedRecordConstructor>,
     checked_schema_origins: FxHashMap<Span, super::constants::SchemaExpectation>,
+    export_schema_alternatives: FxHashMap<Span, Vec<super::constants::SchemaExpectation>>,
     requirement_targets: BTreeMap<Span, RequirementTarget>,
     requirement_expected_targets: BTreeMap<Span, RequirementTarget>,
     constructor_group_depth: usize,
@@ -2348,6 +2349,7 @@ impl Checker {
             self.report_stream_origin_boundary(owner.body);
             self.stream_origin_outputs = stream_origins::StreamOriginSummaries::new();
         }
+        self.report_script_empty_list_uses();
         assert!(self.pending_call_instantiations.is_empty());
         assert!(self.prepared_function_call_contracts.is_empty());
         let callable_effects = self.callable_effects();
@@ -2488,6 +2490,7 @@ impl Checker {
             record_constructors: RecordConstructors::default(),
             record_constructor_instances: BTreeMap::new(),
             checked_schema_origins: FxHashMap::default(),
+            export_schema_alternatives: FxHashMap::default(),
             requirement_targets: BTreeMap::new(),
             requirement_expected_targets: BTreeMap::new(),
             constructor_group_depth: 0,

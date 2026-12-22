@@ -459,11 +459,10 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             return test_input_error("the private file worker requires one job and its own receipt socket".into());
         }
     }
-    let mut requested = BTreeSet::new();
-    for id in &options.exact_ids {
-        if id.is_empty() { return test_input_error("exact test ID must not be empty".into()); }
-        if !requested.insert(id) { return test_input_error(format!("duplicate exact test ID: {id}")); }
-    }
+    let selection = match NativeTestSelection::new(&options) {
+        Ok(selection) => selection,
+        Err(message) => return test_input_error(message),
+    };
     let mut cases = Vec::new();
     let mut coverage_source_files: Vec<PathBuf> = Vec::new();
     let mut stdout = String::new();
@@ -522,7 +521,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()
     };
-    match discover_native_tests(&test_roots, &configs, &options) {
+    match discover_native_tests(&test_roots, &configs, &selection, options.progress) {
         Ok(native) => cases.extend(native),
         Err(NativeTestDiscoveryError::Cancelled) => {
             return native_cancellation_output()
@@ -1182,49 +1181,93 @@ fn registered_test_declaration(program: &ArenaProgram, id: StmtId) -> Option<Fun
     }
 }
 
-fn test_id_matches(id: &str, options: &TestOptions) -> bool {
-    if !options.exact_ids.is_empty() { return options.exact_ids.iter().any(|selected| selected == id); }
-    if options.filters.is_empty() {
-        return true;
-    }
-    options.filters.iter().any(|filter| if options.exact { id == filter } else { id.contains(filter.as_str()) })
+/// One selection is shared by discovery and by the listing and execution paths
+/// that consume its cases. Manifest IDs remain opaque, including their paths.
+enum NativeTestSelection<'a> {
+    All,
+    Fuzzy(&'a [String]),
+    LegacyExact(&'a [String]),
+    ExactIds(BTreeSet<&'a str>),
 }
 
-fn exact_set_selects_file(file: &str, options: &TestOptions) -> bool {
-    options.exact_ids.iter().any(|id| id_is_in_file(id, file))
-}
+impl<'a> NativeTestSelection<'a> {
+    fn new(options: &'a TestOptions) -> Result<Self, String> {
+        if !options.exact_ids.is_empty() {
+            let mut ids = BTreeSet::new();
+            for id in &options.exact_ids {
+                if id.is_empty() { return Err("exact test ID must not be empty".into()); }
+                if !ids.insert(id.as_str()) { return Err(format!("duplicate exact test ID: {id}")); }
+            }
+            return Ok(Self::ExactIds(ids));
+        }
+        Ok(if options.filters.is_empty() {
+            Self::All
+        } else if options.exact {
+            Self::LegacyExact(&options.filters)
+        } else {
+            Self::Fuzzy(&options.filters)
+        })
+    }
 
-/// Whether a filter can select an ID in `file`, decided before parsing it. IDs
-/// are `FILE::NAME`; a name has no `:` and appears verbatim in its source.
-fn test_file_may_match(file: &Path, file_name: &str, options: &TestOptions) -> bool {
-    if !options.exact_ids.is_empty() {
-        return exact_set_selects_file(file_name, options);
+    fn matches_id(&self, id: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Fuzzy(filters) => filters.iter().any(|filter| id.contains(filter.as_str())),
+            Self::LegacyExact(filters) => filters.iter().any(|filter| id == filter),
+            Self::ExactIds(ids) => ids.contains(id),
+        }
     }
-    if options.filters.is_empty() {
-        return true;
+
+    fn exact_ids_select_file(ids: &BTreeSet<&str>, file: &str) -> bool {
+        use std::ops::Bound::{Included, Unbounded};
+
+        if ids.contains(file) { return true; }
+        // Search at the complete prefix, not the first ID starting with FILE.
+        // A path may itself contain :: and other identifiers may sort between
+        // FILE and FILE::. No ID is split to guess its file name.
+        let prefix = format!("{file}::");
+        ids.range::<str, _>((Included(prefix.as_str()), Unbounded))
+            .next()
+            .is_some_and(|id| id.starts_with(&prefix))
     }
-    let mut text = None;
-    options.filters.iter().any(|filter| {
-        if options.exact {
-            return id_is_in_file(filter, file_name);
+
+    fn matches_invalid_file(&self, file: &str) -> bool {
+        match self {
+            Self::ExactIds(ids) => Self::exact_ids_select_file(ids, file),
+            _ => self.matches_id(file),
         }
-        if file_name.contains(filter.as_str()) || file_name.contains(':') {
-            return true;
+    }
+
+    /// Whether a filter can select an ID before parsing the file. A test name
+    /// has no `:` and appears verbatim in its source.
+    fn may_select_file(&self, file: &str, mut read_source: impl FnMut() -> Option<String>) -> bool {
+        match self {
+            Self::All => true,
+            Self::ExactIds(ids) => Self::exact_ids_select_file(ids, file),
+            Self::LegacyExact(filters) => filters.iter().any(|filter| id_is_in_file(filter, file)),
+            Self::Fuzzy(filters) => {
+                let mut text = None;
+                filters.iter().any(|filter| {
+                    if file.contains(filter.as_str()) || file.contains(':') {
+                        return true;
+                    }
+                    match filter.split_once(':') {
+                        Some((before_separator, _)) => file.ends_with(before_separator),
+                        None => text.get_or_insert_with(&mut read_source).as_deref().is_none_or(|text| text.contains(filter.as_str())),
+                    }
+                })
+            }
         }
-        match filter.split_once(':') {
-            Some((before_separator, _)) => file_name.ends_with(before_separator),
-            None => text.get_or_insert_with(|| fs::read_to_string(file).ok()).as_deref().is_none_or(|text| text.contains(filter.as_str())),
-        }
-    })
+    }
 }
 
 fn test_file_matches(
     program: &ArenaProgram,
     statements: ArenaRange,
     file: &str,
-    options: &TestOptions,
+    selection: &NativeTestSelection<'_>,
 ) -> bool {
-    exact_set_selects_file(file, options) || test_id_matches(file, options)
+    selection.matches_invalid_file(file)
         || program.arena.stmt_ids(statements).any(|id| {
             let kind = match program.arena.stmt(id).kind {
                 ArenaStmtKind::Export(inner) => program.arena.stmt(inner).kind,
@@ -1235,7 +1278,7 @@ fn test_file_matches(
             };
             let def = program.arena.function_def(def);
             (def.test_declaration || def.name.as_str().starts_with("test_"))
-                && test_id_matches(&format!("{file}::{}", def.name), options)
+                && selection.matches_id(&format!("{file}::{}", def.name))
         })
 }
 
@@ -1330,9 +1373,10 @@ enum NativeTestDiscoveryError {
 fn discover_native_tests(
     roots: &[PathBuf],
     configs: &ConfigCache,
-    options: &TestOptions,
+    selection: &NativeTestSelection<'_>,
+    progress: bool,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
-    if options.progress {
+    if progress {
         write_test_error("xsht: finding native test files\n");
     }
     let mut files = Vec::new();
@@ -1351,7 +1395,7 @@ fn discover_native_tests(
             return Err(NativeTestDiscoveryError::Cancelled);
         }
         let file_name = file.to_string_lossy().into_owned();
-        if !test_file_may_match(&file, &file_name, options) {
+        if !selection.may_select_file(&file_name, || fs::read_to_string(&file).ok()) {
             continue;
         }
         let nearest_config = configs
@@ -1366,12 +1410,12 @@ fn discover_native_tests(
         });
     }
     if test_files.is_empty() {
-        if options.progress {
+        if progress {
             write_test_error("xsht: no native test files selected\n");
         }
         return Ok(Vec::new());
     }
-    if options.progress {
+    if progress {
         write_test_error(&format!("xsht: native test files to load: {}\n", test_files.len()));
     }
 
@@ -1387,7 +1431,7 @@ fn discover_native_tests(
         let bytes = match fs::read(&file.path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                reports[file_index] = Some(if exact_set_selects_file(&file_name, options) || test_id_matches(&file_name, options) {
+                reports[file_index] = Some(if selection.matches_invalid_file(&file_name) {
                     vec![TestCase::Invalid {
                         file: file_name.clone(),
                         id: file_name,
@@ -1400,6 +1444,7 @@ fn discover_native_tests(
             }
         };
         inputs.push(ArenaEntryInput {
+            path: Some(file.path.clone()),
             file: file_name,
             bytes,
             module_roots: file.module_roots.clone(),
@@ -1427,20 +1472,19 @@ fn discover_native_tests(
         .min(32)
         .min(total);
     let next_entry = AtomicUsize::new(0);
-    if options.progress {
+    if progress {
         write_test_error(&format!("xsht: native test files to check: {total}\n"));
     }
     let mut entry_reports = std::thread::scope(|scope| {
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
         for _ in 0..worker_count {
             let report_tx = report_tx.clone();
-            let (workspace, session, files, entry_file_indices, next_entry, options) = (
+            let (workspace, session, files, entry_file_indices, next_entry) = (
                 &workspace,
                 &session,
                 &test_files,
                 &entry_file_indices,
                 &next_entry,
-                options,
             );
             std::thread::Builder::new()
                 .name("xsht-test-discover".to_string())
@@ -1459,7 +1503,7 @@ fn discover_native_tests(
                         session,
                         entry,
                         &files[file_index],
-                        options,
+                        selection,
                     );
                     if report_tx.send((file_index, cases)).is_err() {
                         break;
@@ -1468,7 +1512,7 @@ fn discover_native_tests(
                 .expect("spawn native test discovery worker");
         }
         drop(report_tx);
-        if !options.progress {
+        if !progress {
             return report_rx.iter().collect::<Vec<_>>();
         }
         let mut last_update = Instant::now();
@@ -1489,7 +1533,7 @@ fn discover_native_tests(
         total,
         "native test discovery worker panicked"
     );
-    if options.progress {
+    if progress {
         write_test_error(&format!("xsht: checked {total}/{total} native test files\n"));
     }
     entry_reports.sort_unstable_by_key(|(file_index, _)| *file_index);
@@ -1509,14 +1553,14 @@ fn discover_native_test_entry(
     session: &CheckSession,
     entry: &xsh::frontend::load::LoadedArenaEntry,
     file: &NativeTestFile,
-    options: &TestOptions,
+    selection: &NativeTestSelection<'_>,
 ) -> Vec<TestCase> {
     let file_name = file.path.to_string_lossy().into_owned();
     let program = workspace.program.as_ref();
     let statements = entry.statements;
     let mut cases = Vec::new();
     if !entry.diagnostics.is_empty() {
-        if test_file_matches(program, statements, &file_name, options) {
+        if test_file_matches(program, statements, &file_name, selection) {
             cases.push(TestCase::Invalid {
                 file: file_name.clone(),
                 id: file_name,
@@ -1554,7 +1598,7 @@ fn discover_native_test_entry(
     }
 
     if !top_level_errors.is_empty() {
-        if test_file_matches(program, statements, &file_name, options) {
+        if test_file_matches(program, statements, &file_name, selection) {
             cases.push(TestCase::Invalid {
                 file: file_name.clone(),
                 id: file_name,
@@ -1568,7 +1612,7 @@ fn discover_native_test_entry(
     let view = session.view_for_root(statements, entry.source_id);
     let checked = session.check_view(&view, CheckOptions::for_execution());
     if !checked.diagnostics.is_empty() {
-        if test_file_matches(view.program(), statements, &file_name, options) {
+        if test_file_matches(view.program(), statements, &file_name, selection) {
             cases.push(TestCase::Invalid {
                 file: file_name.clone(),
                 id: file_name,
@@ -1587,7 +1631,7 @@ fn discover_native_test_entry(
         };
         let name = program.arena.function_def(def_id).name;
         let id = format!("{file_name}::{name}");
-        if test_id_matches(&id, options) {
+        if selection.matches_id(&id) {
             matching_tests.push((id, name.to_string(), def_id));
         }
     }
@@ -1613,7 +1657,7 @@ fn discover_native_test_entry(
         Err(diagnostic) => {
             let message =
                 DiagnosticRenderer::new().render(&[diagnostic], &workspace.sources);
-            if test_id_matches(&file_name, options) {
+            if selection.matches_id(&file_name) {
                 cases.push(TestCase::Invalid {
                     file: file_name.clone(),
                     id: file_name,
@@ -2175,135 +2219,127 @@ fn native_test_host(
     })?;
 
     let faked = request.linux_fake.is_some() || request.unix_fake.is_some();
-    let mut command = match (request.kind, faked) {
-        (NativeTestRunKind::Xsh, true) => {
-            if !request.tool_args.iter().all(|arg| arg == "--") {
+    let test_xsh = (request.kind == NativeTestRunKind::Xsh && !faked)
+        .then(native_test_xsh_binary)
+        .flatten();
+    let first_binary = if test_xsh.is_some() && child_uses_native_test_seam(&request.env) {
+        test_xsh.clone().unwrap()
+    } else {
+        test_binary("xsh")
+    };
+    let build_command = |xsh_binary: &Path| -> Result<Command, RuntimeError> {
+        let mut command = match (request.kind, faked) {
+            (NativeTestRunKind::Xsh, true) => {
+                if !request.tool_args.iter().all(|arg| arg == "--") {
+                    return Err(RuntimeError::new(
+                        native_test_error_kind(request.kind),
+                        "xsh options are not supported while a test fake is installed",
+                    )
+                    .with_span(request.span));
+                }
+                let mut command = Command::new(test_binary("xsht"));
+                command.arg(crate::xsht::app::TEST_FAKE_RUN);
+                if let Some(fake) = &request.linux_fake {
+                    command.arg("--fake").arg("linux");
+                    for (key, value) in fake.settings() {
+                        command.arg("--fake").arg(format!("linux.{key}={value}"));
+                    }
+                }
+                if let Some(fake) = &request.unix_fake {
+                    command.arg("--fake").arg("unix");
+                    for (key, value) in fake.settings() {
+                        command.arg("--fake").arg(format!("unix.{key}={value}"));
+                    }
+                }
+                command.arg(&script_path);
+                command
+            }
+            (NativeTestRunKind::XshtTrace, true) => {
                 return Err(RuntimeError::new(
                     native_test_error_kind(request.kind),
-                    "xsh options are not supported while a test fake is installed",
+                    "test fakes do not cover `xsht trace` runs",
                 )
                 .with_span(request.span));
             }
-            let mut command = Command::new(test_binary("xsht"));
-            command.arg(crate::xsht::app::TEST_FAKE_RUN);
-            if let Some(fake) = &request.linux_fake {
-                command.arg("--fake").arg("linux");
-                for (key, value) in fake.settings() {
-                    command.arg("--fake").arg(format!("linux.{key}={value}"));
-                }
+            (NativeTestRunKind::Xsh, false) => {
+                let mut command = Command::new(xsh_binary);
+                command.args(&request.tool_args);
+                command.arg(&script_path);
+                command
             }
-            if let Some(fake) = &request.unix_fake {
-                command.arg("--fake").arg("unix");
-                for (key, value) in fake.settings() {
-                    command.arg("--fake").arg(format!("unix.{key}={value}"));
-                }
+            (NativeTestRunKind::XshtTrace, false) => {
+                let mut command = Command::new(test_binary("xsht"));
+                command.arg("trace");
+                command.args(
+                    request
+                        .tool_args
+                        .iter()
+                        .filter(|arg| arg.as_str() != "--trace"),
+                );
+                command.arg(&script_path);
+                command
             }
-            command.arg(&script_path);
-            command
+        };
+        // Fixture arguments are already script data. Protect a leading `--`
+        // from the host CLI's optional compatibility separator.
+        if faked
+            || request.kind != NativeTestRunKind::Xsh
+            || request.tool_args.last().is_none_or(|arg| arg != "--")
+        {
+            command.arg("--");
         }
-        (NativeTestRunKind::XshtTrace, true) => {
+        command.args(&request.script_args);
+        if let Some(module_path) = module_path {
+            command.env(XSH_MODULE_PATH, module_path);
+        }
+        for (name, value) in &request.env {
+            let value: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(value);
+            command.env(name, value);
+        }
+        let route_witness_harness_prefix =
+            xsh::execution::evaluator::NATIVE_TEST_ROUTE_WITNESS_HARNESS_ENV_PREFIX;
+        command.env_remove(format!("{route_witness_harness_prefix}_TEST_ID"));
+        command.env_remove(format!("{route_witness_harness_prefix}_OUTPUT_DIR"));
+        if request.force_frames {
+            command.env(NATIVE_TEST_FORCE_FRAMES_ENV, "1");
+        } else {
+            command.env_remove(NATIVE_TEST_FORCE_FRAMES_ENV);
+        }
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        if request.stdin.is_empty() {
+            command.stdin(Stdio::null());
+        } else {
+            command.stdin(Stdio::piped());
+        }
+
+        let has_route_witness_transport = request
+            .attach_route_witness_transport(&mut command)
+            .map_err(|error| {
+                RuntimeError::new(
+                    native_test_error_kind(request.kind),
+                    format!("failed to attach route-witness descriptor: {error}"),
+                )
+                .with_span(request.span)
+            })?;
+        if has_route_witness_transport && (request.kind != NativeTestRunKind::Xsh || faked) {
             return Err(RuntimeError::new(
                 native_test_error_kind(request.kind),
-                "test fakes do not cover `xsht trace` runs",
+                "route-witness descriptor is only valid for a direct xsh child without test fakes",
             )
             .with_span(request.span));
         }
-        (NativeTestRunKind::Xsh, false) => {
-            let mut command = Command::new(test_binary("xsh"));
-            command.args(&request.tool_args);
-            command.arg(&script_path);
-            command
-        }
-        (NativeTestRunKind::XshtTrace, false) => {
-            let mut command = Command::new(test_binary("xsht"));
-            command.arg("trace");
-            command.args(
-                request
-                    .tool_args
-                    .iter()
-                    .filter(|arg| arg.as_str() != "--trace"),
-            );
-            command.arg(&script_path);
-            command
-        }
+        Ok(command)
     };
-    // Fixture arguments are already script data. Protect a leading `--`
-    // from the host CLI's optional compatibility separator.
-    if faked
-        || request.kind != NativeTestRunKind::Xsh
-        || request.tool_args.last().is_none_or(|arg| arg != "--")
+    let mut output = run_native_test_child(build_command(&first_binary)?, &request)?;
+    if let Some(fallback) = test_xsh.as_ref()
+        && fallback != &first_binary
+        && !route_witness_configured()
+        && output.status.code() == Some(2)
+        && native_test_check_requires_feature(&output.stderr)
     {
-        command.arg("--");
+        output = run_native_test_child(build_command(fallback)?, &request)?;
     }
-    command.args(&request.script_args);
-    if let Some(module_path) = module_path {
-        command.env(XSH_MODULE_PATH, module_path);
-    }
-    for (name, value) in &request.env {
-        let value: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(value);
-        command.env(name, value);
-    }
-    let route_witness_harness_prefix =
-        xsh::execution::evaluator::NATIVE_TEST_ROUTE_WITNESS_HARNESS_ENV_PREFIX;
-    command.env_remove(format!("{route_witness_harness_prefix}_TEST_ID"));
-    command.env_remove(format!("{route_witness_harness_prefix}_OUTPUT_DIR"));
-    if request.force_frames {
-        command.env(NATIVE_TEST_FORCE_FRAMES_ENV, "1");
-    } else {
-        command.env_remove(NATIVE_TEST_FORCE_FRAMES_ENV);
-    }
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-    if request.stdin.is_empty() {
-        command.stdin(Stdio::null());
-    } else {
-        command.stdin(Stdio::piped());
-    }
-
-    let has_route_witness_transport = request
-        .attach_route_witness_transport(&mut command)
-        .map_err(|error| {
-            RuntimeError::new(
-                native_test_error_kind(request.kind),
-                format!("failed to attach route-witness descriptor: {error}"),
-            )
-            .with_span(request.span)
-        })?;
-    if has_route_witness_transport && (request.kind != NativeTestRunKind::Xsh || faked) {
-        return Err(RuntimeError::new(
-            native_test_error_kind(request.kind),
-            "route-witness descriptor is only valid for a direct xsh child without test fakes",
-        )
-        .with_span(request.span));
-    }
-
-    // Each child leads a runner-owned process group so cancellation can stop
-    // it and every descendant that stays in its group.
-    command.process_group(0);
-
-    let mut child = command.spawn().map_err(|error| {
-        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
-            .with_span(request.span)
-    })?;
-    let _group = ChildGroupRegistration::new(
-        child.id() as libc::pid_t,
-        request
-            .cancellation
-            .as_ref()
-            .map_or(0, TestCancellation::id),
-    );
-    if !request.stdin.is_empty()
-        && let Some(mut child_stdin) = child.stdin.take()
-    {
-        child_stdin.write_all(&request.stdin).map_err(|error| {
-            RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
-                .with_span(request.span)
-        })?;
-    }
-    let output = child.wait_with_output().map_err(|error| {
-        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
-            .with_span(request.span)
-    })?;
     let status = output
         .status
         .code()
@@ -2324,6 +2360,38 @@ fn native_test_host(
         (Arc::from("stdout_bytes"), Value::Bytes(output.stdout)),
         (Arc::from("stderr_bytes"), Value::Bytes(output.stderr)),
     ])))
+}
+
+fn run_native_test_child(
+    mut command: Command,
+    request: &NativeTestRunRequest,
+) -> Result<std::process::Output, RuntimeError> {
+    // Each child leads a runner-owned process group so cancellation can stop
+    // it and every descendant that stays in its group.
+    command.process_group(0);
+    let mut child = command.spawn().map_err(|error| {
+        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
+            .with_span(request.span)
+    })?;
+    let _group = ChildGroupRegistration::new(
+        child.id() as libc::pid_t,
+        request
+            .cancellation
+            .as_ref()
+            .map_or(0, TestCancellation::id),
+    );
+    if !request.stdin.is_empty()
+        && let Some(mut child_stdin) = child.stdin.take()
+    {
+        child_stdin.write_all(&request.stdin).map_err(|error| {
+            RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
+                .with_span(request.span)
+        })?;
+    }
+    child.wait_with_output().map_err(|error| {
+        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
+            .with_span(request.span)
+    })
 }
 
 const CHILD_GROUP_SLOTS: usize = 256;
@@ -2465,6 +2533,47 @@ fn test_binary(name: &str) -> PathBuf {
         }
     }
     PathBuf::from(name)
+}
+
+const XSH_TEST_XSH_BIN: &str = "XSH_TEST_XSH_BIN";
+
+const NATIVE_TEST_SEAM_ENV_NAMES: &[&str] = &[
+    "XSH_PASSWD_FILE",
+    "XSH_SHADOW_FILE",
+    "XSH_GROUP_FILE",
+    "XSH_HOSTS_FILE",
+    "XSH_SERVICES_FILE",
+    "XSH_PROTOCOLS_FILE",
+    "XSH_UTMP_FILE",
+    "XSH_NOLOGIN_FILE",
+    "XSH_MODULES_DIR",
+    "XSH_UNIX_TTY_DIR",
+    "SEED_INIT_TTY_DIR",
+    "XSH_TEST_SMALL_EVAL_STACK",
+    "XSH_INTERNAL_TEST_SIGNAL_HOOK_ARMING",
+];
+
+fn native_test_xsh_binary() -> Option<PathBuf> {
+    std::env::var_os(XSH_TEST_XSH_BIN)
+        .filter(|value| !value.is_empty())
+        .map(|value| absolute_path(Path::new(&value)))
+}
+
+fn child_uses_native_test_seam(env: &BTreeMap<String, Vec<u8>>) -> bool {
+    env.keys().any(|name| NATIVE_TEST_SEAM_ENV_NAMES.contains(&name.as_str()))
+}
+
+fn native_test_check_requires_feature(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr);
+    text.contains("err[check.test-feature-disabled]")
+        || text.contains("unresolved name `test`")
+        || (text.contains("err[check.unknown-type]") && text.contains("TestContext"))
+}
+
+fn route_witness_configured() -> bool {
+    let prefix = xsh::execution::evaluator::NATIVE_TEST_ROUTE_WITNESS_HARNESS_ENV_PREFIX;
+    std::env::var_os(format!("{prefix}_TEST_ID")).is_some()
+        || std::env::var_os(format!("{prefix}_OUTPUT_DIR")).is_some()
 }
 
 const XSH_MODULE_PATH: &str = "XSH_MODULE_PATH";
@@ -3109,6 +3218,31 @@ mod tests {
     }
 
     #[test]
+    fn native_selection_keeps_fuzzy_probe_order_and_memoization() {
+        use super::NativeTestSelection;
+
+        let probes = std::cell::Cell::new(0);
+        let read = || {
+            probes.set(probes.get() + 1);
+            Some("test hit { |_| }".to_owned())
+        };
+        let path_first = vec!["file.xsh".to_owned(), "miss".to_owned()];
+        assert!(NativeTestSelection::Fuzzy(&path_first).may_select_file("tests/file.xsh", read));
+        assert_eq!(probes.get(), 0);
+
+        let ordered = vec!["miss".to_owned(), "hit".to_owned(), "file.xsh".to_owned()];
+        assert!(NativeTestSelection::Fuzzy(&ordered).may_select_file("tests/file.xsh", read));
+        assert_eq!(probes.get(), 1);
+
+        let mut failed_probes = 0;
+        assert!(NativeTestSelection::Fuzzy(&ordered).may_select_file("tests/file.xsh", || {
+            failed_probes += 1;
+            None
+        }));
+        assert_eq!(failed_probes, 1);
+    }
+
+    #[test]
     fn selected_tests_share_preparation_once_per_source_module() {
         let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
         std::fs::create_dir_all(&scratch).unwrap();
@@ -3120,7 +3254,8 @@ mod tests {
         std::fs::write(root.path().join("unselected.xsh"), "test broken { this is invalid").unwrap();
         let mut options = runner_options();
         options.exact_ids = vec![format!("{}::one", first.display()), format!("{}::two", first.display()), format!("{}::three", second.display())];
-        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &options).unwrap_or_else(|_| panic!("selected native discovery failed"));
+        let selection = super::NativeTestSelection::new(&options).unwrap();
+        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false).unwrap_or_else(|_| panic!("selected native discovery failed"));
         assert_eq!(cases.len(), 3);
         let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
         for case in cases {
@@ -3266,6 +3401,31 @@ mod tests {
                 .map(|(_, index, case)| (index, case.id().to_string())),
             Some((18, "core/b.xsh::test_b9".to_string()))
         );
+    }
+
+    #[test]
+    fn native_test_seams_and_feature_diagnostics_choose_the_test_xsh() {
+        let seam = std::collections::BTreeMap::from([
+            ("XSH_MODULES_DIR".to_string(), b"/modules".to_vec()),
+        ]);
+        assert!(super::child_uses_native_test_seam(&seam));
+        let ordinary = std::collections::BTreeMap::from([
+            ("XSH_MODULE_PATH".to_string(), b"/modules".to_vec()),
+        ]);
+        assert!(!super::child_uses_native_test_seam(&ordinary));
+        for stderr in [
+            b"err[check.test-feature-disabled]: test declarations require native-test support\n".as_slice(),
+            b"err[check.unresolved-name]: unresolved name `test`\n".as_slice(),
+            b"err[check.unknown-type]: unknown type `TestContext`\n".as_slice(),
+        ] {
+            assert!(super::native_test_check_requires_feature(stderr));
+        }
+        for stderr in [
+            b"err[check.unknown-type]: unknown type `Other`\n".as_slice(),
+            b"err[check.type-mismatch]: expected Int\n".as_slice(),
+        ] {
+            assert!(!super::native_test_check_requires_feature(stderr));
+        }
     }
 
     #[test]

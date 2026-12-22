@@ -3429,6 +3429,23 @@ fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &
     })
 }
 
+/// The length of the prefix that `items` shares with an earlier list that
+/// `accepted` names by address, following the same recorded appends.
+fn shared_list_accepted_prefix(items: &Arc<Vec<LoweredValue>>, mut accepted: impl FnMut(*const Vec<LoweredValue>) -> bool) -> Option<usize> {
+    let mut current = Arc::as_ptr(items);
+    let mut prefix = items.len();
+    LIST_EXTENSIONS.with_borrow(|cache| {
+        for _ in 0..LIST_EXTENSION_DEPTH {
+            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+                .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
+            prefix = prefix.min(entry.prefix);
+            current = entry.source.as_ptr();
+            if accepted(current) { return Some(prefix); }
+        }
+        None
+    })
+}
+
 impl LoweredValue {
     fn is_inert_leaf(&self) -> bool {
         matches!(
@@ -4802,7 +4819,8 @@ impl Evaluator {
     ) -> Result<Option<T>, E> {
         let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
         let result = recorder.observe_call(site, evaluate);
-        self.replay_scalar_calls(&mut recorder, sources);
+        let trace_unwind = self.replay_scalar_calls(&mut recorder, sources, 0);
+        debug_assert!(trace_unwind.is_empty());
         result
     }
 
@@ -4813,20 +4831,25 @@ impl Evaluator {
         &mut self,
         sources: &SourceMap,
         evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<T, E>,
-    ) -> Result<T, E> {
+    ) -> (Result<T, E>, Vec<indexed::full::scalar_calls::ScalarCallSite>) {
         let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
-        let result = recorder.observe_body(evaluate);
-        self.replay_scalar_calls(&mut recorder, sources);
-        result
+        let (result, unwind) = recorder.observe_body(evaluate);
+        let trace_unwind = self.replay_scalar_calls(&mut recorder, sources, unwind);
+        (result, trace_unwind)
     }
 
-    fn replay_scalar_calls(&mut self, recorder: &mut profile::ScalarCallRecorder, sources: &SourceMap) {
+    fn replay_scalar_calls(
+        &mut self, recorder: &mut profile::ScalarCallRecorder, sources: &SourceMap, unwind_count: usize,
+    ) -> Vec<indexed::full::scalar_calls::ScalarCallSite> {
         if let Some(profile) = &mut self.profile {
             profile.replay_scalar_calls(recorder, sources);
         }
+        let mut trace_unwind = Vec::new();
         if self.trace_enabled {
             let mut open = Vec::new();
-            for (site, at) in recorder.calls() {
+            let calls = recorder.calls();
+            let first_unwind = calls.len() - unwind_count;
+            for (index, (site, at)) in calls.enumerate() {
                 match site {
                     Some(site) => {
                         match site {
@@ -4842,6 +4865,11 @@ impl Evaluator {
                         open.push(site);
                     }
                     None => match open.pop().expect("a recorded exit closes a recorded call") {
+                        // The frame route attributes errors before it unwinds functions;
+                        // methods finish dispatch first, even when the method fails.
+                        indexed::full::scalar_calls::ScalarSite::Call(call) if index >= first_unwind => {
+                            trace_unwind.push(call);
+                        }
                         indexed::full::scalar_calls::ScalarSite::Call(call) => {
                             let name = call.function.display_name();
                             self.trace_exit_at(TraceKind::PureExit, Some(call.call_span), Some(&name), at);
@@ -4856,6 +4884,16 @@ impl Evaluator {
         }
         recorder.reset();
         self.scalar_call_recorder = std::mem::take(recorder);
+        trace_unwind
+    }
+
+    fn trace_scalar_error_exits(&mut self, calls: &[indexed::full::scalar_calls::ScalarCallSite]) {
+        for call in calls {
+            let name = call.function.display_name();
+            self.trace_exit_with_definition(
+                TraceKind::PureExit, Some(call.call_span), Some(call.definition_span), Some(&name), TracePayload::None,
+            );
+        }
     }
 
     fn profile_exit(&mut self) {

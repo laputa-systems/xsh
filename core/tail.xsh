@@ -45,8 +45,8 @@ Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
 """
 
 type TailOptions = {
-  lines: Str,
-  bytes: Str,
+  lines: Str?,
+  bytes: Str?,
   follow: Str,
   big_f: Bool,
   retry: Bool,
@@ -735,8 +735,8 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
     args,
     {
       gnu: {status: 1},
-      lines: {form: "-n --lines N", default: "", conflicts: ["bytes"]},
-      bytes: {form: "-c --bytes N", default: "", conflicts: ["lines"]},
+      lines: {form: "-n --lines N", conflicts: ["bytes"]},
+      bytes: {form: "-c --bytes N", conflicts: ["lines"]},
       follow: {form: "-f --follow[=HOW]", default: "", optional_default: "descriptor"},
       big_f: {form: "-F", default: false},
       retry: {form: "--retry", default: false},
@@ -763,10 +763,10 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
     return
   }
 
-  let spec = if opts.bytes != "" {
-    parse_spec(opts.bytes, true)
+  let spec = if let count = opts.bytes {
+    parse_spec(count, true)
   } else {
-    parse_spec(if opts.lines == "" { "10" } else { opts.lines }, false)
+    parse_spec(opts.lines ?? "10", false)
   }
   let follow_mode = if opts.big_f {
     "name"
