@@ -3664,6 +3664,30 @@ impl<'a> ProducerProof<'a> {
         Ok(Some(CheckedArgumentType::ListItems(vec![(**item).clone()])))
     }
 
+    pub(super) fn driver_scoped_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
+        if super::super::driver_owner_index(owner).is_none() || self.store.tags.get(instruction) != Some(&FullTag::ExprParam) {
+            return Ok(None);
+        }
+        let decoder = self.owner(owner)?;
+        let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { unreachable!("parameter tag and view agree") };
+        let binding = self.binding(owner, instruction, slot)?;
+        let ProducerBinding::ScopedDeclaration(declaration, _) = binding else { return Ok(None) };
+        if self.index.owners[&owner].pattern_sources.contains_key(&binding)
+            || !matches!(decoder.statement_view(declaration)?,
+                schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
+                    | schema::StmtView::LetBool { slot: bound, .. } if bound == slot)
+            || !decoder.is_temporary_slot(slot, &mut |amount| self.budget.charge(amount))?
+        {
+            return Ok(None);
+        }
+        let Some(writers) = self.index.owners[&owner].writers.get(&binding) else { return Ok(None) };
+        self.budget.charge(writers.len())?;
+        if !writers.contains(&declaration) { return Ok(None); }
+        // This is a real block declaration, not a MatchExpr initializer. Its
+        // existing producer derivation raises a Slot obligation for all writers.
+        self.derived_argument_type(owner, instruction)
+    }
+
     pub(super) fn derived_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
         if self.index.demand == crate::runtime::eval::ProducerDemand::Absent {
             return Err(IrVerifyError::new("derived argument proof has no mandatory producer demand"));
@@ -10053,6 +10077,53 @@ if true {\n\
             let (derived, raised) = observed.borrow_mut().take().expect("the probe found the block-local match subject");
             assert_eq!(derived.as_deref(), Some(&expected));
             assert_eq!(raised.unwrap_or_default().iter().map(|ty| ty.as_ref().clone()).collect::<Vec<_>>(), vec![expected]);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn a_driver_generic_argument_raises_its_exact_block_local_writer_obligation() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let source = r#"
+pure identity(value) { value }
+if true {
+    var local = 1
+    local = 2
+    print (identity(local))
+}
+"#;
+            let program = super::super::super::noncompletion_tests::checked_program("driver-generic-local-proof.xsh", source);
+            let observed = Rc::new(Cell::new(false));
+            let sink = Rc::clone(&observed);
+            PROOF_PROBE.with(|probe| *probe.borrow_mut() = Some(Box::new(move |proof: &mut ProducerProof<'_>| {
+                for step in 0..proof.store.driver_steps.len() {
+                    let owner = driver_owner(step).unwrap();
+                    if !proof.index.owners.contains_key(&owner) { continue; }
+                    let decoder = proof.owner(owner)?;
+                    for instruction in decoder.instruction_range.clone() {
+                        if proof.store.call_instantiations.binary_search_by_key(&(instruction as u32), |call| call.instruction).is_err() { continue; }
+                        let mut args = match decoder.expression_view(instruction)? {
+                            schema::ExprView::Call { args, .. } | schema::ExprView::DirectPureCall { args, .. } => args,
+                            _ => continue,
+                        };
+                        let Some(argument) = args.next() else { continue; };
+                        let crate::runtime::eval::indexed::full::decode::CallArgView::Single(value) = argument? else { continue; };
+                        let read = value.raw() as usize;
+                        let schema::ExprView::Param(slot) = decoder.expression_view(read)? else { continue; };
+                        let binding = proof.binding(owner, read, slot)?;
+                        assert!(matches!(binding, ProducerBinding::ScopedDeclaration(_, _)));
+                        let writers = proof.index.owners[&owner].writers.get(&binding).expect("driver-local writer census");
+                        assert_eq!(writers.len(), 2, "declaration and the later assignment");
+                        assert!(proof.pending.iter().any(|obligation| matches!(obligation,
+                            Obligation::Slot(found_owner, found_binding, found_slot, expected)
+                                if *found_owner == owner && *found_binding == binding && *found_slot == slot && **expected == Type::Int
+                        )), "generic argument selection must require all writers of the exact lexical binding");
+                        sink.set(true);
+                    }
+                }
+                Ok(())
+            })));
+            super::super::super::FullVerifier::verify(&program).unwrap();
+            assert!(observed.get(), "the generic call bound to the driver-local variable");
         }).unwrap().join().unwrap();
     }
 

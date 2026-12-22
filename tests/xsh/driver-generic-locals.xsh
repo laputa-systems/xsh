@@ -1,0 +1,33 @@
+test test_generic_calls_accept_ordinary_driver_block_locals { |ctx|
+  for fixture in [
+    {body: "if true { var value = 1; value = 2; print (identity(value)) }", output: ["2"]},
+    {body: "if true { var value: Int = 1; value = 2; print (identity(value)) }", output: ["2"]},
+    {body: "if true { let value = 2; print (identity(value)) }", output: ["2"]},
+    {body: "if true { var value = 1; if false { value = 2 } else { value = 3 }; print (identity(value)) }", output: ["3"]},
+    {body: "if true { var value = 1; value = 2; if true { var value = 3; value = 4; print (identity(value)) }; print (identity(value)) }", output: ["4", "2"]},
+    {body: "for item in [3, 4] { var value = 1; value = value + item; print (identity(value)) }", output: ["4", "5"]},
+    {body: "if true { var value = \"one\"; value = \"two\"; print (identity(value)) }", output: ["two"]},
+    {body: "if true { var value = false; value = true; print (identity(value)) }", output: ["true"]},
+  ] {
+    test.expect(ctx, "pure identity(value) { value }\n" + fixture.body + "\n",
+      status: 0, stdout: fixture.output, stderr: [])?
+  }
+}
+
+test test_generic_driver_local_argument_preserves_existing_boundaries { |ctx|
+  test.expect(ctx, """
+pure identity(value) { value }
+var value = 1
+value = 2
+print (identity(value))
+proc local() [io] { var value = 3; value = 4; print (identity(value)) }
+local()
+let present: Int? = 5
+if let n = present { print (identity(n)) }
+""", status: 0, stdout: ["2", "4", "5"], stderr: [])?
+
+  test.expect(ctx, """
+pure identity(value) { value }
+if true { var value: Int = 1; value = "wrong"; print (identity(value)) }
+""", status: 2, stdout: [], stderr: ["check.type-mismatch", "expected Int, found Str"])?
+}
