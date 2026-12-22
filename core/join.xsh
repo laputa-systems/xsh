@@ -45,7 +45,7 @@ warning message will be given.
 
 type JoinOptions = {
   unpaired: List[Str],
-  empty: Str,
+  empty: List[Str],
   ignore_case: Bool,
   both: List[Str],
   format: List[Str],
@@ -395,7 +395,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     {
       gnu: {status: 1},
       unpaired: {form: "-a FILENUM", repeated: true},
-      empty: {form: "-e EMPTY", default: ""},
+      empty: {form: "-e EMPTY", repeated: true},
       ignore_case: {form: "-i --ignore-case", default: false},
       both: {form: "-j FIELD", repeated: true},
       format: {form: "-o FORMAT", repeated: true},
@@ -412,6 +412,17 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       files: {form: "...FILE"},
     },
   )?
+
+  var filler = b""
+  for index in range(opts.empty.len()) {
+    let value = gnu.argument_bytes(opts.empty[index], prepared.raw)
+    if index == 0 {
+      filler = value
+    } else if value != filler {
+      gnu.error("conflicting empty-field replacement strings")
+      exit 1
+    }
+  }
 
   if opts.help {
     gnu.help(USAGE)
@@ -543,7 +554,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       b" "
     },
     specs: parse_format(items),
-    filler: gnu.argument_bytes(opts.empty, prepared.raw),
+    filler:,
     keys: [if key1 < 0 { 0 } else { key1 }, if key2 < 0 { 0 } else { key2 }],
   )
 
