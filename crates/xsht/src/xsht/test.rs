@@ -459,11 +459,10 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             return test_input_error("the private file worker requires one job and its own receipt socket".into());
         }
     }
-    let mut requested = BTreeSet::new();
-    for id in &options.exact_ids {
-        if id.is_empty() { return test_input_error("exact test ID must not be empty".into()); }
-        if !requested.insert(id) { return test_input_error(format!("duplicate exact test ID: {id}")); }
-    }
+    let selection = match NativeTestSelection::new(&options) {
+        Ok(selection) => selection,
+        Err(message) => return test_input_error(message),
+    };
     let mut cases = Vec::new();
     let mut coverage_source_files: Vec<PathBuf> = Vec::new();
     let mut stdout = String::new();
@@ -522,7 +521,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()
     };
-    match discover_native_tests(&test_roots, &configs, &options) {
+    match discover_native_tests(&test_roots, &configs, &selection, options.progress) {
         Ok(native) => cases.extend(native),
         Err(NativeTestDiscoveryError::Cancelled) => {
             return native_cancellation_output()
@@ -1182,49 +1181,93 @@ fn registered_test_declaration(program: &ArenaProgram, id: StmtId) -> Option<Fun
     }
 }
 
-fn test_id_matches(id: &str, options: &TestOptions) -> bool {
-    if !options.exact_ids.is_empty() { return options.exact_ids.iter().any(|selected| selected == id); }
-    if options.filters.is_empty() {
-        return true;
-    }
-    options.filters.iter().any(|filter| if options.exact { id == filter } else { id.contains(filter.as_str()) })
+/// One selection is shared by discovery and by the listing and execution paths
+/// that consume its cases. Manifest IDs remain opaque, including their paths.
+enum NativeTestSelection<'a> {
+    All,
+    Fuzzy(&'a [String]),
+    LegacyExact(&'a [String]),
+    ExactIds(BTreeSet<&'a str>),
 }
 
-fn exact_set_selects_file(file: &str, options: &TestOptions) -> bool {
-    options.exact_ids.iter().any(|id| id_is_in_file(id, file))
-}
+impl<'a> NativeTestSelection<'a> {
+    fn new(options: &'a TestOptions) -> Result<Self, String> {
+        if !options.exact_ids.is_empty() {
+            let mut ids = BTreeSet::new();
+            for id in &options.exact_ids {
+                if id.is_empty() { return Err("exact test ID must not be empty".into()); }
+                if !ids.insert(id.as_str()) { return Err(format!("duplicate exact test ID: {id}")); }
+            }
+            return Ok(Self::ExactIds(ids));
+        }
+        Ok(if options.filters.is_empty() {
+            Self::All
+        } else if options.exact {
+            Self::LegacyExact(&options.filters)
+        } else {
+            Self::Fuzzy(&options.filters)
+        })
+    }
 
-/// Whether a filter can select an ID in `file`, decided before parsing it. IDs
-/// are `FILE::NAME`; a name has no `:` and appears verbatim in its source.
-fn test_file_may_match(file: &Path, file_name: &str, options: &TestOptions) -> bool {
-    if !options.exact_ids.is_empty() {
-        return exact_set_selects_file(file_name, options);
+    fn matches_id(&self, id: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Fuzzy(filters) => filters.iter().any(|filter| id.contains(filter.as_str())),
+            Self::LegacyExact(filters) => filters.iter().any(|filter| id == filter),
+            Self::ExactIds(ids) => ids.contains(id),
+        }
     }
-    if options.filters.is_empty() {
-        return true;
+
+    fn exact_ids_select_file(ids: &BTreeSet<&str>, file: &str) -> bool {
+        use std::ops::Bound::{Included, Unbounded};
+
+        if ids.contains(file) { return true; }
+        // Search at the complete prefix, not the first ID starting with FILE.
+        // A path may itself contain :: and other identifiers may sort between
+        // FILE and FILE::. No ID is split to guess its file name.
+        let prefix = format!("{file}::");
+        ids.range::<str, _>((Included(prefix.as_str()), Unbounded))
+            .next()
+            .is_some_and(|id| id.starts_with(&prefix))
     }
-    let mut text = None;
-    options.filters.iter().any(|filter| {
-        if options.exact {
-            return id_is_in_file(filter, file_name);
+
+    fn matches_invalid_file(&self, file: &str) -> bool {
+        match self {
+            Self::ExactIds(ids) => Self::exact_ids_select_file(ids, file),
+            _ => self.matches_id(file),
         }
-        if file_name.contains(filter.as_str()) || file_name.contains(':') {
-            return true;
+    }
+
+    /// Whether a filter can select an ID before parsing the file. A test name
+    /// has no `:` and appears verbatim in its source.
+    fn may_select_file(&self, file: &str, mut read_source: impl FnMut() -> Option<String>) -> bool {
+        match self {
+            Self::All => true,
+            Self::ExactIds(ids) => Self::exact_ids_select_file(ids, file),
+            Self::LegacyExact(filters) => filters.iter().any(|filter| id_is_in_file(filter, file)),
+            Self::Fuzzy(filters) => {
+                let mut text = None;
+                filters.iter().any(|filter| {
+                    if file.contains(filter.as_str()) || file.contains(':') {
+                        return true;
+                    }
+                    match filter.split_once(':') {
+                        Some((before_separator, _)) => file.ends_with(before_separator),
+                        None => text.get_or_insert_with(&mut read_source).as_deref().is_none_or(|text| text.contains(filter.as_str())),
+                    }
+                })
+            }
         }
-        match filter.split_once(':') {
-            Some((before_separator, _)) => file_name.ends_with(before_separator),
-            None => text.get_or_insert_with(|| fs::read_to_string(file).ok()).as_deref().is_none_or(|text| text.contains(filter.as_str())),
-        }
-    })
+    }
 }
 
 fn test_file_matches(
     program: &ArenaProgram,
     statements: ArenaRange,
     file: &str,
-    options: &TestOptions,
+    selection: &NativeTestSelection<'_>,
 ) -> bool {
-    exact_set_selects_file(file, options) || test_id_matches(file, options)
+    selection.matches_invalid_file(file)
         || program.arena.stmt_ids(statements).any(|id| {
             let kind = match program.arena.stmt(id).kind {
                 ArenaStmtKind::Export(inner) => program.arena.stmt(inner).kind,
@@ -1235,7 +1278,7 @@ fn test_file_matches(
             };
             let def = program.arena.function_def(def);
             (def.test_declaration || def.name.as_str().starts_with("test_"))
-                && test_id_matches(&format!("{file}::{}", def.name), options)
+                && selection.matches_id(&format!("{file}::{}", def.name))
         })
 }
 
@@ -1330,9 +1373,10 @@ enum NativeTestDiscoveryError {
 fn discover_native_tests(
     roots: &[PathBuf],
     configs: &ConfigCache,
-    options: &TestOptions,
+    selection: &NativeTestSelection<'_>,
+    progress: bool,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
-    if options.progress {
+    if progress {
         write_test_error("xsht: finding native test files\n");
     }
     let mut files = Vec::new();
@@ -1351,7 +1395,7 @@ fn discover_native_tests(
             return Err(NativeTestDiscoveryError::Cancelled);
         }
         let file_name = file.to_string_lossy().into_owned();
-        if !test_file_may_match(&file, &file_name, options) {
+        if !selection.may_select_file(&file_name, || fs::read_to_string(&file).ok()) {
             continue;
         }
         let nearest_config = configs
@@ -1366,12 +1410,12 @@ fn discover_native_tests(
         });
     }
     if test_files.is_empty() {
-        if options.progress {
+        if progress {
             write_test_error("xsht: no native test files selected\n");
         }
         return Ok(Vec::new());
     }
-    if options.progress {
+    if progress {
         write_test_error(&format!("xsht: native test files to load: {}\n", test_files.len()));
     }
 
@@ -1387,7 +1431,7 @@ fn discover_native_tests(
         let bytes = match fs::read(&file.path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                reports[file_index] = Some(if exact_set_selects_file(&file_name, options) || test_id_matches(&file_name, options) {
+                reports[file_index] = Some(if selection.matches_invalid_file(&file_name) {
                     vec![TestCase::Invalid {
                         file: file_name.clone(),
                         id: file_name,
@@ -1427,20 +1471,19 @@ fn discover_native_tests(
         .min(32)
         .min(total);
     let next_entry = AtomicUsize::new(0);
-    if options.progress {
+    if progress {
         write_test_error(&format!("xsht: native test files to check: {total}\n"));
     }
     let mut entry_reports = std::thread::scope(|scope| {
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
         for _ in 0..worker_count {
             let report_tx = report_tx.clone();
-            let (workspace, session, files, entry_file_indices, next_entry, options) = (
+            let (workspace, session, files, entry_file_indices, next_entry) = (
                 &workspace,
                 &session,
                 &test_files,
                 &entry_file_indices,
                 &next_entry,
-                options,
             );
             std::thread::Builder::new()
                 .name("xsht-test-discover".to_string())
@@ -1459,7 +1502,7 @@ fn discover_native_tests(
                         session,
                         entry,
                         &files[file_index],
-                        options,
+                        selection,
                     );
                     if report_tx.send((file_index, cases)).is_err() {
                         break;
@@ -1468,7 +1511,7 @@ fn discover_native_tests(
                 .expect("spawn native test discovery worker");
         }
         drop(report_tx);
-        if !options.progress {
+        if !progress {
             return report_rx.iter().collect::<Vec<_>>();
         }
         let mut last_update = Instant::now();
@@ -1489,7 +1532,7 @@ fn discover_native_tests(
         total,
         "native test discovery worker panicked"
     );
-    if options.progress {
+    if progress {
         write_test_error(&format!("xsht: checked {total}/{total} native test files\n"));
     }
     entry_reports.sort_unstable_by_key(|(file_index, _)| *file_index);
@@ -1509,14 +1552,14 @@ fn discover_native_test_entry(
     session: &CheckSession,
     entry: &xsh::frontend::load::LoadedArenaEntry,
     file: &NativeTestFile,
-    options: &TestOptions,
+    selection: &NativeTestSelection<'_>,
 ) -> Vec<TestCase> {
     let file_name = file.path.to_string_lossy().into_owned();
     let program = workspace.program.as_ref();
     let statements = entry.statements;
     let mut cases = Vec::new();
     if !entry.diagnostics.is_empty() {
-        if test_file_matches(program, statements, &file_name, options) {
+        if test_file_matches(program, statements, &file_name, selection) {
             cases.push(TestCase::Invalid {
                 file: file_name.clone(),
                 id: file_name,
@@ -1554,7 +1597,7 @@ fn discover_native_test_entry(
     }
 
     if !top_level_errors.is_empty() {
-        if test_file_matches(program, statements, &file_name, options) {
+        if test_file_matches(program, statements, &file_name, selection) {
             cases.push(TestCase::Invalid {
                 file: file_name.clone(),
                 id: file_name,
@@ -1568,7 +1611,7 @@ fn discover_native_test_entry(
     let view = session.view_for_root(statements, entry.source_id);
     let checked = session.check_view(&view, CheckOptions::for_execution());
     if !checked.diagnostics.is_empty() {
-        if test_file_matches(view.program(), statements, &file_name, options) {
+        if test_file_matches(view.program(), statements, &file_name, selection) {
             cases.push(TestCase::Invalid {
                 file: file_name.clone(),
                 id: file_name,
@@ -1587,7 +1630,7 @@ fn discover_native_test_entry(
         };
         let name = program.arena.function_def(def_id).name;
         let id = format!("{file_name}::{name}");
-        if test_id_matches(&id, options) {
+        if selection.matches_id(&id) {
             matching_tests.push((id, name.to_string(), def_id));
         }
     }
@@ -1613,7 +1656,7 @@ fn discover_native_test_entry(
         Err(diagnostic) => {
             let message =
                 DiagnosticRenderer::new().render(&[diagnostic], &workspace.sources);
-            if test_id_matches(&file_name, options) {
+            if selection.matches_id(&file_name) {
                 cases.push(TestCase::Invalid {
                     file: file_name.clone(),
                     id: file_name,
@@ -3109,6 +3152,31 @@ mod tests {
     }
 
     #[test]
+    fn native_selection_keeps_fuzzy_probe_order_and_memoization() {
+        use super::NativeTestSelection;
+
+        let probes = std::cell::Cell::new(0);
+        let read = || {
+            probes.set(probes.get() + 1);
+            Some("test hit { |_| }".to_owned())
+        };
+        let path_first = vec!["file.xsh".to_owned(), "miss".to_owned()];
+        assert!(NativeTestSelection::Fuzzy(&path_first).may_select_file("tests/file.xsh", read));
+        assert_eq!(probes.get(), 0);
+
+        let ordered = vec!["miss".to_owned(), "hit".to_owned(), "file.xsh".to_owned()];
+        assert!(NativeTestSelection::Fuzzy(&ordered).may_select_file("tests/file.xsh", read));
+        assert_eq!(probes.get(), 1);
+
+        let mut failed_probes = 0;
+        assert!(NativeTestSelection::Fuzzy(&ordered).may_select_file("tests/file.xsh", || {
+            failed_probes += 1;
+            None
+        }));
+        assert_eq!(failed_probes, 1);
+    }
+
+    #[test]
     fn selected_tests_share_preparation_once_per_source_module() {
         let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
         std::fs::create_dir_all(&scratch).unwrap();
@@ -3120,7 +3188,8 @@ mod tests {
         std::fs::write(root.path().join("unselected.xsh"), "test broken { this is invalid").unwrap();
         let mut options = runner_options();
         options.exact_ids = vec![format!("{}::one", first.display()), format!("{}::two", first.display()), format!("{}::three", second.display())];
-        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &options).unwrap_or_else(|_| panic!("selected native discovery failed"));
+        let selection = super::NativeTestSelection::new(&options).unwrap();
+        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false).unwrap_or_else(|_| panic!("selected native discovery failed"));
         assert_eq!(cases.len(), 3);
         let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
         for case in cases {

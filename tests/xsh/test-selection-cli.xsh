@@ -158,6 +158,34 @@ test test_selection_round_trips_newline_ids_via_json { |ctx|
   }
 }
 
+test test_exact_inventory_keeps_colon_and_newline_paths_opaque { |ctx|
+  let root = project(ctx, {
+    "gate.xsh": "test excluded { |_| assert false }\n",
+    "gate.xsh0.xsh": "test earlier { |_| }\n",
+    "gate.xsh::with\nnewline.xsh": "test chosen { |_| }\ntest excluded { |_| assert false }\n",
+    "unrelated.xsh": "pure",
+  })?
+  let earlier = "tests/gate.xsh0.xsh::earlier"
+  let chosen = "tests/gate.xsh::with\nnewline.xsh::chosen"
+  fp"{root}/ids.json".write(json.encode([chosen, earlier])?)
+  let args = ["--progress", "--exact-ids-file", "ids.json"]
+
+  let listed = invoke(ctx, root, [@args, "--list-json"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert json.decode(listed.stdout)?.require(List[Str])? == [earlier, chosen]
+  # The shorter file is a conservative prefix match, not a selected test.
+  # The invalid unrelated file must not reach the loader.
+  assert "xsht: native test files to load: 3\n" in listed.stderr, listed.stderr
+  assert "xsht: native test files to check: 3\n" in listed.stderr, listed.stderr
+
+  let executed = invoke(ctx, root, [@args, "--events-jsonl", "opaque-events.jsonl"])?
+  assert executed.status.exited_with(0), executed.stderr
+  let _ = reconcile_events(fp"{root}/opaque-events.jsonl".read_text()?, [
+    {id: earlier, outcome: "passed"},
+    {id: chosen, outcome: "passed"},
+  ], 0)?
+}
+
 type Header = {event: Str, schema: Int, run_id: Str}
 type Started = {selected: List[Str], workers: Int}
 type CaseStart = {case_id: Str, worker: Int, start_offset_ns: Int}
