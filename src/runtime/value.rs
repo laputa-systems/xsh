@@ -152,10 +152,14 @@ fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Result<Arc<RecordShapeDat
 }
 
 #[inline]
-fn unique_sorted_fields(mut fields: Vec<(Name, Value)>) -> (Box<[Name]>, Vec<Value>) {
-    fields.sort_by_key(|(name, _)| *name);
-    let mut names = Vec::with_capacity(fields.len());
-    let mut values = Vec::with_capacity(fields.len());
+fn unique_sorted_fields(
+    mut fields: impl AsMut<[(Name, Value)]> + IntoIterator<Item = (Name, Value)>,
+) -> (Box<[Name]>, Vec<Value>) {
+    let slice = fields.as_mut();
+    let len = slice.len();
+    slice.sort_by_key(|(name, _)| *name);
+    let mut names = Vec::with_capacity(len);
+    let mut values = Vec::with_capacity(len);
     for (name, value) in fields {
         if names.last() == Some(&name) {
             *values
@@ -545,12 +549,15 @@ impl RecordMap {
 
 impl<const N: usize> From<[(Arc<str>, Value); N]> for RecordMap {
     fn from(fields: [(Arc<str>, Value); N]) -> Self {
-        Self::from_name_values(
-            fields
-                .into_iter()
-                .map(|(key, value)| (Name::intern(key.as_ref()), value))
-                .collect(),
-        )
+        let intern = |(key, value): (Arc<str>, Value)| (Name::intern(key.as_ref()), value);
+        if N <= 8 {
+            // Keep the small sortable buffer on the stack. Array map interns
+            // in input order; the common stable sort still keeps the last duplicate.
+            let (names, values) = unique_sorted_fields(fields.map(intern));
+            Self::shaped_or_spelled(names, values)
+        } else {
+            Self::from_name_values(fields.into_iter().map(intern).collect())
+        }
     }
 }
 
@@ -2578,6 +2585,41 @@ mod tests {
             assert_eq!(first.get("a"), Some(&Value::Int(1)));
             assert_eq!(second.get("a"), Some(&Value::Int(2)));
             assert!(matches!(second, RecordMap::Shaped { .. }));
+        });
+    }
+
+    #[test]
+    fn record_array_construction_matches_vec_for_small_and_large_inputs() {
+        fn check<const N: usize>(keys: [&str; N]) {
+            let mut expected = BTreeMap::new();
+            let mut index = 0;
+            let fields = keys.map(|key| {
+                index += 1;
+                expected.insert(key, Value::Int(index));
+                (Arc::from(key), Value::Int(index))
+            });
+            let array = RecordMap::from(fields.clone());
+            let collected = RecordMap::from_name_values(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (Name::intern(key.as_ref()), value))
+                    .collect(),
+            );
+            assert!(array.iter().eq(expected.iter().map(|(key, value)| (*key, value))));
+            let (Some((array_shape, _)), Some((collected_shape, _))) =
+                (array.shared_identity(), collected.shared_identity())
+            else {
+                panic!("array and Vec must produce shaped records");
+            };
+            assert!(Arc::ptr_eq(array_shape, collected_shape));
+        }
+
+        SymbolOwner::new().with_current(|| {
+            check([]);
+            check(["type"]);
+            check(["xsh546-z", "xsh546-z"]);
+            check(["xsh546-z", "type", "xsh546-a", "xsh546-z", "exts", "type", "mime", "xsh546-a"]);
+            check(["mime", "xsh546-z", "type", "xsh546-a", "xsh546-z", "exts", "type", "mime", "xsh546-a"]);
         });
     }
 
