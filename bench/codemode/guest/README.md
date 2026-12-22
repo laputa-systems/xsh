@@ -105,6 +105,7 @@ unchanged until the archive is built. The guest has no mount of it.
 Each file uses a module stem as above and a `.xsh` suffix. Subdirectories,
 links, test files, the editable module and `solution.xsh` are refused.
 Each import must contain 1 to 32,768 bytes. The guest sets
-`XSH_MODULE_PATH=/modules` and the unprivileged account can read
+`XSH_MODULE_PATH=/modules:/work` so the checker can also resolve the
+other editable package. The unprivileged account can read
 those copies. Only the original pair can be returned. Grade it with
 fresh copies of the pinned modules outside the guest.
