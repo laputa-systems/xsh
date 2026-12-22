@@ -16277,11 +16277,15 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 evaluator.indexed_program = Some(Arc::clone(&program));
                 let span = Span::at(source_id, 0);
                 for step in 0..program.driver_step_count().unwrap() {
-                    evaluator.eval_indexed_driver_step(step, span).expect("checked driver step")
+                    let flow = evaluator.eval_indexed_driver_step(step, span).expect("checked driver step")
                         .unwrap_or_else(|error| panic!("force_frames={force_frames}, step={step}: {error:?}"));
+                    assert!(matches!(&flow, Some(crate::runtime::eval::Flow::Continue(_))),
+                        "force_frames={force_frames}, step={step}: {flow:?}");
                 }
                 assert!(evaluator.canonical_root_map_admissions.unwrap() >= 8, "test must execute canonical roots");
                 assert_eq!(evaluator.stdout, b"1 1 30 5 20 8 6 7\n", "force_frames={force_frames}");
+                assert!(evaluator.stderr.is_empty(),
+                    "force_frames={force_frames}: {}", String::from_utf8_lossy(&evaluator.stderr));
             }
         });
     }
