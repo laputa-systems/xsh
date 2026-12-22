@@ -990,7 +990,7 @@ impl DynamicLoadWorkspace {
         let text = sources.get(entry_id).expect("entry source exists").text();
         let symbols = self.program.symbol_owner().clone();
         let (mut builder, root, needs_workspace) = symbols.with_current(|| {
-            let parser = Parser::from_source(entry_id, text, symbols.clone());
+            let parser = Parser::from_source_for_preparation(entry_id, text, symbols.clone());
             let needs_workspace = parser.may_import_modules();
             let mut builder = if needs_workspace {
                 ArenaProgramBuilder::resume(self.program.clone())
