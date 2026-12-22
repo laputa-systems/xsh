@@ -558,7 +558,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     }
 
     if !options.exact_ids.is_empty() {
-        if let Some(TestCase::Invalid { id, message }) = cases.iter().find(|case| matches!(case, TestCase::Invalid { .. })) {
+        if let Some(TestCase::Invalid { id, message, .. }) = cases.iter().find(|case| matches!(case, TestCase::Invalid { .. })) {
             return test_input_error(format!("invalid selected native test module {id}:\n{message}"));
         }
         let available = cases.iter().map(TestCase::id).collect::<BTreeSet<_>>();
@@ -1016,26 +1016,22 @@ struct ParallelTestQueue {
 impl ParallelTestQueue {
     fn new(cases: Vec<TestCase>, jobs: usize) -> Self {
         let mut files: Vec<TestFileQueue> = Vec::new();
-        let mut current_file = None;
+        let mut file_indexes = BTreeMap::<String, usize>::new();
         for (index, case) in cases.into_iter().enumerate() {
-            let file = case
-                .id()
-                .split_once("::")
-                .map_or(case.id(), |(file, _)| file);
-            if current_file.as_deref() != Some(file) {
+            let file_index = if let Some(&file_index) = file_indexes.get(case.file()) {
+                file_index
+            } else {
+                let file_index = files.len();
+                file_indexes.insert(case.file().to_owned(), file_index);
                 files.push(TestFileQueue {
                     cases: VecDeque::new(),
                     active: 0,
                     ready: false,
                     priority: false,
                 });
-                current_file = Some(file.to_string());
-            }
-            files
-                .last_mut()
-                .expect("the current test file queue must exist")
-                .cases
-                .push_back((index, case));
+                file_index
+            };
+            files[file_index].cases.push_back((index, case));
         }
 
         for file in &mut files {
@@ -1102,7 +1098,7 @@ impl ParallelTestQueue {
 
 enum TestCase {
     Native(NativeTestCase),
-    Invalid { id: String, message: String },
+    Invalid { id: String, file: String, message: String },
 }
 
 impl TestCase {
@@ -1110,6 +1106,13 @@ impl TestCase {
         match self {
             Self::Native(case) => &case.id,
             Self::Invalid { id, .. } => id,
+        }
+    }
+
+    fn file(&self) -> &str {
+        match self {
+            Self::Native(case) => &case.file,
+            Self::Invalid { file, .. } => file,
         }
     }
 
@@ -1386,6 +1389,7 @@ fn discover_native_tests(
             Err(err) => {
                 reports[file_index] = Some(if exact_set_selects_file(&file_name, options) || test_id_matches(&file_name, options) {
                     vec![TestCase::Invalid {
+                        file: file_name.clone(),
                         id: file_name,
                         message: format!("failed to read test file: {err}"),
                     }]
@@ -1514,6 +1518,7 @@ fn discover_native_test_entry(
     if !entry.diagnostics.is_empty() {
         if test_file_matches(program, statements, &file_name, options) {
             cases.push(TestCase::Invalid {
+                file: file_name.clone(),
                 id: file_name,
                 message: DiagnosticRenderer::new()
                     .render(&entry.diagnostics, &workspace.sources),
@@ -1551,6 +1556,7 @@ fn discover_native_test_entry(
     if !top_level_errors.is_empty() {
         if test_file_matches(program, statements, &file_name, options) {
             cases.push(TestCase::Invalid {
+                file: file_name.clone(),
                 id: file_name,
                 message: DiagnosticRenderer::new()
                     .render(&top_level_errors, &workspace.sources),
@@ -1564,6 +1570,7 @@ fn discover_native_test_entry(
     if !checked.diagnostics.is_empty() {
         if test_file_matches(view.program(), statements, &file_name, options) {
             cases.push(TestCase::Invalid {
+                file: file_name.clone(),
                 id: file_name,
                 message: DiagnosticRenderer::new()
                     .render(&checked.diagnostics, &workspace.sources),
@@ -1608,6 +1615,7 @@ fn discover_native_test_entry(
                 DiagnosticRenderer::new().render(&[diagnostic], &workspace.sources);
             if test_id_matches(&file_name, options) {
                 cases.push(TestCase::Invalid {
+                    file: file_name.clone(),
                     id: file_name,
                     message,
                 });
@@ -1615,6 +1623,7 @@ fn discover_native_test_entry(
                 for (id, _, _) in matching_tests {
                     cases.push(TestCase::Invalid {
                         id,
+                        file: file_name.clone(),
                         message: message.clone(),
                     });
                 }
@@ -1632,7 +1641,7 @@ fn discover_native_test_entry(
                 has_ctx,
                 module_path: file.child_module_path.clone(),
             })),
-            Err(message) => cases.push(TestCase::Invalid { id, message }),
+            Err(message) => cases.push(TestCase::Invalid { id, file: file_name.clone(), message }),
         }
     }
     cases
@@ -2748,6 +2757,7 @@ mod tests {
     fn invalid_case(id: &str) -> TestCase {
         TestCase::Invalid {
             id: id.to_string(),
+            file: id.split_once("::").map_or(id, |(file, _)| file).to_owned(),
             message: String::new(),
         }
     }
@@ -3158,6 +3168,26 @@ mod tests {
         assert!(queue.take_next().is_none());
         queue.finish(1);
         assert_eq!(queue.take_next().unwrap().2.id(), "core/large.xsh::test_16");
+    }
+
+    #[test]
+    fn parallel_queue_keeps_interleaved_opaque_ids_in_their_source_files() {
+        let cases = [
+            ("a.xsh::a", "a.xsh"),
+            ("a.xsh::aa.xsh::p", "a.xsh::aa.xsh"),
+            ("a.xsh::b", "a.xsh"),
+        ].map(|(id, file)| TestCase::Invalid {
+            id: id.into(),
+            file: file.into(),
+            message: String::new(),
+        }).into();
+        let mut queue = ParallelTestQueue::new(cases, 16);
+        let first = queue.take_next().unwrap();
+        let second = queue.take_next().unwrap();
+        let third = queue.take_next().unwrap();
+        assert_eq!([first.0, second.0, third.0], [0, 1, 0]);
+        assert_eq!([first.1, second.1, third.1], [0, 1, 2]);
+        assert!(queue.take_next().is_none());
     }
 
     #[test]
