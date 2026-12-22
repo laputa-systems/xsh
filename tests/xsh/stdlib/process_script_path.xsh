@@ -75,6 +75,10 @@ print $loaded.observed
   assert (run.text "xsht" trace --trace-file $report $alias) == expected
 }
 
+type ModuleOriginEntry = {lookup: Str}
+type ModuleOriginCounts = {hit: Int, hit_checked: Int, miss: Int, rejected: Int, disabled: Int}
+type ModuleOriginReceipt = {entry: ModuleOriginEntry, modules: ModuleOriginCounts}
+
 test test_module_path_tracks_physical_defining_file { |ctx|
   let root = test.temp_dir(ctx, name: "module-origin")?.resolve()?
   let lib = fp"{root}/lib"
@@ -108,6 +112,7 @@ export pure own() -> Path? { module.path() }
   fp"{root}/asset.txt".write("wrong")
   let script = fp"{root}/entry.xsh"
   script.write(r"""use helper
+use alias as alias_probe
 type Origin = module {
   export pure own() -> Path?
   export pure nested_path() -> Path?
@@ -122,6 +127,7 @@ let dynamic = module.load(helper_file)?.require(Origin)?
 let alias = module.load(fp"{lib}/alias.xsh")?.require(Origin)?
 let raw = module.load(raw_file)?.require(Raw)?
 assert helper.own() == helper_file
+assert alias_probe.own() == helper_file
 assert dynamic.own() == helper_file
 assert alias.own() == helper_file
 assert helper.nested_path() == nested_file
@@ -140,7 +146,36 @@ print alias.data()?
   assert direct.stdout == "first\nfirst\nfirst\n", direct.stdout
   assert cold.stdout == direct.stdout, cold.stdout
   asset.write("second")
-  let warm = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=$cache ${ctx.xsh_bin} $script $lib
+  let receipt = fp"{root}/warm.jsonl"
+  let warm = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=$cache XSH_PREPARED_CACHE_RECEIPT=$receipt ${ctx.xsh_bin} $script $lib
   assert warm.status.exited_with(0), warm.stderr
   assert warm.stdout == "second\nsecond\nsecond\n", warm.stdout
+  let lines = receipt.read_lines()?
+  assert lines.len() == 1
+  let observed = json.decode(lines[0])?.require(ModuleOriginReceipt)?
+  assert observed.entry.lookup == "hit", lines[0]
+  let hits = observed.modules.hit + observed.modules.hit_checked
+  assert hits == 1, lines[0]
+  assert hits + observed.modules.miss + observed.modules.rejected + observed.modules.disabled == 2, lines[0]
+
+  let relative_output = fp"{root}/relative-origin.txt"
+  let relative = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, "./entry.xsh", lib], cwd: root, env: {XSH_MODULE_PATH: lib, XSH_PREPARED_CACHE: "off"}, stdout: relative_output)
+  assert process.run(relative)?.exited_with(0)
+  assert relative_output.read_text()? == warm.stdout
+}
+
+test test_module_path_is_null_for_non_file_sources { |ctx|
+  let root = test.temp_dir(ctx, name: "module-origin-fifo")?.resolve()?
+  let fifo = fp"{root}/script"
+  fs.mkfifo(fifo, 0o600)
+  let source = "assert module.path() == null\nprint \"non-file\"\n"
+  let drive = r"""printf %s "$1" > "$2" &
+"$0" "$2"
+status=$?
+wait
+exit "$status"
+"""
+  let output = run.capture --text --timeout=10s sh -c $drive ${ctx.xsh_bin} $source $fifo
+  assert output.status.exited_with(0), output.stderr
+  assert output.stdout == "non-file\n", output.stdout
 }
