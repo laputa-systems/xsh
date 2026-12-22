@@ -3457,7 +3457,15 @@ pub fn wait_managed(
     let mut cancellation = None;
     let mut exit_fd: Option<Option<OwnedFd>> = None;
     loop {
-        let outcome = waitpid_managed(child, mode)?;
+        let ending = child.group_id().is_some()
+            && !child.consumed
+            && cancelled_group_is_ending(cancellation.as_ref(), child.process_group());
+        let outcome = if ending {
+            drive_managed_input(child)?;
+            ChildWaitOutcome::StillRunning
+        } else {
+            waitpid_managed(child, mode)?
+        };
         match outcome {
             ChildWaitOutcome::StillRunning => {}
             ChildWaitOutcome::Stopped { .. } if mode == WaitMode::Script => {}
@@ -3494,6 +3502,10 @@ pub fn wait_managed(
         }
         check_cancellation(child.process_group(), &mut cancellation, policy);
         if child.duplex && child.discard_duplex_output() {
+            continue;
+        }
+        if ending {
+            std::thread::sleep(WAIT_POLL);
             continue;
         }
         let exit_fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.pid));
@@ -4331,6 +4343,7 @@ fn wait_children(
     let mut exit_fds: Option<Vec<Option<OwnedFd>>> = None;
     let mut remaining = children.len();
     while remaining > 0 {
+        let ending = cancelled_group_is_ending(cancellation.as_ref(), group);
         for started in children.iter_mut() {
             if segment_statuses[started.index].is_some() {
                 continue;
@@ -4341,6 +4354,9 @@ fn wait_children(
                     let _ = started.child.wait();
                 }
                 return Err(error);
+            }
+            if ending {
+                continue;
             }
             if let Some(status) = started.child.try_wait().map_err(map_wait_error)? {
                 started.input = None;
@@ -4376,6 +4392,10 @@ fn wait_children(
             return Err(RunError::new("timeout", "process pipeline timed out").with_status(status));
         }
         check_cancellation(group, &mut cancellation, policy);
+        if ending {
+            std::thread::sleep(WAIT_POLL);
+            continue;
+        }
         let exit_fds = exit_fds.get_or_insert_with(|| {
             children
                 .iter()
@@ -4567,6 +4587,14 @@ fn check_cancellation(
     policy: &mut dyn CancellationPolicy,
 ) {
     check_cancellation_with_identity(group, None, cancellation, policy);
+}
+
+/// Whether a signalled group still has members to stop. A caller leaves the
+/// group's leader unreaped meanwhile: a leader that exits on the signal can
+/// leave a descendant that ignores it, and once the leader is reaped the group
+/// id is no longer safe to signal. The grace period bounds the wait.
+fn cancelled_group_is_ending(cancellation: Option<&Cancellation>, group: ProcessGroup) -> bool {
+    cancellation.is_some_and(|state| !state.killed) && group_has_live_member(group.id())
 }
 
 fn check_cancellation_with_identity(
