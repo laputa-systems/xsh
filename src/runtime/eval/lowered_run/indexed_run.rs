@@ -85,7 +85,8 @@ mod work_list;
 
 pub(super) use assignments::lowered_shares_backing;
 use assignments::{
-    apply_indexed_assignment, checked_indexed_assignment, indexed_assignment_operand,
+    append_checked_local_record_list, apply_indexed_assignment, checked_indexed_assignment,
+    indexed_assignment_operand,
     indexed_assignment_takes_target, resolve_assign_index, apply_indexed_path_assignment,
 };
 pub(super) use calls::indexed_callable_identity;
