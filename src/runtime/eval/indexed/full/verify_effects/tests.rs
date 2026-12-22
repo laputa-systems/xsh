@@ -3066,7 +3066,7 @@ assert words(false) == ["a", "b"]
 fn producer_context_carrier_contracts_require_unique_consumers() {
     on_large_stack(|| {
         for fields in ["left: List[Str], right: List[Str]", "left: List[Str], right: List[Int]"] {
-            let source = format!("type Pair = {{{fields}}}\nlet pair = Pair(left: [], right: [])\nassert pair.left.is_empty()\nassert pair.right.is_empty()\n");
+            let source = format!("type Pair = {{{fields}, tag: Int}}\nlet pair = Pair(left: [], right: [], ...{{tag: 1}})\nassert pair.left.is_empty()\nassert pair.right.is_empty()\n");
             let mut program = fixture(&source);
             program.store.checked_expr_types.retain(|fact| fact.is_contract());
             FullVerifier::verify(&program).unwrap();
@@ -3335,9 +3335,9 @@ assert keep()? == p"."
 fn producer_context_carrier_hints_do_not_replace_consumer_contracts() {
     on_large_stack(|| {
         let mut program = fixture(r#"
-type Row = {items: List[Str]}
+type Row = {items: List[Str], tag: Int}
 pure alternate() -> Bool { false }
-pure keep() -> Result[Row] { Ok(Row(items: [])) }
+pure keep() -> Result[Row] { Ok(Row(items: [], ...{tag: 1})) }
 assert keep()?.items.is_empty()
 "#);
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -3369,9 +3369,9 @@ assert keep()?.items.is_empty()
         let error = FullVerifier::verify(&coordinated).unwrap_err();
         assert_eq!(error.message, "full IR contains an instruction or block not owned by the function body");
         let mut typed_items = fixture(r#"
-type Row = {items: List[Str]}
+type Row = {items: List[Str], tag: Int}
 pure alternate() -> Bool { false }
-pure keep() -> Result[Row] { Ok(Row(items: ["word"])) }
+pure keep() -> Result[Row] { Ok(Row(items: ["word"], ...{tag: 1})) }
 assert keep()?.items[0] == "word"
 "#);
         typed_items.store.checked_expr_types.retain(|fact| fact.is_contract());

@@ -4555,7 +4555,7 @@ pure ordered(files: List[File], other: File) -> List[File] {
 
     #[test]
     fn union_record_literal_fields_require_actual_children_sources_and_owners() {
-        let program = prepare("type Word = Union[Str, Path]\ntype Task = {tool: Str, args: List[Word]}\nproc foreign(root: Path) [] { let _ = root }\nproc build(root: Path, raw: List[Any], bad: Int, words: List[Word]) [process, error] {\n  let _ = raw\n  let _ = bad\n  let task = Task(tool: \"make\", args: [\"-C\", root, @words])\n  for word in task.args {\n    if word is Path { print f\"in {word}\"; continue }\n    print f\"word {word}\"\n  }\n}\nbuild(p\".\", [\"spare\"], 7, [\"all\"])\n");
+        let program = prepare("type Word = Union[Str, Path]\ntype Task = {tool: Str, args: List[Word], tag: Int}\nproc foreign(root: Path) [] { let _ = root }\nproc build(root: Path, raw: List[Any], bad: Int, words: List[Word]) [process, error] {\n  let _ = raw\n  let _ = bad\n  let task = Task(tool: \"make\", args: [\"-C\", root, @words], ...{tag: 1})\n  for word in task.args {\n    if word is Path { print f\"in {word}\"; continue }\n    print f\"word {word}\"\n  }\n}\nbuild(p\".\", [\"spare\"], 7, [\"all\"])\n");
         let _symbols = program.symbol_owner().enter();
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "build").unwrap();
         let foreign = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "foreign").unwrap();
