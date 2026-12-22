@@ -2,6 +2,7 @@ use super::decode::RecordEntryView;
 use super::schema::{ExprView, StmtView};
 use super::{ExecutableOwner, FullCallableContract, FullExecution, FullTag, PreparedInvocationBindings};
 use crate::runtime::eval::{IndexOperand, ScriptArgumentWord, ScriptArguments};
+use crate::modules::RuntimeOp;
 use crate::syntax::node::BinaryOp;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -47,6 +48,14 @@ impl InlineExpr {
         let depth = (self.0 & (SCALAR_CONTEXT - 1)).max(child.0 & (SCALAR_CONTEXT - 1));
         self.0 = depth | ((self.0 | child.0) & !(SCALAR_CONTEXT - 1));
     }
+}
+
+/// Module calls that only turn numbers, text and bytes into each other. They
+/// call nothing back and read no binding, so they can run where a value is due.
+fn converts_bytes(op: RuntimeOp) -> bool {
+    matches!(op, RuntimeOp::BytesConcat | RuntimeOp::BytesFromInts | RuntimeOp::BytesFromText
+        | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackFloat | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackSigned
+        | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackFloat | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackSigned)
 }
 
 impl FullExecution<'_> {
@@ -143,6 +152,12 @@ impl FullExecution<'_> {
                 child(receiver.raw())?;
                 for arg in args {
                     child(arg.ok()?.raw())?;
+                }
+                false
+            }
+            ExprView::ModuleCall { op, args, .. } if converts_bytes(op) => {
+                for arg in args {
+                    if let Some(arg) = arg.ok()? { child(arg.raw())?; }
                 }
                 false
             }

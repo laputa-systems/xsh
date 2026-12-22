@@ -4842,6 +4842,34 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
             }
+            FullTag::ExprModuleCall => {
+                let ExprView::ModuleCall { op, call_plan, args, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("module call tag has a typed call view")
+                };
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let Some(arg) = arg.map_err(|error| indexed_error(error, value_span))? else {
+                        values.push(None);
+                        continue;
+                    };
+                    match self.eval_inline_child(index, arg.raw(), value_span)? {
+                        InlineOperand::Value(value) => values.push(Some(value)),
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline module argument"),
+                    }
+                }
+                let values = super::super::NativeArgumentValues::new(values);
+                match self.evaluator.eval_indexed_module_call_values(op, values, value_span, call_plan.map(|plan| &**plan))? {
+                    ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
+                    ControlFlow::Break(value) => {
+                        self.complete_expression_escape(index, value)?;
+                        Ok(InlineOperand::Escaped)
+                    }
+                }
+            }
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
                 let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
@@ -12267,6 +12295,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             span,
         )? {
             if let Some(argument) = argument {
+                match self.eval_inline_expr(index, argument, span, 4)? {
+                    InlineOperand::Value(value) => {
+                        values.push(Some(value));
+                        position = next_position;
+                        continue;
+                    }
+                    InlineOperand::Escaped => return Ok(()),
+                    InlineOperand::Pending => {}
+                }
                 self.push_expr(
                     index,
                     argument,
