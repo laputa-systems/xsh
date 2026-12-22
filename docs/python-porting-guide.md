@@ -622,6 +622,14 @@ these lessons.
   (XSH-470), so keep a short insertion sort for medians. `f"{x:.2f}"` is
   rejected: use `Float.format` and pad with `:>N`. Build a multi-line
   string with a list and `join("\n")`.
+- **`is_file()` and `is_dir()` do not follow a final symlink.** Python's do, so a
+  direct translation rejects a tool or helper installed as a symlink. Compare
+  `path.kind(follow_symlinks: true)` with `"file"` or `"dir"`, and test it with
+  a symlinked fixture.
+- **`spawn` puts the child in its own process group.** The kernel stops a child
+  that then reads the terminal. Pass `same_group: true` to
+  `process.command_argv` for an interactive child, and type into a
+  pseudo-terminal in its test.
 - **`is_file()`, `is_dir()` and `is_symlink()` are strict.** Use `kind()` for
   missing paths. `Path.resolve()` of a missing path still fails (XSH-477).
 - **Do not branch on `Any == false`.** It failed the compile with
