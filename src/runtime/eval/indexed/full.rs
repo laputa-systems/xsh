@@ -5260,6 +5260,36 @@ impl<'a> FullFunctionView<'a> {
         })
     }
 
+    /// Local executable targets called or named as values by this body.
+    pub(in crate::runtime::eval) fn referenced_functions(&self) -> Result<Vec<usize>, IrVerifyError> {
+        let _symbols = self.program.symbol_owner().enter();
+        let execution = self.execution()?;
+        let decoder = execution.decoder();
+        let mut targets = Vec::new();
+        for instruction in self.program.store.function_instruction_range(self.index)? {
+            match self.program.store.tags[instruction] {
+                FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprFunctionRef => {}
+                _ => continue,
+            }
+            match decoder.decode_expression_view(instruction)? {
+                schema::ExprView::Call { function, .. } | schema::ExprView::DirectPureCall { function, .. } => {
+                    targets.push(function.id.index());
+                }
+                schema::ExprView::FunctionRef { function, kind } => {
+                    let key = match function {
+                        decode::FunctionNameView::Name(name) => LoweredFunctionKey::Name(name),
+                        decode::FunctionNameView::Qualified(name) => LoweredFunctionKey::Qualified(name),
+                    };
+                    if let Some(function) = self.program.function_view(key, kind)? {
+                        targets.push(function.index());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(targets)
+    }
+
     pub(in crate::runtime::eval) fn execution(&self) -> Result<FullExecution<'a>, IrVerifyError> {
         FullExecution::for_function(ProgramOwner::Borrowed(self.program), self.index)
     }

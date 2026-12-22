@@ -732,6 +732,61 @@ impl Evaluator {
         }
     }
 
+    /// Inspect only dependencies of the loaded callable, not other exports.
+    pub(in crate::runtime::eval) fn loaded_callable_reaches_foreign_stream(
+        &self, value: &LoweredValue, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let visited = std::cell::RefCell::new(rustc_hash::FxHashSet::default());
+        self.value_callable_reaches_foreign_stream(self.indexed_program.as_deref(), value, &visited, true, span)
+    }
+
+    fn value_callable_reaches_foreign_stream(
+        &self, context: Option<&FullProgram>, value: &LoweredValue,
+        visited: &std::cell::RefCell<rustc_hash::FxHashSet<(*const FullProgram, usize)>>,
+        loaded_only: bool, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let error = std::cell::RefCell::new(None);
+        let matched = lowered_reaches_callable(value, &|callable| {
+            if loaded_only && callable.module_generation().is_none() { return false; }
+            let value = Value::Callable(callable.clone());
+            let result = self.actual_callable_target(context, ValueView::Runtime(&value), span)
+                .and_then(|target| match target {
+                    Some(target) => self.function_reaches_foreign_stream(target.program, target.function, visited, span),
+                    None => Ok(false),
+                });
+            match result {
+                Ok(matched) => matched,
+                Err(failure) => { error.replace(Some(failure)); true }
+            }
+        });
+        error.into_inner().map_or(Ok(matched), Err)
+    }
+
+    fn function_reaches_foreign_stream(
+        &self, program: &FullProgram, function: usize,
+        visited: &std::cell::RefCell<rustc_hash::FxHashSet<(*const FullProgram, usize)>>,
+        span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let _symbols = program.symbol_owner().enter();
+        let mut pending = vec![function];
+        while let Some(function) = pending.pop() {
+            if !visited.borrow_mut().insert((program, function)) { continue; }
+            let view = program.function_view_at(function).ok_or_else(|| RuntimeError::new("indexed-ir", "capture target is absent").with_span(span))?;
+            let header = view.header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
+            for capture in &header.captures {
+                let Some(identity) = &capture.runtime_identity else { continue; };
+                let Some(binding) = self.binding_by_identity(identity) else { continue; };
+                if self.holds_foreign_stream(&binding.value)
+                    || self.value_callable_reaches_foreign_stream(Some(program), &binding.value, visited, false, span)?
+                {
+                    return Ok(true);
+                }
+            }
+            pending.extend(view.referenced_functions().map_err(|error| super::indexed_run::indexed_error(error, span))?);
+        }
+        Ok(false)
+    }
+
     fn runtime_value_holds_foreign_stream(&self, value: &Value) -> bool {
         match value {
             Value::Stream(stream) => !self.owns_stream(stream),

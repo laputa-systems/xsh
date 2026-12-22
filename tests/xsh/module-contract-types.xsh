@@ -291,6 +291,55 @@ match raw.require(Failed) {
   assert output.stdout == "Boxed refused true\nFailed refused true\n", output.stdout
 }
 
+test test_loaded_contract_refuses_callable_reaching_foreign_stream { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-callable-stream")?
+  fp"{root}/held.xsh".write("""##! Callables reaching loaded streams.
+stream ints() [] -> Stream[Int] { yield 1; yield 2 }
+let held = ints()
+## Pull a foreign stream directly.
+export proc direct() -> Int {
+  var n = 0
+  for x in held { n += x }
+  n
+}
+proc helper() [] -> Int { direct() }
+## Pull through an ordinary call.
+export proc indirect() -> Int { helper() }
+## A callable value export.
+export let alias = helper
+## Make a stream in the calling evaluator.
+export proc own() -> Int {
+  var n = 0
+  for x in ints() { n += x }
+  n
+}
+## Unrelated export.
+export pure safe() -> Int { 7 }
+""")
+  let source = r"""type Direct = module { export proc direct() -> Int }
+type Indirect = module { export proc indirect() -> Int }
+type Alias = module { export let alias: proc() -> Int }
+type Own = module { export proc own() -> Int }
+type Safe = module { export pure safe() -> Int }
+let raw = module.load(Path(args[0]))?
+assert raw.require(Own)?.own() == 3
+assert raw.require(Safe)?.safe() == 7
+match raw.require(Direct) {
+  Ok(_) => print "direct accepted"
+  Err(error) => { assert error is MismatchedExport; assert "direct" in error.message; assert "a stream cannot leave the evaluator" in error.message; print "direct refused" }
+}
+match raw.require(Indirect) {
+  Ok(_) => print "indirect accepted"
+  Err(error) => { assert error is MismatchedExport; assert "indirect" in error.message; assert "a stream cannot leave the evaluator" in error.message; print "indirect refused" }
+}
+match raw.require(Alias) {
+  Ok(_) => print "alias accepted"
+  Err(error) => { assert error is MismatchedExport; assert "alias" in error.message; assert "a stream cannot leave the evaluator" in error.message; print "alias refused" }
+}
+"""
+  expect_cached_and_uncached(ctx, source, root, [f"{root}/held.xsh"], "direct refused\nindirect refused\nalias refused\n")
+}
+
 test test_require_refuses_a_host_stream_with_no_item_contract { |ctx|
   let root = test.temp_dir(ctx, name: "contract-stream-host")?
   fp"{root}/files.xsh".write(FILES)
