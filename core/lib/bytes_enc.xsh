@@ -169,7 +169,8 @@ pure decode_with_symbols(data: Bytes, kind: Str, ignore: Bool, symbols: List[Int
       }
       let value = symbols[byte]
       if value < 0 {
-        continue when ignore
+        # GNU's Z85 garbage filter retains NUL; the decoder rejects it.
+        continue when ignore and (byte != 0 or kind != "z85")
         valid = false
         break
       }
