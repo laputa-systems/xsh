@@ -4,6 +4,27 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Owner direction, 2026-12-22: what XSH takes from Blood.** Blood is a young language with
+effect handlers, generational references and a query-based compiler. Approved, in this order:
+
+1. **Exhaustive model checking as a library.** Done for the first consumer:
+   [iac #28](https://github.com/joshuarli/iac/pull/28) gives its three cloud models one shared search in
+   plain XSH (`tests/support/explore.xsh`). Buildlib's BLIB-23 is the second. Move it to a shared
+   place only when both use it.
+2. **Profile the checker before designing anything.** Done. Lowering shared modules again for every
+   root takes 79% of a whole-tree check, and records nobody reads again hold the memory: XSH-572,
+   XSH-573, XSH-574. A query engine is not justified. Reusing the results of tests without host
+   effects is dropped: in Stuff, 574 such tests take 24.5 of 3,646 seconds of test time (0.7%). The
+   profile found host operations that the effect table does not know: XSH-575.
+3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
+   rewriting real Stuff tests with them saved too little.
+
+The same work found XSH-568 to XSH-571.
+
+Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
+Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
+and a compiler rewrite. All of it stays within the feature freeze below.
+
 **Owner direction, 2026-12-19: shared filesystem engine, next after ish merges.**
 One native filesystem engine in XSH serves `xshi`, usr's `sweep` and Laputa. It ranks
 above new language features and is an approved exception to the feature freeze below.
@@ -1750,9 +1771,9 @@ These come from the campaign but are language design, each needing its own RFC:
   consumes-resource and observes-identity, which decide whether reordering,
   elimination, fusion, parallelization and allocation placement are legal.
   `xsh-registry` and the Lean effect definitions are the starting point.
-  Language-level effect handlers are
-  [XSH-530](rfc/XSH-530-host-effect-handlers.md), and their lowering is part
-  of this IR's design.
+  Language-level effect handlers were
+  [rejected](rfc/XSH-530-host-effect-handlers.md#consumer-gate-result-2026-12-22)
+  for lack of a consumer. The IR should not rule them out.
 - **Capabilities, not only effects.** An effect says what kind of operation code
   may perform; a capability says which authority it holds. Move toward code
   whose authority comes from the resources passed to it (`FsRoot`, `FsLock`,
