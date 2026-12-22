@@ -4578,6 +4578,7 @@ impl FullProgram {
             decoder.verify_checked_expression_facts()?;
             decoder.verify_callable_slot_initializers()?;
             decoder.verify_temporary_driver_slot_types()?;
+            decoder.verify_driver_pattern_bindings()?;
         }
         decoder.copy_in_place_marks_into(in_place_marks)?;
         Ok(registered_import)
@@ -23257,6 +23258,7 @@ impl FullVerifier {
         }
         producer_index.verify_callable_facts(store, &tables)?;
         let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
+        producer_index.verify_driver_pattern_bindings(store, &tables)?;
         let immediate = immediate_rows(store, &mut in_place_marks)?;
         let mut proof = Some((in_place_marks.in_place, immediate));
         let marks = store.in_place.get_or_init(|| {

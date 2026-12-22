@@ -2247,21 +2247,7 @@ impl GroundProducerIndex {
         proof.budget.charge(store.checked_call_targets.len() + self.owners.len())?;
         let proof = RefCell::new(proof);
         for (owner, evidence) in self.owners.iter() {
-            let driver = super::super::driver_owner_index(owner);
-            let mut decoder = match driver {
-                Some(step) => decoder_for_driver_step(store, step)?,
-                None => decoder_for_function(store, function_index(owner)?)?,
-            };
-            if decoder.owner != owner || decoder.instruction_range != evidence.range {
-                return Err(IrVerifyError::new("callable fact owner disagrees with its structural proof"));
-            }
-            tables.share(&mut decoder);
-            decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner, range: evidence.range.clone(), parents: &evidence.parents, statements: &evidence.statements, children: &evidence.children, siblings: &evidence.siblings });
-            decoder.producer_prefix = self.prefix_context(owner, &decoder.instruction_range)?;
-            decoder.producer_demand = self.demand;
-            decoder.function_signature_index.clone_from(&self.function_signatures);
-            *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
-            decoder.prepared_constant_work.set(evidence.prepared_constant_work);
+            let decoder = self.published_owner_decoder(owner, evidence, store, tables)?;
             decoder.verify_checked_expression_facts_with_producers(
                 &mut |instruction, slot, expected| proof.borrow_mut().stream_read_matches_type(&decoder, instruction, slot, expected),
                 &mut |instruction| proof.borrow_mut().queue_receiver_type(&decoder, instruction),
@@ -2275,9 +2261,35 @@ impl GroundProducerIndex {
                 decoder.verify_typed_callee_signature(callee.raw() as usize, signature.id)?;
             }
             decoder.verify_callable_slot_initializers()?;
-            if driver.is_some() { decoder.verify_temporary_driver_slot_types()?; }
+            decoder.verify_temporary_driver_slot_types()?;
         }
         Ok(())
+    }
+
+    pub(in crate::runtime::eval::indexed::full) fn verify_driver_pattern_bindings<'a>(&'a self, store: &'a FullStore, tables: &'a super::super::VerificationTables<'a>) -> Result<(), IrVerifyError> {
+        if self.demand == crate::runtime::eval::ProducerDemand::Absent { return Ok(()); }
+        for (owner, evidence) in self.owners.iter().filter(|(owner, _)| super::super::driver_owner_index(*owner).is_some()) {
+            self.published_owner_decoder(owner, evidence, store, tables)?.verify_driver_pattern_bindings()?;
+        }
+        Ok(())
+    }
+
+    fn published_owner_decoder<'a>(&'a self, owner: u32, evidence: &'a ProducerOwner, store: &'a FullStore, tables: &'a super::super::VerificationTables<'a>) -> Result<FullDecoder<'a>, IrVerifyError> {
+        let mut decoder = match super::super::driver_owner_index(owner) {
+            Some(step) => decoder_for_driver_step(store, step)?,
+            None => decoder_for_function(store, function_index(owner)?)?,
+        };
+        if decoder.owner != owner || decoder.instruction_range != evidence.range {
+            return Err(IrVerifyError::new("callable fact owner disagrees with its structural proof"));
+        }
+        tables.share(&mut decoder);
+        decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner, range: evidence.range.clone(), parents: &evidence.parents, statements: &evidence.statements, children: &evidence.children, siblings: &evidence.siblings });
+        decoder.producer_prefix = self.prefix_context(owner, &decoder.instruction_range)?;
+        decoder.producer_demand = self.demand;
+        decoder.function_signature_index.clone_from(&self.function_signatures);
+        *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
+        decoder.prepared_constant_work.set(evidence.prepared_constant_work);
+        Ok(decoder)
     }
 
     pub(super) fn scheme_return_analysis(&self, function: IrFunctionId) -> Result<Rc<super::super::IndexedReturnAnalysis>, IrVerifyError> {
