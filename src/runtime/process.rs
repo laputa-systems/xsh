@@ -5,7 +5,6 @@ use crate::runtime::spawn::{WaitEvent, wait4};
 use crate::runtime::value::{ErrorContext, RunError, Value};
 use rustc_hash::FxHashMap;
 use rustix::{event as revent, fs as rfs, io as rio, process as rprocess, stdio, termios};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
@@ -4772,18 +4771,6 @@ fn managed_stdio(stdio: ManagedStdio) -> ChildStdio {
     }
 }
 
-thread_local! {
-    #[allow(clippy::type_complexity)]
-    static EXECUTABLE_CACHE: RefCell<FxHashMap<(Vec<u8>, Vec<u8>), PathBuf>> =
-        RefCell::new(FxHashMap::default());
-}
-
-/// Forgets the executables this thread found on `PATH`, so its next lookups
-/// see executables added since, as a new thread would.
-pub(crate) fn forget_executable_lookups() {
-    EXECUTABLE_CACHE.with(|c| c.borrow_mut().clear());
-}
-
 fn invocation_program(invocation: &ProcessInvocation) -> Result<PathBuf, RunError> {
     match invocation.rooted_executable {
         Some(_) => Ok(path_from_target(&invocation.target)),
@@ -4813,37 +4800,24 @@ pub fn resolve_executable(invocation: &ProcessInvocation) -> Result<PathBuf, Run
     let Some(path_bytes) = invocation.env.get(b"PATH".as_slice()) else {
         return Err(missing_executable(&invocation.target));
     };
-    let cache_key = (path_bytes.clone(), invocation.target.clone());
-    if let Some(cached) = EXECUTABLE_CACHE.with(|c| c.borrow().get(&cache_key).cloned()) {
-        if validate_executable(&cached).is_ok() {
-            return Ok(cached);
-        }
-        EXECUTABLE_CACHE.with(|c| c.borrow_mut().remove(&cache_key));
-    }
-
+    // Search in order every time: both the cwd and the contents of earlier
+    // PATH entries can change while a previously selected program still exists.
+    let target = OsStr::from_bytes(&invocation.target);
     let mut found_non_executable = false;
-    {
-        let path_env = os_string_from_bytes(path_bytes);
-        for dir in std::env::split_paths(&path_env) {
-            let base = if dir.as_os_str().is_empty() {
-                invocation.cwd.clone()
-            } else if dir.is_absolute() {
-                dir
-            } else {
-                invocation.cwd.join(dir)
-            };
-            let candidate = base.join(os_string_from_bytes(&invocation.target));
-            match validate_executable(&candidate) {
-                Ok(()) => {
-                    EXECUTABLE_CACHE.with(|c| {
-                        c.borrow_mut().insert(cache_key, candidate.clone());
-                    });
-                    return Ok(candidate);
-                }
-                Err(error) if error.kind == "not-executable" => found_non_executable = true,
-                Err(error) if error.kind == "permission-denied" => found_non_executable = true,
-                Err(_) => {}
-            }
+    for dir in std::env::split_paths(OsStr::from_bytes(path_bytes)) {
+        let base = if dir.as_os_str().is_empty() {
+            invocation.cwd.clone()
+        } else if dir.is_absolute() {
+            dir
+        } else {
+            invocation.cwd.join(dir)
+        };
+        let candidate = base.join(target);
+        match validate_executable(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind == "not-executable" => found_non_executable = true,
+            Err(error) if error.kind == "permission-denied" => found_non_executable = true,
+            Err(_) => {}
         }
     }
 
