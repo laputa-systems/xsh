@@ -174,6 +174,22 @@ private def captureCases : List Case :=
       some (.expression "try { input? }")⟩
   ]
 
+private def unitFallbackCases : List Case :=
+  let unit : Ty := .primitive .unit
+  let int : Ty := .primitive .integer
+  let error : Ty := .primitive .error
+  let result (value : Ty) := .result value error
+  [
+    ⟨"handler-unit-mismatched-tail", .fallback (result unit) (.handler (.explicit 1) int),
+      "pure data() -> Result[Unit] { Ok() }\nlet selected = data() ?? { |_| 1 }", none⟩,
+    ⟨"handler-unit-matching-tail", .fallback (result unit) (.handler (.explicit 1) unit),
+      "pure data() -> Result[Unit] { Ok() }\nlet selected = data() ?? { |_| let _ = 1 }", none⟩,
+    ⟨"handler-wrapped-unit-mismatched-tail", .fallback (result (result unit)) (.handler (.explicit 1) int),
+      "pure data() -> Result[Result[Unit]] { Ok(Ok()) }\nlet selected = data() ?? { |_| 1 }", none⟩,
+    ⟨"handler-wrapped-unit-matching-tail", .fallback (result (result unit)) (.handler (.explicit 1) (result unit)),
+      "pure data() -> Result[Result[Unit]] { Ok(Ok()) }\nlet selected = data() ?? { |_| Ok() }", none⟩
+  ]
+
 def spelling : Ty → Option String
   | .primitive .integer => some "Int"
   | .primitive .boolean => some "Bool"
@@ -195,7 +211,7 @@ def observed (c : Case) : Option (String × Option Ty) :=
 
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type"
-  for c in cases ++ retryCases ++ retrySelectionCases ++ captureCases do
+  for c in cases ++ retryCases ++ retrySelectionCases ++ captureCases ++ unitFallbackCases do
     let errors := c.check.judgment.diagnostics.map Diagnostic.code
     let (expression, type) ← match observed c with
       | none => pure ("-", "-")
