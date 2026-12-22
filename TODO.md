@@ -298,15 +298,6 @@ if true {
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-520 · P2 · A stream timeout can wait forever for a regrouped stopped producer
-
-- **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `process_timeout_watch_loop` and `ProcessStream::reap_timeout_child`
-- **Problem:** A producer can leave its launch group, emit one row and stop. When the loop asks for another row, the timeout watcher treats a missing group as successful termination and skips the direct kill, so timeout reaping polls indefinitely. This precedes XSH-256 and is unproven in a live run.
-- **Recommendation:** Exercise a regrouped stopped producer under an outer watchdog. Use checked direct signaling and bounded cleanup with late reaping on timeout.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-522 · P2 · Managed cancellation and escalation can miss regrouped children
 
 - **Area:** Runtime, process cancellation
