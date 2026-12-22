@@ -507,15 +507,6 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-377 · P3 · An unannotated value export built from a schema-typed binding through a list or a join skips the contract comparison
-
-- **Area:** Sema, modules
-- **Where:** `value_export_contracts` in src/sema/check
-- **Problem:** With `let h: hs.H = {f: keep}`, `export let ul = [h]` against `ul: List[hs.G]` and `export let uj = if true { h } else { mk() }` against `uj: hs.G` are accepted statically while `.require` refuses. The direct forms (`ua = h`, a call result, a field, a record) were fixed in lane 95; the binding's schema expectation is not carried through a list literal or a join. Master behaves the same.
-- **Recommendation:** Carry the binding's schema expectation through list literals and joins when deriving an unannotated export's contract.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-382 · P3 · Check inferred callable parameters passed to utils.cache
 
 - **Area:** sema
