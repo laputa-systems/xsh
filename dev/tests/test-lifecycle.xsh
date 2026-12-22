@@ -484,6 +484,7 @@ match docker.run_internal(ctx, "dist", false, []) {{
       PATH: tools,
       CARGO_HOME: cargo_home,
       XSH_MODULE_PATH: fp"{repository}/dev",
+      XSH_LIBC: "musl",
       XSH_TEST_IMAGE: "",
       XSH_TEST_IMAGE_BUILD: "0",
     },

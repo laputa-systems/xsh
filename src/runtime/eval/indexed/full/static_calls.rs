@@ -97,6 +97,30 @@ impl FullExecution<'_> {
         Ok(site.get_or_init(|| call))
     }
 
+    /// Whether a call that runs on frames, or `?` on one, names a leaf of
+    /// this program with nothing to instantiate or convert first, and has
+    /// every argument in place: an argument that waits for frames would leave
+    /// the ones before it evaluated twice.
+    pub(super) fn calls_leaf(&self, instruction: u32) -> bool {
+        let store = self.store();
+        let call = match store.tags.get(instruction as usize) {
+            Some(FullTag::ExprTry) => store.payload(store.data[instruction as usize].range()).ok()
+                .and_then(|words| words.first().copied()),
+            _ => Some(instruction),
+        };
+        let Some(call) = call.filter(|&call| store.tags.get(call as usize).is_some_and(|tag| tag.is_static_call())) else { return false };
+        self.static_call(call).is_ok_and(|site| {
+            !site.generic && site.script_main.is_none() && site.kind != CallableKind::Stream
+                && matches!(site.target, StaticCallTarget::Program(target) if self.program().leaf_row(target).is_some())
+                && site.arguments.iter().all(|argument| match argument {
+                    StaticArgument::Default(_) => true,
+                    StaticArgument::DynamicDefault(_) => false,
+                    StaticArgument::Expression { instruction, .. } => self.is_in_place(*instruction)
+                        || store.tags.get(*instruction as usize).is_some_and(|tag| tag.is_eager_atom() && *tag != FullTag::ExprParam),
+                })
+        })
+    }
+
     pub(super) fn call_runs_on_frames(&self, instruction: u32) -> bool {
         let store = self.store();
         match store.tags.get(instruction as usize) {

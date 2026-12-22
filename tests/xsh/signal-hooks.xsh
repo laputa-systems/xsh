@@ -82,9 +82,10 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
 """,
   )
 
+  let xsh = fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}"
   let command = process.command_argv(
-    ctx.xsh_bin,
-    [ctx.xsh_bin, child_script, ready],
+    xsh,
+    [xsh, child_script, ready],
     root,
     {},
     b"",

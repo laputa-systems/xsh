@@ -397,6 +397,12 @@ The rules live in code, and `xsht api` prints them:
   the replay files.
 - `xsht api record:TestContext`: the fields of `ctx`.
 
+A child that needs the `test` module, `TestContext`, test fakes, or fixture
+environment overrides must run the `xsh` named by `XSH_TEST_XSH_BIN` when the
+dist lane sets it, because the shipped `ctx.xsh_bin` has no native-test seams;
+every other child runs `ctx.xsh_bin`, which is also the fallback when the
+variable is unset.
+
 `crates/xsh-registry/tests/standard_module_contracts.rs` fails when one of
 those contracts loses a rule, and the declaration syntax is the
 `test_declaration` production of

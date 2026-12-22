@@ -18,7 +18,7 @@ type Scene = {
 
 # Runs the applet with fixture name databases, so a port or address never
 # turns into a name the host's own files happen to define.
-proc run_ss(ctx: TestContext, args: List[Str], hosts_text: Str, services_text: Str) [fs, process, error] -> Result[Ran, Error] {
+proc run_ss(ctx: TestContext, args: List[Str], hosts_text: Str, services_text: Str) [fs, process, env, error] -> Result[Ran, Error] {
   let root = test.temp_dir(ctx, name: "ss")?
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
@@ -27,14 +27,15 @@ proc run_ss(ctx: TestContext, args: List[Str], hosts_text: Str, services_text: S
   hosts.write(hosts_text)
   services.write(services_text)
   let script = fp"{ctx.core_dir}/ss.xsh"
-  let argv = [ctx.xsh_bin.display(), script.display()].extend(args)
+  let xsh = if hosts_text == "" and services_text == "" { ctx.xsh_bin } else { fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}" }
+  let argv = [xsh.display(), script.display()].extend(args)
   let variables = {LC_ALL: "C", XSH_EXECUTION_PHRASE: "", XSH_HOSTS_FILE: hosts.display(), XSH_SERVICES_FILE: services.display(), XSH_PROTOCOLS_FILE: services.display()}
-  let plan = process.command_argv(ctx.xsh_bin, argv, root, variables, b"", out, err, timeout: 30s)
+  let plan = process.command_argv(xsh, argv, root, variables, b"", out, err, timeout: 30s)
   let status = process.run(plan)?
   Ok({status: status.shell_code()?, stdout: out.read_text()?, stderr: err.read_text()?})
 }
 
-proc ss(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran, Error] {
+proc ss(ctx: TestContext, args: List[Str]) [fs, process, env, error] -> Result[Ran, Error] {
   run_ss(ctx, args, "", "")
 }
 
@@ -78,7 +79,7 @@ pure has(text: Str, part: Str) -> Bool {
   text.find(part) != null
 }
 
-proc filter_lines(ctx: TestContext, words: List[Str]) [fs, process, error] -> Result[List[Str], Error] {
+proc filter_lines(ctx: TestContext, words: List[Str]) [fs, process, env, error] -> Result[List[Str], Error] {
   let ran = ss(ctx, ["-tanH"].extend(words))?
   assert ran.status == 0, ran.stderr
   Ok(ran.stdout.lines())
@@ -86,7 +87,7 @@ proc filter_lines(ctx: TestContext, words: List[Str]) [fs, process, error] -> Re
 
 # Count only this scene's TCP endpoints. IPv4 and IPv6 listeners can share
 # a numeric port, and the test runner shares its network namespace.
-proc rows(ctx: TestContext, scene: Scene, words: List[Str]) [fs, process, error] -> Result[Int, Error] {
+proc rows(ctx: TestContext, scene: Scene, words: List[Str]) [fs, process, env, error] -> Result[Int, Error] {
   let lines = filter_lines(ctx, words)?
   let a = f"127.0.0.1:{scene.a}"
   let ca = f"127.0.0.1:{scene.ca}"
