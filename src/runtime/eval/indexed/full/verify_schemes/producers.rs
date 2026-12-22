@@ -6498,8 +6498,20 @@ impl<'a> ProducerProof<'a> {
                     {
                         return self.binding_slot(owner, binding, slot, declared);
                     }
+                    // A null test on `r.f` narrows the read `r`, but the consumer may still take the
+                    // record as it was stored. The narrowing then proves nothing the consumer needs,
+                    // and the writers never promised it, so they answer for the stored type instead.
                     if matches!(expected.as_ref(), Type::Record(_))
-                        && self.index.owners[&owner].writers.get(&binding).is_some_and(|writers| writers.len() > 1)
+                        && let Some(narrowed) = &actual
+                        && narrowed.as_ref() != expected.as_ref()
+                        && let Some(stored) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
+                        && stored.as_ref() != narrowed.as_ref()
+                        && stored.matches_expected(&expected)
+                    {
+                        return self.binding_slot(owner, binding, slot, stored);
+                    }
+                    if matches!(expected.as_ref(), Type::Record(_))
+                        && let Some(writers) = self.index.owners[&owner].writers.get(&binding).map(Vec::len).filter(|writers| *writers > 0)
                         && let Some(stored) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
                         && !same_type(&stored, &expected)
                     {
@@ -6507,6 +6519,8 @@ impl<'a> ProducerProof<'a> {
                         if !decoder.checked_declared_type_matches_narrowed_fact_with_optional_proof((slot, Vec::new()), &stored, &expected,
                             &mut |target, payload, charge| index.owners[&decoder.owner].optional_path_read_is_narrowed(&decoder, instruction, target, payload, binding, decoder.producer_prefix.as_ref(), None, charge),
                             &mut |amount| self.budget.charge(amount))? {
+                            // A single writer can still establish the narrowed type itself.
+                            if writers == 1 { return self.binding_slot(owner, binding, slot, actual.unwrap_or(expected)); }
                             return Err(IrVerifyError::new("ground producer read has no authenticated narrowed storage view"));
                         }
                         return self.binding_slot(owner, binding, slot, stored);
