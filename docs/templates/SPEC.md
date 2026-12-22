@@ -1134,9 +1134,8 @@ satisfies no such entry. A stream cannot leave the evaluator that runs it, and
 `module.load` runs the module in its own evaluator: `.require` on a loaded
 module refuses every value entry that holds a stream in a field, an item, a
 map value, a tag payload, either arm of a `Result`, or an error payload, and
-says so for that entry. A stream a callable reaches through a capture or a
-module binding does not appear in the callable's type, so `.require` does not
-find it; a call that pulls the stream outside the module fails. Loading the same file again returns the same exports
+says so for that entry, including a stream reached through a loaded callable's
+captures or through the functions it calls or names. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of
