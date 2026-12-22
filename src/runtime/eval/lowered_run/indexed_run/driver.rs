@@ -574,7 +574,7 @@ impl Evaluator {
     // lexical binding belonging to this live frame or report its refresh fault.
     fn canonical_root_map(
         &self, slots: &[LoweredValue], slot: usize, span: Span,
-    ) -> Result<&LoweredValue, RuntimeError> {
+    ) -> Result<(&crate::runtime::eval::RuntimeBindingIdentity, &LoweredValue), RuntimeError> {
         use crate::runtime::eval::RootRefreshFault;
         let invalid = || RuntimeError::new("indexed-ir", "canonical map slot has no live root binding").with_span(span);
         if !matches!(slots.get(slot), Some(LoweredValue::CanonicalMapSlot)) { return Err(invalid()); }
@@ -589,7 +589,7 @@ impl Evaluator {
         } else {
             self.binding_values.get_index_of(&binding.identity)
         };
-        let (_, stored) = handle.and_then(|handle| self.binding_values.get_index(handle))
+        let (identity, stored) = handle.and_then(|handle| self.binding_values.get_index(handle))
             .filter(|(identity, _)| *identity == &binding.identity)
             .ok_or_else(|| RootRefreshFault::Missing.error(binding, span))?;
         if root.scope_revision != self.scope_write_revision || stored.revision != binding.write_revision {
@@ -600,7 +600,19 @@ impl Evaluator {
                 revision: stored.revision, actual: stored.value.type_name(),
             }.error(binding, span));
         }
-        Ok(&stored.value)
+        Ok((identity, &stored.value))
+    }
+
+    fn own_canonical_map_projection(
+        &self, identity: &crate::runtime::eval::RuntimeBindingIdentity, mut value: LoweredValue,
+    ) -> LoweredValue {
+        // As in binding_by_identity, no graph row means that the stored
+        // payload has no internal callable owners to promote. Do not walk
+        // unrelated entries merely to establish that again.
+        if self.binding_values.graph.contains_key(identity) {
+            self.promote_lowered_binding_value(&mut value);
+        }
+        value
     }
 
     /// A point index owns only the selected entry, not an externalized
@@ -608,11 +620,10 @@ impl Evaluator {
     pub(super) fn read_canonical_map_entry(
         &self, slots: &[LoweredValue], slot: usize, key: &LoweredValue, span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
-        let map = self.canonical_root_map(slots, slot, span)?;
-        let mut selected = crate::runtime::eval::lowered_ops::lowered_index_borrowed(map, key, span)
+        let (identity, map) = self.canonical_root_map(slots, slot, span)?;
+        let selected = crate::runtime::eval::lowered_ops::lowered_index_borrowed(map, key, span)
             .expect("canonical root map has a borrowed index")?;
-        self.promote_lowered_binding_value(&mut selected);
-        Ok(selected)
+        Ok(self.own_canonical_map_projection(identity, selected))
     }
 
     /// Whole-value reads are snapshot boundaries. Materialize a map in the
@@ -621,9 +632,8 @@ impl Evaluator {
     pub(super) fn snapshot_canonical_map_slot(
         &self, slots: &[LoweredValue], slot: usize, span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
-        let mut snapshot = self.canonical_root_map(slots, slot, span)?.clone();
-        self.promote_lowered_binding_value(&mut snapshot);
-        Ok(snapshot)
+        let (identity, map) = self.canonical_root_map(slots, slot, span)?;
+        Ok(self.own_canonical_map_projection(identity, map.clone()))
     }
 
     /// A predicate observes the map while keeping all stored callable owners
@@ -632,7 +642,7 @@ impl Evaluator {
         &self, slots: &[LoweredValue], slot: usize, needle: &LoweredValue, span: Span,
     ) -> Result<bool, RuntimeError> {
         let value = if matches!(slots[slot], LoweredValue::CanonicalMapSlot) {
-            self.canonical_root_map(slots, slot, span)?
+            self.canonical_root_map(slots, slot, span)?.1
         } else {
             &slots[slot]
         };
@@ -643,7 +653,7 @@ impl Evaluator {
         &self, slots: &[LoweredValue], slot: usize, other: &LoweredValue, span: Span,
     ) -> Result<bool, RuntimeError> {
         let value = if matches!(slots[slot], LoweredValue::CanonicalMapSlot) {
-            self.canonical_root_map(slots, slot, span)?
+            self.canonical_root_map(slots, slot, span)?.1
         } else {
             &slots[slot]
         };
@@ -699,7 +709,7 @@ impl Evaluator {
     ) -> Result<(), RuntimeError> {
         use crate::runtime::eval::{BindingTargets, ResourceTransferWorklist, apply_map_edge_edits, prepare_map_edge_edits};
         use super::super::module_utils::{internal_map_entry_namespaces, internalize_lowered_binding_value, retain_map_edit_external_leases};
-        let LoweredValue::Map(map) = self.canonical_root_map(slots, slot, span)? else {
+        let (_, LoweredValue::Map(map)) = self.canonical_root_map(slots, slot, span)? else {
             unreachable!("root map location resolved to a map");
         };
         crate::runtime::eval::lowered_ops::require_lowered_map_key_domain(map, key.as_ref(), span)?;
