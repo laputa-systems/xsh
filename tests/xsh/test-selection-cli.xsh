@@ -421,7 +421,7 @@ test test_runner_admits_another_file_while_one_file_is_at_its_active_limit { |ct
   assert ninth is Err(_), "the hot file must not exceed its active limit"
 }
 """
-  let root = project(ctx, {"hot.xsh": hot, "cold.xsh": cold})?
+  let root = project(ctx, {"same::a-hot.xsh": hot, "same::z-cold.xsh": cold})?
   fp"{root}/markers".mkdir()
   let output = invoke(ctx, root, ["--jobs", "16", "--timeout", "10s"], timeout: 15s)?
   assert output.status.exited_with(0), output.stdout + output.stderr
