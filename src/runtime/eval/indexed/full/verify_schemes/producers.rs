@@ -7599,13 +7599,40 @@ impl<'a> ProducerProof<'a> {
             if decoder.is_empty_list_literal_expression(source_instruction)? { return Ok(()); }
             let Some(source) = self.need_context(decoder, source_instruction)? else {
                 let missing = || IrVerifyError::new("captured pipeline input has no executable contract");
-                if self.store.tags[source_instruction] != FullTag::ExprParam || !self.index.scheme_owners.contains_key(&decoder.owner) {
+                if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
+                // Generic lowering wraps even a bare input in a lazy value block.
+                // Admit only the physical parameter read, not an arbitrary tail
+                // of a block which may perform other work.
+                let read = match decoder.expression_view(source_instruction)? {
+                    schema::ExprView::Param(_) => input.raw(),
+                    schema::ExprView::ValueBlock { mut body, .. } if body.len() == 1 => {
+                        self.budget.charge(2)?;
+                        let statement = body.next().ok_or_else(missing)??.raw() as usize;
+                        if !decoder.instruction_range.contains(&statement) { return Err(missing()); }
+                        let schema::StmtView::Value { value } = decoder.statement_view(statement)? else { return Err(missing()); };
+                        let read = value.raw() as usize;
+                        if !decoder.instruction_range.contains(&read) { return Err(missing()); }
+                        let owner = &self.index.owners[&decoder.owner];
+                        if owner.parent(statement - decoder.instruction_range.start) != Some(source_instruction)
+                            || owner.parent(read - decoder.instruction_range.start) != Some(statement)
+                        { return Err(missing()); }
+                        value.raw()
+                    }
+                    _ => return Err(missing()),
+                };
+                let schema::ExprView::Param(slot) = decoder.expression_view(read as usize)? else { return Err(missing()); };
+                if self.binding(decoder.owner, read as usize, slot)? != ProducerBinding::HeaderParameter(slot) {
                     return Err(missing());
                 }
                 let scopes = self.index.scheme_scopes(self.store)?;
                 let Some((source @ super::SchemeType::Parameter(_), scope)) =
-                    super::scoped_expression_in_scope(self.store, decoder, input.raw(), &scopes.scopes, &mut self.budget)?
+                    super::scoped_expression_in_scope(self.store, decoder, read, &scopes.scopes, &mut self.budget)?
                 else { return Err(missing()); };
+                if read != input.raw() {
+                    let Some(block) = super::scoped_expression_type(self.store, decoder, input.raw(), &scopes.scopes, &mut self.budget)?
+                    else { return Err(missing()); };
+                    if block != source { return Err(missing()); }
+                }
                 // Use the same scoped iteration contract as generic body
                 // verification, rather than inventing a ground source type.
                 let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
