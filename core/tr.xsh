@@ -5,6 +5,7 @@ use lib.text_a2 as text
 ## Logical positions use base-billion limbs so arbitrarily large repetition counts remain exact.
 type Count = {major: Int, minor: Int}
 type Run = {byte: Int, count: Count, character_class: Str}
+type ParsedSet = {runs: List[Run], has_equivalence: Bool}
 
 const ZERO = {major: 0, minor: 0}
 const ONE = {major: 0, minor: 1}
@@ -107,10 +108,11 @@ proc repeat_count(raw: Bytes) -> Count {
   value
 }
 
-proc parse_set(data: Bytes, fill: Count, second: Bool) -> List[Run] {
+proc parse_set(data: Bytes, fill: Count, second: Bool) -> ParsedSet {
   var at = 0
   var out: List[Run] = []
   var indefinite = false
+  var has_equivalence = false
   while at < data.len() {
     if data.byte_at(at) == 91 and data.byte_at(at + 1) == 58 and data.byte_at(at + 2) != 42 {
       if let close = find_sequence(data, b":]", at + 2) {
@@ -135,6 +137,7 @@ proc parse_set(data: Bytes, fill: Count, second: Bool) -> List[Run] {
           set_error(f"{operand}: equivalence class operand must be a single character")
         } else { set_error("invalid equivalence class") }
       }
+      has_equivalence = true
       out += [{byte: item.value, count: ONE, character_class: ""}]; at = item.next + 2; continue
     }
     if data.byte_at(at) == 91 {
@@ -150,7 +153,7 @@ proc parse_set(data: Bytes, fill: Count, second: Bool) -> List[Run] {
             if ! second { set_error("the [c*] repeat construct may not appear in string1") }
             if indefinite { set_error("only one [c*] repeat construct may appear in string2") }
             indefinite = true
-            let suffix = total(parse_set(data[next..], ZERO, true))
+            let suffix = total(parse_set(data[next..], ZERO, true).runs)
             let used = add(total(out), suffix)
             size = if compare(fill, used) > 0 { subtract(fill, used) } else { ZERO }
           }
@@ -167,7 +170,7 @@ proc parse_set(data: Bytes, fill: Count, second: Bool) -> List[Run] {
       at = last.next
     } else { out += [{byte: first.value, count: ONE, character_class: ""}]; at = first.next }
   }
-  out
+  {runs: out, has_equivalence}
 }
 
 proc validate_classes(second_spec: Bytes, first: List[Run], second: List[Run], truncate: Bool) {
@@ -226,11 +229,15 @@ proc main(...argv: List[Bytes]) {
   let sets = text.argument_bytes_list(arguments, opts.sets)
   warnings(sets[0])
   if sets.len() == 2 { warnings(sets[1]) }
-  let original = parse_set(sets[0], ZERO, false)
+  let original = parse_set(sets[0], ZERO, false).runs
   let first: List[Run] = if opts.complement { [{byte: byte, count: ONE, character_class: ""} for byte in range(256) if ! contains(original, byte)] } else { original }
-  let second = if sets.len() == 2 { parse_set(sets[1], total(first), true) } else { [] }
+  let target: ParsedSet = if sets.len() == 2 { parse_set(sets[1], total(first), true) } else { {runs: [], has_equivalence: false} }
+  let second = target.runs
   let translate = ! opts.delete and opts.sets.len() == 2
-  if translate { validate_classes(sets[1], original, second, opts.truncate) }
+  if translate {
+    if target.has_equivalence { set_error("[=c=] expressions may not appear in string2 when translating") }
+    validate_classes(sets[1], original, second, opts.truncate)
+  }
   if translate and ! opts.truncate and second.is_empty() and ! first.is_empty() { set_error("when not truncating set1, string2 must be non-empty") }
   if translate and opts.complement and find_sequence(sets[0], b"[:", 0) != null {
     let unique = [byte for byte in range(256) if contains(second, byte)]
