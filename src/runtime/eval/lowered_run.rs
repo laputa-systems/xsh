@@ -10023,10 +10023,10 @@ mod module_image_cache_tests {
     }
 
     fn prepare(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) -> PreparedDynamicModule {
-        prepare_with_profile(path, roots, cache, &mut None)
+        prepare_with_profile(path, roots, Some(cache), &mut None)
     }
 
-    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
+    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: Option<&crate::prepared_cache::PreparedCache>, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
         let display_path = path.to_string_lossy().into_owned();
         let mut file = std::fs::File::open(path).unwrap();
         let operand = crate::loader::EntryOperand::for_module(path, &file);
@@ -10034,7 +10034,7 @@ mod module_image_cache_tests {
         file.read_to_end(&mut bytes).expect("read the module");
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let reads = crate::loader::ModuleSourceReads::default();
-        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, Some(cache))
+        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, cache)
             .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
     }
 
@@ -10391,6 +10391,31 @@ export let tuned = tune
         assert_same_interface("warm", &warm, &cold);
         forget_workspace(&roots);
         warm
+    }
+
+    #[test]
+    fn fresh_unit_link_decision_is_independent_of_cache_policy() {
+        on_large_stack(|| {
+            let plugin_source = "##! Plugin.\nuse common\n\n## Returns the settings level.\nexport pure value(x: Str) -> Int { common.reading(x).level }\n";
+            for (annotation, links) in [("", false), (" -> Settings", true)] {
+                let (root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let common = root.path().join("modules/common.xsh");
+                std::fs::write(common, format!("##! Common.\n\n## Settings with a default.\nexport type Settings = {{name: Str, level: Int = 1}}\n\n## Reads settings.\nexport pure reading(x: Str){annotation} {{ Settings(name: x) }}\n")).unwrap();
+                let off = prepare_with_profile(&plugin, &roots, None, &mut None);
+                assert_eq!(off.module_program.has_links(), links, "cache off: {annotation:?}");
+                forget_workspace(&roots);
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                assert_eq!(cold.module_program.has_links(), links, "cold: {annotation:?}");
+                forget_workspace(&roots);
+                let stored = stored_images(&cache_directory);
+                let warm = prepare(&plugin, &roots, &cache);
+                assert_eq!(warm.module_program.has_links(), links, "warm: {annotation:?}");
+                assert_eq!(stored_images(&cache_directory), stored, "warm rebuilt image: {annotation:?}");
+                assert_same_interface("warm", &warm, &cold);
+                forget_workspace(&roots);
+            }
+        });
     }
 
     #[test]
@@ -10837,7 +10862,7 @@ export let tuned = tune
                 std::fs::write(&plugin, honest).unwrap();
                 reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
                 let mut profile = Some(Box::new(ProfileState::default()));
-                let prepared = prepare_with_profile(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()), &mut profile);
+                let prepared = prepare_with_profile(&plugin, &roots, Some(&crate::prepared_cache::PreparedCache::in_directory(cache.clone())), &mut profile);
                 forget_prepared(&directory, &roots);
                 let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
                 assert_eq!(checks, 1, "{label}: the refused hit checked the module again");
