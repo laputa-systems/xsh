@@ -1693,11 +1693,11 @@ fn prepare_dynamic_module(
         let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
-                receipt::module(Lookup::HitChecked, Store::Unattempted);
                 let (checked, contracts) = check(profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
+                    receipt::module(Lookup::HitChecked, Store::Unattempted);
                     Some((decoded, interface))
                 } else {
                     refused_check = Some((checked, contracts));
@@ -10836,7 +10836,10 @@ export let tuned = tune
                 std::fs::write(&plugin, honest).unwrap();
                 reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
                 let mut profile = Some(Box::new(ProfileState::default()));
-                let prepared = prepare_with_profile(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()), &mut profile);
+                let (prepared, receipts) = receipt::capture_module_receipts(|| {
+                    prepare_with_profile(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()), &mut profile)
+                });
+                assert_eq!(receipts, [(Lookup::Rejected, Store::Stored)], "{label}: a refused image is not a checked hit");
                 forget_prepared(&directory, &roots);
                 let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
                 assert_eq!(checks, 1, "{label}: the refused hit checked the module again");

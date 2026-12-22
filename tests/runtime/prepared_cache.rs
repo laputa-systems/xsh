@@ -1251,8 +1251,11 @@ fn prepared_cache_warm_module_interfaces_match_the_checker_for_every_signature_s
         assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{label} (cold): {line}");
         let (warm, line) = xsh_with_oracle(&host, &cache, &receipt);
         assert_same_run(&format!("{label} (warm, oracle)"), &expected, &warm);
-        let installed = if bound { (1, 0) } else { (0, 1) };
-        assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), installed, "{label} (warm): {line}");
+        let installed = if bound { (1, 0, 0) } else { (0, 1, 0) };
+        assert_eq!(
+            (module_count(&line, "hit"), module_count(&line, "hit_checked"), module_count(&line, "rejected")),
+            installed, "{label} (warm): {line}",
+        );
     }
 }
 
