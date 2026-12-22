@@ -1530,6 +1530,23 @@ impl ProducerTargets {
     }
 }
 
+// A cycle can travel only through the direct callable-target walk. In
+// particular, it is not a recoverable IrVerifyError from a context or stream
+// query: those paths may have left an unfinished proof derivation.
+enum ProducerWalkOutcome {
+    Complete(ProducerTargets),
+    DirectCallableCycle(IrVerifyError),
+}
+
+impl ProducerWalkOutcome {
+    fn complete(self) -> Result<ProducerTargets, IrVerifyError> {
+        match self {
+            Self::Complete(targets) => Ok(targets),
+            Self::DirectCallableCycle(error) => Err(error),
+        }
+    }
+}
+
 struct OpenCallableProducer {
     key: (u32, usize),
     height: usize,
@@ -1552,6 +1569,20 @@ struct StreamSummaries {
     values: BTreeMap<StreamSummaryKey, Arc<ProducerTargets>>,
     pending: BTreeSet<StreamSummaryKey>,
     dependents: BTreeMap<StreamSummaryKey, BTreeSet<StreamSummaryKey>>,
+}
+
+type CallableSummaryKey = (u32, usize);
+
+#[derive(Default)]
+struct CallableSummaries {
+    values: BTreeMap<CallableSummaryKey, ProducerTargets>,
+    pending: BTreeSet<CallableSummaryKey>,
+    dependents: BTreeMap<CallableSummaryKey, BTreeSet<CallableSummaryKey>>,
+}
+
+struct CallableSummaryWalk<'s> {
+    summaries: &'s mut CallableSummaries,
+    parent: Option<CallableSummaryKey>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
@@ -3029,6 +3060,7 @@ pub(super) struct ProducerProof<'a> {
     callable_targets: rustc_hash::FxHashMap<(u32, usize), ProducerTargets>,
     callable_target_incoming_reads: rustc_hash::FxHashSet<usize>,
     typed_call_results: rustc_hash::FxHashSet<(u32, usize)>,
+    producer_target_query_active: bool,
     budget: SchemeInstantiationBudget,
 }
 
@@ -3507,7 +3539,7 @@ impl ConditionalProducerType {
 
 impl<'a> ProducerProof<'a> {
     pub(super) fn new(store: &'a FullStore, index: &'a GroundProducerIndex, contexts: ProducerContexts<'a>, applications: BTreeSet<(u32, usize)>, tables: Option<&'a super::super::VerificationTables<'a>>) -> Self {
-        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
+        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), producer_target_query_active: false, budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
         if index.demand == crate::runtime::eval::ProducerDemand::Needed {
             for call in &store.checked_call_targets {
                 if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
@@ -5205,13 +5237,30 @@ impl<'a> ProducerProof<'a> {
     }
 
     fn producer_targets(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose, projection: Vec<FunctionProjection>) -> Result<ProducerTargets, IrVerifyError> {
+        let already_active = std::mem::replace(&mut self.producer_target_query_active, true);
+        let result = self.producer_targets_in_query(owner, instruction, purpose, projection, !already_active);
+        self.producer_target_query_active = already_active;
+        result
+    }
+
+    fn producer_targets_in_query(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose,
+        projection: Vec<FunctionProjection>, outermost: bool,
+    ) -> Result<ProducerTargets, IrVerifyError> {
         let mut summaries = StreamSummaries::default();
-        let result = self.producer_target_walk(owner, instruction, purpose, projection.clone(), &mut summaries, None)?;
+        let result = self.producer_target_walk(owner, instruction, purpose, projection.clone(), &mut summaries, None, None)?;
+        let result = match result {
+            ProducerWalkOutcome::DirectCallableCycle(_)
+                if outermost && purpose == ProducerTargetPurpose::Callable && self.typed_call_results.is_empty() =>
+            {
+                return self.recursive_callable_targets(owner, instruction, projection);
+            }
+            outcome => outcome.complete()?,
+        };
         if purpose == ProducerTargetPurpose::Callable { return Ok(result); }
         loop {
             while let Some(key) = summaries.pending.pop_first() {
                 self.budget.charge(1 + key.1.len())?;
-                let result = self.producer_target_walk(function_owner(key.0)?, instruction, purpose, key.1.clone(), &mut summaries, Some(&key))?;
+                let result = self.producer_target_walk(function_owner(key.0)?, instruction, purpose, key.1.clone(), &mut summaries, Some(&key), None)?.complete()?;
                 if summaries.values.get(&key).is_none_or(|previous| **previous != result) {
                     summaries.values.insert(key.clone(), Arc::new(result));
                     for dependent in summaries.dependents.get(&key).into_iter().flatten() {
@@ -5220,12 +5269,55 @@ impl<'a> ProducerProof<'a> {
                     }
                 }
             }
-            let result = self.producer_target_walk(owner, instruction, purpose, projection.clone(), &mut summaries, None)?;
+            let result = self.producer_target_walk(owner, instruction, purpose, projection.clone(), &mut summaries, None, None)?.complete()?;
             if summaries.pending.is_empty() { return Ok(result); }
         }
     }
 
-    fn producer_target_walk(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose, projection: Vec<FunctionProjection>, summaries: &mut StreamSummaries, summary: Option<&StreamSummaryKey>) -> Result<ProducerTargets, IrVerifyError> {
+    fn recursive_callable_targets(&mut self, owner: u32, instruction: usize, projection: Vec<FunctionProjection>) -> Result<ProducerTargets, IrVerifyError> {
+        let mut stream_summaries = StreamSummaries::default();
+        let mut summaries = CallableSummaries::default();
+        loop {
+            let root = self.producer_target_walk(owner, instruction, ProducerTargetPurpose::Callable,
+                projection.clone(), &mut stream_summaries, None,
+                Some(CallableSummaryWalk { summaries: &mut summaries, parent: None }))?.complete()?;
+            if summaries.pending.is_empty() {
+                // Every cyclic callee must have a concrete target derived from
+                // a physical producer, not just a compatible type on the cycle.
+                self.budget.charge(summaries.values.len())?;
+                if root.functions.is_empty() || summaries.values.is_empty()
+                    || summaries.values.values().any(|targets| targets.functions.is_empty()) {
+                    return Err(IrVerifyError::new("recursive callable result has no concrete producer"));
+                }
+                return Ok(root);
+            }
+            while let Some(key) = summaries.pending.pop_first() {
+                self.budget.charge(1)?;
+                let result = self.producer_target_walk(key.0, key.1, ProducerTargetPurpose::Callable,
+                    Vec::new(), &mut stream_summaries, None,
+                    Some(CallableSummaryWalk { summaries: &mut summaries, parent: Some(key) }))?.complete()?;
+                let previous = summaries.values.get_mut(&key).expect("pending callable query exists");
+                self.budget.charge(1 + previous.functions.len() + previous.parameters.len()
+                    + result.functions.len() + result.parameters.len())?;
+                if !previous.functions.is_subset(&result.functions) || (previous.opaque && !result.opaque)
+                    || !previous.parameters.is_subset(&result.parameters) {
+                    return Err(IrVerifyError::new("recursive callable producer summary lost a resolved target"));
+                }
+                if *previous != result {
+                    *previous = result;
+                    for dependent in summaries.dependents.get(&key).into_iter().flatten() {
+                        self.budget.charge(1)?;
+                        summaries.pending.insert(*dependent);
+                    }
+                }
+            }
+        }
+    }
+
+    fn producer_target_walk(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose,
+        projection: Vec<FunctionProjection>, summaries: &mut StreamSummaries, summary: Option<&StreamSummaryKey>,
+        mut recursive: Option<CallableSummaryWalk<'_>>,
+    ) -> Result<ProducerWalkOutcome, IrVerifyError> {
         let mut visited = BTreeSet::new();
         let mut pending = Vec::new();
         if summary.is_some() {
@@ -5241,7 +5333,8 @@ impl<'a> ProducerProof<'a> {
         let mut parameters = BTreeSet::new();
         let mut targets = BTreeSet::new();
         let mut has_contract_source = false;
-        let memoize = purpose == ProducerTargetPurpose::Callable && summary.is_none();
+        // An approximation in the recursive solver is never a reusable proof.
+        let memoize = purpose == ProducerTargetPurpose::Callable && summary.is_none() && recursive.is_none();
         let mut total = ProducerTargets::default();
         let mut open: Vec<OpenCallableProducer> = Vec::new();
         loop {
@@ -5893,13 +5986,37 @@ impl<'a> ProducerProof<'a> {
                     has_contract_source = true;
                 }
                 schema::ExprView::TypedCall { callee, .. } if purpose == ProducerTargetPurpose::Callable => {
-                    if !self.typed_call_results.insert((owner, instruction)) { return Err(IrVerifyError::new("typed callable result depends on its own callee")); }
-                    let callees = self.producer_targets(owner, callee.raw() as usize, ProducerTargetPurpose::Callable, Vec::new());
-                    self.typed_call_results.remove(&(owner, instruction));
-                    let callees = callees?;
+                    let callee = callee.raw() as usize;
+                    let resolved;
+                    let callees = if let Some(walk) = &mut recursive {
+                        let key = (owner, callee);
+                        self.budget.charge(1)?;
+                        if let std::collections::btree_map::Entry::Vacant(entry) = walk.summaries.values.entry(key) {
+                            entry.insert(ProducerTargets::default());
+                            walk.summaries.pending.insert(key);
+                        }
+                        if let Some(parent) = walk.parent {
+                            walk.summaries.dependents.entry(key).or_default().insert(parent);
+                        }
+                        &walk.summaries.values[&key]
+                    } else {
+                        if !self.typed_call_results.insert((owner, instruction)) {
+                            return Ok(ProducerWalkOutcome::DirectCallableCycle(IrVerifyError::new(
+                                "typed callable result depends on its own callee",
+                            )));
+                        }
+                        let callees = self.producer_target_walk(owner, callee, ProducerTargetPurpose::Callable,
+                            Vec::new(), summaries, None, None);
+                        self.typed_call_results.remove(&(owner, instruction));
+                        resolved = match callees? {
+                            ProducerWalkOutcome::Complete(targets) => targets,
+                            cycle @ ProducerWalkOutcome::DirectCallableCycle(_) => return Ok(cycle),
+                        };
+                        &resolved
+                    };
                     has_contract_source |= callees.opaque;
                     let arguments = call_values(&decoder, instruction)?;
-                    for function in callees.functions {
+                    for &function in &callees.functions {
                         let target = function_owner(function)?;
                         let returns = self.index.owners.get(&target).ok_or_else(|| IrVerifyError::new("typed callable target has no indexed owner"))?.header_returns().copied().collect::<Vec<_>>();
                         for returned in returns {
@@ -5916,8 +6033,10 @@ impl<'a> ProducerProof<'a> {
                 _ => return Err(IrVerifyError::new(format!("ground callable has no resolved lexical function identity for {:?}", self.store.tags[instruction]))),
             }
         }
-        if purpose == ProducerTargetPurpose::Callable && total.functions.is_empty() && !total.opaque { return Err(IrVerifyError::new("ground callable has no executable function target")); }
-        Ok(total)
+        if purpose == ProducerTargetPurpose::Callable && recursive.is_none() && total.functions.is_empty() && !total.opaque {
+            return Err(IrVerifyError::new("ground callable has no executable function target"));
+        }
+        Ok(ProducerWalkOutcome::Complete(total))
     }
 
     fn call_arguments(&mut self, decoder: &FullDecoder<'a>, function: usize, arguments: &[ProducerArgument]) -> Result<(), IrVerifyError> {
