@@ -1260,7 +1260,7 @@ test test_core_test_files_select_one_file_and_shared_paths_keep_core_coverage {
 }
 
 test test_explicit_unsupported_test_profiles_fail_instead_of_using_a_default {
-  for requested in ["dist", "dev", "", "custom"] {
+  for requested in ["dev", "", "custom"] {
     env ({DIST_PROFILE: requested}) {
       match tests.execution_profile() {
         Ok(_) => test.fail(f"unsupported profile {requested} was accepted")
@@ -1270,6 +1270,12 @@ test test_explicit_unsupported_test_profiles_fail_instead_of_using_a_default {
   }
   env ({DIST_PROFILE: "verification"}) { assert tests.execution_profile()? == .Verification }
   env ({DIST_PROFILE: "release"}) { assert tests.execution_profile()? == .Release }
+  env ({DIST_PROFILE: "dist"}) { assert tests.execution_profile()? == .Dist }
+  let ctx = fixtures.linux_context(p"/repo")?
+  assert tests.profile_name(tests.Dist) == "dist"
+  assert tests.product_path(ctx, tests.Dist, tests.Xsht) == fp"/repo/target/{ctx.target.triple}/dist/xsht"
+  assert tests.product_builds(ctx, tests.Dist, tests.all_products()) is Err(_)
+  assert tests.product_builds(ctx, tests.Dist, []) == Ok([])
 }
 
 
