@@ -379,3 +379,43 @@ let result = not_pulled(refused)
   let invalid = test.expect(ctx, prelude + "let result = captured(42)\n", status: 2, stderr: ["check.type-mismatch", "found Int"])?
   assert "compact.indexed-build" not in invalid.stderr, invalid.stderr
 }
+
+test test_try_captures_only_latent_errors_admitted_by_an_inferred_head { |ctx|
+  let narrow = r"""
+error Narrow = Late
+proc bounded(source) -> Result[Int, Narrow] {
+  for item in source { let _ = item }
+  try { source |> count() }
+}
+"""
+  let accepted = test.expect(ctx, narrow + r"""
+assert bounded([1, 2]) == Ok(2)
+let wrapped: Result[List[Int], Narrow] = Ok([1, 2])
+assert bounded(wrapped) == Ok(2)
+print "accepted"
+""", status: 0)?
+  assert accepted.stdout == "accepted\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
+
+  let refused = test.expect(ctx, narrow + r"""
+stream steady_input() -> Stream[Int] { yield 1 }
+let result = bounded(steady_input())
+""", status: 2, stderr: ["check.type-mismatch", "expected Narrow, found Error"])?
+  assert "compact.indexed-build" not in refused.stderr, refused.stderr
+
+  let broad = test.expect(ctx, INFERRED_STREAM_ERRORS + r"""
+proc bounded(source, before: Bool) -> Result[Int, Error] {
+  if before { for item in source { let _ = item } }
+  try { source |> count() }
+}
+assert bounded([1, 2], true) == Ok(2)
+let failed = bounded(bad_input(), false)
+assert failed is Err(OtherInput.Unreadable)
+match failed {
+  Err(e) => print f"{e.message}"
+  Ok(_) => assert false, "expected the original stream failure"
+}
+""", status: 0)?
+  assert broad.stdout == "original input failure\n", broad.stdout
+  assert broad.stderr == "", broad.stderr
+}

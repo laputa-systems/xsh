@@ -7610,11 +7610,29 @@ impl<'a> ProducerProof<'a> {
                 // verification, rather than inventing a ground source type.
                 let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
                 if !iteration.policy.is_pipeline() { return Err(missing()); }
-                // The binder can admit a stream; a demanded pull can fail
-                // even when the concrete source has no ground contract here.
-                // Classify the pull, not the source's Result transport.
-                if !pulls[0].never && !matches!(iteration.policy, crate::sema::schemes::IterationPolicy::PipelineInfallible) {
-                    errors.push(Type::Error);
+                if !pulls[0].never {
+                    use crate::sema::schemes::IterationPolicy;
+                    // A stream's latent error domain is Error. A closed
+                    // narrower iteration bound can admit an outer Result
+                    // without admitting a stream. The outer Result is not
+                    // captured here, and an open bound proves no exclusion.
+                    let may_pull_error = match iteration.policy {
+                        IterationPolicy::PipelineInfallible => false,
+                        IterationPolicy::PipelineTransport => true,
+                        IterationPolicy::PipelinePropagates(bound) => {
+                            self.budget.charge_scheme_clone(&bound)?;
+                            match bound.closed_ground_type() {
+                                Some(bound) => super::body_type_matches(
+                                    &super::SchemeType::Ground(Type::Error),
+                                    &super::SchemeType::Ground(bound),
+                                    &mut self.budget,
+                                )?,
+                                None => true,
+                            }
+                        }
+                        _ => return Err(missing()),
+                    };
+                    if may_pull_error { errors.push(Type::Error); }
                 }
                 return Ok(());
             };
