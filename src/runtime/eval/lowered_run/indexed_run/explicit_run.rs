@@ -4534,6 +4534,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     _ => unreachable!("checked composite expression tag"),
                 }
             }
+            FullTag::ExprEmptyMap => Ok(InlineOperand::Value(super::indexed_empty_map_value())),
+            FullTag::ExprTag => {
+                let ExprView::Tag { type_name, name, wire, fields } = ExprView::decode(&execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("tag expression has a tag view")
+                };
+                let mut values = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let field = field.map_err(|error| indexed_error(error, span))?;
+                    match self.eval_inline_child(index, field.raw(), span)? {
+                        InlineOperand::Value(value) => values.push(value),
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline tag field"),
+                    }
+                }
+                Ok(InlineOperand::Value(super::indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values)))
+            }
             FullTag::ExprMethod => {
                 let ExprView::Method { receiver, name, args, span: value_span } =
                     ExprView::decode(&execution, tag, payload)

@@ -104,6 +104,13 @@ impl FullExecution<'_> {
                 }
                 true
             }
+            ExprView::EmptyMap => true,
+            ExprView::Tag { fields, .. } => {
+                for field in fields {
+                    child(field.ok()?.raw())?;
+                }
+                true
+            }
             ExprView::IfExpr { branches, else_value, .. } => {
                 for branch in branches {
                     let (condition, value) = branch.ok()?;
