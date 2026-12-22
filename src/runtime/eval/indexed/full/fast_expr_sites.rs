@@ -9,6 +9,7 @@ const MAX_INLINE_DEPTH: u8 = 6;
 const SCALAR_CONTEXT: u8 = 16;
 const SCRIPT_ARGUMENT_WORD_SHIFT: u8 = 5;
 const FRAME_CALL: u8 = u8::MAX - 2;
+const LEAF_CALL: u8 = u8::MAX - 3;
 const UNAVAILABLE: u8 = u8::MAX - 1;
 
 #[derive(Clone, Copy)]
@@ -27,7 +28,14 @@ impl InlineExpr {
 
     #[inline]
     pub(in crate::runtime::eval) fn runs_on_frames(self) -> bool {
-        self.0 == FRAME_CALL
+        matches!(self.0, FRAME_CALL | LEAF_CALL)
+    }
+
+    /// Whether the site is a call that runs on frames, or `?` on one, whose
+    /// callee's body needs no scheduler.
+    #[inline]
+    pub(in crate::runtime::eval) fn calls_leaf(self) -> bool {
+        self.0 == LEAF_CALL
     }
 
     #[inline]
@@ -57,7 +65,11 @@ impl FullExecution<'_> {
     #[cold]
     fn learn_inline_expr(&self, instruction: u32, site: &AtomicU8) -> InlineExpr {
         let proof = self.prove_inline_expr(instruction, MAX_INLINE_DEPTH).unwrap_or_else(|| {
-            InlineExpr(if self.call_runs_on_frames(instruction) { FRAME_CALL } else { UNAVAILABLE })
+            InlineExpr(match self.call_runs_on_frames(instruction) {
+                true if self.calls_leaf(instruction) => LEAF_CALL,
+                true => FRAME_CALL,
+                false => UNAVAILABLE,
+            })
         });
         site.store(proof.0 + 1, Ordering::Relaxed);
         proof

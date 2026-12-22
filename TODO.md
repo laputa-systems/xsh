@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 564
+Next: 568
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -110,12 +110,12 @@ if true {
 - **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
 - **Effort:** S
 
-### XSH-558 · P2 · Calls that need frames and record constructions cost 5 to 15 times a scalar call
+### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
 
 - **Area:** Runtime · calls
-- **Where:** the frame machine in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`push_call_in_owner`, `finish_call_with_cleanup_contexts`, result delivery); prepared call sites in `src/runtime/eval/indexed/full/static_calls.rs`; regression check `calls_and_record_constructions_allocate_only_their_values` in `tests/runtime/collections.rs`
-- **Problem:** User instructions per iteration (`perf stat -e instructions:u`, shipping profile, x86_64, N=20000 minus N=0), before and after call targets, arguments, defaults and type contracts were prepared once per site, named-argument records were built in place, and function bodies ran on the statement rows: scalar 1,313 to 1,301; `pure f(m: Map[Any])` 9,993 to 6,955; `proc f(n) -> Result[Int]` with `?` 13,192 to 11,363; the same proc through a local binding 16,905 to 14,033, by name with the result kept 15,853 to 14,612, through a record field 29,713 to 19,880; a three-field record 12,339 to 5,928, five fields 18,773 to 8,024, five with two defaults 29,429 to 12,415. XTS transpiling nine files fell 12.5% and one XMCP `tools/call` 16.7%, to 1.03 M instructions. The target of three scalar calls is unmet: a mapped call costs 5.3 and a three-field record 4.6. What remains of a mapped call is flat over more than 35 functions of the frame machine: frame setup, return and cleanup, delivery of the result, and the scheduler loop. The earlier report that master was 8 to 25% slower than the release was a different build profile: the published binaries of 6c3cd5e9, e1b8d6867, 915295bf and 46604308 execute the same counts. Header copies were not the cost either: function headers and Map, Record and SharedList payloads were already shared. Repros `call-cost.xsh` and `callable-cost.xsh` are in BPOX `docs/feedback-index.md#call-and-construction-cost` (FB-20, FB-21, FB-22).
-- **Recommendation:** Reduce the number of scheduler steps in a call instead of the cost of each: enter, run and leave a callee whose body is all statement rows without separate frame, cleanup and delivery steps, keeping depth limits, cancellation, defers and tracebacks. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
+- **Where:** the frame machine in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`push_call_in_owner`, `close_call`, result delivery; `run_leaf` for bodies that need no scheduler); `FullProgram::leaf_row` in `src/runtime/eval/indexed/full.rs`; prepared call sites in `src/runtime/eval/indexed/full/static_calls.rs`; regression check `calls_and_record_constructions_allocate_only_their_values` in `tests/runtime/collections.rs`
+- **Problem:** A function whose whole body runs in place on statement rows (`let`, assignment, `if`, `match` and `return` over in-place operands, no call or loop) now runs in one step with a frame that never reaches the scheduler. Guest instructions per iteration (callgrind, profiling profile, x86_64, N=20000 minus N=0) before and after: scalar 1,279 to 1,284; `pure f(m: Map[Any])` 7,634 to 4,880; `proc f(n) -> Result[Int]` with `?` 12,632 to 6,647; the same proc through a local binding 15,271 to 11,854, by name with the result kept 16,909 to 14,366, through a record field 22,227 to 19,688. Unchanged: a three-field record 6,502, five fields 8,678, five with two defaults 14,008. The target of three scalar calls (3,850) is unmet by all of them. A callee that calls or loops still pays the full frame, and a call through a value is resolved, checked and delivered on frames before its body runs.
+- **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, look at the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
@@ -125,6 +125,41 @@ if true {
 - **Where:** the narrowed-read proof in `src/runtime/eval/indexed/full.rs` (`checked_binding_path_is_narrowed`, `checked_eager_prefix_preserves_binding_path`)
 - **Problem:** Left over from XSH-559, found with the same record. `xsht check` passes and running fails with `compact.indexed-build` when the null test that narrows an optional proc field is not an enclosing branch: `guard r.watch != null else { return Ok(9) }`, or `if r.watch == null { return Ok(9) }`, followed by `r.watch`, `r.watch("x")` or `f(r)` (`checked expression fact disagrees with its structural producer`). A test in an enclosing branch also fails when a pipeline stage inside the branch reads the record: `if let w = r.watch { xs |> map { |i| f(r) + i } |> collect }` (`checked guard path crosses an unproved pipeline stage prefix`). The proof walks enclosing branches only. An `Int?` field in the same shapes works, because its read carries no callable fact. Binding the field first (`let found = r.watch`, then `if let w = found`) runs.
 - **Recommendation:** Prove a read narrowed by an earlier sibling statement whose failing arm cannot complete, with the same preservation check over the statements between them, and extend the prefix proof to pipeline stages. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
+- **Effort:** M
+
+### XSH-564 · P2 · Two list shapes pass the checker and stop in the full IR verifier
+
+- **Area:** Lowering
+- **Where:** `expected_list_item` in `src/runtime/eval/indexed/full/verify_schemes.rs`; `ExprView::List` and `ExprView::MatchExpr` in `verify_schemes/producers.rs`
+- **Problem:** Both fail `xsht check` and `xsh` with `compact.indexed-build`. A list literal returned as `Any` reports "ground list producer has no item contract": `proc main() -> Result[Any] { [1, 2] }`, in a program that also has a function matching on an enum. An empty list field inside a comprehension that a constructor takes reports "ground match expression has no subject contract … ExprListComp": `type Item = {tags: List[Int], n: Int}`, `type Box = {items: List[Item]}`, `Box(items: [{tags: [], n: n} for n in ns])`. `tags: [0]` or `Item(…)` in place of the literal passes. Found by BPOX (FB-32).
+- **Recommendation:** Give a list expected as `Any` the item type `Any`, and carry the constructor's item type to the comprehension's literal. Anything the checker accepts must not fail in `compact.indexed-build`.
+- **Effort:** S
+
+### XSH-565 · P2 · `match` on an enum value tests its arms in order
+
+- **Area:** Runtime, performance
+- **Where:** tag matches over payload variants in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`select_match_arm`)
+- **Problem:** Each arm passed over costs about 1,430 instructions on `fefd5975`. The BPOX Wasm interpreter dispatches 177 opcodes this way, so the match dominates a step. Repro: an enum of 180 variants with a payload, matching the first against the last (BPOX FB-31).
+- **Recommendation:** When every arm head is a plain variant of one enum, select the arm by tag once and bind its payload.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-566 · P3 · A byte conversion call costs about fourteen times a `byte_at`
+
+- **Area:** Runtime, performance
+- **Where:** module calls such as `bytes.unpack_signed`; `step_module_arguments` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** On `fefd5975` one `bytes.unpack_signed(data, 8)` costs 15,838 instructions, 1,136 bytes and 13 allocations, one `data.byte_at(i)` 1,136 instructions and none. `bytes.from_text` is similar, so most of it is the module call. A 100,000-row Arrow decode spends about 40% of its instructions there (BPOX FB-33).
+- **Recommendation:** Find the 13 allocations in the module-call path first. A bulk conversion is new API and needs the owner.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-567 · P3 · The same loop costs nine times as much when the parameter type is inferred
+
+- **Area:** Runtime, performance
+- **Where:** generic instantiation of ground-looking helpers; loop rows over a scheme parameter
+- **Problem:** `pure nulls(values) { … for v in values { if v == null { count += 1 } } … }` costs about 17,500 instructions and 1,960 bytes per item against 1,900 and 32 with `values: List[Int?]`, on `fefd5975` (BPOX FB-34). Nothing tells the author.
+- **Recommendation:** Run the loop on rows for operands whose instantiated type is known, or add a lint that suggests the annotation when a body loops over an inferred parameter.
+- **Fix with:** make-it-fast
 - **Effort:** M
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap

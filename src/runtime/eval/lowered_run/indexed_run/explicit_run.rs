@@ -2335,6 +2335,16 @@ pub(super) struct ExplicitFrames<'a, 'p> {
     /// The `Call` row the driver stopped at: its statement is started, and
     /// frames evaluate only its call operand.
     pending_call: Option<PendingCall>,
+    /// Whether the innermost frame is a leaf call, and the flow its body left
+    /// with once it has.
+    leaf: Option<Option<StmtFlow>>,
+}
+
+/// A function frame that has left the machine.
+struct ClosedCall {
+    value: Result<LoweredValue, RuntimeError>,
+    return_to: Option<Box<FrameContinuation>>,
+    call_span: Span,
 }
 
 struct ResolvedCall<'p> {
@@ -2937,6 +2947,13 @@ impl FrameScratch {
         }
     }
 
+    /// Returns a leaf frame's one pooled vector.
+    fn recycle_slot_scopes(&mut self, call: &mut CallFrame<'_>) {
+        if self.slot_scopes.len() < Self::POOL_CAP {
+            self.slot_scopes.push(std::mem::take(&mut call.slot_scopes));
+        }
+    }
+
     /// Returns a frame's block stacks once its block scopes have exited.
     fn recycle_block_stacks(&mut self, call: &mut CallFrame<'_>) {
         if call.block_scopes.capacity() == 0 || self.block_stacks.len() >= Self::POOL_CAP {
@@ -3299,6 +3316,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             pipeline_frame_bound: 0,
             hand_off: smallvec::SmallVec::new(),
             pending_call: None,
+            leaf: None,
         }
     }
 
@@ -4314,7 +4332,228 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(());
         }
+        if let Some(row) = self.leaf_row(index, &resolved) {
+            match self.run_leaf(resolved, arguments, row, span) {
+                Ok(value) => {
+                    self.refresh_caller_bindings(index, span)?;
+                    self.deliver_call_value(index, value, next)?;
+                }
+                Err(error) => {
+                    if self.calls.len() > index + 1 {
+                        self.calls[index + 1].return_to = Some(self.evaluator.frame_scratch.take_continuation(next));
+                    } else {
+                        self.refresh_caller_bindings(index, span)?;
+                        if let FrameContinuation::UtilsCacheResult(state) = next {
+                            self.evaluator.trace_lowered_utils_cache_result(state.span);
+                        }
+                    }
+                    self.begin_error_unwind(error);
+                }
+            }
+            return Ok(());
+        }
         self.push_call_in_owner(index, resolved, arguments, span, Some(next))
+    }
+
+    /// The first row of `resolved` when its whole body can run without the
+    /// scheduler: every row it can reach is evaluated in place, and nothing
+    /// needs to see it as a frame of its own work.
+    fn leaf_row(&self, index: usize, resolved: &ResolvedCall<'p>) -> Option<u32> {
+        let program = resolved.program.program();
+        let row = program.leaf_row(resolved.index)?;
+        if self.leaf.is_some()
+            || !std::ptr::eq(self.calls[index].execution.program(), program)
+            || self.evaluator.coverage.is_some()
+            || program.has_scheme_callable_values()
+            || !self.scalar_fast_path_ready()
+        {
+            return None;
+        }
+        Some(row)
+    }
+
+    /// Runs a call whose body is a leaf on the native stack, one level deep.
+    /// When the body fails, its frame stays on the machine so that the error
+    /// unwinds through it; every other outcome has closed the frame.
+    fn run_leaf(
+        &mut self,
+        resolved: ResolvedCall<'p>,
+        arguments: CallArguments,
+        row: u32,
+        call_span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let ResolvedCall { applications, program, function, kind, index: target } = resolved;
+        self.check_call_depth(function, call_span)?;
+        let execution = FullExecution::for_function(program, target).map_err(|error| indexed_error(error, call_span))?;
+        let view = execution.program().function_view_at(target)
+            .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", function.display_name()).with_span(call_span))?;
+        let header = view.header().map_err(|error| indexed_error(error, call_span))?;
+        let mut slots = match arguments {
+            CallArguments::Slots(slots) => slots,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
+        };
+        if !header.captures.is_empty() {
+            self.evaluator.hydrate_lowered_captures(header, &mut slots, call_span)?;
+        }
+        let definition_span = view.definition_span().map_err(|error| indexed_error(error, call_span))?;
+        let name = view.traceback_name().map_err(|error| indexed_error(error, call_span))?;
+        self.observe_call_enter(function, name, CallEntry::Frame(kind), execution.sources(), definition_span, call_span);
+        let scope_id = self.evaluator.enter_owned_host_scope();
+        let slot_scopes = self.evaluator.frame_scratch.take_slot_scopes(slots.len(), scope_id);
+        let index = self.calls.len();
+        self.calls.push(CallFrame {
+            owner: FrameOwner::Function(function, kind),
+            producer: false,
+            cancelled: false,
+            scope_id,
+            execution,
+            applications,
+            last_instantiation: None,
+            // The caller runs the same program, so its namespace is held.
+            namespace_guards: None,
+            slots: FrameSlots::Owned(slots),
+            slot_scopes,
+            call_span,
+            definition_span,
+            work: Vec::new(),
+            defers: Vec::new(),
+            block_scopes: Vec::new(),
+            block_defer_offsets: Vec::new(),
+            return_to: None,
+        });
+        self.leaf = Some(None);
+        let run = self.run_immediate_rows::<false>(index, row, HandOffEntry::Record);
+        let flow = self.leaf.take().flatten().unwrap_or(StmtFlow::None);
+        run?;
+        match flow {
+            StmtFlow::Return(value) => self.close_leaf(value),
+            flow => self.close_escaping_leaf(flow),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn close_escaping_leaf(&mut self, flow: StmtFlow) -> Result<LoweredValue, RuntimeError> {
+        self.close_call(flow, &[])?.value
+    }
+
+    /// `close_call` for a leaf that returned.
+    fn close_leaf(&mut self, value: LoweredValue) -> Result<LoweredValue, RuntimeError> {
+        let mut call = self.calls.pop().expect("a leaf keeps its frame");
+        let FrameOwner::Function(function, kind) = call.owner else { unreachable!("a leaf is a function call") };
+        self.evaluator.frame_scratch.recycle_slot_scopes(&mut call);
+        let span = call.call_span;
+        let view = call.function_view(span)?;
+        let normalize_error_payload = matches!(value, LoweredValue::ResultErr(_))
+            && call.execution.program()
+                .normalizes_result_error_payload(view.index(), &call.applications)
+                .map_err(|error| indexed_error(error, span))?;
+        let header = view.header().map_err(|error| indexed_error(error, span))?;
+        let value = super::super::checked_lowered_return_value(
+            header,
+            value,
+            span,
+            &mut self.evaluator.pending_traceback,
+            normalize_error_payload,
+        );
+        let cleanup = self.evaluator.exit_owned_host_scope(call.scope_id);
+        self.release_slots(call.slots);
+        self.observe_call_return(function, kind, span);
+        match (value, cleanup) {
+            (Err(error), Err(secondary)) => {
+                self.report_cleanup_error_with_contexts(&secondary, span, &[]);
+                Err(error)
+            }
+            (Err(error), Ok(())) => Err(error),
+            (Ok(value), cleanup) => cleanup.map(|()| value),
+        }
+    }
+
+    /// Evaluates the value of a pending `Call` row, a static call or `?` on
+    /// one, when the callee is a leaf and every argument is ready in place.
+    #[inline(always)]
+    fn try_leaf_operand(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
+        if !self.calls[index].execution.inline_expr(instruction).calls_leaf() {
+            return Ok(InlineOperand::Pending);
+        }
+        self.eval_leaf_operand(index, instruction, span)
+    }
+
+    #[inline(never)]
+    fn eval_leaf_operand(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
+        let execution = self.calls[index].execution.thread_local();
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        let (call, call_span, propagation) = if tag == FullTag::ExprTry {
+            let ExprView::Try { value, span: propagation } =
+                ExprView::decode(&execution, tag, payload).map_err(|error| indexed_error(error, span))?
+            else { unreachable!("try tag has a try view") };
+            (value.raw(), span, Some(propagation))
+        } else {
+            (instruction, span, None)
+        };
+        let site = execution.static_call(call).map_err(|error| indexed_error(error, call_span))?;
+        let StaticCallTarget::Program(target) = site.target else { unreachable!("a leaf site has its target in this program") };
+        let resolved = ResolvedCall {
+            applications: self.evaluator.frame_scratch.empty_applications.clone(),
+            program: execution.program_owner(),
+            function: site.function,
+            kind: site.kind,
+            index: target,
+        };
+        let Some(row) = self.leaf_row(index, &resolved) else { return Ok(InlineOperand::Pending) };
+        if !self.expr_wrappers(index, call, call_span)?.is_empty()
+            || propagation.is_some() && !self.expr_wrappers(index, instruction, span)?.is_empty()
+        {
+            return Ok(InlineOperand::Pending);
+        }
+        // Trace and profile see each method an argument calls, so frames must
+        // not evaluate again what ran here: decide before the first argument.
+        for argument in &site.arguments {
+            if let StaticArgument::Expression { instruction, .. } = argument
+                && !self.expr_wrappers(index, *instruction, site.span)?.is_empty()
+            {
+                return Ok(InlineOperand::Pending);
+            }
+        }
+        let mut values = self.evaluator.take_lowered_slots(0);
+        values.reserve(site.slot_count.max(site.arguments.len()));
+        for argument in &site.arguments {
+            match argument {
+                StaticArgument::Default(value) => values.push(value.clone()),
+                StaticArgument::Expression { instruction, splice } => match self.eval_inline_operand(index, *instruction, site.span)? {
+                    InlineOperand::Value(value) => append_call_argument(&mut values, u32::from(*splice), value, site.span)?,
+                    InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("a leaf site has every argument in place"),
+                },
+                StaticArgument::DynamicDefault(_) => unreachable!("a target in this program has its defaults"),
+            }
+        }
+        self.publish_caller_bindings(index, site.span)?;
+        let result = self.run_leaf(resolved, CallArguments::Values(values), row, site.span);
+        if self.calls.len() == index + 1 {
+            self.refresh_caller_bindings(index, site.span)?;
+        } else {
+            // The caller's row does not resume, so nothing may answer this
+            // continuation with a value: only a stream pull or a deferred
+            // action makes a failing call return one, and a leaf has neither.
+            self.calls[index + 1].return_to =
+                Some(self.evaluator.frame_scratch.take_continuation(FrameContinuation::Discard(site.span)));
+        }
+        let value = result?;
+        let Some(propagation) = propagation else { return Ok(InlineOperand::Value(value)) };
+        match self.evaluator.indexed_question_value(value, propagation)? {
+            Ok(value) => Ok(InlineOperand::Value(value)),
+            Err(value) => {
+                let ControlFlow::Break(value) = self
+                    .evaluator
+                    .preserve_lexical_expression_flow::<()>(StmtFlow::Propagate(value))
+                else {
+                    unreachable!("propagation crosses an expression boundary")
+                };
+                self.complete_expression_escape(index, value)?;
+                Ok(InlineOperand::Escaped)
+            }
+        }
     }
 
     fn retain_cross_program_arguments(
@@ -6302,7 +6541,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let Some(value) = self.eval_immediate_operand(index, value, call_span)? else {
             return Ok(());
         };
-        self.complete_return(index, value, false, application)
+        let transfers = self.calls[index].execution.transfers_resource(instruction);
+        self.complete_return(index, value, transfers, application)
     }
 
     /// A nested block handed a statement off: the enclosing block resumes
@@ -6344,10 +6584,27 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 InlineOperand::Pending => SlotStore::Pending,
             },
         };
-        if stored == SlotStore::Pending {
-            self.pending_call = Some(call);
+        if stored != SlotStore::Pending {
+            return Ok(stored);
         }
-        Ok(stored)
+        match self.try_leaf_operand(index, value, span)? {
+            InlineOperand::Value(evaluated) => {
+                self.refresh_root_slots(index)?;
+                match store {
+                    CallStore::Let => {
+                        self.calls[index].slots[slot] = evaluated;
+                        self.declare_slot(index, slot);
+                    }
+                    CallStore::Assign | CallStore::AssignInt => self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?,
+                }
+                Ok(SlotStore::Stored)
+            }
+            InlineOperand::Escaped => Ok(SlotStore::Escaped),
+            InlineOperand::Pending => {
+                self.pending_call = Some(call);
+                Ok(SlotStore::Pending)
+            }
+        }
     }
 
     fn eval_statement(&mut self, index: usize, instruction: u32) -> Result<(), RuntimeError> {
@@ -11586,6 +11843,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.evaluator
                 .check_within_deadline(self.calls[index].call_span)?;
         }
+        // A leaf body has no work, boundary or defer to unwind; its caller
+        // closes the frame.
+        if let Some(leaf) = &mut self.leaf {
+            debug_assert!(self.calls[index].work.is_empty() && self.calls[index].defers.is_empty());
+            *leaf = Some(flow);
+            return Ok(());
+        }
         if let Some(boundary) = self.cleanup_flow_boundary(index, &flow) {
             return self.schedule_cleanup_flow(index, boundary, flow);
         }
@@ -12828,10 +13092,41 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         cleanup_contexts: &[crate::runtime::value::ErrorContext],
     ) -> Result<(), RuntimeError> {
         debug_assert_eq!(index, self.calls.len() - 1);
-        let FrameOwner::Function(function, kind) = self.calls[index].owner else {
+        if !matches!(self.calls[index].owner, FrameOwner::Function(..)) {
             return self.finish_block(index, flow);
-        };
+        }
+        let ClosedCall { value, return_to, call_span } = self.close_call(flow, cleanup_contexts)?;
+        let return_to = return_to.map(|next| self.evaluator.frame_scratch.recycle_continuation(next, call_span));
+        match (return_to, value) {
+            (Some(next), Ok(value)) => {
+                let parent = self.calls.len() - 1;
+                self.refresh_caller_bindings(parent, call_span)?;
+                self.deliver_call_value(parent, value, next)?;
+            }
+            (Some(next), Err(error)) => {
+                let parent = self.calls.len() - 1;
+                self.refresh_caller_bindings(parent, call_span)?;
+                if let FrameContinuation::UtilsCacheResult(state) = next {
+                    self.evaluator.trace_lowered_utils_cache_result(state.span);
+                }
+                self.begin_error_unwind(error);
+            }
+            (None, Err(error)) => self.begin_error_unwind(error),
+            (None, Ok(value)) => self.result = Some(Ok(value)),
+        }
+        Ok(())
+    }
+
+    /// Takes the innermost function frame off the machine: checks the value
+    /// its flow returns, writes captures back and releases what it owns.
+    #[inline(always)]
+    fn close_call(
+        &mut self,
+        flow: StmtFlow,
+        cleanup_contexts: &[crate::runtime::value::ErrorContext],
+    ) -> Result<ClosedCall, RuntimeError> {
         let mut call = self.calls.pop().expect("active indexed frame");
+        let FrameOwner::Function(function, kind) = call.owner else { unreachable!("a function call closes its own frame") };
         // The frame's own vectors are done with; the returned value has already
         // been taken out of `slots`.
         self.evaluator.frame_scratch.recycle(&mut call);
@@ -12951,25 +13246,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             drop(guards.binding_namespace.take());
         }
         self.evaluator.prune_binding_values();
-        let return_to = call.return_to.map(|next| self.evaluator.frame_scratch.recycle_continuation(next, call.call_span));
-        match (return_to, value) {
-            (Some(next), Ok(value)) => {
-                let parent = self.calls.len() - 1;
-                self.refresh_caller_bindings(parent, call.call_span)?;
-                self.deliver_call_value(parent, value, next)?;
-            }
-            (Some(next), Err(error)) => {
-                let parent = self.calls.len() - 1;
-                self.refresh_caller_bindings(parent, call.call_span)?;
-                if let FrameContinuation::UtilsCacheResult(state) = next {
-                    self.evaluator.trace_lowered_utils_cache_result(state.span);
-                }
-                self.begin_error_unwind(error);
-            }
-            (None, Err(error)) => self.begin_error_unwind(error),
-            (None, Ok(value)) => self.result = Some(Ok(value)),
-        }
-        Ok(())
+        Ok(ClosedCall { value, return_to: call.return_to, call_span: call.call_span })
     }
 
     /// Gives a returned value to the caller. A continuation that only stores
@@ -15764,6 +16041,118 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 assert!(matches!(value, Value::Int(87)), "forced={forced}");
             }
         });
+    }
+
+    #[test]
+    fn leaf_calls_agree_with_frames() {
+        const PRELUDE: &str = "type Box = {n: Int, names: List[Str]}\n\
+            type Hook = {run: proc(m: Map[Int]) -> Result[Int]}\n\
+            enum Side { Left, Right }\n\
+            pure sized(m: Map[Int]) -> Int { m.len() }\n\
+            pure divide(m: Map[Int], by: Int) -> Int {\n  let whole = 100\n  whole / by + m.len()\n}\n\
+            pure pick(m: Map[Int], key: Str) -> Str {\n  var out = \"none\"\n  if m.len() > 1 { out = \"many\" } else if key == \"a\" { return \"one a\" }\n  out += key\n  out\n}\n\
+            pure side(value: Side, m: Map[Int]) -> Int {\n  match value {\n    Left => return m.len()\n    Right => return 0 - m.len()\n  }\n}\n\
+            pure boxed(m: Map[Int], n: Int = 4) -> Box { Box(n: n, names: m.keys()) }\n\
+            proc read(m: Map[Int], text: Str) -> Result[Int] {\n  let n = text.parse_int()?\n  Ok(n + m.len())\n}\n\
+            proc hook(m: Map[Int]) -> Result[Int] { Ok(m.len()) }\n\
+            proc word(m: Map[Int], text: Str) -> Result[Str] { Ok(f\"{text.parse_int()? + m.len()}\") }\n\
+            pure unsigned(m: Map[Int], n: Int) -> UInt { n as UInt }\n\
+            proc through(m: Map[Int], text: Str) -> Result[Int] {\n  let n = read(m, text)?\n  var sum = 0\n  for i in range(3) {\n    if i > 0 { sum += sized(m) } else { let first = read(m, text)?\n      sum += first }\n  }\n  Ok(sum + n)\n}\n";
+        crate::runtime::eval::run_eval(|| {
+            for body in [
+                r#"let n = sized(m); f"{n}""#,
+                r#"f"{sized(m) + sized(m) * 10}""#,
+                r#"var n = 1; n = sized(m); n += sized(m); f"{n}""#,
+                r#"f"{divide(m, 5)}""#,
+                r#"let n = divide(m, 0); f"{n}""#,
+                r#"f"{1 + divide(m, 0)}""#,
+                r#"f"{pick(m, "a")} {pick(m, "b")} {pick({}, "a")}""#,
+                r#"let one = pick({a: 1}, "a"); let other = pick({a: 1}, "b"); one + other"#,
+                r#"pick(m, "a")"#,
+                r#"f"{side(.Left, m)} {side(.Right, m)}""#,
+                r#"(boxed(m).names + boxed(m, 9).names).join(",")"#,
+                r#"let b = boxed(m); f"{b.n}""#,
+                r#"match read(m, "12") { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"match read(m, "twelve") { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"let n = read(m, "12")?; f"{n}""#,
+                r#"let n = read(m, "twelve")?; f"{n}""#,
+                r#"var n = 1; n += read(m, "12")?; n = read(m, "13")?; f"{n}""#,
+                r#"var n = 1; n += read(m, "12")?; n += read(m, "twelve")?; f"{n}""#,
+                r#"var text = ""; text += word(m, "12")?; text = word(m, "13")?; text += word(m, "x")?; text"#,
+                r#"var held: List[Int] = []; for text in ["1", "2", "x"] { held += [read(m, text)?] }; f"{held[held.len() - 1]}""#,
+                r#"f"{read(m, "twelve") ?? 7}""#,
+                r#"match through(m, "5") { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"match through(m, "five") { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"let n = through(m, "five")?; f"{n}""#,
+                r#"let h = Hook(run: hook); let held = hook; f"{h.run(m)? + held(m)?}""#,
+                r#"let n = unsigned(m, 3); f"{n}""#,
+                r#"let n = unsigned(m, 0 - 3); f"{n}""#,
+                r#"defer { let late = divide(m, 0) }; let n = sized(m); f"{n}""#,
+                r#"var log: List[Int] = []; for i in range(4) { let n = divide(m, i + 1); log += [n]; if n < 40 { break } }; f"{log[log.len() - 1]} {log.len()}""#,
+                r#"let xs = [1, 2] |> map { |i| divide(m, i) } |> collect; f"{xs[xs.len() - 1]} {xs.len()}""#,
+                r#"let xs = [1, 0] |> map { |i| divide(m, i) } |> collect; f"{xs[xs.len() - 1]} {xs.len()}""#,
+            ] {
+                let source = format!("{PRELUDE}proc main() -> Result[Str] {{\n  let m: Map[Int] = {{x: 1, y: 2}}\n  let result = work(m)?\n  Ok(result)\n}}\nproc work(m: Map[Int]) -> Result[Str] {{\n  {body}\n}}\n");
+                let (program, source_id) = full_program(&source);
+                let main = program.symbol_owner().with_current(|| Name::intern("main"));
+                let run = |forced| {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.shared_sources()).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = forced;
+                    let result = evaluator.eval_indexed_with_invocation(
+                        &program, LoweredFunctionKey::Name(main), CallableKind::Proc, Vec::new(),
+                        PreparedInvocationBindings::default(), Span::new(source_id, 0, 0),
+                    );
+                    assert!(evaluator.call_stack.is_empty(), "forced={forced}: {body}");
+                    assert_eq!(evaluator.scope_ids.len(), 1, "forced={forced}: {body}");
+                    format!("{result:?}\n{:?}", evaluator.pending_traceback)
+                };
+                assert_eq!(run(false), run(true), "{body}");
+            }
+        });
+    }
+
+    #[test]
+    fn leaf_calls_are_the_ones_whose_rows_run_in_place() {
+        let (program, _) = full_program("pure flat(m: Map[Int]) -> Int {\n  let n = m.len()\n  if n > 1 { return n }\n  0\n}\n\
+            pure calls(m: Map[Int]) -> Int { flat(m) }\n\
+            pure loops(m: Map[Int]) -> Int {\n  var n = 0\n  for i in range(m.len()) { n += i }\n  n\n}\n\
+            proc defers(m: Map[Int]) -> Int {\n  defer { print \"x\" }\n  m.len()\n}\n");
+        program.symbol_owner().with_current(|| {
+            for (name, kind, leaf) in [
+                ("flat", CallableKind::Pure, true),
+                ("calls", CallableKind::Pure, false),
+                ("loops", CallableKind::Pure, false),
+                ("defers", CallableKind::Proc, false),
+            ] {
+                let index = program.function_view(LoweredFunctionKey::Name(Name::intern(name)), kind).unwrap().unwrap().index();
+                assert_eq!(program.leaf_row(index).is_some(), leaf, "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_leaf_site_has_every_argument_in_place() {
+        for (value, leaf) in [
+            ("two(s.trim(), 1, m)", true),
+            ("two(s.trim(), looped(m), m)", false),
+            ("two(s.trim(), flat(m), m)", false),
+        ] {
+            let (program, _) = full_program(&format!("pure flat(m: Map[Int]) -> Int {{ m.len() }}\n\
+                pure looped(m: Map[Int]) -> Int {{\n  var n = 0\n  for i in range(m.len()) {{ n += i }}\n  n\n}}\n\
+                pure two(s: Str, n: Int, m: Map[Int]) -> Int {{ s.byte_len() + n + m.len() }}\n\
+                pure work(s: Str, m: Map[Int]) -> Int {{\n  let n = {value}\n  n\n}}\n"));
+            program.symbol_owner().with_current(|| {
+                let view = program.function_view(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Pure).unwrap().unwrap();
+                let execution = view.execution().unwrap();
+                let sites = (0..program.instruction_count()).filter(|&instruction| {
+                    execution.instruction_id(instruction as u32).is_ok_and(|(tag, _)| tag.is_static_call())
+                        && execution.inline_expr(instruction as u32).calls_leaf()
+                }).count();
+                // The nested `flat(m)` is a leaf site of its own.
+                assert_eq!(sites, usize::from(leaf) + usize::from(value.contains("flat")), "{value}");
+            });
+        }
     }
 
     #[test]
