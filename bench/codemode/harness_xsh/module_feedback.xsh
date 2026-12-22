@@ -12,7 +12,7 @@ guard args.len() == 1 else {
 }
 let root = fp"{args[0]}".resolve()?
 let paths = config.paths(process.script_path()?.resolve()?.parent())?
-plan.verify_toolchain(paths.toolchain, config.native_arch()?)
+plan.verify_module_toolchain(paths.toolchain, config.native_arch()?)
 let tools = boundary.Toolchain(xsh: fp"{paths.toolchain}/xsh", xsht: fp"{paths.toolchain}/xsht")
 let code = fp"{root}/solution.xsh".read_text()?
 let checked = tempdir task {

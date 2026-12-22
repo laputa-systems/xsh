@@ -15,7 +15,7 @@ guard args.len() in [1, 2] or (args.len() == 3 and args[2] == "--off") else {
 }
 let root = fp"{args[0]}".resolve()?
 let paths = config.paths(process.script_path()?.resolve()?.parent())?
-plan.verify_toolchain(paths.toolchain, config.native_arch()?)
+plan.verify_module_toolchain(paths.toolchain, config.native_arch()?)
 let tools = boundary.Toolchain(xsh: fp"{paths.toolchain}/xsh", xsht: fp"{paths.toolchain}/xsht")
 let solution = fp"{root}/solution.xsh"
 if args.len() >= 2 {

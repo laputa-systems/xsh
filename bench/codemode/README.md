@@ -37,6 +37,14 @@ the container. An empty answer leaves a reply record and no execution.
 only for a static rejection. This separate offline check sees the submitted
 source alone, never the private driver, test inputs or execution output.
 
+Module diagnostics on Linux arm64 can select the toolchain at
+`61a68cd9f4e18931cd198e584bf93bf8f06a10f1` with CODEMODE_MODULE_REVISION
+set to that full commit and CODEMODE_TOOLCHAIN pointing at its executable pair.
+Use Setup with that source revision and SOURCE_DATE_EPOCH=1797915886.
+Both binaries must match their independent pins. Unset CODEMODE_MODULE_REVISION
+for the frozen module route. Registered trials and the original development
+split always require the frozen pair.
+
 ## Luna Medium checkpoint
 
 The [historical HY4 pilot](results/REPORT.md) requested medium and recorded
