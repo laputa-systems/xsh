@@ -381,12 +381,12 @@ fn checked_owned_record_append_reuses_unique_list_and_detaches_real_snapshot() {
         let mut record = LoweredValue::RecordVec(Arc::new(vec![(field, LoweredValue::List(initial))]));
         let path = [ResolvedAssignStep::Field(field)];
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
-        let append = |record: &mut _, n| {
+        let append = |record: &mut LoweredValue, n| {
             append_checked_local_record_list(
                 record, &path, AssignOp::Add, LoweredValue::Int(n), true, &check, span,
             )
         };
-        let list = |record| {
+        let list = |record: &LoweredValue| {
             let Some(LoweredValue::SharedList(items)) = lowered_record_field(record, field) else {
                 panic!("checked append retains a shared backing for its receipt");
             };
