@@ -386,14 +386,17 @@ stock musl).
 
 The Linux release keeps only the Rust test the native suite and CI do not
 cover: the `core_compat_extra` `split::` cases, which run under the
-resource-limited container. They are built in verification once in the main
-test container, into the target directory that the split container mounts, so
-their quota starts only for test execution. The rest of the verification Rust
-suite and its product rebuild were dropped because CI's Test workflow already
-runs them at the same commit; CI also covers the privileged Rust and native
-tests. The CI test builds use Forge and stock musl with no target-CPU flags,
-so only the release native suite covers the shipped LLVM products, C library
-and target CPU.
+resource-limited container. They are built in verification once in a separate
+non-privileged container, into the target directory that the split container
+mounts, so their quota starts only for test execution. The rest of the
+verification Rust suite and its product rebuild were dropped because the
+release preflight requires the latest exact-commit push run of Test and Lint to
+pass (`dev/release_ci.xsh`), and Test's `Test on Ubuntu (rust)` and `Test on
+Ubuntu (native)` gates require the Rust shards and native suite to have passed
+on that commit or on a pull-request run of the same tree (`dev/ci_reuse.xsh`).
+CI also covers the privileged Rust and native tests. The CI test builds use
+Forge and stock musl with no target-CPU flags, so only the release native suite
+covers the shipped LLVM products, C library and target CPU.
 
 Darwin has no CI test lane at the same commit, so its release test-runner still
 builds and runs the verification Rust and native suite from source, keeping

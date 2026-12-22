@@ -302,13 +302,14 @@ test test_dist_native_tests_run_the_shipped_xsh_from_the_host_target_mount {
 test test_linux_dist_tests_run_shipped_products_and_prepare_only_split { |ctx|
   let root = test.temp_dir(ctx, name: "dist-linux-sequence")?
   install_split_wrapper(root)
+  fp"{root}/dev/musl-linker.sh".write(fp"{fs.cwd()?}/dev/musl-linker.sh".read_bytes()?, mode: 0o755)
   let tools = fp"{root}/tools"
   tools.mkdir()
   let log = fp"{root}/docker.log"
   fp"{tools}/docker".write(
     f"""#!{ctx.xsh_bin}
 let previous = if p"{log}".exists()? {{ p"{log}".read_text()? }} else {{ "" }}
-p"{log}".write(previous + args.join("|") + "\n")?
+p"{log}".write(previous + args.join("|") + "\\n")?
 """,
     mode: 0o755,
   )

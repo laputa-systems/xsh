@@ -47,14 +47,14 @@ export proc linux_developer_test(ctx: context.Context) [fs, process, env, time, 
   let repeat = env.get_or("XSH_OS_STRESS_REPEAT", "25")?
   let profile = test_workflows.execution_profile()?
   let requested = env.get_or("XSH_CI_TEST_PART", "all")?
-  let part = if profile == test_workflows.Dist and requested == "all" {
+  let part = if profile == .Dist and requested == "all" {
     test_workflows.NativePrebuilt
   } else {
     test_workflows.test_part(requested)?
   }
   let shard = ci_shards.parse_shard(env.get_or("XSH_CI_SHARD", "1/1")?)?
   env ({XSH_OS_STRESS_REPEAT: repeat}) {
-    test_workflows.full(ctx, profile, privileged: true, part:, shard:)?
+    test_workflows.full(ctx, profile, privileged: true, part:, shard:)
   }
 }
 
@@ -69,7 +69,7 @@ export proc linux_split_build(ctx: context.Context) [fs, process, env, error, io
   stages.ensure_dir(ctx.target_dir)
   defer docker.repair_mounted_outputs(ctx)
   let profile = test_workflows.execution_profile()?
-  if profile == test_workflows.Dist {
+  if profile == .Dist {
     return Err(error.failure("split tests require a buildable profile, not dist"))
   }
   test_workflows.prepare_split_build(ctx)
@@ -82,7 +82,7 @@ export proc linux_split_resource_test(ctx: context.Context) [fs, process, env, e
   stages.execute(stages.command("linux-split-git-safe-directory", ctx.target.triple, "git",
     ["git", "config", "--global", "--add", "safe.directory", ctx.root.display()], ctx.root, {}))
   let profile = test_workflows.execution_profile()?
-  if profile == test_workflows.Dist {
+  if profile == .Dist {
     return Err(error.failure("split tests require a buildable profile, not dist"))
   }
   test_workflows.run_commands([

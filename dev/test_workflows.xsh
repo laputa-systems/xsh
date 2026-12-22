@@ -727,8 +727,6 @@ export proc linux_test(ctx: context.Context, ci: Bool) [fs, process, env, error,
 ## Runs the same filtered process and native gates on the selected Darwin target when a buildable profile was requested; the dist profile runs the prebuilt native suite.
 export proc macos_ci(ctx: context.Context) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   let profile = execution_profile()?
-  if profile == Dist {
-    return full(ctx, profile, part: NativePrebuilt)
-  }
+  return full(ctx, profile, part: NativePrebuilt) when profile == .Dist
   full(ctx, profile)
 }

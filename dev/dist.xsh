@@ -150,10 +150,6 @@ export proc native_dist(
     ),
   )
   normalize(ctx)
-  verify.verify_all(ctx, targets.native_execution(ctx.target, ctx.host_os, ctx.host_arch))
-  if let product = crabc_product {
-    verify.crabc_links(ctx, product)
-  }
   cargo_steps.run_build(
     stages.command(
       "dist-test-helper-build",
@@ -170,6 +166,9 @@ export proc native_dist(
         ctx.target.triple,
         "-p",
         "xsh",
+        "--no-default-features",
+        "--features",
+        targets.distribution_features,
         "--bin",
         "xsh-test-helper",
       ],
@@ -181,6 +180,10 @@ export proc native_dist(
   let helper_destination = distribution_product_path(ctx.target_dir, ctx.target.triple, "xsh-test-helper")
   if helper_source != helper_destination {
     fs.install(helper_source, helper_destination, 0o755, parents: true, overwrite: true)
+  }
+  verify.verify_all(ctx, targets.native_execution(ctx.target, ctx.host_os, ctx.host_arch))
+  if let product = crabc_product {
+    verify.crabc_links(ctx, product)
   }
 }
 

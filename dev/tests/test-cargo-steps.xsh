@@ -172,7 +172,7 @@ cargo_steps.run_build(stages.command(
   }
 }
 
-test test_native_dist_forwards_linker_args_to_both_cargo_builds { |ctx|
+test test_native_dist_forwards_linker_args_to_every_cargo_build { |ctx|
   let root = test.temp_dir(ctx, name: "native-dist-linker")?
   let tools = fp"{root}/tools"
   let log = fp"{root}/cargo.log"
@@ -216,9 +216,10 @@ match dist.build_distribution({context_source}, policy, false) {{
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: linker,
     })?
     let lines = log.read_lines()?
-    assert lines.len() == 2
+    assert lines.len() == 3
     assert lines[0].starts_with(f"{build} -p xsh -p xshi ")
     assert lines[1].starts_with(f"{build} -p xsht ")
+    assert lines[2].starts_with(f"{build} -p xsh --no-default-features --features xsh/net xsh/ssh xsh/tools xsh/allocator-bun --bin xsh-test-helper ")
     for line in lines {
       assert f"linker={linker} " in line, line
       assert "-C debuginfo=1" in line, line
