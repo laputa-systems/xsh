@@ -23,7 +23,7 @@ mod operation_constraints;
 pub(crate) use operation_constraints::{SealedOperationError, SealedOperationId};
 #[path = "constraints/methods.rs"]
 mod method_constraints;
-pub(crate) use method_constraints::SealedMethodId;
+pub(crate) use method_constraints::{SealedMethodId, container_only_family_receiver, select_method_family};
 #[path = "constraints/wrappers.rs"]
 mod wrapper_constraints;
 pub(crate) use wrapper_constraints::{WrapperConstraintError, WrapperOperationId};
