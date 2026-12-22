@@ -290,7 +290,7 @@ impl Evaluator {
             binding_namespace_lease: Some(binding_namespace_lease),
             function,
             kind,
-            header,
+            header: Arc::clone(header),
             call_span,
             definition_span,
             item_check,

@@ -495,6 +495,10 @@ impl TypeRef<'_> {
     }
 }
 impl<'a> TypeRef<'a> {
+    pub(in crate::runtime::eval) fn retained(self) -> Result<&'a Type, IrVerifyError> {
+        self.store.checked_types.get(self.store.semantic.type_count(), self.id.index(), || self.materialize())
+    }
+
     pub(in crate::runtime::eval) fn integer_record_fields(self) -> Result<Option<&'a [Name]>, IrVerifyError> {
         use super::super::semantic::TypeTag;
         if self.store.semantic.type_tag(self.id)? != TypeTag::Record {

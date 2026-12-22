@@ -92,6 +92,7 @@ fn with_operator(program: &FullProgram, row: usize, op: BinaryOp) -> FullProgram
     let start = program.store.data[row].range().start as usize;
     forged.store.extra[start] = u32::try_from(forged.store.binary_ops.len()).unwrap();
     forged.store.binary_ops.push(op);
+    forged.store.in_place.take();
     forged
 }
 
@@ -142,6 +143,7 @@ assert apply(7, 2) == 9\nassert nested(7, 2) == 10\nassert compared(7, 2) == 1\n
             for op in ALL_BINARY_OPS {
                 let mut forged = (*program).clone();
                 forged.store.binary_ops[row_pool(&program, row)] = op;
+                forged.store.in_place.take();
                 let verified = FullVerifier::verify(&forged);
                 if crate::arith::checked_int_binary(op, 7, 2).is_some() {
                     verified.unwrap_or_else(|error| panic!("{op:?} in row {row}: {error:?}"));
