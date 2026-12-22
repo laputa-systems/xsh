@@ -528,7 +528,7 @@ proc check_updates() {
 }
 check_updates()
 """
-  let _ = test.expect(ctx, script, status: 0)?
+  test.expect(ctx, script, status: 0)?
 }
 
 test test_owned_uint_record_append_rejects_suffix_after_rhs_without_mutation { |ctx|
