@@ -1046,6 +1046,9 @@ impl<'a> Linter<'a> {
                     edges.enter_owner(CallableEdgeOwner::Callable(def), false);
                 }
                 rules::statement(self, stmt_id, rules::StatementSite::TypedCallableParameters, exported);
+                if rules::enabled(self, DiagnosticCode::LintInferredIterationParameter) {
+                    rules::statement(self, stmt_id, rules::StatementSite::InferredIterationParameter, exported);
+                }
                 rules::statement(self, stmt_id, rules::StatementSite::InferredPureReturn, exported);
                 let visibility = CallableVisibility::from_exported(exported);
                 self.lint_propagating_function(def, true, |linter| {

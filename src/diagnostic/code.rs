@@ -662,6 +662,7 @@ diagnostic_codes! {
         LintListAnyUnion = "lint.list-any-union", warning, "Name the closed `List[Union[...]]` type of an immutable `List[Any]` whose literal elements have a few concrete types";
         LintPreferEnvPathList = "lint.prefer-env-path-list", note, "Write a search-path environment value as a `List[Path]` instead of formatting a `:`-separated string";
         LintPreferWriteMode = "lint.prefer-write-mode", warning, "Merge a write directly followed by a `chmod` of the same path into `write(..., mode: M)`";
+        LintInferredIterationParameter = "lint.inferred-iteration-parameter", note, "Identify direct loops over inferred generic parameters of private pure functions for performance investigation (opt-in)";
         LintPreferForIndex = "lint.prefer-for-index", warning, "Use `for index, item in list` (or `for item in list`) instead of a counter loop that only walks a list";
         LintPreferPathKind = "lint.prefer-path-kind", warning, "Test a path's kind with `is_dir()`, `is_file()`, or `is_symlink()` instead of comparing `metadata()?.kind`";
         LintPreferTypedCallable = "lint.prefer-typed-callable", note, "Name the callable type of a private function's `Proc` or `Pure` parameter when every call passes a function with one signature";

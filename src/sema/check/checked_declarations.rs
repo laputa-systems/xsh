@@ -83,6 +83,13 @@ pub struct CheckedFunctionDeclaration {
 
 impl CheckedFunctionDeclaration {
     pub fn is_exported(&self) -> bool { self.exported }
+
+    /// Whether the parameter type refers to binders chosen when the declaration is instantiated.
+    pub fn parameter_uses_binders(&self, name: Name) -> bool {
+        self.scheme.as_ref()
+            .and_then(|scheme| scheme.params().iter().find(|parameter| parameter.name == name))
+            .is_some_and(|parameter| parameter.ty.contains_parameter())
+    }
 }
 
 /// Declaration data selected by the checker, before execution preparation.

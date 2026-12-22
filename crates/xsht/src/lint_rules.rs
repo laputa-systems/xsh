@@ -17,7 +17,7 @@ use super::nested_pipeline_index_tests;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RuleOption { InferredPrivateEffects, EnvString, ItemShorthand, TempdirScope, InferredPureReturns, InferredProcReturns, TextPattern, CommandSignature }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RuleSetting { Always, AlwaysWithOptInAdvice, Configured(RuleOption), OptIn(RuleOption), DeadCode, Runless, NativeTestFile, Migration }
+enum RuleSetting { Always, AlwaysWithOptInAdvice, Selected, Configured(RuleOption), OptIn(RuleOption), DeadCode, Runless, NativeTestFile, Migration }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CheckedFact { ExpressionTypes, FunctionReturns, FunctionEffects, StatementPositions, ParameterTypes, ResolvedBindings, ProvenNonNullFallbacks, RequirementTargets, MessagePayloadConstructors, DefinitelyExitingBlocks, StandardCallAndMembership, StandardCallIdentities, MembershipMigrations, PropagatingStatements, RedundantConditionPropagations, DiscardableBindings, UnvalidatedCommandVectors, RedundantVariantQualifiers, RecordRequireMigrations, CheckerDiagnostics, PreparedConstants, LocalBindingTypes, CallableEffects, CallableSignatures, ReturnProofProbe }
 impl CheckedFact { fn needs_check_output(self) -> bool { !matches!(self, Self::ReturnProofProbe) } }
@@ -27,7 +27,7 @@ enum FixPolicy { ProducerProof, NoFix, Migration }
 enum SequenceSite { Root, Block }
 type SequenceHook = for<'source> fn(&mut Linter<'source>, &[StmtId], Option<BlockId>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum StatementSite { PropagationContext, TempdirScopeCandidate, BindingInitializerType, Propagation, RedundantDiscard, CoreAssert, NeedlessAnnotation, MissingEffects, InferredPureReturn, AtomicallyNeverReplaces, RecordConstructor, EmptyMapInitializer, ListCompoundAssignment, ListPattern, IfAsGuard, LexicalBlock, AdjacentPatternArms, PatternConditional, StringlyMatch, InteractiveCommand, StreamProducerCandidates, FailCandidates, SetLikeBindings, ListAnyBindings, TypedCallableParameters, SizeProductInitializer, RedundantOkReturn, ReturnPathParse, ReturnRequire, TryResultAssertion, WholeValuePipeline, DeferBlockHelperCall }
+pub(super) enum StatementSite { PropagationContext, TempdirScopeCandidate, BindingInitializerType, Propagation, RedundantDiscard, CoreAssert, NeedlessAnnotation, MissingEffects, InferredPureReturn, AtomicallyNeverReplaces, RecordConstructor, EmptyMapInitializer, ListCompoundAssignment, ListPattern, IfAsGuard, LexicalBlock, AdjacentPatternArms, PatternConditional, StringlyMatch, InteractiveCommand, StreamProducerCandidates, FailCandidates, SetLikeBindings, ListAnyBindings, TypedCallableParameters, InferredIterationParameter, SizeProductInitializer, RedundantOkReturn, ReturnPathParse, ReturnRequire, TryResultAssertion, WholeValuePipeline, DeferBlockHelperCall }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StatementSequenceSite { ContextScopeScaffolds, RecordDestructuring, FreshMapInitializations, ListElementReconstruction, NegativeIfGuard, OptionalBinding, WriteMode, TestExpect, EmptySentinel }
 type StatementSequenceHook = for<'source> fn(&mut Linter<'source>, &[StmtId]);
@@ -153,6 +153,7 @@ lint_rules! {
     LintPreferStreamProducer: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::StreamProducerCandidates, |linter, statement, _| linter.stream_producers.observe_stmt(linter.arena, statement)), RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::StreamProducers, |linter, expr| linter.stream_producers.observe_expr(linter.arena, expr)), RuleHook::Root(RootStage::StreamProducerFinalizer, run_stream_producer_finalizer_hook), RuleHook::Sequence(SequenceSite::Root, |linter, statements, _| linter.lint_stream_producer_suggestions(statements))]);
     LintPreferTempdir: (RuleSetting::Always, [ExpressionTypes, FunctionReturns, StatementPositions], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, super::prefer_tempdir::lint_scratch_directories), RuleHook::Sequence(SequenceSite::Block, super::prefer_tempdir::lint_scratch_directories)]);
     LintPreferAtomicallyReplace: (RuleSetting::Always, [ExpressionTypes, DefinitelyExitingBlocks, PropagatingStatements], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, super::prefer_atomically::lint_published_files), RuleHook::Sequence(SequenceSite::Block, super::prefer_atomically::lint_published_files)]);
+    LintInferredIterationParameter: (RuleSetting::Selected, [ResolvedBindings, CallableSignatures], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::InferredIterationParameter, lint_inferred_iteration_parameter)]);
     LintPreferForIndex: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Block, super::lint_prefer_for_index::lint_counter_loops)]);
     LintPreferTextPattern: (RuleSetting::OptIn(RuleOption::TextPattern), [ExpressionTypes], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::lint_prefer_text_pattern::lint_positional_text(linter, statements))]);
     LintPreferWithin: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Root, |linter, statements, _| super::prefer_within::lint_repeated_timeouts(linter, statements)), RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::prefer_within::lint_repeated_timeouts(linter, statements))]);
@@ -702,7 +703,7 @@ impl RuleSetting {
             Self::DeadCode => options.dead_code,
             Self::Runless => options.runless,
             Self::NativeTestFile => options.native_test_file,
-            Self::Migration => named,
+            Self::Selected | Self::Migration => named,
         }
     }
 }
@@ -929,6 +930,43 @@ fn lint_statement_list_any_bindings(linter: &mut Linter<'_>, statement: StmtId, 
         _ => {}
     }
 }
+/// Find parameters that keep a direct loop in a generalized function body.
+/// This is an investigation aid, not a claim that every call would benefit.
+fn lint_inferred_iteration_parameter(linter: &mut Linter<'_>, statement: StmtId, exported: bool) {
+    if exported || linter.scopes.len() != 1 { return; }
+    let ArenaStmtKind::PureDef(id) = linter.arena.stmt(statement).kind else { return };
+    let def = linter.arena.function_def(id);
+    let Some(checked) = linter.checked_output.as_deref() else { return };
+    let Some(declaration) = checked.checked_declarations.functions.get(&id) else { return };
+    if declaration.is_exported() { return; }
+    let bindings = &checked.resolved_bindings;
+    let params = linter.arena.params(def.params);
+    let mut reported = rustc_hash::FxHashSet::default();
+    for statement in linter.arena.stmt_ids(linter.arena.block(def.body).statements) {
+        let ArenaStmtKind::For { iter, .. } = linter.arena.stmt(statement).kind else { continue };
+        let expr = linter.arena.expr(iter);
+        let ArenaExprKind::Ident(name) = expr.kind else { continue };
+        let Some(param) = params.iter().find(|param| param.name == name) else { continue };
+        let span = linter.arena.span(param.span);
+        if param.annotation.is_some() || param.default.is_some() || param.rest
+            || !declaration.parameter_uses_binders(name)
+            || !bindings.declaration_sites.get(&(span, name))
+                .is_some_and(|binding| bindings.expressions.get(&iter) == Some(binding))
+            || !reported.insert(name)
+        {
+            continue;
+        }
+        linter.diagnostics.push(Diagnostic::new(
+            Severity::Note,
+            format!("loop iterates inferred generic parameter `{name}`"),
+        )
+            .with_code(DiagnosticCode::LintInferredIterationParameter)
+            .with_label(Label::secondary(span, "parameter type depends on the call"))
+            .with_label(Label::secondary(expr.span, "profile this loop before specializing"))
+            .with_note("if callers use one concrete list type, compare an explicit parameter annotation; keep inference when callers need different types"));
+    }
+}
+
 fn lint_statement_typed_callable_parameters(linter: &mut Linter<'_>, statement: StmtId, exported: bool) {
     if linter.scopes.len() == 1 {
         match linter.arena.stmt(statement).kind {

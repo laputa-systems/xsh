@@ -164,3 +164,71 @@ test test_stage_callable_wrapper_fix_requires_exact_item_stable_name_and_no_prop
   assert "err[check.call-target]" in rejected.stderr, rejected.stderr
   assert "lint.stage-callable" not in rejected.stderr, rejected.stderr
 }
+
+test test_inferred_iteration_parameter_is_opt_in_advice { |ctx|
+  let source = r"""##! Inferred iteration advisory fixtures.
+
+const nullable: List[Int?] = [null, 5]
+pure inferred(values) -> Int {
+  var count = 0
+  for v in values {
+    if v == null {
+      count += 1
+    }
+  }
+  for v in values {
+    if v != null {
+      count += 1
+    }
+  }
+  count
+}
+
+pure typed(values: List[Int?]) -> Int {
+  var count = 0
+  for v in values {
+    if v == null {
+      count += 1
+    }
+  }
+  count
+}
+
+pure rebound(values) -> Int {
+  let seen = values == null
+  let values = [1]
+  var count = if seen { 1 } else { 0 }
+  for n in values {
+    count += n
+  }
+  count
+}
+
+## Count in a public generic function.
+export pure reusable(values) -> Int {
+  var count = 0
+  for v in values {
+    if v == null {
+      count += 1
+    }
+  }
+  count
+}
+
+print inferred(nullable)
+print typed(nullable)
+print rebound(1)
+print reusable(nullable)
+"""
+  let file = test.temp_file(ctx, name: "inferred-loop.xsh", contents: bytes.from_text(source))?
+  let ordinary = lint(file, [])?
+  assert ordinary.status.exited_with(0), ordinary.stderr
+  assert "lint.inferred-iteration-parameter" not in ordinary.stderr, ordinary.stderr
+
+  let selected = lint(file, ["--only", "lint.inferred-iteration-parameter", "--fix"])?
+  assert selected.status.exited_with(0), selected.stderr
+  assert selected.stderr.split("note[lint.inferred-iteration-parameter]").len() == 2, selected.stderr
+  assert "profile this loop before specializing" in selected.stderr, selected.stderr
+  assert "help: " not in selected.stderr, selected.stderr
+  assert file.read_text()? == source
+}
