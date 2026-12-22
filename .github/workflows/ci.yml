@@ -38,7 +38,7 @@ jobs:
   changes:
     if: ${{ github.event.pull_request.draft != true }}
     name: Map the changed paths to job groups
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -65,7 +65,7 @@ jobs:
   reuse:
     if: github.event_name == 'push'
     name: Find a passing pull request run of this tree
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -83,7 +83,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh --
+          dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh --
           find "$GITHUB_REPOSITORY" .github/workflows/ci.yml test-tree
           --require 'Test on Ubuntu (rust)' --require 'Test on Ubuntu (native)'
           --require 'Build and audit the Lean formal project'
