@@ -1783,19 +1783,19 @@ fn prepare_dynamic_module(
                         scope,
                     );
                     let (root_units, reached) = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, |candidates| {
-                        super::lower::CompactRootScope::from_view(&view).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
+                        super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
                     });
                     let (linking, unlinked) = match reached {
                         Some(reached) if root_units.is_empty() => (None, Some(reached)),
                         Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
+                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program)
                             .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
                             .flatten(), None),
                     };
                     let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
                     let built = match linked {
                         Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
+                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
                     };
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
@@ -4555,7 +4555,7 @@ fn checked_lowered_return_value(
         kind => lowered_return_value(kind, value, span)?,
     };
     if let Some(check) = &header.return_check
-        && !value_matches_static_type(ValueView::Lowered(&value), &check.ty)
+        && !lowered_value_fits(&value, &check.ty)
     {
         return Err(RuntimeError::new(
             "type-error",
@@ -4713,7 +4713,7 @@ impl CheckedStorageRecord {
             LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
             _ => false,
         };
-        let check = || value_matches_static_type(ValueView::Lowered(value), expected);
+        let check = || lowered_value_fits(value, expected);
         if !shared || !matches!(expected, Type::Record(_)) { return check(); }
         let Ok(mut slot) = self.0.try_lock() else { return check(); };
         if slot.as_ref().is_none_or(|(ty, _)| ty != expected) {
@@ -4726,7 +4726,7 @@ impl CheckedStorageRecord {
 
 impl CheckedRecordArguments {
     fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
-        let check = || value_matches_static_type(ValueView::Lowered(value), expected);
+        let check = || lowered_value_fits(value, expected);
         let shared = match (value, expected) {
             (LoweredValue::Record(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
             (LoweredValue::RecordVec(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
@@ -4760,8 +4760,8 @@ impl CheckedRecord {
             _ => None,
         };
         let accepted = match extension {
-            Some((suffix, item)) => suffix.iter().all(|value| value_matches_static_type(ValueView::Lowered(value), item)),
-            None => value_matches_static_type(ValueView::Lowered(value), expected),
+            Some((suffix, item)) => suffix.iter().all(|value| lowered_value_fits(value, item)),
+            None => lowered_value_fits(value, expected),
         };
         if !accepted { return false; }
         *previous = match value {
@@ -4772,6 +4772,90 @@ impl CheckedRecord {
             _ => unreachable!(),
         };
         true
+    }
+}
+
+/// Containers shorter than this are cheaper to check again than to remember.
+const ACCEPTED_CONTAINER_MIN_LEN: usize = 8;
+const ACCEPTED_CONTAINERS: usize = 64;
+
+/// A shared list or map that matched a type. The weak reference pins its
+/// address and makes every write move it, so the address names the contents
+/// that were checked, wherever in another value they now sit.
+struct AcceptedContainer {
+    container: CheckedRecord,
+    ty: Type,
+}
+
+impl AcceptedContainer {
+    fn address(&self) -> usize {
+        match &self.container {
+            CheckedRecord::Named(fields) => fields.as_ptr() as usize,
+            CheckedRecord::Indexed(fields) => fields.as_ptr() as usize,
+            CheckedRecord::List(items) => items.as_ptr() as usize,
+            CheckedRecord::Map(entries) => entries.as_ptr() as usize,
+        }
+    }
+}
+
+thread_local! {
+    static ACCEPTED: std::cell::RefCell<[Option<AcceptedContainer>; ACCEPTED_CONTAINERS]> =
+        const { std::cell::RefCell::new([const { None }; ACCEPTED_CONTAINERS]) };
+}
+
+fn container_was_accepted(address: usize, ty: &Type) -> bool {
+    ACCEPTED.with_borrow(|accepted| accepted[(address >> 4) % ACCEPTED_CONTAINERS].as_ref()
+        .is_some_and(|entry| entry.address() == address && entry.ty == *ty))
+}
+
+fn remember_accepted(container: CheckedRecord, ty: &Type) {
+    let mut entry = AcceptedContainer { container, ty: Type::Null };
+    let slot = (entry.address() >> 4) % ACCEPTED_CONTAINERS;
+    ACCEPTED.with_borrow_mut(|accepted| {
+        entry.ty = match accepted[slot].take() {
+            Some(previous) if previous.ty == *ty => previous.ty,
+            _ => ty.clone(),
+        };
+        accepted[slot] = Some(entry);
+    });
+}
+
+/// `value_matches_static_type`, except that a long list or map inside `value`
+/// that already matched the same type is not read again. A record or container
+/// built around an unchanged list costs its own size, not the list's.
+fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
+    match (value, ty) {
+        (LoweredValue::Null, Type::Optional(_)) => true,
+        (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
+        (LoweredValue::RecordVec(_) | LoweredValue::Record(_), Type::Record(fields)) => {
+            let view = ValueView::Lowered(value);
+            fields.iter().all(|(name, ty)| match view.field(*name) {
+                Some(ValueView::Lowered(field)) => lowered_value_fits(field, ty),
+                Some(field) => value_matches_static_type(field, ty),
+                None => false,
+            })
+        }
+        (LoweredValue::List(items), Type::List(item)) => items.iter().all(|value| lowered_value_fits(value, item)),
+        (LoweredValue::SharedList(items), Type::List(item)) => {
+            if items.len() < ACCEPTED_CONTAINER_MIN_LEN {
+                return items.iter().all(|value| lowered_value_fits(value, item));
+            }
+            if container_was_accepted(Arc::as_ptr(items) as usize, ty) { return true; }
+            let checked = super::shared_list_accepted_prefix(items, |list| container_was_accepted(list as usize, ty)).unwrap_or(0);
+            let accepted = items[checked..].iter().all(|value| lowered_value_fits(value, item));
+            if accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), ty); }
+            accepted
+        }
+        (LoweredValue::Map(entries), Type::Map(key, item)) => {
+            let long = entries.len() >= ACCEPTED_CONTAINER_MIN_LEN;
+            if long && container_was_accepted(Arc::as_ptr(entries) as usize, ty) { return true; }
+            let accepted = entries.iter().all(|(found, value)| {
+                value_matches_static_type(ValueView::Key(found.as_ref()), key) && lowered_value_fits(value, item)
+            });
+            if accepted && long { remember_accepted(CheckedRecord::Map(Arc::downgrade(entries)), ty); }
+            accepted
+        }
+        _ => value_matches_static_type(ValueView::Lowered(value), ty),
     }
 }
 
@@ -9530,6 +9614,51 @@ mod record_binding_tests {
     }
 
     #[test]
+    fn a_nested_list_is_checked_again_after_a_write_and_after_a_type_change() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let (rows, count) = (Name::intern("rows"), Name::intern("count"));
+            let holds = |item: Type| Type::Record(BTreeMap::from([(rows, Type::List(Box::new(item))), (count, Type::Int)]).into());
+            let (unsigned, signed) = (holds(Type::UInt), holds(Type::Int));
+            let outer = |list: &Arc<Vec<LoweredValue>>, n| {
+                LoweredValue::RecordVec(Arc::new(vec![(rows, LoweredValue::SharedList(Arc::clone(list))), (count, LoweredValue::Int(n))]))
+            };
+            let mut list = Arc::new(vec![LoweredValue::Int(1); 100]);
+            assert!(lowered_value_fits(&outer(&list, 1), &unsigned));
+            assert!(container_was_accepted(Arc::as_ptr(&list) as usize, &Type::List(Box::new(Type::UInt))));
+            assert!(!container_was_accepted(Arc::as_ptr(&list) as usize, &Type::List(Box::new(Type::Str))));
+            assert!(lowered_value_fits(&outer(&list, 2), &unsigned));
+            assert!(!lowered_value_fits(&outer(&list, 2), &holds(Type::Str)));
+
+            let kept = Arc::clone(&list);
+            Arc::make_mut(&mut list)[99] = LoweredValue::Int(-1);
+            assert!(!lowered_value_fits(&outer(&list, 3), &unsigned));
+            assert!(lowered_value_fits(&outer(&list, 3), &signed));
+            assert!(lowered_value_fits(&outer(&kept, 3), &unsigned));
+
+            let mut sole = kept;
+            crate::runtime::eval::append_shared_list(&mut sole, &mut vec![LoweredValue::Int(-5)]);
+            assert!(!lowered_value_fits(&outer(&sole, 4), &unsigned));
+            let mut grown = Arc::new(vec![LoweredValue::Int(1); 100]);
+            assert!(lowered_value_fits(&outer(&grown, 5), &unsigned));
+            crate::runtime::eval::append_shared_list(&mut grown, &mut vec![LoweredValue::Int(5)]);
+            assert!(lowered_value_fits(&outer(&grown, 5), &unsigned));
+            assert_eq!(Arc::strong_count(&grown), 1);
+        });
+    }
+
+    #[test]
+    fn a_nested_map_is_checked_again_after_a_write_and_with_its_keys() {
+        let map = |key: Type, item: Type| Type::List(Box::new(Type::Map(Box::new(key), Box::new(item))));
+        let mut entries = Arc::new((0..50).map(|n| (MapKey::Int(n), LoweredValue::Int(n))).collect::<BTreeMap<_, _>>());
+        let outer = |entries: &Arc<BTreeMap<MapKey, LoweredValue>>| LoweredValue::List(vec![LoweredValue::Map(Arc::clone(entries))]);
+        assert!(lowered_value_fits(&outer(&entries), &map(Type::Int, Type::UInt)));
+        assert!(!lowered_value_fits(&outer(&entries), &map(Type::Str, Type::UInt)));
+        Arc::make_mut(&mut entries).insert(MapKey::Int(7), LoweredValue::Int(-7));
+        assert!(!lowered_value_fits(&outer(&entries), &map(Type::Int, Type::UInt)));
+        assert!(lowered_value_fits(&outer(&entries), &map(Type::Int, Type::Int)));
+    }
+
+    #[test]
     fn map_parameter_rechecks_edits_without_retaining_the_map() {
         let cache = CheckedRecordArguments::default();
         let positive = Type::Map(Box::new(Type::Str), Box::new(Type::UInt));
@@ -10331,10 +10460,11 @@ export let tuned = tune
     }
 
     #[test]
-    fn a_warm_module_with_test_declarations_is_checked() {
+    fn a_warm_module_with_test_declarations_binds_without_tests() {
         on_large_stack(|| {
-            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", false);
-            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
+            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", true);
+            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "double"));
+            assert!(!warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
         });
     }
 

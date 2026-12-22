@@ -35,8 +35,10 @@ export const ssh_offline_harnesses = [
 
 const products_stage = "test-products"
 
-## The only profiles accepted by process and native tests.
-export enum TestProfile { Verification, Release }
+## The profiles whose binaries process and native tests accept. `dist` names
+## the shipped products that `cargo dev dist` built, which tests run without
+## rebuilding.
+export enum TestProfile { Verification, Release, Dist }
 
 ## The executable products available to test plans.
 export enum Product { Xsh, Xsht, Xshi }
@@ -73,6 +75,7 @@ export pure profile_name(profile: TestProfile) -> Str {
   match profile {
     Verification => "verification"
     Release => "release"
+    Dist => "dist"
   }
 }
 
@@ -90,12 +93,14 @@ export pure all_products() -> List[Product] {
 }
 
 ## Packaging and tests have independent defaults; an explicit override must
-## name a profile whose binaries process tests accept.
+## name a profile whose binaries process tests accept. `dist` tests the
+## products `cargo dev dist` already built.
 export proc execution_profile() [env, error] -> Result[TestProfile, Error] {
   let requested = env.get_or("DIST_PROFILE", "verification")?
   match requested {
     "verification" => Verification
     "release" => Release
+    "dist" => Dist
     else => Err(TestProfileError.Unsupported(profile: requested))
   }
 }
@@ -103,6 +108,11 @@ export proc execution_profile() [env, error] -> Result[TestProfile, Error] {
 ## Resolves a product built with an explicit target and accepted test profile.
 export pure product_path(ctx: context.Context, profile: TestProfile, product: Product) -> Path {
   fp"{ctx.target_dir}/{ctx.target.triple}/{profile_name(profile)}/{product_name(product)}"
+}
+
+## The verification `xsh` the Linux split build leaves for native-test children that need the test module, TestContext, fakes or fixture overrides.
+export pure dist_test_xsh(ctx: context.Context) -> Path {
+  fp"{ctx.target_dir}/linux-test/{ctx.target.triple}/verification/xsh"
 }
 
 ## Every Linux command uses the container's pinned static musl link contract.
@@ -183,12 +193,18 @@ pure product_build_arguments(product: Product) -> List[Str] {
 }
 
 ## Builds the selected products; an empty selection schedules no Cargo command.
+## The `dist` products come from `cargo dev dist` and are never rebuilt here:
+## the dist profile with immediate-abort would overwrite them with a test-safe
+## binary, and its feature and target flags differ from a test build.
 export pure product_builds(
   ctx: context.Context,
   profile: TestProfile,
   products: List[Product],
 ) -> Result[List[contract.CommandSpec], Error] {
   return [] when products.is_empty()
+  if profile == Dist {
+    return Err(error.failure("dist products are built by cargo dev dist and are not rebuilt for tests"))
+  }
 
   let product_arguments = collect {
     for product in products {
@@ -410,6 +426,58 @@ export proc run_commands(plan: List[contract.CommandSpec]) [fs, process, env, er
   }
 }
 
+## Builds the verification product and test executable the resource-limited
+## split container needs and the test-capable xsh the dist native suite gives to
+## children with native-test seams. This container's quota starts only for test
+## execution, so its build runs in a separate container on the target root the
+## split container mounts.
+export pure split_build_plan(ctx: context.Context) -> Result[List[contract.CommandSpec], Error] {
+  [stages.command(
+    "test-split-build",
+    ctx.target.triple,
+    "cargo",
+    [@test_build_arguments(ctx, Verification), "-p", "xsh", "--test", "core_compat_extra"],
+    ctx.root,
+    cargo_environment(ctx)?,
+  )]
+}
+
+## Prepares the split test executable in the target directory its container mounts.
+export proc prepare_split_build(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+  run_commands(split_build_plan(ctx)?)
+}
+
+proc native_environment(
+  ctx: context.Context,
+  profile: TestProfile,
+  home: Path?,
+  temp: Path?,
+) [fs, env, error] -> Result[Record, Error] {
+  let base = codegen.test_environment()
+  let test_xsh = if profile == Dist {
+    let path = dist_test_xsh(ctx)
+    guard path.exists() else {
+      return Err(stages.StageError.Failed(
+        stage: "test-xsh",
+        target: ctx.target.triple,
+        detail: f"dist native tests require the verification xsh {path} built by the split build",
+      ))
+    }
+    path.display()
+  } else {
+    ""
+  }
+  if let home_dir = home {
+    let temp_dir = temp ?? home_dir.parent()
+    if profile == Dist {
+      return {...base, HOME: home_dir.display(), TMPDIR: temp_dir.display(), XDG_CACHE_HOME: fp"{home_dir}/.cache", XSH_TEST_XSH_BIN: test_xsh}
+    }
+    return {...base, HOME: home_dir.display(), TMPDIR: temp_dir.display(), XDG_CACHE_HOME: fp"{home_dir}/.cache"}
+  }
+  return {...base, XSH_TEST_XSH_BIN: test_xsh} when profile == Dist
+  base
+}
+
 ## Runs focused native tests, or the whole corpus when the caller requests it.
 export proc native(
   ctx: context.Context,
@@ -454,12 +522,13 @@ export proc native(
       [@as_host, "/bin/chmod", "u=rwx,go=,g-s", home.display(), temp.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-config-root", ctx.target.triple, "setpriv",
       [@as_host, "/bin/touch", fp"{scratch}/xsht-config.ini".display()], ctx.root, {}))
+    let environment = native_environment(ctx, profile, home, temp)?
     stages.execute(stages.command("test-xsh", ctx.target.triple, "setpriv",
-      [@as_host, xsht.display(), "test", @filters], ctx.root,
-      {...codegen.test_environment(), HOME: home.display(), TMPDIR: temp.display(), XDG_CACHE_HOME: fp"{home}/.cache".display()}))
+      [@as_host, xsht.display(), "test", @filters], ctx.root, environment))
   } else {
+    let environment = native_environment(ctx, profile, null, null)?
     stages.execute(stages.command("test-xsh", ctx.target.triple, xsht.display(),
-      [xsht.display(), "test", @filters], ctx.root, codegen.test_environment()))
+      [xsht.display(), "test", @filters], ctx.root, environment))
   }
 }
 
@@ -485,7 +554,7 @@ proc list_native(ctx: context.Context, profile: TestProfile) [fs, process, env, 
 export type NativeProductReceipt = {commit: Str, tree: Str, target: Str, profile: Str, inventory: Str, products: Map[Str]}
 
 ## Describes exactly the native products in the shared target. Xsh also builds
-## its test helper because its Cargo invocation selects all package binaries.
+## its test helper, either through `--bins` or a separate dist build step.
 export proc native_product_receipt(ctx: context.Context, profile: TestProfile) [fs, process, error] -> Result[NativeProductReceipt, Error] {
   let root = ctx.root.display()
   let commit = run.text git -C $root rev-parse HEAD
@@ -512,6 +581,19 @@ export proc check_native_products(ctx: context.Context, profile: TestProfile) [f
   }
 }
 
+## Writes the native inventory and product receipt that a prebuilt native run
+## checks. A dist build calls this so its shipped products are tied to the tree
+## that built them.
+export proc write_native_plan(
+  ctx: context.Context,
+  profile: TestProfile,
+) [fs, process, env, error, io] {
+  let directory = plan_directory(ctx)
+  directory.mkdir()
+  json.write(directory / "native-ids.json", list_native(ctx, profile)?)
+  json.write(directory / "native-products.json", native_product_receipt(ctx, profile)?)
+}
+
 # Writes the units that the test parts divide, so that the jobs check their
 # slices against the same list.
 proc write_plan(
@@ -523,8 +605,7 @@ proc write_plan(
   directory.mkdir()
   let units = [spec.stage for spec in rust_plan(ctx, profile, privileged)? if spec.stage != products_stage]
   json.write(directory / "rust-units.json", units)
-  json.write(directory / "native-ids.json", list_native(ctx, profile)?)
-  json.write(directory / "native-products.json", native_product_receipt(ctx, profile)?)
+  write_native_plan(ctx, profile)
 }
 
 # Runs this job's Rust units, each with its own libtest records, and records
@@ -580,6 +661,9 @@ export proc full(
   part = All,
   shard = ci_shards.Shard(index: 1, count: 1),
 ) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+  if profile == Dist and part != NativePrebuilt {
+    return Err(error.failure("the dist profile runs only the prebuilt native suite; use native-prebuilt"))
+  }
   let records = test_records(ctx)
   records.remove()
   let cargo_records = fp"{records}/cargo"
@@ -632,9 +716,15 @@ export proc rust(ctx: context.Context) [fs, process, env, time, error, io] -> Re
   full(ctx, execution_profile()?)
 }
 
-## Builds optimized products, then runs the native corpus once.
+## Builds optimized products, then runs the native corpus once. On the dist
+## profile it runs the corpus on the products already built by `cargo dev dist`,
+## after checking their receipt.
 export proc xsh(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   let profile = execution_profile()?
+  if profile == Dist {
+    check_native_products(ctx, profile)
+    return native(ctx, profile, [])
+  }
   run_commands(product_builds(ctx, profile, all_products())?)
   native(ctx, profile, [])
 }
@@ -655,11 +745,25 @@ export proc linux_test(ctx: context.Context, ci: Bool) [fs, process, env, error,
     target: linux_test_target(ctx)?,
     profile: profile_name(profile),
   }
+  let split = if profile == Dist {
+    let verification = {...selected, profile: profile_name(Verification)}
+    docker.run_internal(
+      verification,
+      if ci { "test-linux-ci-split-build" } else { "test-linux-split-build" },
+      false,
+      [],
+    )
+    verification
+  } else {
+    selected
+  }
   docker.run_internal(selected, if ci { "test-linux-ci" } else { "test-linux" }, true, [])
-  docker.run_internal(selected, if ci { "test-linux-ci-split" } else { "test-linux-split" }, true, [])
+  docker.run_internal(split, if ci { "test-linux-ci-split" } else { "test-linux-split" }, true, [])
 }
 
-## Runs the same filtered process and native gates on the selected Darwin target.
+## Runs the same filtered process and native gates on the selected Darwin target when a buildable profile was requested; the dist profile runs the prebuilt native suite.
 export proc macos_ci(ctx: context.Context) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  full(ctx, execution_profile()?)
+  let profile = execution_profile()?
+  return full(ctx, profile, part: NativePrebuilt) when profile == .Dist
+  full(ctx, profile)
 }

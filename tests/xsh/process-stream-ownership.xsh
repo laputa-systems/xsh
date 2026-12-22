@@ -47,6 +47,7 @@ for row in run.stream --text $xsh $producer {
 assert pid > 0
 test.error_kind(process.kill(pid, signal: "0"), "process-missing")
 """)
-  let output = run.capture --text --timeout=5s ${ctx.xsh_bin} $consumer -- ${ctx.xsh_bin} $producer
+  let xsh = fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}"
+  let output = run.capture --text --timeout=5s ${xsh} $consumer -- ${ctx.xsh_bin} $producer
   assert output.status.ok, output.stderr
 }

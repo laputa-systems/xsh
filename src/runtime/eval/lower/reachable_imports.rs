@@ -105,6 +105,7 @@ fn unreachable_import_functions_excluding(
         let mut by_name = FxHashMap::<String, Vec<usize>>::default();
         for statement in program.module_statements(user_module) {
             let Some(definition) = module_function_definition(program, statement) else { continue };
+            if scope.test_only_functions.contains(&definition) { continue; }
             let name = program.arena.function_def(definition).name.as_str().to_string();
             if !name.bytes().all(is_word_byte) {
                 return (FxHashSet::default(), (*scope.linked_modules).clone());
@@ -146,7 +147,7 @@ fn unreachable_import_functions_excluding(
         reach.keep_modules(vec![module]);
     }
     for statement in program.arena.stmt_ids(scope.root_statements) {
-        if module_function_definition(program, statement).is_none_or(|definition| !excluded_root.contains(&definition)) {
+        if module_function_definition(program, statement).is_none_or(|definition| !excluded_root.contains(&definition) && !scope.test_only_functions.contains(&definition)) {
             reach.visit(statement, &root);
         }
     }

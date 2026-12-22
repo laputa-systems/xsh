@@ -170,14 +170,14 @@ test test_linux_runner_relaxes_apparmor_only_when_the_kernel_has_it { |ctx|
     let flag = fp"{root}/apparmor_restrict_unprivileged_userns"
     flag.write("1\n") when present
     fake_tool(tools, "sudo", "echo \"sudo $*\" >> \"$LOG\"")
-    fake_tool(tools, "cargo", "echo \"cargo $*\" >> \"$LOG\"")
+    fake_tool(tools, "cargo", r"""echo "cargo $* DIST_PROFILE=${DIST_PROFILE-}" >> "$LOG" """)
     let lifecycle = fixtures.linux_aarch64_context(root)?
 
     env ({PATH: tools.display(), LOG: log.display()}) {
       release.test_runner_linux(lifecycle, apparmor_flag: flag)
     }
 
-    let cargo = "cargo dev test linux --ci --target aarch64-unknown-linux-musl"
+    let cargo = "cargo dev test linux --ci --target aarch64-unknown-linux-musl DIST_PROFILE=dist"
     let sudo = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
     let expected = if present { [sudo, cargo] } else { [cargo] }
     assert log.read_text()?.trim().split("\n") == expected, f"apparmor present: {present}"
