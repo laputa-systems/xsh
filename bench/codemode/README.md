@@ -5,6 +5,60 @@ XSH with TypeScript on the same tasks. [DESIGN.md](DESIGN.md) explains the harne
 [contexts/README.md](contexts/README.md) the contexts and the baseline rule;
 [defects/README.md](defects/README.md) the product defects found.
 
+## Local development trials
+
+With the frozen toolchain and judge images qualified below, start a trusted oMLX
+server on 127.0.0.1 port 8000. From the repository root, pass a fresh output
+directory, the exact served model ID and one or more development task IDs.
+
+```sh
+bench/codemode/codemode omlx .work/codemode-runs/local-a "$MODEL" dev-audit-errors
+xsht test bench/codemode/harness_xsh/tests
+```
+
+Each selected XSH cell gets one sample with up to three stateless programs.
+The adapter uses curl with no credentials, proxy or redirects. It requests low
+effort. The response verifies the model and token counts, leaving actual effort
+unknown. Keep raw replies private. Compare the trial records and inputs across
+runs separately from registered Luna comparisons. FX agents use a separate test.
+
+For a differential module test, stage a trusted `main.xsh` importing `solution`
+and a small `input.json` passed as its first argument. Run
+`bench/codemode/codemode module DIR` to test an existing `solution.xsh`.
+Supply a model ID after DIR to author one from `prompt.md` in a fresh directory.
+Append `--off` after the model ID to request disabled thinking for a module
+diagnostic. Check reported usage separately. Development trials stay on low.
+Only the prompt goes to the model. Only the two source files enter the read-only
+task mount. XSH checks and runs the driver in the offline image with no writable
+host workspace. Compare `execution.json` with an independent reference outside
+the container. An empty answer leaves a reply record and no execution.
+
+`bench/codemode/codemode module-feedback DIR` prints a stateless repair prompt
+only for a static rejection. This separate offline check sees the submitted
+source alone, never the private driver, test inputs or execution output.
+
+Module diagnostics on Linux arm64 can select the toolchain at
+`61a68cd9f4e18931cd198e584bf93bf8f06a10f1` with CODEMODE_MODULE_REVISION
+set to that full commit and CODEMODE_TOOLCHAIN pointing at its executable pair.
+Use Setup with that source revision and SOURCE_DATE_EPOCH=1797915886.
+Both binaries must match their independent pins. Unset CODEMODE_MODULE_REVISION
+for the frozen module route. Registered trials and the original development
+split always require the frozen pair.
+
+Pair the module toolchain with the generated `docs/agent-context.md` from
+its source revision. Query `xsht api` inside that same judge image. A newer
+guide can teach Float sort keys that an older checker rejects.
+
+For a separate guidance condition on modules, try this sentence verbatim.
+
+> Use ##! for module documentation, ## immediately before an export, and ordinary # comments for private helpers.
+
+Both local authors initially used export documentation on a private
+helper in a reduced scoring defect. Both passed the 400 input histories
+with the reminder. On a second defect involving Markdown fences, only
+Glimmer passed with the reminder. Each result comes from one submission.
+Keep the original guide intact for comparisons.
+
 ## Luna Medium checkpoint
 
 The [historical HY4 pilot](results/REPORT.md) requested medium and recorded

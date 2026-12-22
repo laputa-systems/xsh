@@ -343,12 +343,31 @@ export pure luna_plan(inputs: Inputs, xsh: prompts.ConditionName) -> Result[Str,
   Ok(pyjson.indented(plan)? + "\n")
 }
 
+## Module diagnostics can opt into an independently qualified Linux pair.
+export proc verify_module_toolchain(toolchain: Path, arch: config.Arch) [env, fs, error] {
+  if let Ok(revision) = env.get("CODEMODE_MODULE_REVISION") {
+    guard revision == "61a68cd9f4e18931cd198e584bf93bf8f06a10f1" and arch == .Aarch64 else {
+      fail f"unsupported module toolchain {revision} on {arch}"
+    }
+    let pins = config.ToolchainPins(
+      xsh: "b0401f15b5710b3793bdda638f352fffbd0b7f96d2b50dcd8aba8a2a0d6317d9",
+      xsht: "399fb0c62f889cd82763b296172ede2a7a439bf1764440dd9dde81257752b74b",
+    )
+    verify_pair(toolchain, pins)
+  } else {
+    verify_toolchain(toolchain, arch)
+  }
+}
+
 ## manifest.verify_toolchain: the toolchain's digests must equal the architecture's pins.
 export proc verify_toolchain(toolchain: Path, arch: config.Arch) [fs, error] {
-  let expected = config.toolchain_sha256(arch)
+  verify_pair(toolchain, config.toolchain_sha256(arch))
+}
+
+proc verify_pair(toolchain: Path, expected: config.ToolchainPins) [fs, error] {
   let found = config.ToolchainPins(xsh: hash.sha256(fp"{toolchain}/xsh")?.hex(), xsht: hash.sha256(fp"{toolchain}/xsht")?.hex())
   guard found == expected else {
-    fail f"the frozen {arch} toolchain changed: {json.encode(found)?} != {json.encode(expected)?}"
+    fail f"toolchain changed: {json.encode(found)?} != {json.encode(expected)?}"
   }
 }
 

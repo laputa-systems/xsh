@@ -1,0 +1,64 @@
+# Disposable FX development fixture
+
+This separate arm64 macOS experiment runs one FX task in a fresh RAM-only Linux
+guest. It uses Buildlib for VM supervision. Registered Code Mode authors,
+fixtures and grading do not use it. Keep the development judge outside the
+agent. Never give the guest solutions, oracles, credentials or a home directory
+from the host.
+
+## Prepare
+
+Use the [arm64 module toolchain](../README.md#local-development-trials)
+at 61a68cd9f4e18931cd198e584bf93bf8f06a10f1. Set CODEMODE_TOOLCHAIN and
+CODEMODE_MODULE_REVISION accordingly. Supply Buildlib's src/buildlib/xsh/vm.xsh
+at 3ac11fa2742e3ce4ff78797f3d07bc79e3959ad2, the arm64 ctrs kernel Image
+7.3.7, and FX 4b5ab46d83b41f42c7c35a362de2a440dce96111. Use a clean FX
+checkout and its locked Zig 0.17.1 release 9572e4f3f4438a9abb2a97fb33c78e8488ad1e25.
+
+```sh
+FX_SOUND=0 zig build -Dtarget=aarch64-linux-musl -Dcpu=baseline+aes+sha2 -Doptimize=ReleaseSafe
+```
+
+From the XSH checkout with a matching native xsh, Docker and QEMU 11.1.4
+installed, use a new private KIT directory. The two arm64 images in
+prepare.xsh and config.xsh must already be local. Preparation copies
+only the named files and checks their hashes before making boot.xsh
+available. Never substitute an unchecked binary or reuse partial output.
+
+```sh
+xsh bench/codemode/guest/prepare.xsh -- "$KIT" "$VM_MODULE" "$IMAGE" "$FX"
+xsht check "$KIT/boot.xsh"
+```
+
+## One task
+
+The controller supplies a private fresh working directory containing
+`payload/work/task.md` and `payload/home/probe/.fx/settings.json`. Limit
+the latter to an unauthenticated omlx provider on guest loopback port
+8000, with no upgrades, session titles, cache warming or cloud routes.
+Run `xsh "$KIT/boot.xsh" -- "$SOCKET"` from that directory. Use absolute
+paths. Buildlib starts QEMU with exit-with-parent, watches for the terminal
+marker for at most 240 seconds, and stops and reaps the guest. The host
+must also close the author stream and cancel any ongoing generation when
+the guest stops or the controller is interrupted.
+
+There is no guest NIC, mounted host path or block disk. FX runs as UID
+1001. BusyBox nc serves its local HTTP endpoint. The only inference
+transport is virtio serial port 1, connected by QEMU to a private Unix
+socket created by the controller. Each frame begins with the decimal
+request byte count, a space and a base64 snapshot of solution.xsh,
+followed by LF and exactly that many request bytes. A dash means no
+file and an exclamation point means an empty file. Reject requests above
+1 MiB. Treat snapshots above 16 KiB as invalid. The controller replies
+with one SSE data line per LF, ending with `data: [DONE]`. The guest
+adds HTTP framing and SSE blank lines.
+
+All guest bytes are untrusted. Require a fixed, text-only inference client
+that verifies the model and permitted tool schemas and rebuilds the request
+from the conversation with a fixed budget. Never pass through headers,
+URLs, files, credentials or guest-selected options. A scripted check
+must complete before allowing live inference. Grade only a bounded artifact
+after shutdown. A zero FX exit and the VM-LINKED marker establish delivery,
+not behavioral correctness. The console frame ends with one line consisting
+of ARTIFACT, a space and base64 text followed by a VM-LINKED line. Keep
+all captures private.

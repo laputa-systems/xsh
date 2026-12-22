@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+export PATH=/bin HOME=/tmp
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec >/dev/hvc0 2>&1 </dev/null
+fail() {
+    echo VM-FAILED
+    sleep 30
+    exit 1
+}
+cd /work
+test ! -e /Users && test ! -e /var/run/docker.sock && test ! -e /dev/vda || fail
+test ! -e /sys/class/net/eth0 && test -z "$(ip route)" || fail
+ip link set lo up
+chmod 600 /dev/hvc0 /dev/vport0p0 /dev/console
+chown 1001:1001 /dev/vport0p1
+echo 'probe:x:1001:1001:probe:/home/probe:/bin/sh' >/etc/passwd
+echo 'probe:x:1001:' >/etc/group
+chown -R 1001:1001 /work /home/probe
+chmod 1777 /tmp
+su probe -c '/agent check' >/tmp/preflight.log 2>&1 || fail
+echo GUEST-READY
+rc=0
+su probe -c /agent >/tmp/agent.log 2>&1 || rc=$?
+echo "FX-STATUS $rc"
+echo "TOOLS $(grep -c '"type":"tool_end"' /tmp/agent.log)"
+echo "FAILED-TOOLS $(grep -c '"status":"failed"' /tmp/agent.log)"
+test "$rc" = 0 || fail
+test -f solution.xsh && test ! -L solution.xsh && test -s solution.xsh || fail
+test "$(wc -c < solution.xsh)" -le 16384 || fail
+printf 'ARTIFACT '
+head -c 16385 solution.xsh | base64 | tr -d '\n'
+echo
+echo VM-LINKED
+sleep 30
