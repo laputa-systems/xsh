@@ -3,6 +3,7 @@
 use super::expr::is_path_like_type;
 use super::{Checker, FunctionParamSig, ModuleFnSig, Span, Type};
 use crate::diagnostic::DiagnosticCode;
+use crate::sema::sealed_operation::TypeDomain;
 use crate::syntax::arena::{ArenaCallArg, ArenaCallArgKind, ArenaProgram, ExprId};
 
 #[derive(Clone, Copy)]
@@ -367,6 +368,7 @@ impl Checker {
                             crate::sema::sealed_operation::TypeDomain::SortKey => DiagnosticCode::CheckStreamSort,
                             crate::sema::sealed_operation::TypeDomain::CountKey => DiagnosticCode::CheckStreamCountKey,
                             crate::sema::sealed_operation::TypeDomain::CollectItem => DiagnosticCode::CheckYieldStream,
+                            TypeDomain::CacheCallback => DiagnosticCode::CheckCallableMismatch,
                             crate::sema::sealed_operation::TypeDomain::MinMaxItem => DiagnosticCode::CheckDynamicBoundary,
                             crate::sema::sealed_operation::TypeDomain::OrderingOperand | crate::sema::sealed_operation::TypeDomain::NegationOperand => DiagnosticCode::CheckOperatorType,
                         },
@@ -466,6 +468,27 @@ impl Checker {
         }
     }
 
+    fn cache_callback_argument(&mut self, authority: CallArgumentAuthority<'_>, expected: &Type, span: Span) -> bool {
+        let Some(instance) = authority.instance() else { return false; };
+        if !matches!(expected, Type::Inference(_))
+            || instance.operations.is_empty() && instance.guards.is_empty() && instance.guard_calls.is_empty()
+        { return false; }
+        match self.type_constraints.has_cache_callback_requirement(instance, expected) {
+            Ok(required) => required,
+            Err(error) => {
+                self.report_inferred_type_conflict(crate::sema::constraints::ConstraintConflict {
+                    expected: expected.clone(), actual: expected.clone(), initializer: None,
+                    established: None, contribution: span, resolution_error: Some(error),
+                });
+                false
+            }
+        }
+    }
+
+    fn report_cache_callback_instance(&mut self, span: Span) {
+        self.error(span, "this argument reaches `utils.cache` without a checked callable instance; pass a function with concrete parameter types", DiagnosticCode::CheckCallableMismatch);
+    }
+
     fn expect_function_call_argument(
         &mut self,
         authority: CallArgumentAuthority<'_>,
@@ -473,6 +496,13 @@ impl Checker {
         actual: &Type,
         span: Span,
     ) {
+        if matches!(actual, Type::SchemeCallable(_) | Type::Inference(_))
+            && self.cache_callback_argument(authority, expected, span)
+            && matches!(self.type_constraints.resolve(actual), Ok(Type::SchemeCallable(_)))
+        {
+            self.report_cache_callback_instance(span);
+            return;
+        }
         if let CallArgumentAuthority::KnownCallable { instance: Some(instance), pending_storage: Some(pending), .. } = authority
             && matches!(self.type_constraints.resolve(expected), Ok(Type::Inference(_)))
         {
@@ -864,7 +894,11 @@ impl Checker {
             parameter.schema_expectation.clone()
         };
         let previous = self.boundary.expected_schema.replace(schema.unwrap_or_default());
-        let context = if let Some(instance) = authority.instance() {
+        let argument_span = call_arg_span_arena(arena, arg);
+        let cache_callback = self.cache_callback_argument(authority, expected, argument_span);
+        // Under the cache predicate a bare generic is not an instance. Check
+        // the operand without inventing an invocation from the inferred slot.
+        let context = if cache_callback { None } else if let Some(instance) = authority.instance() {
             match self.type_constraints.is_unresolved_fallback_source(instance, expected) {
                 Ok(true) => None,
                 Ok(false) => Some(expected),
@@ -883,6 +917,15 @@ impl Checker {
             _ => None,
         };
         let actual = self.check_call_arg_arena(arena, source, arg, context);
+        let actual = if cache_callback && matches!(actual, Type::Function(_)) {
+            let expression = call_arg_expr_id_arena(arg);
+            if self.uninstantiated_generic_callable(arena, expression).is_some() {
+                self.report_cache_callback_instance(argument_span);
+                Type::Invalid
+            } else {
+                self.materialize_callable_value(arena, expression, actual)
+            }
+        } else { actual };
         let actual = match aggregate {
             Some(value) => self.finish_argument_aggregate(arena, value, actual),
             None => actual,
@@ -1361,7 +1404,7 @@ impl Checker {
                 let previous_schema = self.boundary.expected_schema.replace(schema.clone());
                 let actual = argument.ty;
                 self.boundary.expected_schema = previous_schema;
-                self.expect_api_argument(sig.op, &expected, actual, argument.span);
+                self.expect_bound_module_argument(sig.op, slot, &expected, actual, argument.span);
                 expanded[0].ty = actual.clone();
                 contexts.push(CheckedArgumentContext { expected: Some(expected), schema });
             }
@@ -1379,7 +1422,7 @@ impl Checker {
             let actual = self.check_call_arg_arena(arena, source, &arg.kind, if checked_key { None } else { Some(&expected) });
             self.boundary.expected_schema = previous_schema;
             if !checked_key || !matches!(self.type_constraints.resolve(&actual), Ok(Type::Inference(_))) {
-                self.expect_api_argument(sig.op, &expected, &actual, call_arg_span_arena(arena, &arg.kind));
+                self.expect_bound_module_argument(sig.op, slot, &expected, &actual, call_arg_span_arena(arena, &arg.kind));
             }
             expanded[index].ty = actual;
             contexts.push(CheckedArgumentContext { expected: Some(expected), schema });
@@ -1430,6 +1473,22 @@ impl Checker {
             }
             self.diagnostics.push(diagnostic);
         }
+    }
+
+    fn expect_bound_module_argument(&mut self, op: xsh_registry::RuntimeOp, slot: usize, expected: &Type, actual: &Type, span: Span) {
+        if op == xsh_registry::RuntimeOp::UtilsCache && slot == 0 && *expected == Type::Any
+            && self.stream_origin_owner.is_some()
+            && let Ok(subject @ Type::Inference(_)) = self.type_constraints.resolve(actual)
+        {
+            // Preserve the declaration-owned variable before the host's Any
+            // context fixes it to Any and discards a caller-side requirement.
+            let scope = self.constraint_scope();
+            if let Err(error) = self.type_constraints.require_type_predicate(scope, TypeDomain::CacheCallback, &subject, span) {
+                self.error(span, &error.to_string(), DiagnosticCode::CheckCallableMismatch);
+            }
+            return;
+        }
+        self.expect_api_argument(op, expected, actual, span);
     }
 
     fn expect_api_argument(&mut self, op: xsh_registry::RuntimeOp, expected: &Type, actual: &Type, span: Span) {

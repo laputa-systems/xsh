@@ -947,7 +947,7 @@ impl Checker {
         }
     }
 
-    fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
+    pub(super) fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
         let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
         if let Some(target) = self.resolve_callable_alias_target(arena, expression)
             && let Some((quantifiers, rendered)) = super::callable_contract::generic_scheme_parameters(target.signature.scheme(), &callables)

@@ -3643,6 +3643,10 @@ fn verify_body_expression(
                 for (slot, actual) in arguments.iter().enumerate() {
                     let Some(actual @ SchemeType::Parameter(_)) = actual else { continue; };
                     let Some(parameter) = plan.signature.params.get(slot) else { continue; };
+                    if let Some(argument) = operations::cache_callback_registry_argument(store, scheme_scope, op, slot, actual, budget)? {
+                        verified_arguments[slot] = Some(argument);
+                        continue;
+                    }
                     if !matches!(parameter.ty, Type::Optional(_)) || parameter.ty.has_unsigned_constraint()
                         || parameter.ty.contains_any() || parameter.ty.contains_recovery()
                         || parameter.ty.contains_inference() || parameter.ty.contains_builtin_parameter() || parameter.ty.contains_scheme_callable()
