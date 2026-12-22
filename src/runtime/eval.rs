@@ -8510,6 +8510,16 @@ impl Evaluator {
         true
     }
 
+    /// Whether a value could carry a live resource out to `target`. Ownership
+    /// only moves from a scope to one of its ancestors, so without an owner
+    /// below `target` a value need not be searched, however large it is. With
+    /// many owners, asking each one could cost more than the search.
+    fn may_own_below(&self, target: u64) -> bool {
+        const ASKED: usize = 8;
+        self.owned_scope_counts.len() > ASKED
+            || self.owned_scope_counts.keys().any(|scope| *scope != target && self.scope_descends_from(*scope, target))
+    }
+
     fn push_host_capability(&mut self, value: HostCapability) -> i64 {
         let owner_scope = self.current_scope_id();
         self.register_owned_resource(owner_scope, ResourceKind::Capability);
@@ -8952,7 +8962,7 @@ impl Evaluator {
         value: &LoweredValue,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8973,7 +8983,7 @@ impl Evaluator {
 
     #[cfg(test)]
     fn transfer_owned_host_resources_in_stream(&mut self, stream: &StreamValue, target_scope: u64) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8997,7 +9007,7 @@ impl Evaluator {
         values: impl Iterator<Item = &'a Value>,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
