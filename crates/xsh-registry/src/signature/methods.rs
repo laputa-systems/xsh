@@ -1630,6 +1630,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                         param("cert_chain", Type::Path),
                         param("key", Type::Path),
                         default_param("timeout", Type::Duration),
+                        default_param("version", Type::Enum(crate::enums::NET_TLS_VERSION)),
                     ],
                     net_result(Type::Unit),
                     Effectful,

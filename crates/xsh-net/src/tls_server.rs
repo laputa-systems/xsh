@@ -4,6 +4,13 @@ use rustls::pki_types::pem::PemObject;
 use rustls::{ServerConfig, ServerConnection};
 use std::net::{Shutdown, TcpStream};
 
+/// The TLS protocol version a server is limited to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TlsVersion {
+    Tls12,
+    Tls13,
+}
+
 /// A certificate chain and the private key of its first certificate, ready to
 /// serve TLS handshakes.
 pub struct TlsServerCredentials(Arc<ServerConfig>);
@@ -17,8 +24,10 @@ impl std::fmt::Debug for TlsServerCredentials {
 impl TlsServerCredentials {
     /// Reads a PEM certificate chain, leaf first, and the PEM private key of
     /// the leaf. A file that cannot be read, holds no usable item, or a key
-    /// that does not match the leaf fails with `net-credentials`.
-    pub fn load(cert_chain: &Path, key: &Path) -> NetResult<Self> {
+    /// that does not match the leaf fails with `net-credentials`. `version`
+    /// limits the handshake to one protocol version; without it the client
+    /// chooses between TLS 1.2 and TLS 1.3.
+    pub fn load(cert_chain: &Path, key: &Path, version: Option<TlsVersion>) -> NetResult<Self> {
         graviola_cpu::require().map_err(hardware_error)?;
         let chain = CertificateDer::pem_slice_iter(&read_pem(cert_chain)?)
             .collect::<Result<Vec<_>, _>>()
@@ -28,8 +37,13 @@ impl TlsServerCredentials {
         }
         let private_key = PrivateKeyDer::from_pem_slice(&read_pem(key)?)
             .map_err(|error| credentials_error(key, error))?;
+        let versions = match version {
+            Some(TlsVersion::Tls12) => &[&rustls::version::TLS12][..],
+            Some(TlsVersion::Tls13) => &[&rustls::version::TLS13][..],
+            None => rustls::DEFAULT_VERSIONS,
+        };
         let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(versions)
             .map_err(|error| NetError::new("net-tls", error.to_string()))?
             .with_no_client_auth()
             .with_single_cert(chain, private_key)
@@ -225,7 +239,7 @@ impl Drop for TlsServerStream {
 mod tests {
     use super::*;
     use rustls::pki_types::ServerName;
-    use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+    use rustls::{ClientConfig, ClientConnection, ProtocolVersion, RootCertStore, StreamOwned};
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::thread;
@@ -237,6 +251,7 @@ mod tests {
     /// Runs `client` over an established session and returns what the server
     /// receives after the bytes `ping`, once the client is done with it.
     fn receive_after_ping(
+        version: Option<TlsVersion>,
         client: impl FnOnce(StreamOwned<ClientConnection, TcpStream>) + Send + 'static,
     ) -> io::Result<TlsStep<usize>> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -259,7 +274,7 @@ mod tests {
         });
         let (socket, _) = listener.accept().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let credentials = TlsServerCredentials::load(&fixture("leaf.pem"), &fixture("leaf.key")).unwrap();
+        let credentials = TlsServerCredentials::load(&fixture("leaf.pem"), &fixture("leaf.key"), version).unwrap();
         let mut server = credentials.accept(socket).unwrap();
         while server.handshake().unwrap() != TlsStep::Done(()) {
             thread::yield_now();
@@ -278,8 +293,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_version_is_the_one_the_client_negotiates() {
+        for (pinned, negotiated) in [
+            (Some(TlsVersion::Tls12), ProtocolVersion::TLSv1_2),
+            (Some(TlsVersion::Tls13), ProtocolVersion::TLSv1_3),
+            (None, ProtocolVersion::TLSv1_3),
+        ] {
+            let end = receive_after_ping(pinned, move |mut stream| {
+                assert_eq!(stream.conn.protocol_version(), Some(negotiated));
+                stream.conn.send_close_notify();
+                stream.flush().unwrap();
+            });
+            assert_eq!(end.unwrap(), TlsStep::Done(0));
+        }
+    }
+
+    #[test]
     fn a_session_the_peer_ended_reads_as_the_end_of_the_stream() {
-        let end = receive_after_ping(|mut stream| {
+        let end = receive_after_ping(None, |mut stream| {
             stream.conn.send_close_notify();
             stream.flush().unwrap();
         });
@@ -288,7 +319,7 @@ mod tests {
 
     #[test]
     fn a_socket_closed_without_ending_the_session_is_an_error() {
-        let end = receive_after_ping(drop);
+        let end = receive_after_ping(None, drop);
         assert_eq!(end.map_err(|error| error.kind()), Err(io::ErrorKind::UnexpectedEof));
     }
 }

@@ -50,7 +50,7 @@ pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,
     NetRuntimeState, receive_any,
 };
-pub use tls_server::{TlsServerCredentials, TlsServerStream, TlsStep};
+pub use tls_server::{TlsServerCredentials, TlsServerStream, TlsStep, TlsVersion};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetError {
