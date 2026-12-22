@@ -163,12 +163,12 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-191 · P2 · Scalar pure helpers remain slower than inline expressions
+### XSH-191 · P2 · Rebaseline scalar helper cost against inline execution
 
 - **Area:** Runtime performance
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; `dev/performance/abstraction/inline-{a,b}.xsh`
-- **Problem:** A scalar helper call still costs far more than the inline expression; the 1.25x helper/inline target is unmet. Lane 90 (item 17, `perf/lane90-call-rows`, landed at `a8af81e72`) runs an assigned procedure call as a driver `Call` row in place instead of handing the statement to frames, but the call itself still goes through frames' call machinery. `perf stat -e instructions:u` on the "assign a procedure call" loop, verification profile, at the end of lane 90 round 2 (`3b4f49ced`): 11,078 to 10,716 instructions per iteration (-3.3%) against base `4b3a975b5`; not remeasured at `a8af81e72`. Earlier cycle counts (2026-11-24, master `e343441e1`): `inline-a` 1.595e9 instructions and 0.541e9 cycles, `inline-b` 5.530e9 and 1.907e9, so a helper call cost about 19.7k instructions over the inline loop body. The helper body `value * 2 + 1` lowers to the generic `ExprBinary` (scheduled, never in-place) while the inline assignment lowers to typed `IntBinary`: no expression tag carries a typed integer value, so a function's value or return position cannot use the typed operand path; a function-level "reads only slots" flag to skip caller publication never fires for that reason and was dropped. Boxing frame continuations (2026-11-24, `258b41f75` and follow-up) cut `inline-a` cycles 19.4% and `inline-b` 11.9% with memcpy from 15.6% to 2.5% of self cycles; the inline path gained more, so the helper/inline cycle ratio rose from 1.77x to 1.94x. A call whose parameter or result is not a scalar, and a record construction, are tracked with current numbers in XSH-558. A worker attempt at a typed value form (parked on `lane/typed-tail` at `c697e30c3`) fails `slot_past_the_owner_is_rejected` and `absent_driver_location_is_rejected` in `Certificate.lean` and 42 `runtime::eval` tests.
-- **Recommendation:** Add a typed integer and boolean value form for expression positions (a value or return statement, or an argument) so helper bodies over typed parameters lower to the typed in-place operands, updating the in-place proof and its formal model; then skip caller publication around calls whose bodies read only slots. Compare interleaved cycle counts on the abstraction suite and preserve call, pruning and traceback behavior.
+- **Problem:** The original scheduled helper diagnosis predates verified scalar plans. Exact 0d8bf430 native x86 musl `inline-a`/`inline-b` produce `40000000000` on both routes; complete ordinary profile records 200,000 helper calls. The admission unit test covers slot-only verified helper plans. Earlier 32-block paired CPU median 1.111x had about 17% host steal and does not qualify the 1.25x target. Calls involving non-scalar values remain XSH-558.
+- **Recommendation:** Run the existing interleaved abstraction cases on a quiet native Linux host at 50k/200k/1M with same-binary controls and both routes (forced diagnostic only). Optimize only a demonstrated residual on a real consumer; preserve exact call, prune, scope and traceback behavior.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
@@ -199,14 +199,14 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
+### XSH-273 · P4 · Verify receiver retention if a self-assignment method fails
 
-- **Area:** Runtime, evaluator, observation
-- **Where:** `src/runtime/eval/indexed/full/scalar_calls.rs` (nested-call markers, `statement_spans`, `StrTrim`); `single_value_block_tail` in `src/runtime/eval/lowered_run/indexed_run/operands.rs` and the value-block shortcut in `explicit_run.rs`
-- **Problem:** From the review of the effect replay fix (`0508484b3`; `.work/evidence/review-lane64-astra.md`), each read against the code, none yet run except where noted. A failure inside a scalar callee inlined into its caller loses the callee's traceback frame. `StrTrim` on the scalar route emits no method trace events and no profiler site. A single-expression value block whose tail acquires a resource and discards the handle (`{ (fs.lock(path, nonblocking: true) is Ok(_)) }`) runs without its block scope, so the resource lives until the enclosing procedure exits; forced frames release it at the block. A method receiver taken out of a local slot is not put back when dispatch fails after the take. A direct scalar call checks room for one call frame, so at the call depth limit a helper that inlines or forwards to another (`outer` calling `leaf` at depth 99,999, `.work/evidence/scalar-route/call-depth-boundary.xsh`) returns its value where forced frames report `stack-overflow`; run and confirmed. The review of the memoized preflight (`.work/evidence/review-lane64b-gemini.md`) lists the tests these routes still lack: a module loaded under the other argument kind with an inline `trim` child after an effectful sibling, typed integer stages at `i64` overflow and with `Bool` or `Status` items, and a profiled `trim` helper. Unproven: the decoder marks an `ExprResultFallback` with a wrapper site in place when both operands are, so an image whose right operand is not the scheduled value block the compiler always emits would evaluate `Result[T]? ?? fallback` without its wrapper mode (`.work/evidence/review-lane58c-gemini.md`, finding 2); three attempts to build such a program were each refused by the verifier (generic declaration disagreement, a child referenced twice, an instruction not owned by the body), so it may be unreachable. The coverage item (hits recorded ahead of execution on the prepared scalar route) was fixed by lane 79 in `8041e2f60` (`scalar_plan_coverage_stops_at_the_failing_statement`, `crates/xsht/tests/fixtures/coverage/routes.xsh`).
-- **Recommendation:** Reproduce each with a default-against-forced-frames test first. Then: keep nested-call markers for error unwinding, record coverage as statements run, route observed runs to dispatch that emits the events, keep the block scope whenever the tail can acquire a scoped resource, and restore a taken receiver on dispatch failure.
+- **Area:** Runtime, evaluator
+- **Where:** `take_consumed_receiver` and the inline and scheduled method continuations in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** Both continuations can temporarily take a container from its own local slot before method dispatch. Recovery after a failure inside dispatch is not established. The argument-failure controls retain the previous value on both routes, and the checked `Set[UInt].add(Int)` refusal occurs before dispatch, not after the take. No valid-source after-take failure or route divergence is known. #1000 fixed nested scalar trace attribution and definition spans; `cb09e12f63`, `cdb94f8cd6`, `8f7b28236d` and `8041e2f60` cover scalar method observation, discarded-lock scope, logical depth and failure coverage. Post-#1000 optimized Linux checks matched trace fields and output across 26 default/forced arithmetic cases. Imported trim after an effectful sibling matched trace and profile sites for both entry argument kinds. Ordinary typed Result/optional fallback controls passed.
+- **Recommendation:** Leave the optimization unchanged until an ordinary checked source reaches a failing dispatch after taking the receiver. Then assert that recovery or a defer still sees the last valid binding, and compare default and forced frames, including an argument that replaces the slot before dispatch.
 - **Fix with:** root-cause
-- **Effort:** M
+- **Effort:** S
 
 ### XSH-274 · P2 · A deadline or signal waits for a whole materialized stage or expression to finish
 
@@ -562,12 +562,12 @@ if true {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-387 · P3 · Unit preparation is quadratic in import depth
+### XSH-387 · P3 · Factor repeated unit closure source metadata
 
 - **Area:** Modules, performance
 - **Where:** `Units::unit` in `src/runtime/eval/lowered_run/units.rs` (closure, `SourceMap::subset`, `ModuleImageLayout::for_unit`, digests) and the reachability pass in `src/runtime/eval/lower/reachable_imports.rs`
-- **Problem:** Each unit build runs reachability, source subsetting, layout and digests over its whole import closure, so a chain of N stateless modules costs O(N^2) in the lower phase: with the cache off, N=200 0.07 s base against 0.10 s, N=400 0.31 s against 0.44 s, N=800 about 1.8 s against 2.2 s (lower phase 29 ms base against 495 ms at N=800; the check phase is equal). Measured by lane 89 in round three with the reviewer's `gen_chain.sh`.
-- **Recommendation:** Share per-module reachability across one preparation, and scope a unit to its root module, the imports it copies, and the declarations its linked imports export, so a unit's cost does not grow with the depth below its linked imports.
+- **Problem:** Each unit builds transitive source closure/digests, including warm replay. Exact release 0d8bf430 chain N=8/16/32/64, off/cold build N and warm hit N units, ordinary outputs N+5. Total stored source-digest rows 36/136/528/2080 = N(N+1)/2; at N64, digest vectors are 156,256 of 254,184 unit bytes. Remaining unit bytes scale nearly linearly. Profiled lower requested bytes off 0.50/1.08/2.47/6.26 MB and warm 0.31/0.65/1.44/3.46 MB; these bounded ratios show nonlinearity, not a timing or asymptotic claim.
+- **Recommendation:** Compare a same-size flat chain with identical links and work; distinguish closure/layout, digest materialization, reach and independent verification. Borrow-only decoding may eliminate transient copies with unchanged image format and exact validation. Factor shared immutable closure identity only if independent source/role checks, cache identity, load-time error contract and full verification remain equivalent.
 - **Fix with:** none
 - **Effort:** M
 
@@ -606,12 +606,12 @@ if true {
 - **Recommendation:** Bisect at the LLVM level (compare `verify_expression`'s callees and its frame size between the two builds with `cargo asm` or `perf annotate`) and split `verify_expression`'s exception ladder into smaller functions so a local change cannot move the whole function's code generation.
 - **Fix with:** none
 - **Effort:** M
-### XSH-437 · P3 · A consumer defect test expects a stale rejection message
+### XSH-437 · P4 · Specific map-literal rejection wording remains unqualified
 
 - **Area:** Runtime verifier tests
 - **Where:** `consumer_defect_tests::named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract` (the former `named_populated_map_source_must_stay_a_map_literal` was replaced in `13f41008b`, PR #196)
-- **Problem:** The failing test was replaced rather than repaired: the replacement forges the parameter contract to `List[Any]` and asserts "ground producer value disagrees with its checked contract", so no forged store now passes function ownership to reach the map-literal rule. The rejection itself is covered; the map-literal rule's own message is still untested.
-- **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
+- **Problem:** The existing direct production map-literal predicate test and neighboring named/positional acceptance plus wrong-contract rejection all passed exact hosted #1011 Rust1 job 157918695226. Relevant sources unchanged on c67aa25b. There is no active test failure; particular later diagnostic wording is not independently demonstrated.
+- **Recommendation:** Keep the existing separate ownership and map-literal checks and tests. Revisit only if a relevant ordinary regression or clear test contract demonstrates a gap; do not weaken admission or contort a fixture to reach a later diagnostic merely for wording.
 - **Fix with:** test-audit
 - **Effort:** S
 
@@ -847,12 +847,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-353 · P4 · net.download and net.upload cannot truncate an oversize body
+### XSH-353 · P4 · Keep partial download publication demand-driven
 
 - **Area:** Standard library, net
 - **Where:** truncate_body in crates/xsh-net/src/lib.rs (h12_collect_response, h12_write_download_response) and net_download_from_record, net_upload_from_record in src/runtime/eval/modules/net.rs
-- **Problem:** XSH-237 gave net.request, net.request_many and net.start truncate_body, as the owner ruled for the request calls. net.download still fails an over-limit body as net-body-limit and keeps neither status nor headers, and net.upload fails the same way though it returns no body. The download response has no body field to hold a cut body and no truncated field.
-- **Recommendation:** Decide whether net.download should write the first max_body_bytes to the destination and report truncated: true (a partial file under an atomic rename needs a ruling), and whether net.upload needs it at all; add the field to those responses only with the option.
+- **Problem:** Exact 0d8bf430 (17 loopback cases) bounded net.request returns prefix and truncated=true; oversize ambient/rooted atomic downloads preserve original destination and leave no temp files. Upload limit applies to the response after the whole outgoing file is sent. Existing net.open with PUT/body_file and close exposes status/headers without consuming the response, preserving the complete outgoing file.
+- **Recommendation:** Keep download atomic-complete semantics. Use bounded request or response-head streaming for existing consumers. Add explicitly named partial-file semantics only for a real consumer with owner approval; no silent truncation or widened upload behavior.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
@@ -901,12 +901,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
+### XSH-386 · P4 · Revisit linked units only if an unused unit is actually obtained
 
 - **Area:** Modules, prepared cache
 - **Where:** `Units::calls` and `Units::linked` in `src/runtime/eval/lowered_run/units.rs`
-- **Problem:** The calls an importer makes into an import are taken from all of the importer's checked calls, including calls in functions its reachable code never reaches, so a unit is built (and stored) for an import whose only calls are unreachable, although the importer's program then contains no call that uses it (lane 89 review, round four).
-- **Recommendation:** Offer an import only when a call into it lies in a function the importer's reachability pass keeps; the pass that decides linking already computes the unreachable functions.
+- **Problem:** Exact 0d8bf430 four off/cold-warm source shapes: uncalled private helper, literal-false branch and live call each build/store one unit cold and hit one unit warm; no-call control builds/hits zero, all stdout 11. Whole checked function bodies still physically lower link rows; unreachable at runtime does not establish unnecessary unit admission. Invalid unused function bodies correctly reject.
+- **Recommendation:** Only pursue after an actual cold built/stored unit has no link use on a clean warm image or equivalent exact evidence. Preserve complete source checking, load-time errors, and cache/verification identities.
 - **Fix with:** none
 - **Effort:** S
 
