@@ -22,6 +22,15 @@ effort. The response verifies the model and token counts, leaving actual effort
 unknown. Keep raw replies private. Compare the trial records and inputs across
 runs separately from registered Luna comparisons. FX agents use a separate test.
 
+For a differential module test, stage a trusted `main.xsh` importing `solution`
+and a small `input.json` passed as its first argument. Run
+`bench/codemode/codemode module DIR` to test an existing `solution.xsh`.
+Supply a model ID after DIR to author one from `prompt.md` in a fresh directory.
+Only the prompt goes to the model. Only the two source files enter the read-only
+task mount. XSH checks and runs the driver in the offline image with no writable
+host workspace. Compare `execution.json` with an independent reference outside
+the container. An empty answer leaves a reply record and no execution.
+
 ## Luna Medium checkpoint
 
 The [historical HY4 pilot](results/REPORT.md) requested medium and recorded
