@@ -38,6 +38,7 @@ pub const SQLITE_OPEN_MODE: &str = "sqlite.OpenMode";
 pub const SQLITE_TRANSACTION_MODE: &str = "sqlite.TransactionMode";
 pub const FS_DURABILITY: &str = "fs.Durability";
 pub const NET_SHUTDOWN: &str = "net.Shutdown";
+pub const NET_TLS_VERSION: &str = "net.TlsVersion";
 
 static BUILTIN_ENUMS: &[BuiltinEnum] = &[
     BuiltinEnum {
@@ -55,6 +56,14 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
             variant("Read", "No further bytes are received; reads report end of stream."),
             variant("Write", "The peer reads end of stream after the bytes already written; reading stays open."),
             variant("Both", "Ends both directions."),
+        ],
+    },
+    BuiltinEnum {
+        name: NET_TLS_VERSION,
+        summary: "The TLS protocol version a server is limited to.",
+        variants: &[
+            variant("Tls12", "TLS 1.2 only."),
+            variant("Tls13", "TLS 1.3 only."),
         ],
     },
     BuiltinEnum {

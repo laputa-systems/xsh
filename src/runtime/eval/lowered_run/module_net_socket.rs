@@ -315,10 +315,21 @@ impl Evaluator {
         let cert_chain = self.host_path(&super::lowered_path_arg(cert_chain.clone(), "tls_accept", span)?);
         let key = self.host_path(&super::lowered_path_arg(key.clone(), "tls_accept", span)?);
         let deadline = deadline(values.get(3), "tls_accept", span)?;
+        let version = match values.get(4) {
+            None => None,
+            Some(LoweredValue::Tag(tag)) if tag.type_name == Name::intern(xsh_registry::enums::NET_TLS_VERSION) => {
+                match tag.name.as_ref() {
+                    "Tls12" => Some(xsh_net::TlsVersion::Tls12),
+                    "Tls13" => Some(xsh_net::TlsVersion::Tls13),
+                    _ => return Err(RuntimeError::new("type-error", "unknown net.TlsVersion variant").with_span(span)),
+                }
+            }
+            Some(_) => return Err(RuntimeError::new("type-error", "tls_accept expected net.TlsVersion").with_span(span)),
+        };
         let Some(index) = self.socket_index(values.first()) else {
             return Ok(closed("tls_accept", span));
         };
-        let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key) {
+        let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key, version) {
             Ok(credentials) => credentials,
             Err(error) => return Ok(lowered_result_err_value(crate::modules::net::runtime_error(error, span))),
         };

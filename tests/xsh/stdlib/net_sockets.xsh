@@ -420,6 +420,24 @@ test test_tls_serves_an_https_request { |ctx|
   assert job.wait()?.body == b"hello"
 }
 
+test test_tls_accept_serves_each_pinned_version { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let versions: List[net.TlsVersion] = [.Tls12, .Tls13]
+  for version in versions {
+    let listener = net.listen("127.0.0.1", 0)?
+    let job = net.start(
+      {method: "GET", url: f"https://127.0.0.1:{listener.port}/", ca_certificate: files.ca, timeout: 10s},
+    )?
+    with connection = listener.accept(timeout: 10s)? {
+      connection.tls_accept(cert_chain: files.cert_chain, key: files.key, version:, timeout: 10s)
+      let _ = http_fixture.read_head(connection)?
+      http_fixture.reply_ok(connection, b"hello")
+    }
+
+    assert job.wait()?.body == b"hello"
+  }
+}
+
 test test_tls_carries_a_streamed_response { |ctx|
   let files = tls_files(fp"{ctx.file.parent()}/../../..")
   let listener = net.listen("127.0.0.1", 0)?
