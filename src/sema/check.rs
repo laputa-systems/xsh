@@ -2348,6 +2348,7 @@ impl Checker {
             self.report_stream_origin_boundary(owner.body);
             self.stream_origin_outputs = stream_origins::StreamOriginSummaries::new();
         }
+        self.report_script_empty_list_uses();
         assert!(self.pending_call_instantiations.is_empty());
         assert!(self.prepared_function_call_contracts.is_empty());
         let callable_effects = self.callable_effects();
