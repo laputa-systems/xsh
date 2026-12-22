@@ -9,15 +9,16 @@ mod platform {
     use crate::xsht::trace::{SyscallSummary, SyscallSummaryRenderer, SyscallTraceRecord};
     use rustix::io::Errno;
     use rustix::process::{Pid, WaitOptions, WaitStatus, waitpid};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::ffi::OsStr;
     use std::fs;
-    use std::io::{self, Read};
+    use std::io::{self, Read, Write};
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     pub(crate) fn run(options: TraceOptions) -> CliOutput {
         match Supervisor::new(options).run() {
@@ -33,12 +34,61 @@ mod platform {
         }
     }
 
+    // Temporary, opt-in diagnostic for the hosted three-helper timeout.
+    // The watchdog owns no tracees and never signals or waits for them.
+    #[derive(Clone, Default)]
+    struct StallSnapshot {
+        phase: &'static str,
+        root: libc::pid_t,
+        events: VecDeque<(libc::pid_t, libc::c_int)>,
+        tracees: Vec<libc::pid_t>,
+        total: u64,
+    }
+
+    fn stall_watch(root: libc::pid_t) -> Option<Arc<Mutex<StallSnapshot>>> {
+        let path = PathBuf::from(std::env::var_os("XSH_TRACE_STALL_WITNESS")?);
+        let state = Arc::new(Mutex::new(StallSnapshot { phase: "initial wait", root, ..Default::default() }));
+        let watcher = Arc::clone(&state);
+        let _watcher_thread = thread::Builder::new().name("trace-stall-witness".into()).spawn(move || {
+            for delay in [4, 3] {
+                thread::sleep(Duration::from_secs(delay));
+                let snapshot = match watcher.lock() { Ok(snapshot) => snapshot.clone(), Err(_) => return };
+                // Only report the supervisor, its own threads, and known tracees
+                // whose procfs status still confirms this tracer or parent.
+                let mut text = format!("phase={} root={} total={} events={:?} tracked={:?}\n",
+                    snapshot.phase, snapshot.root, snapshot.total, snapshot.events, snapshot.tracees);
+                let owner = std::process::id().to_string();
+                for pid in std::iter::once(snapshot.root).chain(snapshot.tracees.iter().copied()).take(32) {
+                    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+                    let belongs = status.lines().any(|line| line.strip_prefix("TracerPid:").or_else(|| line.strip_prefix("PPid:")).is_some_and(|value| value.trim() == owner));
+                    if !belongs { continue; }
+                    let fields = status.lines().filter(|line| ["Name:", "State:", "Tgid:", "Pid:", "PPid:", "TracerPid:", "Threads:"].iter().any(|field| line.starts_with(field))).collect::<Vec<_>>();
+                    let wait = fs::read_to_string(format!("/proc/{pid}/wchan")).unwrap_or_default();
+                    text.push_str(&format!("tracee {pid} {fields:?} wait={}\n", wait.trim()));
+                }
+                if let Ok(tasks) = fs::read_dir("/proc/self/task") {
+                    for task in tasks.flatten().take(16) {
+                        let wait = fs::read_to_string(task.path().join("wchan")).unwrap_or_default();
+                        let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+                        text.push_str(&format!("tracer task {:?} wait={} children={}\n", task.file_name(), wait.trim(), children.trim()));
+                    }
+                }
+                if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let bytes = text.as_bytes();
+                    let _ = file.write_all(&bytes[..bytes.len().min(8192)]);
+                }
+            }
+        }).ok()?;
+        Some(state)
+    }
+
     struct Supervisor {
         options: TraceOptions,
         tracees: BTreeMap<libc::pid_t, Tracee>,
         records: Vec<SyscallTraceRecord>,
         root_pid: libc::pid_t,
         root_status: Option<u8>,
+        stall: Option<Arc<Mutex<StallSnapshot>>>,
         /// Monotonic Instant at which the child process was spawned.
         wall_start: Instant,
         /// Unix epoch in microseconds at wall_start, for absolute syscall timestamps.
@@ -53,6 +103,7 @@ mod platform {
                 records: Vec::new(),
                 root_pid: 0,
                 root_status: None,
+                stall: None,
                 wall_start: Instant::now(),
                 wall_start_epoch_us: 0,
             }
@@ -88,6 +139,7 @@ mod platform {
                 .spawn()
                 .map_err(|error| format!("failed to start traced xsht: {error}"))?;
             self.root_pid = child.id() as libc::pid_t;
+            self.stall = stall_watch(self.root_pid);
             // Record epoch at spawn time so syscall timestamps can be expressed as
             // Unix µs for correlation with XSH trace event start_time_us.
             self.wall_start = Instant::now();
@@ -105,8 +157,11 @@ mod platform {
                 self.kill_tracees();
             }
 
+            self.stall_phase("joining stdout", None);
             let stdout = join_reader(stdout_reader, "stdout")?;
+            self.stall_phase("joining stderr", None);
             let stderr = join_reader(stderr_reader, "stderr")?;
+            self.stall_phase("finished pipes", None);
             drop(child);
             run_result?;
 
@@ -168,6 +223,7 @@ mod platform {
             }
 
             while !self.tracees.is_empty() {
+                self.stall_phase("wait_any", None);
                 let (pid, status) = match wait_any() {
                     Ok(event) => event,
                     Err(error) => return Err(self.pending_esrch_error().unwrap_or(error)),
@@ -175,6 +231,7 @@ mod platform {
                 if pid <= 0 {
                     continue;
                 }
+                self.stall_phase("handling wait status", Some((pid, status.as_raw())));
                 self.handle_wait_status(pid, status)?;
             }
 
@@ -182,6 +239,18 @@ mod platform {
                 return Err(error);
             }
             Ok(())
+        }
+
+        fn stall_phase(&self, phase: &'static str, event: Option<(libc::pid_t, libc::c_int)>) {
+            if let Some(stall) = &self.stall && let Ok(mut snapshot) = stall.lock() {
+                snapshot.phase = phase;
+                snapshot.tracees = self.tracees.keys().copied().take(32).collect();
+                if let Some(event) = event {
+                    snapshot.total += 1;
+                    if snapshot.events.len() == 24 { snapshot.events.pop_front(); }
+                    snapshot.events.push_back(event);
+                }
+            }
         }
 
         fn handle_wait_status(

@@ -421,6 +421,38 @@ test test_a_real_syscall_trace_counts_its_helpers { |ctx|
   assert counts.syscalls > 0
 }
 
+# Temporary investigation of XSH-568. The original acceptance test above
+# remains unchanged. The shorter diagnostic watchdog leaves time for a report
+# before the native test runner's existing 120-second deadline.
+test test_diagnostic_repeat_real_syscall_helper_trace { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("xsht trace --syscalls is only supported on Linux")
+    return
+  }
+  let root = fs.cwd()?
+  let script = fp"{root}/dev/performance/fixtures/core-cases/spawn.xsh"
+  assert script.exists()?
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let started = time.now()
+  for index in range(80) {
+    assert time.now() - started < 60000, f"diagnostic total budget exceeded after {index} traces"
+    let scratch = fp"{ctx.temp_root}/repeat-{index}"
+    scratch.mkdir()
+    let file = fp"{scratch}/spawn.trace.jsonl"
+    let witness = fp"{scratch}/stall.txt"
+    let argv = [xsht.display(), "trace", "--syscalls", "--trace-format", "jsonl", "--trace-file", file.display(), script.display(), "--", "3"]
+    let traced = measure.launch(argv, root, {XSH_TRACE_STALL_WITNESS: witness.display()}, [], 8s, scratch) ?? { |failure|
+      let detail = if witness.exists() { bytes.read_at(witness, 0, 16384, regular: true)?.utf8()? } else { "no stall receipt" }
+      test.fail(f"trace {index}: {failure.message}; {detail}")
+      return
+    }
+    assert traced.status == 0, traced.stderr.utf8() ?? ""
+    let counts = workloads.trace_counts(results.trace_records(file)?)?
+    assert counts.subprocesses == 3
+    assert counts.syscalls > 0
+  }
+}
+
 test test_real_workloads_reproduce_their_expected_output { |ctx|
   let root = fs.cwd()?
   let fixtures = fp"{ctx.temp_root}/fixtures"
