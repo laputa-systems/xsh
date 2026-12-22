@@ -115,6 +115,23 @@ impl Evaluator {
                 RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity")
                     .with_span(call_span)
             })?;
+            // Exercise real checked driver instructions with the storage
+            // switch in internal tests only. Production still tracks values.
+            #[cfg(test)]
+            if self.canonical_root_map_admissions.is_some()
+                && slot.mutable
+                && slot.kind == LoweredType::Map
+                && let Some(Binding { value: LoweredValue::Map(_), revision, mutable: true }) =
+                    self.binding_values.get(identity)
+            {
+                crate::runtime::eval::RootBinding::track(
+                    &mut bindings, slot, identity, &self.binding_values, self.binding_keys_revision, *revision,
+                );
+                bindings[slot.slot].as_mut().expect("tracked canonical map slot").map_in_store = true;
+                slots[slot.slot] = LoweredValue::CanonicalMapSlot;
+                *self.canonical_root_map_admissions.as_mut().expect("canonical map test is running") += 1;
+                continue;
+            }
             let binding = self.binding_by_identity(identity).ok_or_else(|| {
                 RuntimeError::new(
                     "unknown-name",
@@ -553,6 +570,217 @@ impl Evaluator {
         }
     }
 
+    // This borrow never passes to general value operations. Read the exact
+    // lexical binding belonging to this live frame or report its refresh fault.
+    fn canonical_root_map(
+        &self, slots: &[LoweredValue], slot: usize, span: Span,
+    ) -> Result<(&crate::runtime::eval::RuntimeBindingIdentity, &LoweredValue), RuntimeError> {
+        use crate::runtime::eval::RootRefreshFault;
+        let invalid = || RuntimeError::new("indexed-ir", "canonical map slot has no live root binding").with_span(span);
+        if !matches!(slots.get(slot), Some(LoweredValue::CanonicalMapSlot)) { return Err(invalid()); }
+        let root = self.indexed_root_slots.as_ref()
+            .filter(|root| root.address == slots.as_ptr() as usize).ok_or_else(invalid)?;
+        let binding = root.bindings.get(slot).and_then(Option::as_ref)
+            .filter(|binding| binding.kind == LoweredType::Map && binding.map_in_store)
+            .ok_or_else(invalid)?;
+        if let Some(error) = root.fault(span) { return Err(error); }
+        let handle = if binding.keys_revision == self.binding_keys_revision {
+            Some(binding.index)
+        } else {
+            self.binding_values.get_index_of(&binding.identity)
+        };
+        let (identity, stored) = handle.and_then(|handle| self.binding_values.get_index(handle))
+            .filter(|(identity, _)| *identity == &binding.identity)
+            .ok_or_else(|| RootRefreshFault::Missing.error(binding, span))?;
+        if root.scope_revision != self.scope_write_revision || stored.revision != binding.write_revision {
+            return Err(RuntimeError::new("indexed-ir", "canonical map slot was not synchronized").with_span(span));
+        }
+        if !stored.mutable || !matches!(&stored.value, LoweredValue::Map(_)) {
+            return Err(RootRefreshFault::WrongType {
+                revision: stored.revision, actual: stored.value.type_name(),
+            }.error(binding, span));
+        }
+        Ok((identity, &stored.value))
+    }
+
+    fn own_canonical_map_projection(
+        &self, identity: &crate::runtime::eval::RuntimeBindingIdentity, mut value: LoweredValue,
+    ) -> LoweredValue {
+        // As in binding_by_identity, no graph row means that the stored
+        // payload has no internal callable owners to promote. Do not walk
+        // unrelated entries merely to establish that again.
+        if self.binding_values.graph.contains_key(identity) {
+            self.promote_lowered_binding_value(&mut value);
+        }
+        value
+    }
+
+    /// A point index owns only the selected entry, not an externalized
+    /// copy of the entire map. The indexed callers admit eager keys only.
+    pub(super) fn read_canonical_map_entry(
+        &self, slots: &[LoweredValue], slot: usize, key: &LoweredValue, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let (identity, map) = self.canonical_root_map(slots, slot, span)?;
+        let selected = crate::runtime::eval::lowered_ops::lowered_index_borrowed(map, key, span)
+            .expect("canonical root map has a borrowed index")?;
+        Ok(self.own_canonical_map_projection(identity, selected))
+    }
+
+    /// Whole-value reads are snapshot boundaries. Materialize a map in the
+    /// ordinary value representation and promote its internal callable owners
+    /// before letting the value outlive the binding.
+    pub(super) fn snapshot_canonical_map_slot(
+        &self, slots: &[LoweredValue], slot: usize, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let (identity, map) = self.canonical_root_map(slots, slot, span)?;
+        Ok(self.own_canonical_map_projection(identity, map.clone()))
+    }
+
+    /// A predicate observes the map while keeping all stored callable owners
+    /// internal. Only its boolean result escapes.
+    pub(super) fn indexed_slot_contains(
+        &self, slots: &[LoweredValue], slot: usize, needle: &LoweredValue, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let value = if matches!(slots[slot], LoweredValue::CanonicalMapSlot) {
+            self.canonical_root_map(slots, slot, span)?.1
+        } else {
+            &slots[slot]
+        };
+        super::lowered_contains_value(value, needle, span)
+    }
+
+    pub(super) fn indexed_slot_equals(
+        &self, slots: &[LoweredValue], slot: usize, other: &LoweredValue, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let value = if matches!(slots[slot], LoweredValue::CanonicalMapSlot) {
+            self.canonical_root_map(slots, slot, span)?.1
+        } else {
+            &slots[slot]
+        };
+        Ok(crate::runtime::eval::lowered_values_semantically_equal(value, other))
+    }
+
+    /// A copied frame does not own the live root's locations. Resolve those
+    /// slots to value snapshots before they cross an asynchronous boundary.
+    pub(super) fn indexed_slots_for_escape<'s>(
+        &self, slots: &'s [LoweredValue], span: Span,
+    ) -> Result<std::borrow::Cow<'s, [LoweredValue]>, RuntimeError> {
+        let Some(first) = slots.iter().position(|value| matches!(value, LoweredValue::CanonicalMapSlot)) else {
+            return Ok(std::borrow::Cow::Borrowed(slots));
+        };
+        let mut snapshot = Vec::with_capacity(slots.len());
+        snapshot.extend_from_slice(&slots[..first]);
+        for (slot, value) in slots.iter().enumerate().skip(first) {
+            snapshot.push(if matches!(value, LoweredValue::CanonicalMapSlot) {
+                self.snapshot_canonical_map_slot(slots, slot, span)?
+            } else {
+                value.clone()
+            });
+        }
+        Ok(std::borrow::Cow::Owned(snapshot))
+    }
+
+    /// Use ordinary owned-slot assignment for an edit that the root map
+    /// transaction doesn't implement. This is a post-RHS read, not the
+    /// pre-argument snapshot of a receiver expression.
+    pub(super) fn materialize_map_slot_for_write(
+        &mut self, slots: &mut [LoweredValue], slot: usize, span: Span,
+    ) -> Result<(), RuntimeError> {
+        if !matches!(slots[slot], LoweredValue::CanonicalMapSlot) { return Ok(()); }
+        self.sync_indexed_root_slots(slots, span)?;
+        if !matches!(slots[slot], LoweredValue::CanonicalMapSlot) { return Ok(()); }
+        let value = self.snapshot_canonical_map_slot(slots, slot, span)?;
+        self.indexed_root_slots.as_mut().expect("canonical map frame")
+            .bindings[slot].as_mut().expect("canonical map binding").map_in_store = false;
+        slots[slot] = value;
+        Ok(())
+    }
+
+    /// Commit one already context-checked map entry assignment to the live
+    /// binding. Selector/RHS evaluation happens before entering this function.
+    pub(super) fn commit_canonical_map_entry(
+        &mut self,
+        slots: &[LoweredValue],
+        slot: usize,
+        key: crate::map_key::MapKey,
+        mut value: LoweredValue,
+        check: Option<&LoweredTypeCheck>,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        use crate::runtime::eval::{BindingTargets, ResourceTransferWorklist, apply_map_edge_edits, prepare_map_edge_edits};
+        use super::super::module_utils::{internal_map_entry_namespaces, internalize_lowered_binding_value, retain_map_edit_external_leases};
+        let (_, LoweredValue::Map(map)) = self.canonical_root_map(slots, slot, span)? else {
+            unreachable!("root map location resolved to a map");
+        };
+        crate::runtime::eval::lowered_ops::require_lowered_map_key_domain(map, key.as_ref(), span)?;
+        if let Some(check) = check { super::assignments::validate_indexed_assignment(&value, check, span)?; }
+
+        let binding = self.indexed_root_slots.as_ref().expect("root map frame exists")
+            .bindings[slot].as_ref().expect("root map is tracked");
+        let identity = binding.identity.clone();
+        // Old roots can acquire canonical storage with legacy flat targets.
+        // Count their installed entries once, not once per subsequent write.
+        let initial_counts = if matches!(self.binding_values.graph.get(&identity), Some(BindingTargets::Value(_))) {
+            let mut counts = std::collections::BTreeMap::new();
+            for entry in map.values() {
+                for namespace in internal_map_entry_namespaces(entry) {
+                    *counts.entry(namespace).or_default() += 1;
+                }
+            }
+            Some(counts)
+        } else {
+            None
+        };
+        let old = map.get(&key).map_or_else(smallvec::SmallVec::new, internal_map_entry_namespaces);
+        crate::runtime::eval::lowered_ops::normalize_binding_item(&mut value);
+        let mut resources = ResourceTransferWorklist::default();
+        if !self.owned_scope_counts.is_empty() {
+            self.collect_lowered_resources(&value, &mut resources);
+        }
+
+        let leases = retain_map_edit_external_leases(&value);
+        let mut new = smallvec::SmallVec::<[u64; 4]>::new();
+        internalize_lowered_binding_value(&mut value, &mut new);
+        new.sort_unstable();
+        new.dedup();
+        let counts = initial_counts.as_ref().or(match self.binding_values.graph.get(&identity) {
+            Some(BindingTargets::Map(counts)) => Some(counts),
+            _ => None,
+        });
+        let edges = prepare_map_edge_edits(counts, &old, &new).ok_or_else(|| {
+            RuntimeError::new("indexed-ir", "canonical map entry has inconsistent namespace counts").with_span(span)
+        })?;
+
+        // The prepared edit has no user code or failing validation after here.
+        // Keep the old entry and incoming leases alive through publication.
+        let binding_store = Arc::make_mut(&mut self.binding_values);
+        let removed = {
+            let stored = binding_store.entries.get_mut(&identity).expect("resolved root still exists");
+            let LoweredValue::Map(map) = &mut stored.value else { unreachable!("resolved root is still a map"); };
+            let removed = Arc::make_mut(map).insert(key, value);
+            stored.revision = stored.revision.wrapping_add(1);
+            let root = self.indexed_root_slots.as_mut().expect("root map frame exists");
+            root.bindings[slot].as_mut().expect("root map is tracked").write_revision = stored.revision;
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+            root.scope_revision = self.scope_write_revision;
+            removed
+        };
+        if initial_counts.is_some() || !edges.is_empty() {
+            let graph = Arc::make_mut(&mut binding_store.graph);
+            let targets = graph.entry(identity.clone()).or_insert_with(|| BindingTargets::Map(std::collections::BTreeMap::new()));
+            if let Some(counts) = initial_counts { *targets = BindingTargets::Map(counts); }
+            let BindingTargets::Map(counts) = targets else { unreachable!("map commit has counted targets"); };
+            apply_map_edge_edits(counts, edges);
+            if counts.is_empty() { graph.remove(&identity); }
+        }
+        if !resources.resources.is_empty() || !resources.streams.is_empty() {
+            self.apply_resource_transfer_worklist(resources, self.scope_ids[0]);
+        }
+        drop(removed);
+        drop(leases);
+        Ok(())
+    }
+
     /// Whether an expression that reads only slots must still synchronize the
     /// script's root bindings first: scopes were written since the last
     /// synchronization. A signal hook reads the bindings captured when it
@@ -577,7 +805,7 @@ impl Evaluator {
         for item in &mut suffix {
             crate::runtime::eval::lowered_ops::normalize_binding_item(item);
         }
-        let has_edges = (!self.binding_graph_edges.is_empty()
+        let has_edges = (!self.binding_values.graph.is_empty()
             || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0)
             && suffix.iter().any(|value| super::super::module_utils::lowered_reaches_callable(
                 value, &|callable| callable.has_binding_lease_state(),
@@ -592,13 +820,14 @@ impl Evaluator {
             && root.scope_revision == self.scope_write_revision
             && let Some(binding) = root.bindings.get_mut(slot).and_then(Option::as_mut)
             && let Some(handle) = binding.store_index(&self.binding_values, self.binding_keys_revision)
-            && let Some((_, stored)) = Arc::get_mut(&mut self.binding_values).and_then(|store| store.get_index_mut(handle))
+            && let Some(store) = Arc::get_mut(&mut self.binding_values)
+            && let Some((_, stored)) = store.entries.get_index_mut(handle)
             && stored.mutable
             && let LoweredValue::SharedList(items) = &mut stored.value
             && binding.write_revision == stored.revision
             && (Arc::ptr_eq(items, &prefix)
                 || (matches!(&slots[slot], LoweredValue::SharedList(current) if Arc::ptr_eq(current, &prefix))
-                    && self.binding_graph_edges.contains_key(&binding.identity)))
+                    && store.graph.contains_key(&binding.identity)))
         {
             slots[slot] = LoweredValue::List(Vec::new());
             if !has_edges && Arc::ptr_eq(items, &prefix) {
@@ -613,8 +842,12 @@ impl Evaluator {
                         super::super::module_utils::internalize_lowered_binding_value(item, &mut edges);
                     }
                     if !edges.is_empty() {
-                        let graph = Arc::make_mut(&mut self.binding_graph_edges);
-                        let targets = graph.entry(binding.identity.clone()).or_default();
+                        let graph = Arc::make_mut(&mut store.graph);
+                        let targets = graph.entry(binding.identity.clone())
+                            .or_insert_with(|| crate::runtime::eval::BindingTargets::Value(Vec::new()));
+                        let crate::runtime::eval::BindingTargets::Value(targets) = targets else {
+                            unreachable!("list binding has flat namespace targets");
+                        };
                         for edge in edges {
                             if let Err(index) = targets.binary_search(&edge) { targets.insert(index, edge); }
                         }
@@ -655,7 +888,7 @@ impl Evaluator {
         let handle = match &mut self.indexed_root_slots {
             Some(root) if root.address == slots.as_ptr() as usize && root.scope_revision == self.scope_write_revision => {
                 root.bindings.get_mut(slot).and_then(Option::as_mut)
-                    .filter(|binding| !self.binding_graph_edges.contains_key(&binding.identity))
+                    .filter(|binding| !self.binding_values.graph.contains_key(&binding.identity))
                     .and_then(|binding| {
                         let handle = binding.store_index(&self.binding_values, self.binding_keys_revision)?;
                         let (_, stored) = self.binding_values.get_index(handle)?;
@@ -670,7 +903,7 @@ impl Evaluator {
         let Some(handle) = handle.filter(|_| Arc::get_mut(&mut self.binding_values).is_some()) else {
             return Ok(RootUpdate::Declined(incoming));
         };
-        if (!self.binding_graph_edges.is_empty()
+        if (!self.binding_values.graph.is_empty()
             || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0)
             && super::super::module_utils::lowered_reaches_callable(&incoming, &|callable| callable.has_binding_lease_state())
         {
@@ -682,7 +915,7 @@ impl Evaluator {
             self.collect_lowered_resources(&incoming, &mut resources);
         }
         let (_, stored) = Arc::get_mut(&mut self.binding_values)
-            .and_then(|store| store.get_index_mut(handle))
+            .and_then(|store| store.entries.get_index_mut(handle))
             .expect("checked exclusive binding store");
         slots[slot] = LoweredValue::Unit;
         let updated = update(&mut stored.value, incoming);
@@ -733,12 +966,13 @@ impl Evaluator {
             return Ok(());
         }
         if matches!(slots[slot], LoweredValue::Int(_) | LoweredValue::Bool(_))
-            && stored.mutable && self.binding_graph_edges.is_empty()
+            && stored.mutable && self.binding_values.graph.is_empty()
         {
-            let (_, stored) = Arc::make_mut(&mut self.binding_values).get_index_mut(handle).expect("cloned binding map retains indices");
+            let (_, stored) = Arc::make_mut(&mut self.binding_values).entries.get_index_mut(handle).expect("cloned binding map retains indices");
             stored.value = slots[slot].clone();
             stored.revision = stored.revision.wrapping_add(1);
             binding.write_revision = stored.revision;
+            binding.map_in_store = false;
             if self.root_refresh_pending {
                 root.clear_fault(slot);
                 self.root_refresh_pending = !current || !root.faults.is_empty();
@@ -752,8 +986,16 @@ impl Evaluator {
         slots[slot] = value.clone();
         self.assign_binding_identity(&identity, value, span)?;
         let root = self.indexed_root_slots.as_mut().expect("assignment retains the driver frame");
-        root.bindings[slot].as_mut().expect("root slot was resolved").write_revision =
-            self.binding_values.get_index(handle).expect("assignment retains binding indices").1.revision;
+        let binding = root.bindings[slot].as_mut().expect("root slot was resolved");
+        let (_, entry) = self.binding_values.get_index(handle).expect("assignment retains binding indices");
+        binding.write_revision = entry.revision;
+        if binding.map_in_store {
+            if matches!(entry.value, LoweredValue::Map(_)) {
+                slots[slot] = LoweredValue::CanonicalMapSlot;
+            } else {
+                binding.map_in_store = false;
+            }
+        }
         root.clear_fault(slot);
         if current { root.scope_revision = self.scope_write_revision; }
         self.root_refresh_pending = !current || !root.faults.is_empty();
@@ -809,12 +1051,18 @@ impl Evaluator {
         let (identity, entry) = self.binding_values.get_index(handle).ok_or(RootRefreshFault::Missing)?;
         if !recovering && entry.revision == binding.write_revision { return Ok(()); }
         if identity != &binding.identity { return Err(RootRefreshFault::Missing); }
+        if binding.map_in_store && entry.mutable && matches!(&entry.value, LoweredValue::Map(_)) {
+            *slot = LoweredValue::CanonicalMapSlot;
+            binding.write_revision = entry.revision;
+            return Ok(());
+        }
         let stored = self.binding_by_identity(identity).ok_or(RootRefreshFault::Missing)?;
         let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| RootRefreshFault::WrongType {
             revision: stored.revision, actual: stored.value.type_name(),
         })?;
         *slot = Self::share_indexed_root_value(value);
         binding.write_revision = stored.revision;
+        binding.map_in_store = false;
         Ok(())
     }
 

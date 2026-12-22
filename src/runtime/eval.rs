@@ -647,7 +647,79 @@ pub struct Propagation {
     pub traceback: Traceback,
 }
 
-type BindingStore = indexmap::IndexMap<RuntimeBindingIdentity, Binding, rustc_hash::FxBuildHasher>;
+type BindingEntries = indexmap::IndexMap<RuntimeBindingIdentity, Binding, rustc_hash::FxBuildHasher>;
+type BindingGraph = FxHashMap<RuntimeBindingIdentity, BindingTargets>;
+
+#[derive(Clone, Debug)]
+enum BindingTargets {
+    Value(Vec<u64>),
+    Map(BTreeMap<u64, usize>),
+}
+
+impl BindingTargets {
+    fn extend_targets(&self, out: &mut Vec<u64>) {
+        match self {
+            Self::Value(targets) => out.extend_from_slice(targets),
+            Self::Map(counts) => out.extend(counts.keys().copied()),
+        }
+    }
+}
+
+type MapEdgeEdits = smallvec::SmallVec<[(u64, usize); 4]>;
+
+fn prepare_map_edge_edits(
+    counts: Option<&BTreeMap<u64, usize>>, old: &[u64], new: &[u64],
+) -> Option<MapEdgeEdits> {
+    let count = |namespace| counts.and_then(|counts| counts.get(namespace)).copied().unwrap_or(0);
+    let mut edits = MapEdgeEdits::new();
+    for namespace in old {
+        let remaining = count(namespace).checked_sub(1)?;
+        if new.binary_search(namespace).is_err() {
+            edits.push((*namespace, remaining));
+        }
+    }
+    for namespace in new {
+        if old.binary_search(namespace).is_err() {
+            edits.push((*namespace, count(namespace).checked_add(1)?));
+        }
+    }
+    Some(edits)
+}
+
+fn apply_map_edge_edits(counts: &mut BTreeMap<u64, usize>, edits: MapEdgeEdits) {
+    for (namespace, count) in edits {
+        if count == 0 {
+            counts.remove(&namespace);
+        } else {
+            counts.insert(namespace, count);
+        }
+    }
+}
+
+/// A signal hook or worker captures binding values and their namespace
+/// edges together in one copy-on-write snapshot.
+#[derive(Clone, Debug, Default)]
+struct BindingStore {
+    entries: BindingEntries,
+    graph: Arc<BindingGraph>,
+}
+
+impl std::ops::Deref for BindingStore {
+    type Target = BindingEntries;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl BindingStore {
+    fn set_graph_targets(&mut self, identity: &RuntimeBindingIdentity, edges: Vec<u64>) {
+        if !edges.is_empty() || self.graph.contains_key(identity) {
+            let graph = Arc::make_mut(&mut self.graph);
+            if edges.is_empty() { graph.remove(identity); } else { graph.insert(identity.clone(), BindingTargets::Value(edges)); }
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Binding {
@@ -885,7 +957,6 @@ struct RegisteredSignalHook {
     scope: FxHashMap<Name, RuntimeBindingIdentity>,
     script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<BindingStore>,
-    binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     span: Span,
     ignore_pending_primary: bool,
 }
@@ -1931,6 +2002,7 @@ struct RootBinding {
     index: usize,
     keys_revision: u64,
     write_revision: u64,
+    map_in_store: bool,
 }
 
 impl RootBinding {
@@ -1945,6 +2017,9 @@ impl RootBinding {
             index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),
             keys_revision,
             write_revision,
+            // Switch only when every use of this frame's map slot understands
+            // the binding location. Until then preserve the frame-value path.
+            map_in_store: false,
         });
     }
 
@@ -2671,6 +2746,8 @@ enum LoweredValue {
     Tag(Box<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
+    // Not a value: only the matching root frame may resolve this location.
+    CanonicalMapSlot,
     UnavailableBinding,
 }
 
@@ -3511,6 +3588,7 @@ impl LoweredValue {
 
     fn into_value(self) -> Value {
         match self {
+            Self::CanonicalMapSlot => unreachable!("canonical map slot escaped its root frame"),
             Self::UnavailableBinding => unreachable!("unavailable root binding escaped its frame"),
             Self::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
             Self::Null => Value::Null,
@@ -3904,7 +3982,6 @@ pub struct Evaluator {
     scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<BindingStore>,
-    binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_keys_revision: u64,
     dynamic_functions_revision: u64,
     pruned_generation_revision: u64,
@@ -4017,6 +4094,8 @@ pub struct Evaluator {
     frame_scratch: crate::runtime::eval::lowered_run::indexed_run::explicit_run::FrameScratch,
     /// Test-only policy that requires executed instructions to have frame handlers.
     force_frames: bool,
+    #[cfg(test)]
+    canonical_root_map_admissions: Option<usize>,
     route_witness_sink: Option<route_witness::RouteWitnessSink>,
     route_witness_invocation: Option<route_witness::InvocationContext>,
     // Suspended process cursors keep signal checkpoints active between pulls.
@@ -4290,7 +4369,6 @@ struct LoweredSharedState {
     scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<BindingStore>,
-    binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_namespace_leases: BindingNamespaceLeases,
     module_export_signatures:
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
@@ -4597,7 +4675,6 @@ impl Evaluator {
             scopes: vec![FxHashMap::default()],
             script_arguments: Arc::new(ScriptArguments::new(argv, false)),
             binding_values: Arc::new(BindingStore::default()),
-            binding_graph_edges: Arc::new(FxHashMap::default()),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
             pruned_generation_revision: 0,
@@ -4684,6 +4761,8 @@ impl Evaluator {
             force_frames: force_frames_from_marker(
                 std::env::var_os(FORCE_FRAMES_ENV).as_deref(),
             ),
+            #[cfg(test)]
+            canonical_root_map_admissions: None,
             route_witness_sink: None,
             route_witness_invocation: None,
             live_process_streams: 0,
@@ -5045,7 +5124,6 @@ impl Evaluator {
                 scope: self.scopes.first().cloned().unwrap_or_default(),
                 script_arguments: Arc::clone(&self.script_arguments),
                 binding_values: Arc::clone(&self.binding_values),
-                binding_graph_edges: Arc::clone(&self.binding_graph_edges),
                 span,
                 ignore_pending_primary,
             },
@@ -5068,7 +5146,6 @@ impl Evaluator {
             scopes: self.scopes.clone(),
             script_arguments: Arc::clone(&self.script_arguments),
             binding_values: self.binding_values.clone(),
-            binding_graph_edges: self.binding_graph_edges.clone(),
             binding_namespace_leases: self.binding_namespace_leases.clone(),
             module_export_signatures: self.module_export_signatures.clone(),
             indexed_program: self.indexed_program.clone(),
@@ -5105,7 +5182,6 @@ impl Evaluator {
             scopes: shared.scopes.clone(),
             script_arguments: Arc::clone(&shared.script_arguments),
             binding_values: shared.binding_values.clone(),
-            binding_graph_edges: shared.binding_graph_edges.clone(),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
             pruned_generation_revision: 0,
@@ -5206,6 +5282,8 @@ impl Evaluator {
                 crate::runtime::eval::lowered_run::indexed_run::explicit_run::FrameScratch::default(
                 ),
             force_frames: shared.force_frames,
+            #[cfg(test)]
+            canonical_root_map_admissions: None,
             route_witness_sink: shared.route_witness_sink.clone(),
             route_witness_invocation: shared.route_witness_invocation.clone(),
             live_process_streams: 0,
@@ -5687,13 +5765,10 @@ impl Evaluator {
         let saved_arguments = std::mem::replace(&mut self.script_arguments, Arc::clone(&hook.script_arguments));
         let saved_binding_values =
             std::mem::replace(&mut self.binding_values, Arc::clone(&hook.binding_values));
-        let saved_binding_graph_edges =
-            std::mem::replace(&mut self.binding_graph_edges, Arc::clone(&hook.binding_graph_edges));
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let result = self.execute_signal_hook_body(hook);
         self.script_arguments = saved_arguments;
         self.binding_values = saved_binding_values;
-        self.binding_graph_edges = saved_binding_graph_edges;
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         self.indexed_root_slots = saved_root_slots;
         self.update_root_refresh_pending();
@@ -8186,7 +8261,7 @@ impl Evaluator {
     }
 
     fn publish_binding_identity(&mut self, identity: &RuntimeBindingIdentity, binding: Binding) {
-        let value = self.internalize_stored_binding(identity, binding.value);
+        let (value, edges) = self.prepare_stored_binding(binding.value);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let bindings = Arc::make_mut(&mut self.binding_values);
         let revision = bindings.get(identity).map_or(0, |previous| {
@@ -8194,23 +8269,21 @@ impl Evaluator {
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             previous.revision.wrapping_add(1)
         });
-        bindings.insert(identity.clone(), Binding { revision, value, mutable: binding.mutable });
+        bindings.entries.insert(identity.clone(), Binding { revision, value, mutable: binding.mutable });
+        bindings.set_graph_targets(identity, edges);
     }
 
-    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, value: LoweredValue) -> LoweredValue {
+    fn prepare_stored_binding(&self, value: LoweredValue) -> (LoweredValue, Vec<u64>) {
         let mut value = stored_binding_value(value);
-        if self.binding_graph_edges.is_empty()
-            && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
-        { return value; }
         let mut edges = Vec::new();
-        lowered_run::module_utils::internalize_lowered_binding_value(&mut value, &mut edges);
-        edges.sort_unstable();
-        edges.dedup();
-        if !edges.is_empty() || self.binding_graph_edges.contains_key(identity) {
-            let graph = Arc::make_mut(&mut self.binding_graph_edges);
-            if edges.is_empty() { graph.remove(identity); } else { graph.insert(identity.clone(), edges); }
+        if !self.binding_values.graph.is_empty()
+            || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0
+        {
+            lowered_run::module_utils::internalize_lowered_binding_value(&mut value, &mut edges);
+            edges.sort_unstable();
+            edges.dedup();
         }
-        value
+        (value, edges)
     }
 
     fn binding_by_identity(
@@ -8219,7 +8292,7 @@ impl Evaluator {
     ) -> Option<std::borrow::Cow<'_, Binding>> {
         if identity.is_script_args() { return Some(std::borrow::Cow::Borrowed(&self.script_arguments.binding)); }
         let binding = self.binding_values.get(identity)?;
-        if !self.binding_graph_edges.contains_key(identity) { return Some(std::borrow::Cow::Borrowed(binding)); }
+        if !self.binding_values.graph.contains_key(identity) { return Some(std::borrow::Cow::Borrowed(binding)); }
         let mut binding = binding.clone();
         self.promote_lowered_binding_value(&mut binding.value);
         Some(std::borrow::Cow::Owned(binding))
@@ -8278,11 +8351,11 @@ impl Evaluator {
         let lease_table = Arc::clone(&self.binding_namespace_leases.active);
         let active = lease_table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         dead.retain(|namespace| !active.contains_key(namespace));
-        if !dead.is_empty() && !self.binding_graph_edges.is_empty() {
+        if !dead.is_empty() && !self.binding_values.graph.is_empty() {
             let candidates: FxHashSet<_> = dead.iter().copied().collect();
             let mut graph: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-            for (identity, targets) in self.binding_graph_edges.iter() {
-                graph.entry(identity.namespace).or_default().extend(targets.iter().copied());
+            for (identity, targets) in self.binding_values.graph.iter() {
+                targets.extend_targets(graph.entry(identity.namespace).or_default());
             }
             let mut reachable: FxHashSet<u64> = graph.keys().filter(|namespace| !candidates.contains(namespace)).copied().collect();
             let mut pending: Vec<_> = reachable.iter().copied().collect();
@@ -8304,7 +8377,7 @@ impl Evaluator {
         let bindings = Arc::make_mut(&mut self.binding_values);
         let identities: Vec<_> = bindings.keys().filter(|identity| dead.contains(&identity.namespace)).cloned().collect();
         let mut removed = Vec::new();
-        for identity in identities { if let Some(binding) = bindings.swap_remove(&identity) { removed.push(binding); } }
+        for identity in identities { if let Some(binding) = bindings.entries.swap_remove(&identity) { removed.push(binding); } }
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let mut removed_scope_binding = false;
         for scope in &mut self.scopes {
@@ -8316,8 +8389,8 @@ impl Evaluator {
             self.root_refresh_pending = self.indexed_root_slots.is_some();
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         }
-        if !self.binding_graph_edges.is_empty() {
-            Arc::make_mut(&mut self.binding_graph_edges).retain(|identity, _| !dead.contains(&identity.namespace));
+        if !bindings.graph.is_empty() {
+            Arc::make_mut(&mut bindings.graph).retain(|identity, _| !dead.contains(&identity.namespace));
         }
         drop(active);
         drop(removed);
@@ -8368,9 +8441,9 @@ impl Evaluator {
         // An Int carries no resources or binding edges. An exclusive map can
         // validate and replace its entry through the same lookup.
         if matches!(value, LoweredValue::Int(_))
-            && self.binding_graph_edges.is_empty()
+            && self.binding_values.graph.is_empty()
             && let Some(binding) = Arc::get_mut(&mut self.binding_values)
-                .and_then(|bindings| bindings.get_mut(identity))
+                .and_then(|bindings| bindings.entries.get_mut(identity))
             && binding.mutable
         {
             binding.value = value;
@@ -8395,12 +8468,14 @@ impl Evaluator {
         }
         let target_scope = self.scope_ids.first().copied().unwrap_or(0);
         self.transfer_owned_host_resources_in_lowered_value(&value, target_scope);
-        let stored = self.internalize_stored_binding(identity, value);
-        let binding = Arc::make_mut(&mut self.binding_values)
+        let (stored, edges) = self.prepare_stored_binding(value);
+        let bindings = Arc::make_mut(&mut self.binding_values);
+        let binding = bindings.entries
             .get_mut(identity)
             .expect("binding existence checked");
         binding.value = stored;
         binding.revision = binding.revision.wrapping_add(1);
+        bindings.set_graph_targets(identity, edges);
         self.root_refresh_pending = self.indexed_root_slots.is_some();
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         Ok(())
@@ -10835,7 +10910,7 @@ mod capture_transfer_tests {
         let value: Arc<str> = Arc::from("retained binding");
         let weak = Arc::downgrade(&value);
         let identity = RuntimeBindingIdentity { namespace, name: Arc::from("binding"), source: Arc::from(""), start: 0, len: 0, owner: None };
-        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { revision: 0, value: LoweredValue::Str(value), mutable: false });
+        Arc::make_mut(&mut evaluator.binding_values).entries.insert(identity, Binding { revision: 0, value: LoweredValue::Str(value), mutable: false });
         evaluator.prune_binding_values();
         assert!(weak.upgrade().is_some());
         drop(lease);

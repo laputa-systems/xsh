@@ -21,7 +21,6 @@ pub(super) struct ParMapWorkerOwnership {
     indexed_dynamic_functions: Arc<rustc_hash::FxHashMap<crate::symbol::QualifiedName, crate::runtime::eval::DynamicFunction>>,
     module_export_signatures: Arc<rustc_hash::FxHashMap<crate::runtime::value::FunctionName, crate::runtime::eval::ModuleExportSignature>>,
     binding_values: Arc<BindingStore>,
-    binding_graph_edges: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Vec<u64>>>,
 }
 
 impl ParMapWorkerOwnership {
@@ -30,7 +29,6 @@ impl ParMapWorkerOwnership {
             indexed_dynamic_functions: Arc::clone(&worker.indexed_dynamic_functions),
             module_export_signatures: Arc::clone(&worker.module_export_signatures),
             binding_values: Arc::clone(&worker.binding_values),
-            binding_graph_edges: Arc::clone(&worker.binding_graph_edges),
         }
     }
 }
@@ -404,7 +402,13 @@ impl Evaluator {
         let next_item = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shared = self.lowered_shared_state();
         let symbols = execution.program().symbol_owner().clone();
-        let base_slots: Arc<[LoweredValue]> = Arc::from(slots);
+        let base_slots: Arc<[LoweredValue]> = match self.indexed_slots_for_escape(slots, span) {
+            Ok(values) => Arc::from(values),
+            Err(error) => {
+                self.profile_exit();
+                return Err(error);
+            }
+        };
         let call_stack = self.call_stack.clone();
         let profiling = self.profile.is_some();
         let wait_start = profiling.then(std::time::Instant::now);
@@ -825,15 +829,16 @@ impl Evaluator {
         if !Arc::ptr_eq(&ownership.binding_values, &self.binding_values) {
             for (identity, binding) in ownership.binding_values.iter() {
                 if foreign(identity) && !self.binding_values.contains_key(identity) {
-                    Arc::make_mut(&mut self.binding_values).insert(identity.clone(), binding.clone());
+                    Arc::make_mut(&mut self.binding_values).entries.insert(identity.clone(), binding.clone());
                     bindings_added = true;
                 }
             }
         }
-        if !Arc::ptr_eq(&ownership.binding_graph_edges, &self.binding_graph_edges) {
-            for (identity, edges) in ownership.binding_graph_edges.iter() {
-                if foreign(identity) && !self.binding_graph_edges.contains_key(identity) {
-                    Arc::make_mut(&mut self.binding_graph_edges).insert(identity.clone(), edges.clone());
+        if !Arc::ptr_eq(&ownership.binding_values.graph, &self.binding_values.graph) {
+            for (identity, edges) in ownership.binding_values.graph.iter() {
+                if foreign(identity) && !self.binding_values.graph.contains_key(identity) {
+                    let bindings = Arc::make_mut(&mut self.binding_values);
+                    Arc::make_mut(&mut bindings.graph).insert(identity.clone(), edges.clone());
                 }
             }
         }
@@ -860,7 +865,7 @@ impl Evaluator {
         let chunk_size = items.len().div_ceil(worker_count);
         let shared = self.lowered_shared_state();
         let symbols = execution.program().symbol_owner().clone();
-        let base_slots = slots.to_vec();
+        let base_slots = self.indexed_slots_for_escape(slots, span)?.into_owned();
         let call_stack = self.call_stack.clone();
         // Set once a chunk fails or leaves a control flow, so no worker starts
         // another item. Chunks are contiguous, so the earliest chunk that
@@ -1322,10 +1327,13 @@ impl Evaluator {
                 else {
                     unreachable!("parameter tag has a matching borrowed view")
                 };
-                slots.get(slot).map(Some).ok_or_else(|| {
-                    RuntimeError::new("indexed-ir", "field base slot is out of bounds")
-                        .with_span(span)
-                })
+                match slots.get(slot) {
+                    // The borrowed field-chain shortcut never exposes a root
+                    // location. The ordinary operand path owns a value first.
+                    Some(LoweredValue::CanonicalMapSlot) => Ok(None),
+                    Some(value) => Ok(Some(value)),
+                    None => Err(RuntimeError::new("indexed-ir", "field base slot is out of bounds").with_span(span)),
+                }
             }
             FullTag::ExprField => {
                 let ExprView::Field {
