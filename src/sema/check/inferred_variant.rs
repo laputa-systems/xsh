@@ -7,7 +7,7 @@
 
 use super::{
     Checker, Diagnostic, InferredVariant, InferredVariantPattern, Label, Name, Span,
-    TagVariantInfo, Type,
+    Type,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{ArenaCallArg, ArenaExprKind, ArenaPatternKind, ArenaProgram, ExprId};
@@ -120,35 +120,39 @@ impl Checker {
                 // Every visible spelling of one variant shares its declaration;
                 // the unqualified spelling, then the first qualified one, is chosen
                 // only so the published field types are deterministic.
-                let mut spellings: Vec<(&Name, &TagVariantInfo)> = self
-                    .tag_variants
-                    .iter()
-                    .filter(|(_, info)| info.type_name == *type_name)
-                    .collect();
-                if spellings.is_empty() {
-                    return Err(VariantMiss::NotVisible(expected.clone()));
-                }
-                spellings.sort_by_key(|(spelling, _)| {
-                    let spelling = spelling.as_str();
-                    (spelling.contains('.'), spelling.to_string())
-                });
-                let selected = spellings.iter().find(|(spelling, _)| {
-                    let spelling = spelling.as_str();
-                    spelling.rsplit('.').next() == Some(name.as_str().as_str())
-                });
+                let selected = match self.tag_variants.get(&name) {
+                    Some(info) if info.type_name == *type_name => Some(info),
+                    _ => self
+                        .tag_variants
+                        .iter()
+                        .filter(|(spelling, info)| {
+                            info.type_name == *type_name
+                                && spelling.as_str().rsplit('.').next() == Some(name.as_str().as_str())
+                        })
+                        .min_by_key(|(spelling, _)| {
+                            let spelling = spelling.as_str();
+                            (spelling.contains('.'), spelling.to_string())
+                        })
+                        .map(|(_, info)| info),
+                };
                 match selected {
-                    Some((_, info)) => Ok(InferredVariant::Tag {
+                    Some(info) => Ok(InferredVariant::Tag {
                         type_name: *type_name,
                         variant: name,
                         field_types: info.field_types.clone(),
                     }),
                     None => {
-                        let mut variants: Vec<String> = spellings
+                        let mut variants: Vec<String> = self
+                            .tag_variants
                             .iter()
+                            .filter(|(_, info)| info.type_name == *type_name)
                             .filter_map(|(spelling, _)| {
                                 spelling.as_str().rsplit('.').next().map(str::to_string)
                             })
                             .collect();
+                        if variants.is_empty() {
+                            return Err(VariantMiss::NotVisible(expected.clone()));
+                        }
                         variants.sort();
                         variants.dedup();
                         Err(VariantMiss::UnknownVariant {

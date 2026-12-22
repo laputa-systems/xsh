@@ -1,16 +1,13 @@
-use super::decode::ListView;
-use super::schema::{PatternView, StmtView};
+use super::schema::{ExprView, PatternView, StmtView};
 use super::{
-    Arc, BuildExprId, BuildPatternId, BuildStmtId, FullExecution, FullTag, FxHashMap,
-    LoweredValue, Name, NameText,
+    Arc, FullExecution, FullTag, FxHashMap, IrVerifyError, LoweredValue, Name, NameText,
 };
 use smallvec::SmallVec;
 use std::sync::OnceLock;
 
-type StatementMatchArms<'a> =
-    ListView<'a, (BuildPatternId, Option<BuildExprId>, Vec<BuildStmtId>)>;
-
 const MIN_INDEXED_VARIANTS: usize = 7;
+/// One arm can name several variants.
+const MIN_INDEXED_ARMS: usize = 4;
 
 #[derive(Debug, Default)]
 pub(super) struct StatementMatchIndexes {
@@ -31,7 +28,7 @@ impl StatementMatchIndexes {
     pub(super) fn from_tags(tags: &[FullTag]) -> Self {
         Self {
             instructions: tags.iter().enumerate()
-                .filter(|(_, tag)| **tag == FullTag::StmtMatch)
+                .filter(|(_, tag)| matches!(tag, FullTag::StmtMatch | FullTag::ExprMatch))
                 .map(|(id, _)| {
                     let instruction = u32::try_from(id).expect("builder instruction IDs fit u32");
                     (instruction, OnceLock::new())
@@ -45,43 +42,40 @@ impl StatementMatchIndexes {
 pub(in crate::runtime::eval) struct StatementMatchArm {
     pub(in crate::runtime::eval) pattern: u32,
     pub(in crate::runtime::eval) guard: Option<u32>,
+    /// A statement block or an expression, as the match is one or the other.
     pub(in crate::runtime::eval) body: u32,
 }
 
+/// The arms of a statement or expression match that can apply to each variant
+/// of one enum, in source order.
 #[derive(Debug)]
 pub(in crate::runtime::eval) struct IndexedStatementMatch {
     family: Name,
     by_variant: FxHashMap<NameText, SmallVec<[StatementMatchArm; 1]>>,
-    fallback: Option<StatementMatchArm>,
+    /// The arms for every other value.
+    fallback: SmallVec<[StatementMatchArm; 1]>,
 }
 
 impl IndexedStatementMatch {
-    fn prepare(execution: &FullExecution<'_>, arms: StatementMatchArms<'_>) -> Option<Self> {
-        let last = arms.len().checked_sub(1)?;
+    fn prepare(
+        execution: &FullExecution<'_>,
+        arms: impl Iterator<Item = Result<StatementMatchArm, IrVerifyError>>,
+    ) -> Option<Self> {
         let mut family = None;
-        let mut by_variant = FxHashMap::<_, SmallVec<[_; 1]>>::default();
-        let mut fallback = None;
-        for (ordinal, arm) in arms.enumerate() {
-            let (pattern, guard, body) = arm.ok()?;
-            let arm = StatementMatchArm {
-                pattern: pattern.raw(),
-                guard: guard.map(|guard| guard.raw()),
-                body: body.block_id(),
-            };
-            let (tag, payload) = execution.pattern(pattern.raw()).ok()?;
-            let (type_name, name) = match PatternView::decode(execution, tag, payload).ok()? {
-                PatternView::Tag { type_name, name, .. } |
-                PatternView::TagTest { type_name, name, .. } => (type_name, name),
-                PatternView::Wildcard | PatternView::Bind { .. } if ordinal == last => {
-                    fallback = Some(arm);
-                    continue;
+        let mut by_variant = FxHashMap::<NameText, SmallVec<[StatementMatchArm; 1]>>::default();
+        let mut fallback = SmallVec::<[StatementMatchArm; 1]>::new();
+        for arm in arms {
+            let arm = arm.ok()?;
+            let mut names = SmallVec::new();
+            if pattern_variants(execution, arm.pattern, &mut family, &mut names)? {
+                for name in names {
+                    let arms = by_variant.entry(name).or_insert_with(|| fallback.clone());
+                    if arms.last().is_none_or(|last| last.pattern != arm.pattern) { arms.push(arm); }
                 }
-                _ => return None,
-            };
-            if *family.get_or_insert(type_name) != type_name {
-                return None;
+            } else {
+                for arms in by_variant.values_mut() { arms.push(arm); }
+                fallback.push(arm);
             }
-            by_variant.entry(name.as_str()).or_default().push(arm);
         }
         if by_variant.len() < MIN_INDEXED_VARIANTS {
             return None;
@@ -96,7 +90,7 @@ impl IndexedStatementMatch {
         {
             return arms;
         }
-        &[]
+        &self.fallback
     }
 
     pub(in crate::runtime::eval) fn arm_at(
@@ -104,13 +98,36 @@ impl IndexedStatementMatch {
         subject: &LoweredValue,
         offset: usize,
     ) -> Option<StatementMatchArm> {
-        let candidates = self.candidates(subject);
-        if offset == candidates.len() {
-            self.fallback
-        } else {
-            candidates.get(offset).copied()
-        }
+        self.candidates(subject).get(offset).copied()
     }
+}
+
+/// Collects the variants `pattern` can match. `Some(false)` is a pattern that
+/// matches any value, and `None` one that no variant names.
+fn pattern_variants(
+    execution: &FullExecution<'_>,
+    pattern: u32,
+    family: &mut Option<Name>,
+    names: &mut SmallVec<[NameText; 4]>,
+) -> Option<bool> {
+    let (tag, payload) = execution.pattern(pattern).ok()?;
+    let (type_name, name) = match PatternView::decode(execution, tag, payload).ok()? {
+        PatternView::Tag { type_name, name, .. } | PatternView::TagTest { type_name, name, .. } => (type_name, name),
+        PatternView::Wildcard | PatternView::Bind { .. } => return Some(false),
+        PatternView::Alias { pattern, .. } => return pattern_variants(execution, pattern.raw(), family, names),
+        PatternView::Alternation { patterns } => {
+            for pattern in patterns {
+                if !pattern_variants(execution, pattern.ok()?.raw(), family, names)? { return Some(false); }
+            }
+            return Some(true);
+        }
+        _ => return None,
+    };
+    if *family.get_or_insert(type_name) != type_name {
+        return None;
+    }
+    names.push(name.as_str());
+    Some(true)
 }
 
 #[cfg(test)]
@@ -148,7 +165,7 @@ proc visit(item: Dispatch, ready: Bool) -> Int {
         let StmtView::Match { arms, .. } = StmtView::decode(&execution, tag, payload).unwrap() else {
             panic!("fixture has a generic match view");
         };
-        let plan = execution.indexed_statement_match(instruction, arms.len())
+        let plan = execution.indexed_match(instruction, arms.len())
             .expect("wide constructor match is indexed");
         let mut rows = arms.map(|row| row.unwrap().2.block_id());
         let first = rows.next().unwrap();
@@ -175,13 +192,14 @@ proc visit(item: Dispatch, ready: Bool) -> Int {
 }
 
 impl FullExecution<'_> {
-    pub(in crate::runtime::eval) fn indexed_statement_match(
+    /// The index of a statement or expression match, built on first use.
+    pub(in crate::runtime::eval) fn indexed_match(
         &self,
         instruction: u32,
         arm_count: usize,
     ) -> Option<Arc<IndexedStatementMatch>> {
         if !self.verified
-            || arm_count < MIN_INDEXED_VARIANTS
+            || arm_count < MIN_INDEXED_ARMS
             || !self.instruction_range.contains(&(instruction as usize))
         {
             return None;
@@ -190,10 +208,26 @@ impl FullExecution<'_> {
         index
             .get_or_init(|| {
                 let (tag, payload) = self.instruction_id(instruction).ok()?;
-                let StmtView::Match { arms, .. } = StmtView::decode(self, tag, payload).ok()? else {
-                    return None;
+                let plan = if tag == FullTag::ExprMatch {
+                    let ExprView::MatchExpr { arms, .. } = ExprView::decode(self, tag, payload).ok()? else {
+                        return None;
+                    };
+                    IndexedStatementMatch::prepare(self, arms.map(|arm| arm.map(|(pattern, guard, body)| StatementMatchArm {
+                        pattern: pattern.raw(),
+                        guard: guard.map(|guard| guard.raw()),
+                        body: body.raw(),
+                    })))
+                } else {
+                    let StmtView::Match { arms, .. } = StmtView::decode(self, tag, payload).ok()? else {
+                        return None;
+                    };
+                    IndexedStatementMatch::prepare(self, arms.map(|arm| arm.map(|(pattern, guard, body)| StatementMatchArm {
+                        pattern: pattern.raw(),
+                        guard: guard.map(|guard| guard.raw()),
+                        body: body.block_id(),
+                    })))
                 };
-                IndexedStatementMatch::prepare(self, arms).map(Arc::new)
+                plan.map(Arc::new)
             })
             .clone()
     }
