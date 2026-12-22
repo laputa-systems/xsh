@@ -540,6 +540,11 @@ impl Drop for Preparation {
     }
 }
 
+/// A polling callback for bulk work only while the CLI owns preparation.
+pub(crate) fn active_preparation_checkpoint() -> Option<fn()> {
+    PREPARING.load(Ordering::Relaxed).then_some(preparation_checkpoint)
+}
+
 #[inline]
 pub(crate) fn preparation_checkpoint() {
     if PRIMARY_SIGNAL.load(Ordering::Relaxed) != 0 {
