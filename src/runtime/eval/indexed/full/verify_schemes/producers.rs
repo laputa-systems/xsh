@@ -6,7 +6,7 @@ use super::{
     IR_NONE, IrFunctionId, IrVerifyError, Name, SchemeInstantiationBudget, Type, TypeId, bounded,
     checked_argument_type, checked_expression_type_id, decoder_for_driver_step,
     decoder_for_function, driver_owner, ensure_closed_type, ensure_producer_context_type, ensure_substitution_type, schema,
-    merge_list_item_types, expected_list_item, PropagationBoundary, ProducerContextRole, producer_context_role,
+    merge_list_item_types, expected_list_item, produced_list_item, PropagationBoundary, ProducerContextRole, producer_context_role,
 };
 use crate::sema::types::{CallableKind, ConditionRole, ModuleExportType, TypedCallable};
 use std::{cell::{OnceCell, RefCell}, rc::Rc, sync::Arc};
@@ -7000,7 +7000,7 @@ impl<'a> ProducerProof<'a> {
                 Ok(())
             }
             schema::ExprView::ListBuild(mut entries) => {
-                let Some(item) = expected_list_item(&expected, true) else { return Err(IrVerifyError::new("ground list build has no list contract")) };
+                let Some(item) = produced_list_item(&expected, true) else { return Err(IrVerifyError::new("ground list build has no list contract")) };
                 let mut nonempty = false;
                 for entry in &mut entries {
                     let (splice, value, _) = entry?;
@@ -7015,7 +7015,7 @@ impl<'a> ProducerProof<'a> {
                     nonempty |= !splice || ty.validated().is_some_and(|validated| validated.validation().implies(crate::sema::validated::Validation::NonEmpty));
                     self.expression(owner, value, ty, false);
                 }
-                if expected_list_item(&expected, nonempty).is_none() {
+                if produced_list_item(&expected, nonempty).is_none() {
                     return Err(IrVerifyError::new("ground list build has no non-empty producer"));
                 }
                 Ok(())
@@ -7063,7 +7063,7 @@ impl<'a> ProducerProof<'a> {
                 Ok(())
             }
             schema::ExprView::List(mut values) => {
-                let Some(item) = expected_list_item(&expected, values.len() > 0) else { return Err(IrVerifyError::new("ground list producer has no item contract")) };
+                let Some(item) = produced_list_item(&expected, values.len() > 0) else { return Err(IrVerifyError::new("ground list producer has no item contract")) };
                 if let Type::SchemeCallable(id) = item
                     && values.len() > 0
                 {
@@ -8128,7 +8128,7 @@ impl<'a> ProducerProof<'a> {
         let empty_map = !reads_binding
             && decoder.is_empty_map_module_call(value.raw() as usize)?
             && self.contextual_producer_type(decoder, value.raw() as usize)?.is_none();
-        if !empty_map && !matches!(decoder.expression_view(value.raw() as usize)?, schema::ExprView::List(_) | schema::ExprView::ListBuild(_) | schema::ExprView::MapLiteral(_) | schema::ExprView::EmptyMap | schema::ExprView::Record(_) | schema::ExprView::ValueBlock { .. } | schema::ExprView::PreparedConstant(_)) { return Ok(None); }
+        if !empty_map && !matches!(decoder.expression_view(value.raw() as usize)?, schema::ExprView::List(_) | schema::ExprView::ListBuild(_) | schema::ExprView::ListComp { .. } | schema::ExprView::MapLiteral(_) | schema::ExprView::EmptyMap | schema::ExprView::Record(_) | schema::ExprView::ValueBlock { .. } | schema::ExprView::PreparedConstant(_)) { return Ok(None); }
         self.checked_match_binding(decoder, instruction)
     }
 
@@ -8137,7 +8137,7 @@ impl<'a> ProducerProof<'a> {
         let key = (decoder.owner, argument);
         if let Some(source) = self.fresh_lists.get(&key) { return Ok(*source); }
         let source = match decoder.expression_view(argument)? {
-            schema::ExprView::List(_) | schema::ExprView::ListBuild(_) | schema::ExprView::MapLiteral(_) | schema::ExprView::EmptyMap | schema::ExprView::Record(_) | schema::ExprView::ValueBlock { .. } => Some(argument),
+            schema::ExprView::List(_) | schema::ExprView::ListBuild(_) | schema::ExprView::ListComp { .. } | schema::ExprView::MapLiteral(_) | schema::ExprView::EmptyMap | schema::ExprView::Record(_) | schema::ExprView::ValueBlock { .. } => Some(argument),
             schema::ExprView::Param(slot) => {
                 let binding = self.binding(decoder.owner, argument, slot)?;
                 match binding {
@@ -8174,7 +8174,7 @@ impl<'a> ProducerProof<'a> {
         let Some(source) = source else { return Ok(false) };
         if !self.source_awaits_consumer_contract(decoder, source, expected)? { return Ok(false); }
         if !matches!((self.store.tags[source], expected),
-            (FullTag::ExprList | FullTag::ExprListBuild, Type::List(_)) | (FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprModuleCall, Type::Map(_, _)) | (FullTag::ExprRecord, Type::Record(_)) | (FullTag::ExprValueBlock, Type::List(_)) | (FullTag::ExprPreparedConstant, Type::List(_) | Type::Map(_, _) | Type::Record(_)))
+            (FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprListComp, Type::List(_)) | (FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprModuleCall, Type::Map(_, _)) | (FullTag::ExprRecord, Type::Record(_)) | (FullTag::ExprValueBlock, Type::List(_)) | (FullTag::ExprPreparedConstant, Type::List(_) | Type::Map(_, _) | Type::Record(_)))
         { return Err(IrVerifyError::new("contextual aggregate argument has an incompatible consumer contract")); }
         if self.store.tags[source] == FullTag::ExprPreparedConstant
             || matches!(expected, Type::Map(_, _)) && (self.store.tags[source] == FullTag::ExprMapLiteral || decoder.is_empty_map_literal_expression(source)?) {
