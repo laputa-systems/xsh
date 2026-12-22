@@ -5664,12 +5664,17 @@ mod tests {
         invocation.timeout = Some(Duration::from_millis(20));
         let mut stream = ProcessStream::start(&invocation).unwrap();
         let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+        // Observe the actual timeout without consuming a child wait. `next`
+        // may already reap a dead child before reaching the timeout cleanup.
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !stream.is_timed_out() {
+            stream.update_timeout_watch().unwrap();
+            assert!(Instant::now() < limit, "the timeout watcher did not finish");
+            std::thread::sleep(WAIT_POLL);
+        }
         EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
-        let error = stream.next(&mut DefaultCancellationPolicy, None).unwrap_err();
-        assert_eq!(error.kind, "timeout");
-        assert!(error.contexts.iter().any(|context| {
-            context.message.as_deref() == Some("could not reap timed out process stream")
-        }));
+        let error = stream.reap_timeout_child().unwrap_err();
+        assert_eq!(error.message, "could not reap timed out process stream");
         assert!(stream.child.consumed, "the admitted background reaper owns the wait");
         drop(stream);
         wait_until_reaped(pid);
