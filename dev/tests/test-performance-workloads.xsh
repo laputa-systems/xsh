@@ -442,7 +442,10 @@ test test_diagnostic_repeat_real_syscall_helper_trace { |ctx|
     let witness = fp"{scratch}/stall.txt"
     let argv = [xsht.display(), "trace", "--syscalls", "--trace-format", "jsonl", "--trace-file", file.display(), script.display(), "--", "3"]
     let traced = measure.launch(argv, root, {XSH_TRACE_STALL_WITNESS: witness.display()}, [], 8s, scratch) ?? { |failure|
-      let detail = if witness.exists() { bytes.read_at(witness, 0, 16384, regular: true)?.utf8()? } else { "no stall receipt" }
+      let detail = if let Ok(info) = fs.stat(witness, follow_symlinks: false) {
+        let length = if info.size < 16384 { info.size } else { 16384 }
+        if info.kind == "file" { bytes.read_at(witness, 0, length, regular: true)?.utf8()? } else { "stall receipt is not a regular file" }
+      } else { "no stall receipt" }
       test.fail(f"trace {index}: {failure.message}; {detail}")
       return
     }
