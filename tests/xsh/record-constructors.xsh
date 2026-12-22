@@ -505,6 +505,21 @@ print f"{named()?.seen.len()} {positional()?.seen.len()} {size(tail())} {size(Ro
   assert result.stdout == "0 0 1 0\n", result.stdout
 }
 
+test test_optional_record_constructor_types_an_empty_set_field { |ctx|
+  # A Result constructor in the script would already retain producer contexts.
+  let result = test.expect(
+    ctx,
+    r"""type Row = {name: Str, seen: Set[Str]}
+pure named() -> Row? { Row(name: "n", seen: set.empty()) }
+pure positional() -> Row? { Row("p", set.empty()) }
+pure absent() -> Row? { null }
+print f"{named()?.name ?? "missing"} {named()?.seen?.len() ?? -1} {positional()?.name ?? "missing"} {positional()?.seen?.len() ?? -1} {absent()?.name ?? "missing"}"
+""",
+    status: 0,
+  )?
+  assert result.stdout == "n 0 p 0 missing\n", result.stdout
+}
+
 test test_record_constructors_keep_source_order_and_fresh_fields_on_every_pass { |ctx|
   let result = test.expect(
     ctx,
