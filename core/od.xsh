@@ -286,7 +286,33 @@ pure byte_count_overflow(text: Str) -> Bool {
   parts[2] != "" and byte_count(text) == 9223372036854775807
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
+proc source_for(name: Bytes) -> Result[tio.Source, Error] {
+  if let Ok(text) = name.utf8() {
+    return tio.open_source(text)
+  }
+
+  let input_path = name as Path
+  let target = input_path.resolve()?
+  tio.source_of(target.display(), target)
+}
+
+proc name_error(name: Bytes, failure: Error) {
+  if let Ok(text) = name.utf8() {
+    gnu.name_error(text, failure)
+  } else {
+    gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}")
+  }
+}
+
+proc extra_file_operand(name: Str, raw: List[gnu.RawArgument]) {
+  let original = gnu.argument_bytes(name, raw)
+  if let Ok(_) = original.utf8() { gnu.extra_operand(name) }
+  gnu.usage_error(f"extra operand {gnu.quote_value_bytes(original)}")
+}
+
+proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(raw_argv)
+  let argv = prepared.text
   # Each traditional format option appends at its position, preserving GNU's
   # output order even when short options and explicit type strings mix.
   var args = []
@@ -356,7 +382,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   var origin = null
   var label = null
   if opts.traditional {
-    if operands.len() > 3 { gnu.extra_operand(operands[3]) }
+    if operands.len() > 3 { extra_file_operand(operands[3], prepared.raw) }
     if operands.len() >= 2 and old_offset(operands[-2]) != null and old_offset(operands[-1]) != null {
       origin = old_offset(operands[-2])
       label = old_offset(operands[-1])
@@ -365,7 +391,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
       origin = old_offset(operands[-1])
       operands = operands[0..operands.len() - 1]
     }
-    if operands.len() > 1 { gnu.extra_operand(operands[1]) }
+    if operands.len() > 1 { extra_file_operand(operands[1], prepared.raw) }
   } else if ! operands.is_empty() and (operands[-1].starts_with("+") or operands.len() == 2) {
     if let value = old_offset(operands[-1]) {
       origin = value
@@ -456,12 +482,13 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   var remaining = if count > 9223372036854775807 - skip { 9223372036854775807 } else { count + skip }
   var seekable_device = null
   let chunks = collect {
-    for name in files {
-      if name == "-" {
+    for operand in files {
+      let name = gnu.argument_bytes(operand, prepared.raw)
+      if name == b"-" {
         while remaining > 0 {
           let want = if remaining < 65536 { remaining } else { 65536 }
           guard let block = io.stdin_read(want) else { |failure|
-            gnu.name_error(name, failure)
+            name_error(name, failure)
             failed = true
             break
           }
@@ -470,8 +497,8 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
           remaining -= block.len()
         }
       } else {
-        guard let source = tio.open_source(name) else { |failure|
-          gnu.name_error(name, failure)
+        guard let source = source_for(name) else { |failure|
+          name_error(name, failure)
           failed = true
           continue
         }
@@ -480,7 +507,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         while remaining > 0 {
           let want = if remaining < 65536 { remaining } else { 65536 }
           guard let block = tio.read_chunk(source, at, want) else { |failure|
-            gnu.name_error(name, failure)
+            name_error(name, failure)
             failed = true
             break
           }
