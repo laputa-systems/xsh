@@ -2486,7 +2486,7 @@ mod tests {
             let keys = |record: &RecordMap| record.keys().map(str::to_owned).collect::<Vec<_>>();
             assert_eq!(keys(&small), keys(&vector));
 
-            let preloaded = [
+            let preloaded: [(Arc<str>, Value); 3] = [
                 (Arc::from("Bool"), Value::Bool(true)),
                 (Arc::from("Int"), Value::Int(7)),
                 (Arc::from("Bool"), Value::Bool(false)),
