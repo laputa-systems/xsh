@@ -176,3 +176,19 @@ let selected = try { input }
 capture-wraps-tail-with-captured-error	-	try { input? }	Result[Int, LocalError]
 error LocalError = Failed(message: Str)
 pure observe(input: Result[Int, LocalError]) -> Result[Int, LocalError] { let selected = try { input? }; selected }
+
+handler-unit-mismatched-tail	check.type-mismatch	-	-
+pure data() -> Result[Unit] { Ok() }
+let selected = data() ?? { |_| 1 }
+
+handler-unit-matching-tail	-	-	-
+pure data() -> Result[Unit] { Ok() }
+let selected = data() ?? { |_| let _ = 1 }
+
+handler-wrapped-unit-mismatched-tail	check.type-mismatch	-	-
+pure data() -> Result[Result[Unit]] { Ok(Ok()) }
+let selected = data() ?? { |_| 1 }
+
+handler-wrapped-unit-matching-tail	-	-	-
+pure data() -> Result[Result[Unit]] { Ok(Ok()) }
+let selected = data() ?? { |_| Ok() }

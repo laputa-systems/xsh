@@ -460,3 +460,90 @@ print f"{named} {positional}"
   )?
   assert output.stdout == "1 1\n"
 }
+
+test test_record_passed_whole_after_a_null_test_on_its_proc_field { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+type Outer = {registry: Registry, n: Int}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+pure outer_offers(outer: Outer) -> Int { outer.n + offers(outer.registry) }
+proc listen(registry: Registry, watch: Watcher) [error] -> Result[Int, Error] {
+  Ok(offers(registry) + watch("now")?)
+}
+
+proc parameter(registry: Registry) [error] -> Result[Int, Error] {
+  if let watch = registry.watch { return listen(registry, watch) }
+  Ok(0)
+}
+
+proc tested(registry: Registry) -> Int {
+  if registry.watch != null { return offers(registry) }
+  0
+}
+
+proc local() -> Int {
+  let registry = Registry(watch: tick, offered: {a: 1, b: 2})
+  if let watch = registry.watch { return offers(registry) }
+  0
+}
+
+proc reassigned(first: Registry) -> Int {
+  var registry = first
+  registry = Registry(watch: tick, offered: {a: 1, b: 2, c: 3})
+  if let watch = registry.watch { return offers(registry) }
+  0
+}
+
+proc looped(registries: List[Registry]) -> Int {
+  var total = 0
+  for registry in registries {
+    if let watch = registry.watch { total += offers(registry) }
+  }
+  total
+}
+
+proc nested(outer: Outer) -> Int {
+  if let watch = outer.registry.watch { return offers(outer.registry) + outer_offers(outer) }
+  0
+}
+
+let some = Registry(watch: tick, offered: {a: 1})
+let none = Registry(watch: null, offered: {a: 1})
+print f"{parameter(some)?} {parameter(none)?}"
+print f"{tested(some)} {tested(none)}"
+print f"{local()} {reassigned(none)} {looped([some, none, some])}"
+print f"{nested(Outer(registry: some, n: 10))} {nested(Outer(registry: none, n: 10))}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "8 0\n1 0\n2 3 2\n12 0\n"
+}
+
+test test_null_test_does_not_let_a_record_reach_a_stricter_parameter_later { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Loose = {watch: Watcher?, offered: Map[Any]}
+type Strict = {watch: Watcher, offered: Map[Any]}
+
+pure strict(value: Strict) -> Int { value.offered.len() }
+
+proc route(first: Loose) -> Int {
+  var value = first
+  if let watch = value.watch {
+    value = Loose(watch: null, offered: {})
+    return strict(value)
+  }
+  0
+}
+
+print f"{route(Loose(watch: null, offered: {}))}"
+""",
+    status: 2,
+  )?
+  assert "check." in output.stderr
+}

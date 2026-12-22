@@ -183,9 +183,17 @@ private def cleanupLoopCases : List Case := [
     "proc fine() [] { defer { while true { break } } }"
     [.block, .loop, .block, .cleanup, .callable] .breakLoop]
 
+private def cleanupReturnCases : List Case := [
+  transfer "defer-return-cannot-leave-cleanup"
+    "proc bad() [] { defer { return } }" [.block, .cleanup, .callable] .returnValue,
+  transfer "defer-return-at-script-scope"
+    "defer { return }" [.block, .cleanup] .returnValue,
+  transfer "return-stays-in-callable"
+    "proc fine() [] { return }" [.block, .callable] .returnValue]
+
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type, optional script status"
-  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases do
+  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases ++ cleanupReturnCases do
     let (expression, type) ← match c.observed with
       | none => pure ("-", "-")
       | some (text, ty) =>
