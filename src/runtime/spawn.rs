@@ -1919,7 +1919,7 @@ mod tests {
         std::fs::write(&unrelated_path, b"").unwrap();
         let marked_source = std::fs::File::open(&marked_path).unwrap();
         let unrelated_source = std::fs::File::open(&unrelated_path).unwrap();
-        let mut min = 300;
+        let mut min = 128;
         let cleanup = loop {
             let marked = rustix::io::fcntl_dupfd_cloexec(&marked_source, min).unwrap();
             let raw = marked.as_raw_fd();
