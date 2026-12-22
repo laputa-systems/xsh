@@ -514,6 +514,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             }
         }
     }
+    if let Some(root) = config.test_roots.iter().find(|root| !Path::new(root.as_str()).exists()) {
+        return test_input_error(format!("`test_roots` entry does not exist: {root}"));
+    }
     let test_roots: Vec<PathBuf> = if config.test_roots.is_empty() {
         vec![PathBuf::from("tests")]
     } else {
@@ -600,6 +603,12 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             trace_text: String::new(),
             syscall_summary: None,
         };
+    }
+
+    if !cases.iter().any(|case| matches!(case, TestCase::Invalid { .. }))
+        && let Some(filter) = options.filters.iter().find(|filter| !cases.iter().any(|case| case.id().contains(filter.as_str())))
+    {
+        return test_input_error(format!("no native tests matched filter: {filter}"));
     }
 
     let run_id = test_run_id();

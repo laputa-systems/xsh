@@ -45,6 +45,24 @@ test test_selection_rejects_unmatched_exact_filters { |ctx|
   }
 }
 
+test test_selection_refuses_to_run_with_an_unmatched_filter { |ctx|
+  let root = project(ctx, {"present.xsh": "test present { |_| }\n"})?
+  let output = invoke(ctx, root, ["present", "tests/unlisted.xsh"])?
+  assert output.status.exited_with(2)
+  assert output.stdout.is_empty()
+  assert output.stderr == "xsht: no native tests matched filter: tests/unlisted.xsh\n"
+  let listed = invoke(ctx, root, ["--list", "tests/unlisted.xsh"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert listed.stdout.is_empty()
+}
+
+test test_selection_reports_the_compiler_error_of_a_filtered_invalid_file { |ctx|
+  let root = project(ctx, {"bad.xsh": "test broken { |ctx| let value: Int = \"wrong\" }\n"})?
+  let output = invoke(ctx, root, ["broken"])?
+  assert output.status.exited_with(1), output.stderr
+  assert "no native tests matched" not in output.stderr, output.stderr
+}
+
 test test_selection_unions_matching_filters { |ctx|
   let root = project(ctx, {
     "a.xsh": "test alpha { |_| }\n",
