@@ -47,11 +47,20 @@ def loopBlockedByCleanup : List Scope → Bool
   | .cleanup :: _ => true
   | _ => false
 
+/-- Returning can cross blocks and loops, but stops at the nearest callable
+    or deferred cleanup. -/
+def returnBlockedByCleanup : List Scope → Bool
+  | [] | .callable :: _ => false
+  | .cleanup :: _ => true
+  | .block :: outer | .loop :: outer => returnBlockedByCleanup outer
+
 inductive Transfer where
   | returnValue | breakLoop | continueLoop
 
 def checkTransfer (scopes : List Scope) : Transfer → List Diagnostic
-  | .returnValue => if scopes.contains .callable then [] else [.returnOutsideCallable]
+  | .returnValue =>
+    (if scopes.contains .callable then [] else [.returnOutsideCallable]) ++
+    (if returnBlockedByCleanup scopes then [.deferControlFlow] else [])
   | .breakLoop | .continueLoop =>
     if (loopTarget scopes).isSome then []
     else if loopBlockedByCleanup scopes then [.deferControlFlow] else [.loopControl]
@@ -144,6 +153,16 @@ theorem cleanup_loop_target_boundary (depth : Nat) (outer : List Scope) :
     rcases ih with ⟨target, blocked, localTarget, localBlocked⟩
     simp [List.replicate_succ, loopTarget, loopBlockedByCleanup, target, blocked,
       localTarget, localBlocked]
+
+theorem callable_masks_outer_cleanup (outer : List Scope) :
+    checkTransfer (.callable :: .cleanup :: outer) .returnValue = [] := rfl
+
+theorem cleanup_adds_return_error (outer : List Scope) :
+    checkTransfer (.cleanup :: .callable :: outer) .returnValue = [.deferControlFlow] := rfl
+
+theorem script_return_inside_cleanup_has_both_errors :
+    checkTransfer [.block, .cleanup] .returnValue =
+      [.returnOutsideCallable, .deferControlFlow] := rfl
 
 theorem guard_exit_branches (scopes : List Scope) (yes no : Flow) :
     definitelyExits scopes (.branch none yes no) =
