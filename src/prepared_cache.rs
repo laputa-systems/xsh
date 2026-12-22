@@ -214,12 +214,16 @@ fn read_private_file(directory: &OwnedFd, name: &str) -> Result<Vec<u8>, Unread>
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     ).map_err(|error| if error == rustix::io::Errno::NOENT { Unread::Absent } else { Unread::Refused })?;
+    read_opened_file(file)
+}
+
+fn read_opened_file(file: OwnedFd) -> Result<Vec<u8>, Unread> {
     let stat = rustix::fs::fstat(&file).map_err(|_| Unread::Refused)?;
     let size = u64::try_from(stat.st_size).map_err(|_| Unread::Refused)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || stat.st_uid != rustix::process::geteuid().as_raw()
         || stat.st_mode & 0o022 != 0
-        || stat.st_nlink != 1
+        || stat.st_nlink > 1
         || size > ENTRY_LIMIT_BYTES
     {
         return Err(Unread::Refused);
@@ -917,6 +921,7 @@ mod tests {
         mach_o_uuid, temporary_name,
     };
     use crate::runtime::eval::PreparedImageSelection;
+    use rustix::fs::{Mode, OFlags};
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
 
@@ -985,6 +990,20 @@ mod tests {
         let mut zero_size = image;
         zero_size[MACH_HEADER_64_BYTES + 4..MACH_HEADER_64_BYTES + 8].copy_from_slice(&0u32.to_ne_bytes());
         assert_eq!(mach_o_uuid(&zero_size), None);
+    }
+
+    #[test]
+    fn an_entry_replaced_after_it_was_opened_is_still_read_whole() {
+        let root = tempfile::tempdir().expect("create fixture directory");
+        let entry = root.path().join("entry");
+        let open = || rustix::fs::open(&entry, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).expect("open entry");
+        std::fs::write(&entry, b"first").expect("write entry");
+        let opened = open();
+        std::fs::write(root.path().join("next"), b"second").expect("write replacement");
+        std::fs::rename(root.path().join("next"), &entry).expect("replace entry");
+        assert_eq!(super::read_opened_file(opened), Ok(b"first".to_vec()));
+        std::fs::hard_link(&entry, root.path().join("outside")).expect("link entry");
+        assert_eq!(super::read_opened_file(open()), Err(super::Unread::Refused));
     }
 
     #[cfg(target_os = "linux")]

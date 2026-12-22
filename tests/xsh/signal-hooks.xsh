@@ -361,7 +361,7 @@ let continued = Path(args[1])
 let gate = Path(args[2])
 
 let me = process.current_pid()?
-let helper = ["sh", "-c", f"(while ! test -e {{gate.display()}}/ready; do :; done; kill -TERM {{me}}; touch {{gate.display()}}/release) >/dev/null 2>&1 &", "helper"]
+let helper = ["sh", "-c", f"(until test -e {{gate.display()}}/ready; do test -d {{gate.display()}} || exit; sleep 0.01; done; kill -TERM {{me}}; touch {{gate.display()}}/release) >/dev/null 2>&1 &", "helper"]
 let _origin = process.spawn(process.command_argv("sh", helper))?
 on TERM [process, fs, error] {{
   hook_marker.touch()?

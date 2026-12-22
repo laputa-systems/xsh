@@ -897,7 +897,9 @@ test test_uu_ln_force_replace_never_leaves_the_destination_name_free { |ctx|
     let racer_source = """
 proc main(...args: List[Str]) {
   let root = Path(args[0])
+  let deadline = time.now() + 110000
   while ! fp"{root}/.racer-stop".exists()? {
+    assert time.now() < deadline, "the test never stopped the racer"
     match fp"{root}/link".symlink(to: p"claimed-by-attacker") {
       Ok(_) => {
         fp"{root}/.racer-claimed".write("")?
