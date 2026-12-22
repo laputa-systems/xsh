@@ -332,9 +332,12 @@ export proc package_archives(
   fp"{artifact_dir}/SHA256SUMS".write(listing)
 }
 
-## Runs the native release suite on a hosted Linux runner. Ubuntu's AppArmor
+## Runs the native release suite on the shipped Linux products. Ubuntu's AppArmor
 ## blocks the unprivileged user namespaces the suite creates, so the
-## restriction is lifted first when the kernel has it.
+## restriction is lifted first when the kernel has it. The dist profile checks
+## the product receipt and runs the full native suite on the files
+## `cargo dev dist` built; the split tests and the test-capable xsh that
+## native-test children use still build from source.
 export proc test_runner_linux(
   ctx: context.Context,
   apparmor_flag = apparmor_userns_flag,
@@ -360,7 +363,7 @@ export proc test_runner_linux(
       "cargo",
       ["cargo", "dev", "test", "linux", "--ci", "--target", triple],
       ctx.root,
-      {},
+      {DIST_PROFILE: "dist"},
     ),
   )
 }
@@ -394,10 +397,12 @@ proc homebrew_gnu_timeout(ctx: context.Context) [fs, process, error, io] -> Resu
   )
 }
 
-## Runs the native release suite on the hosted macOS runner. The suite needs
-## GNU `timeout`, which macOS lacks, so a `timeout` link to Homebrew's
-## `gtimeout` goes first on PATH. TMPDIR is the resolved `.work/tmp`, because
-## the path checks in the suite fail below a symlinked temporary root.
+## Runs the native release suite on the hosted macOS runner. CI has no macOS
+## lane at the same commit, so this keeps the verification Rust and native
+## suite rather than testing only the shipped products. The suite needs GNU
+## `timeout`, which macOS lacks, so a `timeout` link to Homebrew's `gtimeout`
+## goes first on PATH. TMPDIR is the resolved `.work/tmp`, because the path
+## checks in the suite fail below a symlinked temporary root.
 export proc test_runner_darwin(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   let triple = ctx.target.triple
   let requested = fp"{ctx.root}/.work/tmp"

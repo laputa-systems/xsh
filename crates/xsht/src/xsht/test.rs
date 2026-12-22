@@ -2218,135 +2218,127 @@ fn native_test_host(
     })?;
 
     let faked = request.linux_fake.is_some() || request.unix_fake.is_some();
-    let mut command = match (request.kind, faked) {
-        (NativeTestRunKind::Xsh, true) => {
-            if !request.tool_args.iter().all(|arg| arg == "--") {
+    let test_xsh = (request.kind == NativeTestRunKind::Xsh && !faked)
+        .then(native_test_xsh_binary)
+        .flatten();
+    let first_binary = if test_xsh.is_some() && child_uses_native_test_seam(&request.env) {
+        test_xsh.clone().unwrap()
+    } else {
+        test_binary("xsh")
+    };
+    let build_command = |xsh_binary: &Path| -> Result<Command, RuntimeError> {
+        let mut command = match (request.kind, faked) {
+            (NativeTestRunKind::Xsh, true) => {
+                if !request.tool_args.iter().all(|arg| arg == "--") {
+                    return Err(RuntimeError::new(
+                        native_test_error_kind(request.kind),
+                        "xsh options are not supported while a test fake is installed",
+                    )
+                    .with_span(request.span));
+                }
+                let mut command = Command::new(test_binary("xsht"));
+                command.arg(crate::xsht::app::TEST_FAKE_RUN);
+                if let Some(fake) = &request.linux_fake {
+                    command.arg("--fake").arg("linux");
+                    for (key, value) in fake.settings() {
+                        command.arg("--fake").arg(format!("linux.{key}={value}"));
+                    }
+                }
+                if let Some(fake) = &request.unix_fake {
+                    command.arg("--fake").arg("unix");
+                    for (key, value) in fake.settings() {
+                        command.arg("--fake").arg(format!("unix.{key}={value}"));
+                    }
+                }
+                command.arg(&script_path);
+                command
+            }
+            (NativeTestRunKind::XshtTrace, true) => {
                 return Err(RuntimeError::new(
                     native_test_error_kind(request.kind),
-                    "xsh options are not supported while a test fake is installed",
+                    "test fakes do not cover `xsht trace` runs",
                 )
                 .with_span(request.span));
             }
-            let mut command = Command::new(test_binary("xsht"));
-            command.arg(crate::xsht::app::TEST_FAKE_RUN);
-            if let Some(fake) = &request.linux_fake {
-                command.arg("--fake").arg("linux");
-                for (key, value) in fake.settings() {
-                    command.arg("--fake").arg(format!("linux.{key}={value}"));
-                }
+            (NativeTestRunKind::Xsh, false) => {
+                let mut command = Command::new(xsh_binary);
+                command.args(&request.tool_args);
+                command.arg(&script_path);
+                command
             }
-            if let Some(fake) = &request.unix_fake {
-                command.arg("--fake").arg("unix");
-                for (key, value) in fake.settings() {
-                    command.arg("--fake").arg(format!("unix.{key}={value}"));
-                }
+            (NativeTestRunKind::XshtTrace, false) => {
+                let mut command = Command::new(test_binary("xsht"));
+                command.arg("trace");
+                command.args(
+                    request
+                        .tool_args
+                        .iter()
+                        .filter(|arg| arg.as_str() != "--trace"),
+                );
+                command.arg(&script_path);
+                command
             }
-            command.arg(&script_path);
-            command
+        };
+        // Fixture arguments are already script data. Protect a leading `--`
+        // from the host CLI's optional compatibility separator.
+        if faked
+            || request.kind != NativeTestRunKind::Xsh
+            || request.tool_args.last().is_none_or(|arg| arg != "--")
+        {
+            command.arg("--");
         }
-        (NativeTestRunKind::XshtTrace, true) => {
+        command.args(&request.script_args);
+        if let Some(module_path) = module_path {
+            command.env(XSH_MODULE_PATH, module_path);
+        }
+        for (name, value) in &request.env {
+            let value: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(value);
+            command.env(name, value);
+        }
+        let route_witness_harness_prefix =
+            xsh::execution::evaluator::NATIVE_TEST_ROUTE_WITNESS_HARNESS_ENV_PREFIX;
+        command.env_remove(format!("{route_witness_harness_prefix}_TEST_ID"));
+        command.env_remove(format!("{route_witness_harness_prefix}_OUTPUT_DIR"));
+        if request.force_frames {
+            command.env(NATIVE_TEST_FORCE_FRAMES_ENV, "1");
+        } else {
+            command.env_remove(NATIVE_TEST_FORCE_FRAMES_ENV);
+        }
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        if request.stdin.is_empty() {
+            command.stdin(Stdio::null());
+        } else {
+            command.stdin(Stdio::piped());
+        }
+
+        let has_route_witness_transport = request
+            .attach_route_witness_transport(&mut command)
+            .map_err(|error| {
+                RuntimeError::new(
+                    native_test_error_kind(request.kind),
+                    format!("failed to attach route-witness descriptor: {error}"),
+                )
+                .with_span(request.span)
+            })?;
+        if has_route_witness_transport && (request.kind != NativeTestRunKind::Xsh || faked) {
             return Err(RuntimeError::new(
                 native_test_error_kind(request.kind),
-                "test fakes do not cover `xsht trace` runs",
+                "route-witness descriptor is only valid for a direct xsh child without test fakes",
             )
             .with_span(request.span));
         }
-        (NativeTestRunKind::Xsh, false) => {
-            let mut command = Command::new(test_binary("xsh"));
-            command.args(&request.tool_args);
-            command.arg(&script_path);
-            command
-        }
-        (NativeTestRunKind::XshtTrace, false) => {
-            let mut command = Command::new(test_binary("xsht"));
-            command.arg("trace");
-            command.args(
-                request
-                    .tool_args
-                    .iter()
-                    .filter(|arg| arg.as_str() != "--trace"),
-            );
-            command.arg(&script_path);
-            command
-        }
+        Ok(command)
     };
-    // Fixture arguments are already script data. Protect a leading `--`
-    // from the host CLI's optional compatibility separator.
-    if faked
-        || request.kind != NativeTestRunKind::Xsh
-        || request.tool_args.last().is_none_or(|arg| arg != "--")
+    let mut output = run_native_test_child(build_command(&first_binary)?, &request)?;
+    if let Some(fallback) = test_xsh.as_ref()
+        && fallback != &first_binary
+        && !route_witness_configured()
+        && output.status.code() == Some(2)
+        && native_test_check_requires_feature(&output.stderr)
     {
-        command.arg("--");
+        output = run_native_test_child(build_command(fallback)?, &request)?;
     }
-    command.args(&request.script_args);
-    if let Some(module_path) = module_path {
-        command.env(XSH_MODULE_PATH, module_path);
-    }
-    for (name, value) in &request.env {
-        let value: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(value);
-        command.env(name, value);
-    }
-    let route_witness_harness_prefix =
-        xsh::execution::evaluator::NATIVE_TEST_ROUTE_WITNESS_HARNESS_ENV_PREFIX;
-    command.env_remove(format!("{route_witness_harness_prefix}_TEST_ID"));
-    command.env_remove(format!("{route_witness_harness_prefix}_OUTPUT_DIR"));
-    if request.force_frames {
-        command.env(NATIVE_TEST_FORCE_FRAMES_ENV, "1");
-    } else {
-        command.env_remove(NATIVE_TEST_FORCE_FRAMES_ENV);
-    }
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-    if request.stdin.is_empty() {
-        command.stdin(Stdio::null());
-    } else {
-        command.stdin(Stdio::piped());
-    }
-
-    let has_route_witness_transport = request
-        .attach_route_witness_transport(&mut command)
-        .map_err(|error| {
-            RuntimeError::new(
-                native_test_error_kind(request.kind),
-                format!("failed to attach route-witness descriptor: {error}"),
-            )
-            .with_span(request.span)
-        })?;
-    if has_route_witness_transport && (request.kind != NativeTestRunKind::Xsh || faked) {
-        return Err(RuntimeError::new(
-            native_test_error_kind(request.kind),
-            "route-witness descriptor is only valid for a direct xsh child without test fakes",
-        )
-        .with_span(request.span));
-    }
-
-    // Each child leads a runner-owned process group so cancellation can stop
-    // it and every descendant that stays in its group.
-    command.process_group(0);
-
-    let mut child = command.spawn().map_err(|error| {
-        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
-            .with_span(request.span)
-    })?;
-    let _group = ChildGroupRegistration::new(
-        child.id() as libc::pid_t,
-        request
-            .cancellation
-            .as_ref()
-            .map_or(0, TestCancellation::id),
-    );
-    if !request.stdin.is_empty()
-        && let Some(mut child_stdin) = child.stdin.take()
-    {
-        child_stdin.write_all(&request.stdin).map_err(|error| {
-            RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
-                .with_span(request.span)
-        })?;
-    }
-    let output = child.wait_with_output().map_err(|error| {
-        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
-            .with_span(request.span)
-    })?;
     let status = output
         .status
         .code()
@@ -2367,6 +2359,38 @@ fn native_test_host(
         (Arc::from("stdout_bytes"), Value::Bytes(output.stdout)),
         (Arc::from("stderr_bytes"), Value::Bytes(output.stderr)),
     ])))
+}
+
+fn run_native_test_child(
+    mut command: Command,
+    request: &NativeTestRunRequest,
+) -> Result<std::process::Output, RuntimeError> {
+    // Each child leads a runner-owned process group so cancellation can stop
+    // it and every descendant that stays in its group.
+    command.process_group(0);
+    let mut child = command.spawn().map_err(|error| {
+        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
+            .with_span(request.span)
+    })?;
+    let _group = ChildGroupRegistration::new(
+        child.id() as libc::pid_t,
+        request
+            .cancellation
+            .as_ref()
+            .map_or(0, TestCancellation::id),
+    );
+    if !request.stdin.is_empty()
+        && let Some(mut child_stdin) = child.stdin.take()
+    {
+        child_stdin.write_all(&request.stdin).map_err(|error| {
+            RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
+                .with_span(request.span)
+        })?;
+    }
+    child.wait_with_output().map_err(|error| {
+        RuntimeError::new(native_test_error_kind(request.kind), error.to_string())
+            .with_span(request.span)
+    })
 }
 
 const CHILD_GROUP_SLOTS: usize = 256;
@@ -2508,6 +2532,47 @@ fn test_binary(name: &str) -> PathBuf {
         }
     }
     PathBuf::from(name)
+}
+
+const XSH_TEST_XSH_BIN: &str = "XSH_TEST_XSH_BIN";
+
+const NATIVE_TEST_SEAM_ENV_NAMES: &[&str] = &[
+    "XSH_PASSWD_FILE",
+    "XSH_SHADOW_FILE",
+    "XSH_GROUP_FILE",
+    "XSH_HOSTS_FILE",
+    "XSH_SERVICES_FILE",
+    "XSH_PROTOCOLS_FILE",
+    "XSH_UTMP_FILE",
+    "XSH_NOLOGIN_FILE",
+    "XSH_MODULES_DIR",
+    "XSH_UNIX_TTY_DIR",
+    "SEED_INIT_TTY_DIR",
+    "XSH_TEST_SMALL_EVAL_STACK",
+    "XSH_INTERNAL_TEST_SIGNAL_HOOK_ARMING",
+];
+
+fn native_test_xsh_binary() -> Option<PathBuf> {
+    std::env::var_os(XSH_TEST_XSH_BIN)
+        .filter(|value| !value.is_empty())
+        .map(|value| absolute_path(Path::new(&value)))
+}
+
+fn child_uses_native_test_seam(env: &BTreeMap<String, Vec<u8>>) -> bool {
+    env.keys().any(|name| NATIVE_TEST_SEAM_ENV_NAMES.contains(&name.as_str()))
+}
+
+fn native_test_check_requires_feature(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr);
+    text.contains("err[check.test-feature-disabled]")
+        || text.contains("unresolved name `test`")
+        || (text.contains("err[check.unknown-type]") && text.contains("TestContext"))
+}
+
+fn route_witness_configured() -> bool {
+    let prefix = xsh::execution::evaluator::NATIVE_TEST_ROUTE_WITNESS_HARNESS_ENV_PREFIX;
+    std::env::var_os(format!("{prefix}_TEST_ID")).is_some()
+        || std::env::var_os(format!("{prefix}_OUTPUT_DIR")).is_some()
 }
 
 const XSH_MODULE_PATH: &str = "XSH_MODULE_PATH";
@@ -3335,6 +3400,31 @@ mod tests {
                 .map(|(_, index, case)| (index, case.id().to_string())),
             Some((18, "core/b.xsh::test_b9".to_string()))
         );
+    }
+
+    #[test]
+    fn native_test_seams_and_feature_diagnostics_choose_the_test_xsh() {
+        let seam = std::collections::BTreeMap::from([
+            ("XSH_MODULES_DIR".to_string(), b"/modules".to_vec()),
+        ]);
+        assert!(super::child_uses_native_test_seam(&seam));
+        let ordinary = std::collections::BTreeMap::from([
+            ("XSH_MODULE_PATH".to_string(), b"/modules".to_vec()),
+        ]);
+        assert!(!super::child_uses_native_test_seam(&ordinary));
+        for stderr in [
+            b"err[check.test-feature-disabled]: test declarations require native-test support\n".as_slice(),
+            b"err[check.unresolved-name]: unresolved name `test`\n".as_slice(),
+            b"err[check.unknown-type]: unknown type `TestContext`\n".as_slice(),
+        ] {
+            assert!(super::native_test_check_requires_feature(stderr));
+        }
+        for stderr in [
+            b"err[check.unknown-type]: unknown type `Other`\n".as_slice(),
+            b"err[check.type-mismatch]: expected Int\n".as_slice(),
+        ] {
+            assert!(!super::native_test_check_requires_feature(stderr));
+        }
     }
 
     #[test]

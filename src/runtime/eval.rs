@@ -3429,6 +3429,23 @@ fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &
     })
 }
 
+/// The length of the prefix that `items` shares with an earlier list that
+/// `accepted` names by address, following the same recorded appends.
+fn shared_list_accepted_prefix(items: &Arc<Vec<LoweredValue>>, mut accepted: impl FnMut(*const Vec<LoweredValue>) -> bool) -> Option<usize> {
+    let mut current = Arc::as_ptr(items);
+    let mut prefix = items.len();
+    LIST_EXTENSIONS.with_borrow(|cache| {
+        for _ in 0..LIST_EXTENSION_DEPTH {
+            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+                .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
+            prefix = prefix.min(entry.prefix);
+            current = entry.source.as_ptr();
+            if accepted(current) { return Some(prefix); }
+        }
+        None
+    })
+}
+
 impl LoweredValue {
     fn is_inert_leaf(&self) -> bool {
         matches!(
