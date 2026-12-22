@@ -9701,8 +9701,8 @@ impl<'a> FullDecoder<'a> {
     }
 
     /// The row the immediate driver runs for a statement it may admit, with
-    /// the `Call` row it runs instead when its operand, a method call or a
-    /// call of a callable value, proves not immediate. The statement is
+    /// the `Call` row it runs instead when its operand, which may hold a call,
+    /// proves not immediate. The statement is
     /// admitted only if every operand beneath it is in place and wrapper-free,
     /// which the instruction proof decides as the walk finishes.
     fn immediate_row(
@@ -9715,7 +9715,7 @@ impl<'a> FullDecoder<'a> {
     > {
         use in_place::{CallStore, ImmediateArm, ImmediateBranch, ImmediateRow};
         let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
-        let method = |value: u32, try_value: bool| {
+        let may_call = |value: u32, try_value: bool| {
             let value = match self.store.tags.get(value as usize) {
                 Some(FullTag::ExprTry) if try_value => match self.expression_view(value as usize) {
                     Ok(schema::ExprView::Try { value, .. }) => value.raw(),
@@ -9723,7 +9723,7 @@ impl<'a> FullDecoder<'a> {
                 },
                 _ => value,
             };
-            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall))
+            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall | FullTag::ExprBinary | FullTag::ExprField))
         };
         let call = |store: CallStore, target: usize, op: AssignOp, value: u32, span: Option<Span>| -> Result<ImmediateRow, IrVerifyError> {
             Ok(ImmediateRow::Call { store, slot: slot(target)?, op, value, span })
@@ -9742,7 +9742,7 @@ impl<'a> FullDecoder<'a> {
                     if self.calls_in_statement(value.raw(), true) {
                         call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?
                     } else {
-                        if method(value.raw(), true) {
+                        if may_call(value.raw(), true) {
                             fallback = Some(call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?);
                         }
                         ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
@@ -9752,7 +9752,7 @@ impl<'a> FullDecoder<'a> {
                     call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?
                 }
                 schema::StmtView::LetInt { slot: target, value } => {
-                    if method(value.raw(), true) {
+                    if may_call(value.raw(), true) {
                         fallback = Some(call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?);
                     }
                     ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
@@ -9764,7 +9764,7 @@ impl<'a> FullDecoder<'a> {
                 }
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::AssignInt { slot: target, op, value, span } => {
-                    if method(value.raw(), false) {
+                    if may_call(value.raw(), false) {
                         fallback = Some(call(CallStore::AssignInt, target, op, value.raw(), Some(span))?);
                     }
                     ImmediateRow::Assign { slot: slot(target)?, op, value: self.immediate_operand(value.raw())?, singleton: false, span: Some(span) }
@@ -9780,7 +9780,7 @@ impl<'a> FullDecoder<'a> {
                 }
                 schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
                     let value = value.raw();
-                    if method(value, false) {
+                    if may_call(value, false) {
                         fallback = Some(call(CallStore::Assign, target, op, value, Some(span))?);
                     }
                     match (op, self.store.tags.get(value as usize).copied()) {
