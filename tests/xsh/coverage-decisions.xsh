@@ -187,3 +187,40 @@ test test_coverage_keeps_value_method_reports_equal_on_both_routes { |ctx|
   }
   assert reports[0] == reports[1]
 }
+
+test test_coverage_keeps_regex_pattern_reports_equal_on_both_routes { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  fp"{root}/tests".mkdir()
+  let fixture = r"""
+pure extract(text: Str) -> Str {
+  var selected = "miss"
+  if let [_, captured] = rx"^(a+)$".captures(text) {
+    selected = captured
+  }
+  selected
+}
+
+test test_extract {
+  assert extract("aa") == "aa"
+  assert extract("b") == "miss"
+}
+"""
+  let path = "tests/scan.xsh"
+  fp"{root}/{path}".write(fixture)
+  let reports = collect {
+    for forced in [false, true] {
+      let options = if forced {
+        ["--force-frames", "--cov-json", "report.json"]
+      } else {
+        ["--cov-json", "report.json"]
+      }
+      let report_path = run_coverage_suite(ctx, root, options)?
+      let report = json.read(report_path)?.require(Report)?
+      let file = source_coverage(report.source_coverage, path)?
+      let choice = arms_at(file, fixture, "if", "if let")?
+      assert choice["arm:0"] == 1 and choice["else"] == 1
+      yield json.encode(file)?
+    }
+  }
+  assert reports[0] == reports[1]
+}

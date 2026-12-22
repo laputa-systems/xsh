@@ -6894,15 +6894,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     && branches.len() == 1
                     && !self.evaluator.force_frames
                     && self.evaluator.route_witness_sink.is_none()
-                    && self.evaluator.coverage.is_none()
                     && self.evaluator.pending_value_block_flow.is_none()
                 {
                     if let Some(plan) = execution.fast_pattern_if(instruction)
-                        && self.try_fast_pattern_if(index, plan, span)?
+                        && self.try_fast_pattern_if(index, instruction, plan, span)?
                     {
                         return Ok(());
                     }
                     let position = branches.position();
+                    if self.evaluator.coverage.is_some() {
+                        return self.start_pattern_branch(index, instruction, position, else_block, span);
+                    }
                     if let Some((condition, body, captures)) =
                         branches.next().transpose().map_err(|error| indexed_error(error, span))?
                     {
@@ -14645,6 +14647,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn try_fast_pattern_if(
         &mut self,
         index: usize,
+        instruction: u32,
         plan: &crate::runtime::eval::indexed::full::scalar_calls::FastPatternIf,
         span: Span,
     ) -> Result<bool, RuntimeError> {
@@ -14666,9 +14669,38 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             _ => return Ok(false),
         };
         let mut locs = regex.capture_locations();
-        if regex.captures_read(&mut locs, &text).is_some()
-            && locs.len() == plan.pattern_slots.len()
-        {
+        let matched = regex.captures_read(&mut locs, &text).is_some() && locs.len() == plan.pattern_slots.len();
+        if self.evaluator.coverage.is_some() {
+            // The ordinary route also records the match synthesized for the
+            // pattern condition, including its wildcard miss arm.
+            let execution = &self.calls[index].execution;
+            let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+            let StmtView::PatternIf { mut branches, .. } =
+                StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))?
+            else {
+                unreachable!("fast pattern plan belongs to a pattern-if statement");
+            };
+            let Some((condition, _, _)) = branches.next().transpose().map_err(|error| indexed_error(error, span))? else {
+                unreachable!("fast pattern plan has one condition");
+            };
+            let (tag, payload) = indexed_value(execution.instruction_id(condition.raw()), span)?;
+            let ExprView::MatchExpr { mut arms, .. } =
+                ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))?
+            else {
+                unreachable!("fast pattern condition is a match expression");
+            };
+            let Some((_, _, selected)) = arms.nth(usize::from(!matched)).transpose().map_err(|error| indexed_error(error, span))? else {
+                unreachable!("fast pattern condition has a match and a miss arm");
+            };
+            self.evaluator.cover_expression_selection(execution, condition.raw(), selected.raw(), span)?;
+            self.cover_statement_if(index, instruction, matched.then_some(plan.body_block), span)?;
+            #[cfg(test)]
+            COVERED_FAST_PATTERN_IF.with(|counts| {
+                let (hits, misses) = counts.get();
+                counts.set((hits + usize::from(matched), misses + usize::from(!matched)));
+            });
+        }
+        if matched {
             let slots = &mut self.calls[index].slots;
             for (group, target) in plan.pattern_slots.iter().enumerate() {
                 if let Some(slot) = *target {
@@ -15690,6 +15722,11 @@ fn update_context_traceback(evaluator: &mut Evaluator, value: &LoweredValue) {
 }
 
 #[cfg(test)]
+thread_local! {
+    static COVERED_FAST_PATTERN_IF: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::eval::route_witness::{RouteWitnessRoute, RouteWitnessSink};
@@ -15748,6 +15785,38 @@ mod tests {
                     LoweredFunctionKey::Name(function), CallableKind::Pure, &[], Span::new(source_id, 0, 0),
                 ).expect("prepared call").expect("arguments evaluate");
                 assert!(matches!(value, Value::Int(123)));
+            }
+        });
+    }
+
+    #[test]
+    fn coverage_runs_fast_regex_pattern_if_on_hit_and_miss() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r###"
+pure extract(text: Str) -> Str {
+  var selected = "miss"
+  if let [_, captured] = rx"^(a+)$".captures(text) {
+    selected = captured
+  }
+  selected
+}
+pure main() -> Str { extract("aa") + ":" + extract("b") }
+"###;
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("covered-regex-pattern-if.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let function = parsed.arena.symbol_owner().with_current(|| Name::intern("main"));
+            for (forced, expected) in [(false, (1, 1)), (true, (0, 0))] {
+                COVERED_FAST_PATTERN_IF.with(|counts| counts.set((0, 0)));
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone()).with_coverage();
+                assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+                evaluator.force_frames = forced;
+                let value = evaluator.call_indexed_direct(
+                    LoweredFunctionKey::Name(function), CallableKind::Pure, &[], Span::new(source_id, 0, 0),
+                ).expect("prepared call").expect("pattern condition evaluates");
+                assert!(matches!(value, Value::Str(text) if text.as_ref() == "aa:miss"));
+                assert_eq!(COVERED_FAST_PATTERN_IF.with(std::cell::Cell::get), expected);
             }
         });
     }
