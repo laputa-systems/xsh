@@ -520,6 +520,37 @@ print f"{named()?.name ?? "missing"} {named()?.seen?.len() ?? -1} {positional()?
   assert result.stdout == "n 0 p 0 missing\n", result.stdout
 }
 
+test test_optional_record_empty_set_preserves_order_and_default { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""type Row = {a: Int, seen: Set[Str], b: Str, fallback: Bool = true}
+proc mark_int(label: Str, value: Int) [io] -> Int {
+  print $label
+  return value
+}
+proc mark_str(label: Str, value: Str) [io] -> Str {
+  print $label
+  return value
+}
+proc named() [io] -> Row? {
+  return Row(b: mark_str("named b", "b"), seen: set.empty(), a: mark_int("named a", 1))
+}
+proc positional() [io] -> Row? {
+  return Row(mark_int("positional a", 2), set.empty(), mark_str("positional b", "p"))
+}
+proc main() [io] {
+  let n = named()
+  print f"{n?.a ?? -1} {n?.b ?? "missing"} {n?.seen?.len() ?? -1} {n?.fallback ?? false}"
+  let p = positional()
+  print f"{p?.a ?? -1} {p?.b ?? "missing"} {p?.seen?.len() ?? -1} {p?.fallback ?? false}"
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "named b\nnamed a\n1 b 0 true\npositional a\npositional b\n2 p 0 true\n", result.stdout
+}
+
 test test_record_constructors_keep_source_order_and_fresh_fields_on_every_pass { |ctx|
   let result = test.expect(
     ctx,
