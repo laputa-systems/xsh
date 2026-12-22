@@ -74,9 +74,9 @@ enum Origin<'c> {
     /// the verified program.
     Image,
     /// Lowered from the workspace this process checked: each contract is the
-    /// checker's. One that will be stored is also derived, as a later decode
-    /// will derive it, and is stored only where the two agree.
-    Built { contracts: &'c CheckedContracts, stored: bool },
+    /// checker's, offered only where it agrees with the contract a later
+    /// decode would derive, independently of whether the unit is stored.
+    Built { contracts: &'c CheckedContracts },
 }
 
 /// The functions an importer calls in one import, by member, and whether it
@@ -319,7 +319,7 @@ impl<'a> Units<'a> {
         };
         let built = first.and_then(build).or_else(|| if linked.is_empty() { None } else { scope(&[]).and_then(build) });
         let finished = built.and_then(|program| {
-            self.finish(key, module, program, Origin::Built { contracts: checked.contracts, stored: entry.is_some() }, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
+            self.finish(key, module, program, Origin::Built { contracts: checked.contracts }, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
         });
         let Some((unit, held)) = finished else {
             self.publish(key, None);
@@ -376,8 +376,8 @@ impl<'a> Units<'a> {
             let derived = || super::derived_ground_contract(&program, &self.schemas, key, Some(module.name), kind, definition);
             let checked = match origin {
                 Origin::Image => derived(),
-                Origin::Built { contracts, stored } => contracts.get(&(Some(module.name), definition.name, kind)).cloned()
-                    .filter(|checked| !stored || derived().as_ref() == Some(checked)),
+                Origin::Built { contracts } => contracts.get(&(Some(module.name), definition.name, kind)).cloned()
+                    .filter(|checked| derived().as_ref() == Some(checked)),
             };
             let Some(checked) = checked else {
                 held = false;
