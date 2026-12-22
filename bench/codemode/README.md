@@ -38,9 +38,12 @@ only for a static rejection. This separate offline check sees the submitted
 source alone, never the private driver, test inputs or execution output.
 
 Module diagnostics on Linux arm64 can select the toolchain at
-`b5a8b69a29b1f8e3aa75ed0c177e92cccfe6a808` with CODEMODE_MODULE_REVISION
+`bcdf9b71c45a7617005ab7ddee4e40a87d749646` with CODEMODE_MODULE_REVISION
 set to that full commit and CODEMODE_TOOLCHAIN pointing at its executable pair.
-Use Setup with that source revision and SOURCE_DATE_EPOCH=1797962368.
+Use Setup with that source revision and SOURCE_DATE_EPOCH=1797969554.
+This checker also handles a single immediately matched binding in
+`lint.try-result-match`. For the previous diagnostic use the entire
+harness at `5c0abaf4a9b504b2652282c23b03820ea9ee052f` with its own pair.
 Both binaries must match their independent pins. Unset CODEMODE_MODULE_REVISION
 for the frozen module route. Registered trials and the original development
 split always require the frozen pair.

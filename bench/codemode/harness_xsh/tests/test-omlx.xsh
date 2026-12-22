@@ -42,6 +42,9 @@ test module_tools_require_the_matching_revision_architecture_and_digests {
     env ({CODEMODE_MODULE_REVISION: "61a68cd9f4e18931cd198e584bf93bf8f06a10f1"}) {
       expect_rejection(tools, .Aarch64, "unsupported module toolchain")
     }
+    env ({CODEMODE_MODULE_REVISION: "b5a8b69a29b1f8e3aa75ed0c177e92cccfe6a808"}) {
+      expect_rejection(tools, .Aarch64, "unsupported module toolchain")
+    }
     env ({CODEMODE_MODULE_REVISION: plan.MODULE_REVISION}) {
       expect_rejection(tools, .X86_64, "unsupported module toolchain")
       expect_rejection(tools, .Aarch64, "toolchain changed")

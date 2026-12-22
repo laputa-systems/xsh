@@ -11,7 +11,7 @@ use tasks
 
 const LUNA_SCHEMA = "codemode-luna-plan/1"
 ## Source of the arm64 development binaries, generated guide and API.
-export const MODULE_REVISION = "b5a8b69a29b1f8e3aa75ed0c177e92cccfe6a808"
+export const MODULE_REVISION = "bcdf9b71c45a7617005ab7ddee4e40a87d749646"
 const DEV_TASKS = ["dev-audit-errors", "dev-config-set", "dev-config-sync", "dev-file-inventory", "dev-restock", "dev-run-jobs"]
 const DEV_SEED = 20261211
 const EXPLORE_SEED = 20261213
@@ -353,7 +353,7 @@ export proc verify_module_toolchain(toolchain: Path, arch: config.Arch) [env, fs
     }
     let pins = config.ToolchainPins(
       xsh: "a9ae147664db20b74f59da18039a124cb559c4b7833ec5438ccb98e272d433be",
-      xsht: "13ce230315d4566cf20c7165ccb22264ce762f364bb645c682524ddb6caea201",
+      xsht: "d25cf3c2ccfe573ce53ca605521c35352b9f367c90d069cb210e070e279f2395",
     )
     verify_pair(toolchain, pins)
   } else {
