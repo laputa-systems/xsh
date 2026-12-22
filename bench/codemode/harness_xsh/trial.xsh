@@ -6,6 +6,7 @@ use config
 use evaluate
 use luna
 use model
+use omlx
 use parity
 use prompts
 use pytext
@@ -39,7 +40,7 @@ export type LiveAuthor = {caller: model.Caller, backoff: model.Backoff}
 export type PilotAuthor = {pi: Path, backoff: model.Backoff}
 
 ## Who writes the programs: the live provider, fixed replies replayed as the smoke's synthetic author, or the pilot route.
-export enum Author { Live(LiveAuthor), Replay(List[Str]), Pilot(PilotAuthor) }
+export enum Author { Live(LiveAuthor), Replay(List[Str]), Pilot(PilotAuthor), Local(Str) }
 
 type Identity = {schema: Str, model: Str, thinking: Str}
 
@@ -104,6 +105,12 @@ proc replay(replies: List[Str], index: Int, arm: luna.Arm, room: Path) [fs, erro
 proc author_call(author: Author, prompt: Str, index: Int, cell: Cell, directory: Path) [fs, io, process, time, error] -> Result[Called, Error] {
   let events = fp"{directory}/events-{index}.jsonl"
   match author {
+    Local(id) => {
+      let authored = tempdir room {
+        omlx.ask(id, prompt, room, events)?
+      }?
+      Ok(Called(authored:, interruptions: []))
+    }
     Pilot(pilot) => {
       let piloted = model.ask_pilot_with_backoff(pilot.pi, prompt, directory, events, pilot.backoff)?
       let authored = model.Authored(reply: piloted.reply, source: .ProviderResponse)
@@ -124,16 +131,20 @@ proc author_call(author: Author, prompt: Str, index: Int, cell: Cell, directory:
   }
 }
 
-## The route an author requests, or null for the pilot route, which no plan names; the smoke's replayed replies stand in for Luna.
+## The paired plan route. Local and pilot trials have their own identities.
 export pure route_of(author: Author) -> config.AuthorRoute? {
   match author {
     Live(live) => model.route_of(live.caller)
     Replay(_) => .Luna
     Pilot(_) => null
+    Local(_) => null
   }
 }
 
 pure identity_of(author: Author) -> Identity {
+  if let Local(id) = author {
+    return Identity(schema: "codemode-omlx-trial/1", model: f"omlx/{id}", thinking: omlx.EFFORT)
+  }
   if let route = route_of(author) {
     let wanted = model.requested(route)
     Identity(schema: LUNA_TRIAL_SCHEMA, model: f"{wanted.provider ?? ""}/{wanted.model ?? ""}", thinking: wanted.reasoning ?? "")
@@ -150,6 +161,10 @@ pure same_route(record: luna.TrialRecord, digest: Str?, wanted: Identity) -> Boo
 }
 
 pure attest(author: Author, reply: model.Reply, source: model.Source, synthetic: Bool) -> model.Evidence? {
+  if let Local(id) = author {
+    let wanted = model.Route(provider: "omlx", model: id, reasoning: omlx.EFFORT)
+    return model.attest_reply(wanted, null, reply, source, .Loopback, synthetic)
+  }
   if let route = route_of(author) { model.attestation(route, reply, source, synthetic) } else { null }
 }
 
@@ -181,7 +196,6 @@ export proc run_with(cell: Cell, author: Author, synthetic: Bool, ask: Ask, engi
     fail f"{condition.name}: context digest {digest ?? "None"} differs from the manifest's {cell.expected_context ?? "None"}"
   }
   let arm_text = f"{condition.arm}"
-  let route = route_of(author)
   let wanted = identity_of(author)
   var record = if let found = load(file)? {
     found
@@ -197,7 +211,7 @@ export proc run_with(cell: Cell, author: Author, synthetic: Bool, ask: Ask, engi
     fail f"{record.cell}: trial route or context differs from the requested route"
   }
   let measured = record.attempts |> all { |attempt| synthetic_of(attempt) == synthetic }
-  guard route == null or measured else {
+  guard author is Pilot(_) or measured else {
     fail f"{record.cell}: cannot mix synthetic and measured attempts"
   }
   guard record.task_digest == cell.digest else {

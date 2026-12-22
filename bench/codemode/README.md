@@ -5,6 +5,23 @@ XSH with TypeScript on the same tasks. [DESIGN.md](DESIGN.md) explains the harne
 [contexts/README.md](contexts/README.md) the contexts and the baseline rule;
 [defects/README.md](defects/README.md) the product defects found.
 
+## Local development trials
+
+With the frozen toolchain and judge images qualified below, start a trusted oMLX
+server on 127.0.0.1 port 8000. From the repository root, pass a fresh output
+directory, the exact served model ID and one or more development task IDs.
+
+```sh
+bench/codemode/codemode omlx .work/codemode-runs/local-a "$MODEL" dev-audit-errors
+xsht test bench/codemode/harness_xsh/tests
+```
+
+Each selected XSH cell gets one sample with up to three stateless programs.
+The adapter uses curl with no credentials, proxy or redirects. It requests low
+effort. The response verifies the model and token counts, leaving actual effort
+unknown. Keep raw replies private. Compare the trial records and inputs across
+runs separately from registered Luna comparisons. FX agents use a separate test.
+
 ## Luna Medium checkpoint
 
 The [historical HY4 pilot](results/REPORT.md) requested medium and recorded

@@ -22,7 +22,7 @@ const PROVIDER_MARKERS = [
 export error AuthorError = ProviderUnavailable
 
 ## Where an attestation's evidence comes from.
-export enum Source: Str { ProviderResponse = "provider-response", Fixture = "fixture" }
+export enum Source: Str { ProviderResponse = "provider-response", Fixture = "fixture", Loopback = "loopback" }
 
 ## What an attestation concluded.
 export enum Attestation: Str {
@@ -124,10 +124,13 @@ pure differs(actual: Str?, wanted: Str?) -> Bool {
 
 ## model.luna_attestation for a route: budgets first, then provider errors, then the evidence and the route it reports.
 export pure attestation(route: config.AuthorRoute, reply: Reply, source: Source, synthetic: Bool) -> Evidence {
-  let wanted = requested(route)
-  let reasoning = reported_reasoning(route)
+  let expected: Source = if synthetic { .Fixture } else { .ProviderResponse }
+  attest_reply(requested(route), reported_reasoning(route), reply, source, expected, synthetic)
+}
+
+## Compare the response with the fields this transport can attest.
+export pure attest_reply(wanted: Route, reasoning: Str?, reply: Reply, source: Source, expected_source: Source, synthetic: Bool) -> Evidence {
   let actual = Route(provider: reply.provider, model: reply.model, reasoning: reply.thinking_level)
-  let expected_source: Source = if synthetic { .Fixture } else { .ProviderResponse }
   let output = reply.usage.output ?? 0
   let over_budget = reply.stop_reason == "timeout"
     or reply.wall_seconds > config.LUNA_AUTHOR_TIMEOUT_S.float()

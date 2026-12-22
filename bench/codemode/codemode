@@ -9,6 +9,10 @@ if [ ! -x "$xsh" ]; then
     exit 2
 fi
 case ${1-} in
+omlx)
+    shift
+    exec "$xsh" "$here/harness_xsh/local_trials.xsh" -- "$@"
+    ;;
 luna-report)
     shift
     exec "$xsh" "$here/harness_xsh/luna_report.xsh" -- "$@"
