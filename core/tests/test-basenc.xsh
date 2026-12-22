@@ -36,6 +36,27 @@ test test_basenc_decode_error_preserves_prefix { |ctx|
   assert bad.stderr == "basenc: invalid input\n"
 }
 
+test test_basenc_z85_does_not_ignore_nul { |ctx|
+  let invalid = "basenc: invalid input\n"
+  let prefix = b"\x86O\xd2o"
+  for sample in [
+    {encoded: b"\0Hello", decoded: b""},
+    {encoded: b"He\0llo", decoded: b""},
+    {encoded: b"Hello\0", decoded: prefix},
+    {encoded: b"Hello\0World", decoded: prefix},
+    {encoded: b"HelloWo\0rld", decoded: prefix},
+  ] {
+    for args in [["--z85", "-d"], ["--z85", "-di"], ["--z85", "-d", "--ignore-garbage"]] {
+      assert invoke(ctx, args, sample.encoded)? == {status: 1, stdout: sample.decoded, stderr: invalid}
+    }
+  }
+
+  let good = invoke(ctx, ["--z85", "-di"], b"Hello\xff\t\nWorld")?
+  assert good == {status: 0, stdout: b"\x86O\xd2o\xb5Y\xf7[", stderr: ""}
+  assert invoke(ctx, ["--base64", "-di"], b"Z\0g==")? == {status: 0, stdout: b"f", stderr: ""}
+  assert invoke(ctx, ["--base58", "-di"], b"11\x005R")? == {status: 0, stdout: b"\0\0\x01\0", stderr: ""}
+}
+
 test test_basenc_base16_reports_write_error { |ctx|
   guard p"/dev/full".exists() else { test.skip("/dev/full is not available"); return }
   let result = invoke(ctx, ["--base16"], b"Hello, World!", sink: p"/dev/full")?
