@@ -2472,6 +2472,34 @@ fn prepared_cache_receipt_counts_module_images() {
 }
 
 #[test]
+fn prepared_cache_declines_inferred_schema_unit_without_changing_results() {
+    let fixture = Fixture::new();
+    fixture.script("common.xsh", "##! Common.\n\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n\n## Reads settings.\nexport pure reading(x: Str) { Settings(name: x) }\n");
+    for name in ["first.xsh", "second.xsh"] {
+        fixture.script(name, "##! Plugin.\nuse common\n\n## Returns the settings level.\nexport pure value(x: Str) -> Int { common.reading(x).level }\n");
+    }
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{\n  export pure value(x: Str) -> Int\n}}\nfor name in [\"first\", \"second\"] {{\n  let plugin = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print (plugin.value(\"hello\"))\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let cache = fixture.cache("units-declined");
+    let (off, line) = xsh_with_receipt(&loader, &[], None, &receipt_path);
+    assert!(off.status.success(), "{off:?}");
+    assert_eq!(off.stdout, b"1\n1\n");
+    assert!(off.stderr.is_empty(), "{off:?}");
+    assert_eq!(line, receipt_with_units("off", "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 1)]));
+    let (cold, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_same_run("cold", &off, &cold);
+    assert_eq!(line, receipt_with_units("directory", "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("store_declined", 1)]));
+    let stored = stored_entries(&cache);
+    let (warm, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_same_run("warm", &off, &warm);
+    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("hit_checked", 2), ("none", 2)], &[]));
+    assert_eq!(stored_entries(&cache), stored, "warm rebuilt the cache");
+}
+
+#[test]
 fn prepared_cache_receipt_counts_units_shared_between_loads() {
     let fixture = Fixture::new();
     let helper = |factor: u32| format!("##! Shared arithmetic.\n\n## Scales a value.\nexport pure scale(x: Int) -> Int {{ x * {factor} }}\n");
