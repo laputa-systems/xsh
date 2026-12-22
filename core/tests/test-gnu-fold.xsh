@@ -129,20 +129,28 @@ proc full_output(s: uu.Scene, script: Path, character: Str, allowance: Int) [fs,
   let shell = p"tr '\\0' \"$1\" </dev/zero | { shift; \"$@\" > /dev/full; }"
   let args = [p"sh", p"-c", shell, p"fold-stream", fp"{character}", @words]
   let consumer = spawn process.command_argv(p"/bin/sh", args, s.root, vars, b"", uu.at(s, "out"), diagnostic)?
+  var already_exited = null
   loop {
     let events = unix.poll_fd(ready_fd, ["readable"], timeout_ms: 20)?
-    if "readable" in events {
-      assert unix.read_fd(ready_fd, 1)? == b"R", "fold runtime readiness was not acknowledged"
-      break
-    }
+    break when "readable" in events
     assert ! ("error" in events or "invalid" in events or "hangup" in events), "fold exited before runtime readiness"
     if let completed = process.wait_timeout([consumer], 0ms)? {
-      assert false, f"fold exited before runtime readiness with status {completed.status.shell_code()?}: {diagnostic.read_text()?}"
+      # The marker can arrive after the poll timed out but before the
+      # child is reaped. A FIFO retains that byte after its writer closes.
+      let pending = unix.poll_fd(ready_fd, ["readable"], timeout_ms: 0)?
+      assert "readable" in pending, f"fold exited before runtime readiness with status {completed.status.shell_code()?}: {diagnostic.read_text()?}"
+      already_exited = completed.status
+      break
     }
   }
-  let completed = process.wait_timeout([consumer], 60s)?
-  assert completed != null, "fold did not diagnose the full output device within a minute after runtime readiness"
-  let status = completed.status
+  assert unix.read_fd(ready_fd, 1)? == b"R", "fold runtime readiness was not acknowledged"
+  let status = if let observed = already_exited {
+    observed
+  } else {
+    let completed = process.wait_timeout([consumer], 60s)?
+    assert completed != null, "fold did not diagnose the full output device within a minute after runtime readiness"
+    completed.status
+  }
   assert status.exited_with(1), f"fold write-error status: {status.shell_code()?}"
   let errors = diagnostic.read_text()?
   assert "No space left on device" in errors, f"input {character}, limit {allowance} KiB: {errors}"
