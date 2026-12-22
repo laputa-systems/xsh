@@ -285,3 +285,48 @@ match try { Ok(1) } {
 """
   assert findings(script(ctx, intentional)?, code)? == 0
 }
+
+test test_try_result_match_follows_only_a_single_immutable_use { |ctx|
+  let code = "lint.try-result-match"
+  let header = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+"""
+  let binding = "let result = try { failing() }\n"
+  let dispatch = """match result {
+  Ok(_) => print "outer"
+  Err(_) => print "error"
+}
+"""
+  let source = header + binding + dispatch
+  let candidate = script(ctx, source)?
+  let focused = lint(candidate, ["--only", code])?
+  assert focused.status.exited_with(0), focused.stderr
+  assert focused.stderr.split(f"[{code}]").len() == 2, focused.stderr
+  assert "add `?` to the call inside `try`" in focused.stderr
+  assert findings(candidate, code)? == 1
+  assert fixed(candidate, code)? == source
+  let before = run.capture --text "xsh" $candidate
+  assert before.status.exited_with(0), before.stderr
+  assert before.stdout == "outer\n"
+
+  let repaired = script(ctx, source.replace("failing() }", with: "failing()? }"))?
+  assert findings(repaired, code)? == 0
+  let after = run.capture --text "xsh" $repaired
+  assert after.status.exited_with(0), after.stderr
+  assert after.stdout == "error\n"
+
+  let nested = header + "proc exercise() {\n" + binding + dispatch + "}\nexercise()\n"
+  assert findings(script(ctx, nested)?, code)? == 1
+  for other in [
+    binding.replace("let ", with: "var ") + dispatch,
+    binding + "print 1\n" + dispatch,
+    binding + dispatch + "assert result is Ok(_)\n",
+    binding + dispatch + "let saved = {result}\nassert saved.result is Ok(_)\n",
+    binding + dispatch.replace("Ok(_)", with: "Ok(inner)"),
+    binding + dispatch.replace("Ok(_)", with: "Ok(_) if true"),
+  ] {
+    let quiet = script(ctx, header + other)?
+    assert findings(quiet, code)? == 0, other
+    let alone = lint(quiet, ["--only", code])?
+    assert f"[{code}]" not in alone.stderr, alone.stderr
+  }
+}
