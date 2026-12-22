@@ -173,15 +173,6 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-569 · P2 · An inferred parameter rejects lists of records that have an `Any` field
-
-- **Area:** Type inference
-- **Where:** generic call instantiation, the `Emptiness` and `Length` receivers (`check.callable-mismatch`)
-- **Problem:** An exported `proc walk(starts, look, setting)` that calls `frontier.is_empty()` or `.len()` checks for `List[State]` with `type State = {left: Int, inner: Int}`. With `inner: Any` or `inner: Map[Any]` the caller fails: "Emptiness has no canonical result for List[Record]". The length of a list does not depend on its element. This kept iac's model search from being a generic library; it carries states as `Any` and calls `.require` instead (iac `tests/support/explore.xsh`). Same on release e9147045 and master ef855dfc3.
-- **Recommendation:** Settle `is_empty` and `len` from the container alone. Check which other operations ask for a canonical element type that they do not use.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-570 · P2 · A procedure with an inferred parameter copies a map on each write that follows a read
 
 - **Area:** Runtime, performance
