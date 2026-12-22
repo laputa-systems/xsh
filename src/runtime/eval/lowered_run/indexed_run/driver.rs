@@ -577,7 +577,7 @@ impl Evaluator {
         for item in &mut suffix {
             crate::runtime::eval::lowered_ops::normalize_binding_item(item);
         }
-        let has_edges = (!self.binding_graph_edges.is_empty()
+        let has_edges = (!self.binding_values.graph.is_empty()
             || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0)
             && suffix.iter().any(|value| super::super::module_utils::lowered_reaches_callable(
                 value, &|callable| callable.has_binding_lease_state(),
@@ -592,13 +592,14 @@ impl Evaluator {
             && root.scope_revision == self.scope_write_revision
             && let Some(binding) = root.bindings.get_mut(slot).and_then(Option::as_mut)
             && let Some(handle) = binding.store_index(&self.binding_values, self.binding_keys_revision)
-            && let Some((_, stored)) = Arc::get_mut(&mut self.binding_values).and_then(|store| store.get_index_mut(handle))
+            && let Some(store) = Arc::get_mut(&mut self.binding_values)
+            && let Some((_, stored)) = store.entries.get_index_mut(handle)
             && stored.mutable
             && let LoweredValue::SharedList(items) = &mut stored.value
             && binding.write_revision == stored.revision
             && (Arc::ptr_eq(items, &prefix)
                 || (matches!(&slots[slot], LoweredValue::SharedList(current) if Arc::ptr_eq(current, &prefix))
-                    && self.binding_graph_edges.contains_key(&binding.identity)))
+                    && store.graph.contains_key(&binding.identity)))
         {
             slots[slot] = LoweredValue::List(Vec::new());
             if !has_edges && Arc::ptr_eq(items, &prefix) {
@@ -613,7 +614,7 @@ impl Evaluator {
                         super::super::module_utils::internalize_lowered_binding_value(item, &mut edges);
                     }
                     if !edges.is_empty() {
-                        let graph = Arc::make_mut(&mut self.binding_graph_edges);
+                        let graph = Arc::make_mut(&mut store.graph);
                         let targets = graph.entry(binding.identity.clone()).or_default();
                         for edge in edges {
                             if let Err(index) = targets.binary_search(&edge) { targets.insert(index, edge); }
@@ -655,7 +656,7 @@ impl Evaluator {
         let handle = match &mut self.indexed_root_slots {
             Some(root) if root.address == slots.as_ptr() as usize && root.scope_revision == self.scope_write_revision => {
                 root.bindings.get_mut(slot).and_then(Option::as_mut)
-                    .filter(|binding| !self.binding_graph_edges.contains_key(&binding.identity))
+                    .filter(|binding| !self.binding_values.graph.contains_key(&binding.identity))
                     .and_then(|binding| {
                         let handle = binding.store_index(&self.binding_values, self.binding_keys_revision)?;
                         let (_, stored) = self.binding_values.get_index(handle)?;
@@ -670,7 +671,7 @@ impl Evaluator {
         let Some(handle) = handle.filter(|_| Arc::get_mut(&mut self.binding_values).is_some()) else {
             return Ok(RootUpdate::Declined(incoming));
         };
-        if (!self.binding_graph_edges.is_empty()
+        if (!self.binding_values.graph.is_empty()
             || self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) != 0)
             && super::super::module_utils::lowered_reaches_callable(&incoming, &|callable| callable.has_binding_lease_state())
         {
@@ -682,7 +683,7 @@ impl Evaluator {
             self.collect_lowered_resources(&incoming, &mut resources);
         }
         let (_, stored) = Arc::get_mut(&mut self.binding_values)
-            .and_then(|store| store.get_index_mut(handle))
+            .and_then(|store| store.entries.get_index_mut(handle))
             .expect("checked exclusive binding store");
         slots[slot] = LoweredValue::Unit;
         let updated = update(&mut stored.value, incoming);
@@ -733,9 +734,9 @@ impl Evaluator {
             return Ok(());
         }
         if matches!(slots[slot], LoweredValue::Int(_) | LoweredValue::Bool(_))
-            && stored.mutable && self.binding_graph_edges.is_empty()
+            && stored.mutable && self.binding_values.graph.is_empty()
         {
-            let (_, stored) = Arc::make_mut(&mut self.binding_values).get_index_mut(handle).expect("cloned binding map retains indices");
+            let (_, stored) = Arc::make_mut(&mut self.binding_values).entries.get_index_mut(handle).expect("cloned binding map retains indices");
             stored.value = slots[slot].clone();
             stored.revision = stored.revision.wrapping_add(1);
             binding.write_revision = stored.revision;

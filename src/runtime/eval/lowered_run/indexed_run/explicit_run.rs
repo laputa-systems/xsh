@@ -16187,7 +16187,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                     }
                     assert_eq!(frames.calls[0].defers.len(), 3, "cleanup registered before suspension");
                     let eval = &mut frames.evaluator;
-                    let store = Arc::make_mut(&mut eval.binding_values);
+                    let store = &mut Arc::make_mut(&mut eval.binding_values).entries;
                     store.insert(identity.clone(), Binding { value: LoweredValue::Int(2), revision: 0, mutable: true });
                     let index = store.get_index_of(&identity).unwrap();
                     eval.indexed_root_slots = Some(IndexedRootSlots {
@@ -16196,7 +16196,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                         bindings: vec![Some(RootBinding { identity: identity.clone(), kind: LoweredType::Int,
                             index, keys_revision: eval.binding_keys_revision, write_revision: 0 })],
                     });
-                    let store = Arc::make_mut(&mut eval.binding_values);
+                    let store = &mut Arc::make_mut(&mut eval.binding_values).entries;
                     if missing {
                         store.swap_remove(&identity);
                         eval.binding_keys_revision += 1;
@@ -16250,7 +16250,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                         namespace: program.binding_namespace(), name: name.into(), source: "probe".into(),
                         start: 0, len: 1, owner: None,
                     };
-                    let (index, _) = Arc::make_mut(&mut evaluator.binding_values).insert_full(identity.clone(),
+                    let (index, _) = Arc::make_mut(&mut evaluator.binding_values).entries.insert_full(identity.clone(),
                         Binding { value: LoweredValue::Bool(false), revision: 1, mutable: true });
                     bindings.push(Some(RootBinding { identity: identity.clone(),
                         kind: LoweredType::Int, index, keys_revision: evaluator.binding_keys_revision, write_revision: 0 }));
@@ -16270,7 +16270,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 let second_reported = String::from_utf8_lossy(&evaluator.stderr).contains("`m`");
                 let stderr_len = evaluator.stderr.len();
                 let unchanged_is_quiet = refresh(&mut evaluator, &mut slots).is_ok() && evaluator.stderr.len() == stderr_len;
-                let entry = Arc::make_mut(&mut evaluator.binding_values).get_mut(&identities[1]).unwrap();
+                let entry = Arc::make_mut(&mut evaluator.binding_values).entries.get_mut(&identities[1]).unwrap();
                 entry.revision += 1;
                 entry.value = LoweredValue::Str("wrong again".into());
                 let new_type_reported = refresh(&mut evaluator, &mut slots).err()
@@ -16278,7 +16278,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 slots[1] = LoweredValue::Int(3);
                 evaluator.publish_indexed_root_assignment(&mut slots, 1, span).unwrap();
                 let write_cleared = !evaluator.indexed_root_slots.as_ref().unwrap().faults.iter().any(|&(slot, _)| slot == 1);
-                Arc::make_mut(&mut evaluator.binding_values).swap_remove(&identities[0]);
+                Arc::make_mut(&mut evaluator.binding_values).entries.swap_remove(&identities[0]);
                 evaluator.binding_keys_revision += 1;
                 let missing_reported = refresh(&mut evaluator, &mut slots).err().is_some_and(|error| error.kind == "unknown-name");
                 assert_eq!([second_reported, unchanged_is_quiet, new_type_reported, write_cleared, missing_reported], [true; 5],

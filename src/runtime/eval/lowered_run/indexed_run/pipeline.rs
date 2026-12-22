@@ -21,7 +21,6 @@ pub(super) struct ParMapWorkerOwnership {
     indexed_dynamic_functions: Arc<rustc_hash::FxHashMap<crate::symbol::QualifiedName, crate::runtime::eval::DynamicFunction>>,
     module_export_signatures: Arc<rustc_hash::FxHashMap<crate::runtime::value::FunctionName, crate::runtime::eval::ModuleExportSignature>>,
     binding_values: Arc<BindingStore>,
-    binding_graph_edges: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Vec<u64>>>,
 }
 
 impl ParMapWorkerOwnership {
@@ -30,7 +29,6 @@ impl ParMapWorkerOwnership {
             indexed_dynamic_functions: Arc::clone(&worker.indexed_dynamic_functions),
             module_export_signatures: Arc::clone(&worker.module_export_signatures),
             binding_values: Arc::clone(&worker.binding_values),
-            binding_graph_edges: Arc::clone(&worker.binding_graph_edges),
         }
     }
 }
@@ -825,15 +823,16 @@ impl Evaluator {
         if !Arc::ptr_eq(&ownership.binding_values, &self.binding_values) {
             for (identity, binding) in ownership.binding_values.iter() {
                 if foreign(identity) && !self.binding_values.contains_key(identity) {
-                    Arc::make_mut(&mut self.binding_values).insert(identity.clone(), binding.clone());
+                    Arc::make_mut(&mut self.binding_values).entries.insert(identity.clone(), binding.clone());
                     bindings_added = true;
                 }
             }
         }
-        if !Arc::ptr_eq(&ownership.binding_graph_edges, &self.binding_graph_edges) {
-            for (identity, edges) in ownership.binding_graph_edges.iter() {
-                if foreign(identity) && !self.binding_graph_edges.contains_key(identity) {
-                    Arc::make_mut(&mut self.binding_graph_edges).insert(identity.clone(), edges.clone());
+        if !Arc::ptr_eq(&ownership.binding_values.graph, &self.binding_values.graph) {
+            for (identity, edges) in ownership.binding_values.graph.iter() {
+                if foreign(identity) && !self.binding_values.graph.contains_key(identity) {
+                    let bindings = Arc::make_mut(&mut self.binding_values);
+                    Arc::make_mut(&mut bindings.graph).insert(identity.clone(), edges.clone());
                 }
             }
         }

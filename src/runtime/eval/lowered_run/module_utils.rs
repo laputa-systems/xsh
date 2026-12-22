@@ -1137,6 +1137,52 @@ mod tests {
     }
 
     #[test]
+    fn binding_store_snapshot_keeps_map_and_namespace_edges_at_one_revision() {
+        let source = "pure report(value: Str) -> Str { value }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-map-snapshot.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        program.set_binding_namespace(namespace);
+        let program = Arc::new(program);
+        let name = program.symbol_owner().with_current(|| Name::intern("report"));
+        let mut callback = LoweredValue::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
+        ));
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        let span = Span::at(source_id, 0);
+        evaluator.retain_forwarded_callable_owners(&program, &mut callback, span).unwrap();
+        let identity = crate::runtime::eval::RuntimeBindingIdentity {
+            namespace: 0, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+        };
+        let key = crate::map_key::MapKey::Int(1);
+        evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            revision: 0,
+            value: LoweredValue::Map(Arc::new(std::collections::BTreeMap::from([(key.clone(), callback)]))),
+            mutable: true,
+        });
+        let snapshot = Arc::clone(&evaluator.binding_values);
+        let empty = LoweredValue::Map(Arc::new(std::collections::BTreeMap::new()));
+        evaluator.assign_binding_identity(&identity, empty, span).unwrap();
+
+        let old = snapshot.get(&identity).unwrap();
+        let current = evaluator.binding_values.get(&identity).unwrap();
+        assert_eq!(old.revision, 0);
+        assert_eq!(current.revision, 1);
+        assert_eq!(snapshot.graph.get(&identity).map(Vec::as_slice), Some([namespace].as_slice()));
+        assert!(!evaluator.binding_values.graph.contains_key(&identity));
+
+        let LoweredValue::Map(old_entries) = &old.value else { panic!("expected original map"); };
+        let LoweredValue::Map(current_entries) = &current.value else { panic!("expected replacement map"); };
+        let Some(LoweredValue::Callable(stored)) = old_entries.get(&key) else { panic!("expected retained callback"); };
+        assert_eq!(stored.internal_binding_namespace(), Some(namespace));
+        assert!(current_entries.is_empty());
+    }
+
+    #[test]
     fn cross_namespace_callbacks_live_only_while_externally_reachable() {
         let source = "pure report(value: Str) -> Str { value }\n";
         let mut sources = SourceMap::default();
