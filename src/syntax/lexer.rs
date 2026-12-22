@@ -5,6 +5,8 @@ use crate::syntax::grammar;
 use crate::syntax::literal::{self, QuotedLiteralKind, QuotedScan};
 use crate::syntax::token::{Keyword, TokenKind, TokenTable, TokenTableBuilder, TokenTag};
 
+const PREPARATION_WINDOW_BYTES: usize = 64 * 1024;
+
 #[derive(Clone, Debug, Default)]
 pub struct CompactLexerOutput {
     pub token_table: TokenTable,
@@ -138,9 +140,16 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    pub fn lex_compact(mut self) -> CompactLexerOutput {
+    pub fn lex_compact(self) -> CompactLexerOutput {
+        self.lex_compact_with_checkpoint(None)
+    }
+
+    pub(crate) fn lex_compact_with_checkpoint(
+        mut self,
+        checkpoint: Option<fn()>,
+    ) -> CompactLexerOutput {
         let symbols = self.symbols.clone();
-        symbols.with_current(|| self.lex_source());
+        symbols.with_current(|| self.lex_source(checkpoint));
         CompactLexerOutput {
             token_table: std::mem::take(&mut self.token_builder).finish(),
             diagnostics: self.diagnostics,
@@ -150,27 +159,43 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_source(&mut self) {
+    fn lex_source(&mut self, checkpoint: Option<fn()>) {
         literal::InterpolationScan::take_refused();
-        while !self.is_eof() {
-            let start = self.offset;
-            self.lex_token();
-            if literal::InterpolationScan::take_refused() {
-                // The token's end was not found, so what follows it cannot be
-                // told apart from its text: lexing stops here, and the parser
-                // reports this diagnostic alone.
-                self.diagnostics.push(
-                    Diagnostic::error(format!(
-                        "nesting is deeper than {} levels",
-                        crate::syntax::arena::MAX_NESTING_DEPTH
-                    ))
-                    .with_code(DiagnosticCode::ParseNestingDepth)
-                    .with_label(Label::primary(
-                        self.span(start, self.source.len()),
-                        "the interpolations in this string are nested too deeply; bind an inner string with `let`",
-                    )),
-                );
-                self.offset = self.source.len();
+        let source_end = self.source.len();
+        // Only the preparation route uses multiple windows. Tokens still
+        // finish indivisibly, so spans and literal scans can cross a window.
+        while self.offset < source_end {
+            let window_start = self.offset;
+            let window_end = if checkpoint.is_some() {
+                window_start.saturating_add(PREPARATION_WINDOW_BYTES).min(source_end)
+            } else {
+                source_end
+            };
+            while self.offset < window_end {
+                let start = self.offset;
+                self.lex_token();
+                if literal::InterpolationScan::take_refused() {
+                    // The token's end was not found, so what follows it cannot be
+                    // told apart from its text: lexing stops here, and the parser
+                    // reports this diagnostic alone.
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "nesting is deeper than {} levels",
+                            crate::syntax::arena::MAX_NESTING_DEPTH
+                        ))
+                        .with_code(DiagnosticCode::ParseNestingDepth)
+                        .with_label(Label::primary(
+                            self.span(start, self.source.len()),
+                            "the interpolations in this string are nested too deeply; bind an inner string with `let`",
+                        )),
+                    );
+                    self.offset = self.source.len();
+                }
+            }
+            if self.offset - window_start >= PREPARATION_WINDOW_BYTES
+                && let Some(checkpoint) = checkpoint
+            {
+                checkpoint();
             }
         }
 
@@ -856,10 +881,6 @@ impl<'a> Lexer<'a> {
     fn peek_next_byte(&self) -> Option<u8> {
         self.source.as_bytes().get(self.offset + 1).copied()
     }
-
-    fn is_eof(&self) -> bool {
-        self.offset >= self.source.len()
-    }
 }
 
 /// The tokens of `source`, without the end-of-file token, with their text.
@@ -1005,6 +1026,48 @@ mod tests {
                 .map(|flags| (flags.has_interpolation, flags.raw_literal)),
             Some((false, false))
         );
+    }
+
+    #[test]
+    fn preparation_checks_between_lexing_windows_without_changing_output() {
+        use super::PREPARATION_WINDOW_BYTES;
+        use crate::symbol::SymbolOwner;
+
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        let line = "#µ\n";
+        assert_eq!(PREPARATION_WINDOW_BYTES % line.len(), 0);
+        for windows in [0, 1, 2] {
+            let comments = line.repeat(windows * (PREPARATION_WINDOW_BYTES / line.len()));
+            for tail in ["let value = \"ok\"\n", "let value = b\"\\u{41}\"\n"] {
+                let source = format!("{comments}{tail}");
+                let source_id = SourceId::new(0);
+                let symbols = SymbolOwner::new();
+                let plain = Lexer::new_with_symbols(source_id, &source, symbols.clone()).lex_compact();
+                let polled = Lexer::new_with_symbols(source_id, &source, symbols)
+                    .lex_compact_with_checkpoint(Some(checkpoint));
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), windows);
+                assert_eq!(polled.token_table, plain.token_table);
+                assert_eq!(polled.token_ends, plain.token_ends);
+                assert_eq!(polled.quoted, plain.quoted);
+                assert_eq!(format!("{:?}", polled.diagnostics), format!("{:?}", plain.diagnostics));
+            }
+        }
+
+        // A single token longer than a window is still emitted as one token.
+        // When it ends at EOF, preparation is still checked once.
+        let source = format!("#{}", "µ".repeat(PREPARATION_WINDOW_BYTES));
+        let source_id = SourceId::new(0);
+        let plain = Lexer::new(source_id, &source).lex_compact();
+        let polled = Lexer::new(source_id, &source).lex_compact_with_checkpoint(Some(checkpoint));
+        assert_eq!(CHECKS.with(|checks| checks.replace(0)), 1);
+        assert_eq!(polled.token_table, plain.token_table);
+        assert_eq!(polled.token_ends, plain.token_ends);
     }
 
     // Strings nested in interpolations past the limit are one diagnostic,

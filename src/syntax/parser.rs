@@ -197,12 +197,34 @@ impl<'a> Parser<'a> {
     ) -> ArenaParseFragment {
         let symbols = arena.symbol_owner().clone();
         symbols.with_current(|| {
-            Self::from_source(source_id, source, symbols.clone()).parse_into_arena_builder(arena)
+            Self::from_source_for_preparation(source_id, source, symbols.clone()).parse_into_arena_builder(arena)
         })
     }
 
     pub(crate) fn from_source(source_id: SourceId, source: &'a str, symbols: crate::symbol::SymbolOwner) -> Self {
-        let lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact();
+        Self::from_source_with_lexer_checkpoint(source_id, source, symbols, None)
+    }
+
+    pub(crate) fn from_source_for_preparation(
+        source_id: SourceId,
+        source: &'a str,
+        symbols: crate::symbol::SymbolOwner,
+    ) -> Self {
+        Self::from_source_with_lexer_checkpoint(
+            source_id,
+            source,
+            symbols,
+            crate::runtime::process::active_preparation_checkpoint(),
+        )
+    }
+
+    fn from_source_with_lexer_checkpoint(
+        source_id: SourceId,
+        source: &'a str,
+        symbols: crate::symbol::SymbolOwner,
+        checkpoint: Option<fn()>,
+    ) -> Self {
+        let lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact_with_checkpoint(checkpoint);
         let mut parser = Self::new_with_token_table(source_id, source, lexed.token_table);
         parser.tokens_match_source = true;
         parser.quoted = lexed.quoted;
