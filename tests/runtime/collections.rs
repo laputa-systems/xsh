@@ -255,15 +255,18 @@ fn call_form_allocations(form: &str, count: usize) -> (u64, String) {
 
 #[test]
 fn calls_and_record_constructions_allocate_only_their_values() {
+    let idle = call_form_allocations("idle", 500).0;
+    let idle_long = call_form_allocations("idle", 1500).0;
     for (form, limit, total) in [
         ("mapped", 0, "1500\n"),
         ("fallible", 2, "1125750\n"),
         ("held", 2, "1125750\n"),
         ("record", 3, "1124250\n"),
         ("defaulted", 8, "1124250\n"),
+        ("computed-callee", 5, "1125750\n"),
+        ("computed-argument", 6, "1125750\n"),
+        ("computed-both", 9, "1125750\n"),
     ] {
-        let idle = call_form_allocations("idle", 500).0;
-        let idle_long = call_form_allocations("idle", 1500).0;
         let (short, _) = call_form_allocations(form, 500);
         let (long, printed) = call_form_allocations(form, 1500);
         assert_eq!(printed, total, "{form}");
