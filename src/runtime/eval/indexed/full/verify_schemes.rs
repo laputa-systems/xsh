@@ -6638,6 +6638,12 @@ fn merge_list_item_types(
     Ok(Some(Type::List(Box::new(item))))
 }
 
+/// The item contract of a list produced where `ty` is expected. A list given
+/// away as `Any` promises nothing about its items.
+fn produced_list_item(ty: &Type, nonempty: bool) -> Option<&Type> {
+    if matches!(ty, Type::Any) { Some(ty) } else { expected_list_item(ty, nonempty) }
+}
+
 fn expected_list_item(ty: &Type, nonempty: bool) -> Option<&Type> {
     match ty {
         Type::List(item) => Some(item),

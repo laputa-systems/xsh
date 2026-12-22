@@ -547,3 +547,42 @@ print f"{route(Loose(watch: null, offered: {}))}"
   )?
   assert "check." in output.stderr
 }
+
+test test_list_given_away_as_any_and_empty_list_in_a_constructor_comprehension { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""enum Side { Left, Right }
+type Item = {tags: List[Int], n: Int}
+type Box = {items: List[Item]}
+
+pure side(value: Side, m: Map[Int]) -> Int {
+  match value {
+    Left => return m.len()
+    Right => return 0 - m.len()
+  }
+}
+
+pure make(ns: List[Int]) -> Box { Box(items: [{tags: [], n: n} for n in ns]) }
+proc loose(n: Int) -> Result[Any] { [n, 2] }
+
+let given = loose(side(.Left, {a: 1}))?.require(List[Int])?
+let made = make([4, 5])
+print f"{given.len()} {given[0]} {made.items.len()} {made.items[1].n} {made.items[0].tags.len()}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "2 1 2 5 0\n"
+}
+
+test test_constructor_comprehension_still_answers_for_its_items { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Item = {tags: List[Int], n: Int}
+type Box = {items: List[Item]}
+pure make(ns: List[Str]) -> Box { Box(items: [{tags: [], n: n} for n in ns]) }
+print make(["a"]).items.len()
+""",
+    status: 2,
+  )?
+  assert "check." in output.stderr
+}
