@@ -8,7 +8,7 @@ use crate::cell::Plain;
 use crate::options::Opt;
 use crate::thread::Thread;
 
-const IS_LINUX: bool = cfg!(any(target_os = "linux", target_os = "android"));
+const IS_LINUX: bool = cfg!(target_os = "linux");
 
 static PAGE_SIZE: AtomicUsize = AtomicUsize::new(4096);
 /// One more than the key.
@@ -19,7 +19,6 @@ fn errno() -> &'static core::cell::Cell<c_int> {
     unsafe {
         let location = cfg_select! {
             target_os = "linux" => libc::__errno_location(),
-            target_os = "android" => libc::__errno(),
             _ => libc::__error(),
         };
         &*location.cast()
@@ -78,7 +77,6 @@ pub(crate) fn create_exit_key() {
         let thread = unsafe { &*thread.cast::<Thread>() };
         match thread.is_started() {
             true => thread.end(),
-            // On Android this key also says that the thread ended, and each round of destructors clears it.
             false => super::tls::set(thread),
         }
     }
@@ -92,7 +90,7 @@ pub(crate) fn create_exit_key() {
 }
 
 #[inline(always)]
-pub(super) fn exit_key() -> Option<libc::pthread_key_t> {
+fn exit_key() -> Option<libc::pthread_key_t> {
     Some(EXIT_KEY.get().checked_sub(1)? as libc::pthread_key_t)
 }
 
@@ -112,7 +110,6 @@ pub(crate) fn thread_id() -> u32 {
     unsafe {
         cfg_select! {
             target_os = "macos" => libc::pthread_mach_thread_np(libc::pthread_self()),
-            target_os = "freebsd" => libc::pthread_getthreadid_np() as u32,
             all(target_os = "linux", not(miri)) => system_call(libc::SYS_gettid, [0; 4]) as u32,
             _ => libc::syscall(libc::SYS_gettid) as u32,
         }
@@ -135,13 +132,6 @@ pub(crate) fn has_overcommit() -> bool {
     if ANSWER.get() == u8::MAX {
         let answer = cfg_select! {
             any(miri, target_os = "macos") => true,
-            target_os = "freebsd" => {{
-                let (mut value, mut size): (c_int, _) = (1, size_of::<c_int>());
-                let (name, out) = (c"vm.overcommit".as_ptr(), (&raw mut value).cast());
-                // SAFETY: `size` is that of `value`.
-                unsafe { libc::sysctlbyname(name, out, &raw mut size, ptr::null(), 0) };
-                value != 0
-            }}
             _ => File::open(c"/proc/sys/vm/overcommit_memory")
                 .is_none_or(|it| it.read(&mut [0]) != b"2"),
         };
@@ -161,9 +151,6 @@ fn tag() -> c_int {
 
 fn map(hint: usize, size: usize, protection: c_int, flags: c_int) -> Option<usize> {
     let _errno = keep_errno();
-    // `PROT_MAX`, which may otherwise be implied to be `protection`.
-    #[cfg(target_os = "freebsd")]
-    let protection = protection | ((libc::PROT_READ | libc::PROT_WRITE) << 16);
     let flags = flags | libc::MAP_PRIVATE | libc::MAP_ANON;
     // SAFETY: without `MAP_FIXED`, this replaces no mapping.
     let start = unsafe {
@@ -185,7 +172,7 @@ pub(crate) fn reserve(hint: usize, size: usize, commit: bool) -> Option<usize> {
         false => libc::PROT_NONE,
     };
     cfg_select! {
-        all(any(target_os = "linux", target_os = "android"), not(miri)) => {
+        all(target_os = "linux", not(miri)) => {
             let start = map(hint, size, protection, libc::MAP_NORESERVE)?;
             if !Opt::AllowThp.is_on() {
                 avoid_huge_pages(start, size);
@@ -212,16 +199,10 @@ pub(crate) fn reserve_aligned(size: usize, align: usize) -> Option<usize> {
 /// Committed memory in pages of `page_size` that the system has set aside.
 pub(crate) fn reserve_large(_size: usize, _page_size: usize) -> Option<usize> {
     cfg_select! {
-        any(target_os = "linux", target_os = "android") => {
+        target_os = "linux" => {
             let flags = libc::MAP_HUGETLB | ((_page_size.ilog2() as c_int) << libc::MAP_HUGE_SHIFT);
             map(0, _size, libc::PROT_READ | libc::PROT_WRITE, flags)
         }
-        target_os = "freebsd" => map(
-            0,
-            _size,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_ALIGNED_SUPER,
-        ),
         _ => None,
     }
 }
@@ -259,7 +240,7 @@ unsafe fn advise(start: usize, size: usize, advice: c_int) -> bool {
 
 /// For this range only, so that child processes keep the system's policy.
 pub(crate) fn avoid_huge_pages(_start: usize, _size: usize) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     // SAFETY: this advice does not change what the memory holds.
     unsafe {
         advise(_start, _size, libc::MADV_NOHUGEPAGE)
@@ -267,7 +248,7 @@ pub(crate) fn avoid_huge_pages(_start: usize, _size: usize) {
 }
 
 pub(crate) fn prefer_huge_pages(_start: usize, _size: usize) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     // SAFETY: this advice does not change what the memory holds.
     unsafe {
         advise(_start, _size, libc::MADV_HUGEPAGE)
@@ -343,11 +324,6 @@ pub(crate) fn now() -> u64 {
     time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
 }
 
-/// Other threads run until the process is gone.
-pub(crate) fn were_other_threads_killed() -> bool {
-    false
-}
-
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     safe fn __ulock_wait(operation: u32, word: &AtomicU32, value: u64, microseconds: u32) -> c_int;
@@ -376,14 +352,6 @@ pub(crate) fn wait(word: &AtomicU32, expected: u32, timeout_ms: Option<u32>) {
             let timeout = timeout.as_mut().map_or(ptr::null_mut(), ptr::from_mut);
             // SAFETY: both pointers outlive the call.
             unsafe {
-                #[cfg(target_os = "freebsd")]
-                libc::_umtx_op(
-                    word.as_ptr().cast(),
-                    libc::UMTX_OP_WAIT_UINT_PRIVATE,
-                    expected.into(),
-                    ptr::null_mut(),
-                    timeout.cast(),
-                );
                 #[cfg(all(target_os = "linux", not(miri)))]
                 system_call(
                     libc::SYS_futex,
@@ -394,7 +362,7 @@ pub(crate) fn wait(word: &AtomicU32, expected: u32, timeout_ms: Option<u32>) {
                         timeout.expose_provenance(),
                     ],
                 );
-                #[cfg(any(target_os = "android", all(target_os = "linux", miri)))]
+                #[cfg(all(target_os = "linux", miri))]
                 libc::syscall(
                     libc::SYS_futex,
                     word.as_ptr(),
@@ -425,14 +393,6 @@ pub(crate) fn wake(word: &AtomicU32) {
     #[cfg(not(target_os = "macos"))]
     // SAFETY: the pointer outlives the call.
     unsafe {
-        #[cfg(target_os = "freebsd")]
-        libc::_umtx_op(
-            word.as_ptr().cast(),
-            libc::UMTX_OP_WAKE_PRIVATE,
-            1,
-            ptr::null_mut(),
-            ptr::null_mut(),
-        );
         #[cfg(all(target_os = "linux", not(miri)))]
         system_call(
             libc::SYS_futex,
@@ -443,7 +403,7 @@ pub(crate) fn wake(word: &AtomicU32) {
                 0,
             ],
         );
-        #[cfg(any(target_os = "android", all(target_os = "linux", miri)))]
+        #[cfg(all(target_os = "linux", miri))]
         libc::syscall(
             libc::SYS_futex,
             word.as_ptr(),
@@ -460,7 +420,6 @@ pub(crate) fn spawn_scavenger() -> bool {
         unsafe {
             cfg_select! {
                 target_os = "macos" => libc::pthread_setname_np(name),
-                target_os = "freebsd" => libc::pthread_set_name_np(libc::pthread_self(), name),
                 _ => libc::prctl(libc::PR_SET_NAME, name),
             }
         };
@@ -494,7 +453,7 @@ pub(crate) fn random() -> u64 {
     // SAFETY: `out` has `size` writable bytes.
     unsafe {
         cfg_select! {
-            any(target_os = "macos", target_os = "freebsd") => libc::arc4random_buf(out, size),
+            target_os = "macos" => libc::arc4random_buf(out, size),
             all(target_os = "linux", not(miri)) => system_call(
                 libc::SYS_getrandom,
                 [
@@ -515,7 +474,7 @@ pub(crate) fn is_elevated() -> bool {
     // SAFETY: no preconditions.
     unsafe {
         cfg_select! {
-            any(target_os = "linux", target_os = "android") => {
+            target_os = "linux" => {
                 libc::getauxval(libc::AT_SECURE) != 0
             }
             _ => libc::issetugid() != 0,

@@ -7,19 +7,11 @@ mod unix;
 #[cfg(unix)]
 pub(crate) use unix::*;
 
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub(crate) use windows::*;
-
 /// What memory holds after the system took it back.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purged {
     #[cfg(unix)]
     Zeroed,
-    /// Faults until it is committed, and is zero then.
-    #[cfg(windows)]
-    Decommitted,
     Undefined,
 }
 
