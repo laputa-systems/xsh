@@ -438,7 +438,8 @@ test temp files.
         text: r#"
 `FILTER` selects the IDs that contain it, and `--exact` selects the one ID
 equal to it; several FILTERs select every ID any of them selects. Running,
-`--list` and `--list-json` all reject an absent exact ID.
+`--list` and `--list-json` all reject an absent exact ID. Running also rejects
+a FILTER that selects nothing; the listing options print an empty list.
 `--exact-id` freezes a set across modules. `--exact-ids-file` reads the set
 from a JSON array of strings: the array and each ID must be nonempty, and the
 file must be a regular file of at most 16 MiB (a symlink to one is accepted).
@@ -591,7 +592,8 @@ in the current directory.
 - `exclude`: globs that discovery skips.
 - `module_path`: module roots, searched after file-relative lookup and
 `XSH_MODULE_PATH` (default: the config's directory).
-- `test_roots`: where `xsht test` looks (default `tests/`).
+- `test_roots`: where `xsht test` looks (default `tests/`). Each entry must
+exist.
 - `[check] annotate`: the classes a bare `xsht check --annotate` writes.
 - `[format] line-width`: a positive integer (default 120).
 - `[format] exclude`: globs that `xsht fmt` discovery also skips.

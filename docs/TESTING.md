@@ -407,7 +407,8 @@ those contracts loses a rule, and the declaration syntax is the
 
 `xsht test --list FILTER` lists tests matching a path prefix or test-name
 substring. Use `--exact PATH::TEST_NAME` to select one native test. Listing or
-running an unmatched exact selector exits 2. Repeat `--exact-id ID` to freeze a
+running an unmatched exact selector exits 2, and so does running a FILTER that
+selects nothing. Repeat `--exact-id ID` to freeze a
 set across modules and add `--events-jsonl PATH` for the schema-1 result stream;
 `xsht help test` specifies both.
 
