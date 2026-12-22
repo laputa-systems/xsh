@@ -719,12 +719,13 @@ impl Evaluator {
     /// module made while `module.load` ran it.
     pub(in crate::runtime::eval) fn holds_foreign_stream(&self, value: &LoweredValue) -> bool {
         match value {
-            LoweredValue::Stream(stream) => !self.owns_stream(stream),
+            LoweredValue::Stream(stream) => !self.owns_stream(stream) || stream.items.iter().any(|item| self.runtime_value_holds_foreign_stream(&item.value)),
             LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| self.holds_foreign_stream(value)),
             LoweredValue::List(values) => values.iter().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::SharedList(values) => values.iter().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::Map(values) => values.values().any(|value| self.holds_foreign_stream(value)),
+            LoweredValue::StatsBlob(stats) => stats.blobs.values().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::ResultOk(value) => self.holds_foreign_stream(value),
             LoweredValue::Tag(tag) => tag.fields.iter().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.runtime_value_holds_foreign_stream(value),
@@ -732,17 +733,56 @@ impl Evaluator {
         }
     }
 
-    fn runtime_value_holds_foreign_stream(&self, value: &Value) -> bool {
-        match value {
-            Value::Stream(stream) => !self.owns_stream(stream),
-            Value::Record(fields) | Value::Module(fields) => fields.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            Value::List(values) | Value::Tag { fields: values, .. } => values.iter().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            Value::Map(values) => values.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            Value::Result(crate::runtime::value::ResultValue::Ok(value) | crate::runtime::value::ResultValue::Err(value)) =>
-                self.runtime_value_holds_foreign_stream(value),
-            Value::Error(error) => error.payload.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            _ => false,
+    /// Inspect only dependencies of loaded callables, not other exports.
+    pub(in crate::runtime::eval) fn loaded_callable_reaches_foreign_stream(
+        &self, value: &LoweredValue, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let callables = std::cell::RefCell::new(Vec::new());
+        lowered_reaches_callable(value, &|callable| {
+            if callable.module_generation().is_some() {
+                callables.borrow_mut().push((self.indexed_program.clone(), callable.clone()));
+            }
+            false
+        });
+        let mut visited = rustc_hash::FxHashSet::default();
+        let mut functions = Vec::new();
+        loop {
+            if let Some((program, function)) = functions.pop() {
+                let program: Arc<FullProgram> = program;
+                if !visited.insert((program.binding_namespace(), function)) { continue; }
+                let _symbols = program.symbol_owner().enter();
+                let view = program.function_view_at(function).ok_or_else(|| RuntimeError::new("indexed-ir", "capture target is absent").with_span(span))?;
+                let header = view.header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
+                for capture in &header.captures {
+                    let Some(identity) = &capture.runtime_identity else { continue; };
+                    let Some(binding) = self.binding_by_identity(identity) else { continue; };
+                    if self.holds_foreign_stream(&binding.value) { return Ok(true); }
+                    lowered_reaches_callable(&binding.value, &|callable| {
+                        callables.borrow_mut().push((Some(Arc::clone(&program)), callable.clone()));
+                        false
+                    });
+                }
+                for (owner, target) in view.referenced_functions().map_err(|error| super::indexed_run::indexed_error(error, span))? {
+                    functions.push((owner.unwrap_or_else(|| Arc::clone(&program)), target));
+                }
+            } else {
+                let Some((context, callable)) = callables.borrow_mut().pop() else { break; };
+                let value = Value::Callable(callable.clone());
+                let Some(target) = self.actual_callable_target(context.as_deref(), ValueView::Runtime(&value), span)? else { continue; };
+                // Preserve the owner of each queued target, including prepared
+                // callables and dynamically loaded generations.
+                let program = context.as_ref().filter(|program| std::ptr::eq(program.as_ref(), target.program)).cloned()
+                    .or_else(|| callable.instance().map(|instance| Arc::clone(&instance.program)))
+                    .or_else(|| callable.dispatch_identity().as_qualified().and_then(|name| self.indexed_dynamic_functions.get(&name)).map(|function| Arc::clone(&function.program)))
+                    .ok_or_else(|| RuntimeError::new("indexed-ir", "capture target has no owning program").with_span(span))?;
+                functions.push((program, target.function));
+            }
         }
+        Ok(false)
+    }
+
+    fn runtime_value_holds_foreign_stream(&self, value: &Value) -> bool {
+        value.resource_reachable_values().any(|value| matches!(value, Value::Stream(stream) if !self.owns_stream(stream)))
     }
 
     fn checked_callable_matches(

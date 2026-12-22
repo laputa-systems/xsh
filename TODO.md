@@ -874,15 +874,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-385 · P4 · With the cache on, a fresh unit export whose derived contract differs from the checker's is dropped; with the cache off it is offered
-
-- **Area:** Modules, prepared cache
-- **Where:** `Units::finish` with `Origin::Built { stored }` in `src/runtime/eval/lowered_run/units.rs`
-- **Problem:** A unit lowered in the process takes each export's contract from the checker. When it will be stored, it also derives the contract from the verified program and keeps the export only where the two agree, and declines the store otherwise; with the cache off the derivation is skipped and every export is offered at the checker's contract. So, if the two ever differ, linking depends on the cache policy. No honest trigger was found (lane 89 review, round four); the difference is a latent policy dependence, not an observed failure.
-- **Recommendation:** Either derive and compare in both policies (measure the cache-off cost; lane 89 measured about 4M instructions, 0.13%, on the Laputa catalog) or keep the checker's contract in both and prove derivation equals it where the store needs it; add a test that forces a difference.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
 
 - **Area:** Modules, prepared cache
