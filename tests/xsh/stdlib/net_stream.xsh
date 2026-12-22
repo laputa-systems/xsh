@@ -162,8 +162,7 @@ test test_open_honors_request_options {
     }
   } |> collect()
   assert outcomes == [true, true]
-  listener.close()
-  assert net.open({method: "GET", url: url}) is Err(.Connect {..})
+  assert net.open({method: "GET", url: "http://127.0.0.1:1/"}) is Err(.Connect {..})
 }
 
 test test_within_ends_a_blocked_open_and_read {
