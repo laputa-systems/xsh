@@ -174,3 +174,69 @@ test test_cache_accepts_a_concrete_piped_function { |ctx|
     stdout: ["2"],
   )?
 }
+
+test test_cache_wrapper_refuses_a_generic_function_at_its_caller { |ctx|
+  let wrappers = [
+    "proc cached(f) -> Int { utils.cache(f, [1]).require(Int)? }",
+    "proc cached(f) -> Int { utils.cache(args: [1], fn: f).require(Int)? }",
+    "proc cached(f) -> Int { (f |> utils.cache(_, [1])).require(Int)? }",
+    "proc cached(f) -> Int { let alias = f; utils.cache(alias, [1]).require(Int)? }",
+  ]
+  for wrapper in wrappers {
+    test.expect(
+      ctx,
+      f"pure render(value) {{ value }}\n{wrapper}\nlet out = cached(render)\nprint $out\n",
+      status: 2,
+      stdout: [],
+      stderr: ["check.callable-mismatch", "utils.cache", "cached(render)"],
+    )?
+  }
+}
+
+test test_cache_wrapper_accepts_concrete_and_specialized_callbacks { |ctx|
+  test.expect(
+    ctx,
+    """
+pure render(value) { value }
+pure bump(value: Int) -> Int { value + 1 }
+type IntegerRender = pure(value: Int) -> Int
+proc cached(f) -> Int { utils.cache(f, [1]).require(Int)? }
+proc next(f) -> Int { cached(f) }
+let typed: IntegerRender = render
+let concrete = next(bump)
+let specialized = cached(typed)
+print $concrete
+print $specialized
+""",
+    status: 0,
+    stdout: ["2", "1"],
+    stderr: [],
+  )?
+}
+
+test test_cache_wrapper_keeps_a_written_dynamic_boundary { |ctx|
+  test.expect(
+    ctx,
+    """
+pure bump(value: Int) -> Int { value + 1 }
+proc cached(f: Any) -> Int { utils.cache(f, [1]).require(Int)? }
+let out = cached(bump)
+print $out
+""",
+    status: 0,
+    stdout: ["2"],
+    stderr: [],
+  )?
+  test.expect(
+    ctx,
+    """
+pure render(value) { value }
+proc cached(f: Any) -> Int { utils.cache(f, [1]).require(Int)? }
+let out = cached(render)
+print $out
+""",
+    status: 3,
+    stdout: [],
+    stderr: ["generic callable has no checked invocation instance"],
+  )?
+}

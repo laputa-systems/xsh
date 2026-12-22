@@ -220,14 +220,22 @@ pub(super) fn verify_key_domain(
     if let Some(ty) = key.closed_ground_type() {
         return if domain.accepts(&ty) { Ok(()) } else { Err(IrVerifyError::new("pipeline key has an unsupported canonical domain")) };
     }
+    if has_type_predicate(store, scope, domain, key, budget)? { return Ok(()); }
+    Err(IrVerifyError::new("generic pipeline key lacks its scoped canonical domain predicate"))
+}
+
+pub(super) fn has_type_predicate(
+    store: &FullStore, scope: &SchemeScope, domain: crate::sema::sealed_operation::TypeDomain,
+    operand: &SchemeType, budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
     for operation in bounded(scope.operations, &store.scheme_operations, "scheme operation range is invalid")? {
         budget.charge(1)?;
         let FullSealedOperation::TypePredicate { domain: required, .. } = operation else { continue; };
         if *required != domain { continue; }
         let SealedOperation::TypePredicate { subject: required, .. } = decode(store, scope, *operation, &ApplicationSubstitution::Identity, budget)? else { unreachable!() };
-        if body_types_equal(key, &required) { return Ok(()); }
+        if body_types_equal(operand, &required) { return Ok(true); }
     }
-    Err(IrVerifyError::new("generic pipeline key lacks its scoped canonical domain predicate"))
+    Ok(false)
 }
 
 pub(super) fn verify_bindings(store: &FullStore, callee: &FullScheme, scope: &SchemeScope, substitution: ApplicationSubstitution<'_>, caller: Option<(&FullScheme, &SchemeScope)>, bindings: &[FullOperationBinding], budget: &mut SchemeInstantiationBudget) -> Result<(), IrVerifyError> {
