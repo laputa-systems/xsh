@@ -149,6 +149,25 @@ test test_tail_counts_accept_gnu_suffixes_and_reject_others { |ctx|
   assert bare_option_end.stderr == "tail: invalid number of bytes: '-'\n", bare_option_end.stderr
 }
 
+test test_tail_rejects_an_explicit_empty_count { |ctx|
+  let root = test.temp_dir(ctx, name: "tail-empty-count")?
+  let input = b"one\ntwo\n"
+
+  for args in [["-n", ""], ["--lines="], ["--li="], ["-c2", "--lines="]] {
+    let result = tail_run(ctx, root, args, input)?
+    assert result.status == 1
+    assert result.stdout == b""
+    assert result.stderr == "tail: invalid number of lines: ''\n", result.stderr
+  }
+
+  for args in [["-c", ""], ["--bytes="], ["--by="], ["-n2", "--bytes="]] {
+    let result = tail_run(ctx, root, args, input)?
+    assert result.status == 1
+    assert result.stdout == b""
+    assert result.stderr == "tail: invalid number of bytes: ''\n", result.stderr
+  }
+}
+
 test test_tail_invalid_sleep_intervals_report_only_the_error { |ctx|
   let root = test.temp_dir(ctx, name: "tail-sleep-interval")?
   let invalid = [

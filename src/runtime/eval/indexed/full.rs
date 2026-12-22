@@ -519,6 +519,9 @@ struct TemporarySlotWriters {
     /// names the slot, proven or not. It only rules out a second writer of a
     /// structurally initialized slot; it never counts as a writer's proof.
     other: usize,
+    /// The physical `StmtFor` writer, usable only when it is the sole
+    /// counted writer of a statement-local module slot.
+    for_writer: Option<usize>,
     /// The `MatchExpr` or match statement of each `other` write that is an
     /// arm pattern capture, one entry per counted write.
     pattern_matches: Vec<usize>,
@@ -12158,6 +12161,11 @@ impl<'a> FullDecoder<'a> {
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
+                    if let Some(writer) = writes.and_then(|writes| writes.for_writer)
+                        && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected)?
+                    {
+                        continue;
+                    }
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
                     })?
@@ -12226,6 +12234,57 @@ impl<'a> FullDecoder<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A driver's sole root statement may bind a list item for its own loop
+    /// body. The checked driver payload and instruction ownership make that
+    /// body the only part of the owner outside the iterable expression.
+    fn verify_driver_module_for_writer(
+        &self,
+        owner: usize,
+        writer: usize,
+        slot: usize,
+        expected: &Type,
+    ) -> Result<bool, IrVerifyError> {
+        let step = self.store.driver_steps[owner];
+        if step.tag != FullDriverTag::Stmt {
+            return Ok(false);
+        }
+        let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+        let root = payload.raw()? as usize;
+        payload.finish()?;
+        if root != writer {
+            return Ok(false);
+        }
+        let schema::StmtView::For { slot: bound, iter, .. } = self.statement_view(writer)? else {
+            return Err(IrVerifyError::new("temporary module loop writer is not a for statement"));
+        };
+        if bound != slot {
+            return Err(IrVerifyError::new("temporary module loop writer binds another slot"));
+        }
+        let iter = iter.raw();
+        // Direct module contracts are not the typed-callable storage class.
+        // Prove the exact list item from its physical source instead of a
+        // typed-callable writer marker or a contextual expression fact.
+        let iterable = match self.expression_view(iter as usize)? {
+            schema::ExprView::Param(source) => self.checked_slot_type(source)?
+                .map(|id| self.semantic_type(id)).transpose()?,
+            schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
+            _ => return Ok(false),
+        };
+        if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
+            return Ok(false);
+        }
+        // Re-use the structural slot verifier on the actual iterable input:
+        // reading the loop binder here would precede assignment of an item.
+        let mut input = verify_schemes::decoder_for_driver_step(self.store, owner)?;
+        input.unavailable_slot = Some(slot);
+        input.instruction_states = Some(RefCell::new(vec![0; input.instruction_range.len()]));
+        let words = [iter];
+        let mut cursor = FullCursor::new(&words);
+        BuildExprId::verify(&input, &mut cursor)?;
+        cursor.finish()?;
+        Ok(true)
     }
 
     fn module_pattern_subject(&self, instruction: usize) -> Result<usize, IrVerifyError> {
@@ -12454,7 +12513,11 @@ impl<'a> FullDecoder<'a> {
             for slot in written.drain(..) {
                 charge(1)?;
                 if temporaries.contains(&slot) {
-                    writers.entry(slot).or_default().other += 1;
+                    let entry = writers.entry(slot).or_default();
+                    entry.other += 1;
+                    if tag == FullTag::StmtFor {
+                        entry.for_writer = Some(instruction);
+                    }
                 }
             }
             for slot in pattern_written.drain(..) {

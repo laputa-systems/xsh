@@ -67,3 +67,37 @@ test test_readlink_accepts_non_utf8_symlink_names { |ctx|
   assert stdout.read_bytes()? == bytes.concat([target.bytes(), b"\n"])
   assert stderr.read_bytes()? == b""
 }
+
+test test_readlink_canonical_modes_keep_raw_components { |ctx|
+  let root = test.temp_dir(ctx, name: "readlink-raw-canonical")?.resolve()?
+  let raw_dir = bytes.concat([root.bytes(), b"/inside\xff"]) as Path
+  if let Err(failure) = raw_dir.mkdir() {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  let target = bytes.concat([root.bytes(), b"/inside\xff/child\xfe"]) as Path
+  target.write("ok")
+  fp"{root}/alias".symlink(to: b"inside\xff/child\xfe" as Path)
+  fp"{root}/dangling".symlink(to: b"inside\xff/absent\xfe" as Path)
+  let stdout = fp"{root}/out"
+  let stderr = fp"{root}/err"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/readlink.xsh", "--"]
+  let absolute = bytes.concat([target.bytes(), b"\n"])
+  let missing = bytes.concat([root.bytes(), b"/inside\xff/absent\xfe\n"])
+  let args: List[List[Union[Str, Path]]] = [["alias"], ["-f", "alias"], ["-e", "alias"], ["-f", "dangling"], ["-m", b"inside\xff/new/child" as Path]]
+  let outputs = [b"inside\xff/child\xfe\n", absolute, absolute, missing, bytes.concat([root.bytes(), b"/inside\xff/new/child\n"])]
+  for i in range(args.len()) {
+    let plan = process.command_argv(ctx.xsh_bin, prefix.extend(args[i]), root, {LC_ALL: "C"}, b"", stdout, stderr)
+    let status = process.run(plan)?
+    assert status.exited_with(0)
+    assert stdout.read_bytes()? == outputs[i]
+    assert stderr.read_bytes()? == b""
+  }
+  let failed: List[Union[Str, Path]] = ["-ev", "dangling"]
+  let plan = process.command_argv(ctx.xsh_bin, prefix.extend(failed), root, {LC_ALL: "C"}, b"", stdout, stderr)
+  let status = process.run(plan)?
+  assert status.exited_with(1)
+  assert stdout.read_bytes()? == b""
+  assert stderr.read_bytes()? == b"readlink: dangling: No such file or directory\n"
+}
