@@ -7587,8 +7587,23 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::ShlexJoin if values.len() == 1 => {
-                let argv = lowered_str_list_arg(values.pop(), "shlex.join", span)?;
-                LoweredValue::Str(shlex::join(&argv).into())
+                let argv = match values.first() {
+                    Some(LoweredValue::List(items)) => items.as_slice(),
+                    Some(LoweredValue::SharedList(items)) => items.as_slice(),
+                    _ => return Err(
+                        RuntimeError::new("type-error", "shlex.join expected List[Str]").with_span(span),
+                    ),
+                };
+                let joined = shlex::join(argv, |word| {
+                    lowered_str_value(word).ok_or_else(|| {
+                        RuntimeError::new(
+                            "type-error",
+                            format!("shlex.join expected List[Str], found List containing {}", word.type_name()),
+                        )
+                        .with_span(span)
+                    })
+                })?;
+                LoweredValue::Str(joined.into())
             }
             callable; RuntimeOp::SystemHostname if values.is_empty() => lowered_runtime_result(
                 system::hostname(span).map(|hostname| Value::Str(hostname.into())),
