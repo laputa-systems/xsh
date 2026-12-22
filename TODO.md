@@ -335,15 +335,6 @@ if true {
 - **Fix with:** architect
 - **Effort:** M
 
-### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
-
-- **Area:** Allocator, platform policy
-- **Where:** crates/xsh-allocator/os/windows.rs (486 lines); os/mod.rs; os/unix.rs and os/tls.rs FreeBSD and Android branches; arena.rs Windows branches
-- **Problem:** The 2026-12-20 allocator audit found 19 `target_os` branches for Windows, FreeBSD and Android plus a whole Windows backend, inherited from the Bun donor. Under the [platform policy](docs/ARCHITECTURE.md#platform-policy) those platforms are unclassified: no code paths. Nothing ships them; they only add review and build surface.
-- **Recommendation:** Delete the Windows backend and the FreeBSD and Android branches, keep Linux and the thin Darwin path, and note the removal in PROVENANCE.md.
-- **Fix with:** delete
-- **Effort:** S
-
 ### XSH-548 · P3 · Qualify allocator tests on larger-page ARM64 Linux
 
 - **Area:** Allocator, tests
@@ -647,7 +638,7 @@ if true {
 - **Area:** Runtime qualification
 - **Where:** tests/runtime/collections.rs::list_append_forms_scale_linearly_in_allocation_and_time and top_level_list_append_forms_scale_linearly_in_allocation_and_time
 - **Problem:** At 57c2e10a0 on busy x86-64 threadripper, cargo dev gate tests/libc_hygiene.rs tests/core_compat_extra/cp.rs tests/linux_priv.rs tests/runtime/coverage.rs failed both push CPU ratios at 35.4× and 40.1× for 16× the input, above the 35× bound. The identical verification integration executable passed both with --test-threads=1, including a full serial runtime:: --skip runtime::coverage:: control (218/218). This does not isolate contention from a cost regression.
-- **Recommendation:** Interleave parallel and isolated controls on a quiet host. Inspect cpu_time_ns and allocation scaling for each form without changing either bound.
+- **Recommendation:** Re-run the original same-executable verification-profile mixed runtime gate with interleaved parallel and isolated controls on the relevant quiet host, keeping both bounds. A fefd5975 release diagnostic found one serial plus CPU ratio of 66.56× with identical allocation ratios; pinned follow-up max 18.74×. Neither the release diagnostic nor the earlier serial pass establishes the original parallel-only cause.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -687,21 +678,21 @@ if true {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-544 · P3 · Spawned children always get /dev/null stdin
+### XSH-544 · P3 · Consider opt-in inherited stdin for background launchers
 
 - **Area:** Stdlib, process
 - **Where:** spawn / process.command_argv / unix.spawn_process_group stdin handling; release 50bcdcc5
-- **Problem:** Every spawn form connects the child's stdin to /dev/null, so an interactive supervisor cannot pass its terminal stdin to a child the way Node's stdio: 'inherit' does.
-- **Recommendation:** Add `stdin: .Inherit` (or accept the parent's stdin) to process.command_argv, honored by spawn and spawn_process_group, with a test.
+- **Problem:** The current owned `spawn` and `process.run` inherit stdin; owned same-group spawn passed a real Linux PTY control on fefd5975. `process.spawn` defaults to headless EOF but honors explicit Bytes or Path input, and `process.spawn_duplex` is available. `unix.spawn_process_group` starts headless and currently ignores explicit plan stdin as well.
+- **Recommendation:** Keep existing defaults. Add opt-in inherited fd 0 only on a concrete background-launch consumer that cannot use owned, PTY, or duplex routes. Preserve session, notification, and reaping semantics; test with a private pipe and closed fd 0. Treat explicit group-plan redirection as a separate API-policy question rather than silently changing all supervisor stdio.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-546 · P3 · Stdlib calls rebuild tables and temporaries on every call; mime lookup rebuilds its built-in table per extension
+### XSH-546 · P3 · Reprofile remaining stdlib and small-record temporaries
 
 - **Area:** Stdlib modules · Runtime values
 - **Where:** `src/modules/mime.rs` (`mime_table`, `builtin_table`, `insert_entry`, `lookup_path`); `src/modules/shlex.rs` (`quote_word`, `join`); `src/runtime/value.rs` (`unique_sorted_fields`, `RecordMap::from`); `src/runtime/eval/lowered_ops.rs` (`lowered_record_from_runtime`)
-- **Problem:** `mime_table()` rebuilds the whole built-in table for each lookup and each suffix `lookup_path` tries, cloning every extension and MIME string. In the `mime_batch` development workload this accounts for 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions. `shlex.join` allocates a `String` per word plus reallocations and an intermediate `Vec<String>`. Small records built through `RecordMap::from` take two `Vec` round trips each. LLVM and Forge builds of the same source make exactly the same number of allocations, so no compiler change removes them. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
-- **Recommendation:** Build the static built-in table once (a lazily initialized table) and keep reading `/etc/mime.types` per lookup so the host-overlay semantics stay; borrow the matched entry instead of cloning it, and iterate `lookup_path` suffixes over slices. Make `shlex.join` write into one buffer and borrow safe words. Acceptance: same outputs on the stdlib-port workloads and the mime/shlex tests, fewer allocations and retired instructions on `mime_batch`, `quote_batch` and `cli_repeated_parse` measured as in the evidence document.
+- **Problem:** Before #963/#965/#993, MIME rebuilt its built-in table per suffix and shlex allocated per word. The old `mime_batch` workload attributed 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions to MIME. Those findings are historical after the fixes. Small records built through `RecordMap::from` can still take temporary Vec round trips; measure the current scope before broadening it. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
+- **Recommendation:** MIME table/overlay scanning and shlex buffer/borrowed-word optimizations landed in #963, #965 and #993, with matched GNU verification output parity and measured speedups. Keep host-overlay freshness. Reprofile the remaining RecordMap temporary allocations on current code before changing small-array construction; preserve ordering and last-wins duplicate semantics. Do not treat pre-fix allocation counts as present performance evidence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
@@ -969,7 +960,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** stdlib process, modules
 - **Where:** `process.script_path()` (the entry script, not the calling module)
 - **Problem:** `dev/performance/compression/corpus.xsh` needs a manifest that used to sit beside it as `corpus.json`. `process.script_path()` names the entry script, which differs for a test or another harness importing the module, so the manifest moved into the module as the `PINNED` constant.
-- **Recommendation:** Add a way to name the current module's own file (for example `module.path()`), so a module can read data files beside it; add a native test importing it from another directory.
+- **Recommendation:** Introduce a distinct lexical defining-file API only after specifying lossless native path provenance on fresh static and dynamic modules and actual cache replay. Proposed contract: `module.path() -> Path?` returns the absolute physical defining file; canonical aliases agree, synthetic/non-file sources return null, and `process.script_path()` remains the entry. Never derive a runtime native path from a lossy diagnostic label. Qualify nested imports, aliases/load-once, non-UTF-8 names, off/cold/warm cache, and resource updates.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
@@ -987,7 +978,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** stdlib · process
 - **Where:** `dev/performance/consolidation_harness.xsh` (`max_rss_bytes`, `resource_scope`); `Status.usage()`; `bench/consolidation/README.md`
 - **Problem:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified. Progress: #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
-- **Recommendation:** Demonstrate an equivalent child peak using a high-RSS launcher, a small child, and a child that touches a large allocation. Compare against the existing dedicated Linux samples before removing the wrapper. Keep the original CPU and output/effect checks; neither raw wait RSS nor aggregate tree memory is a substitute.
+- **Recommendation:** Keep dedicated GNU Time and raw wait RSS separate. On Linux 6.18.64, 12/12 exited own-child pidfd observations exposed no VmHWM/VmRSS; 64 MiB launcher ballast inflated raw wait RSS of a tiny child without changing its live-image high water. A direct child waiting for a larger descendant reported the descendant high-water contribution, so direct image-only RSS is not equivalent either. Qualify any native replacement against high-parent/small/large, waited-descendant, and real startup controls with the original CPU and output/effect gates.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 
@@ -1036,6 +1027,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
   }
   print f"seen={seen}"
   ```
-- **Recommendation:** Find where frees on worker threads of a queue-fed par-map escape the execution accounting (likely a cross-thread free or a skipped decrement) and add a runtime-stats test asserting live bytes return to baseline.
+- **Recommendation:** Separate instrumentation retention from counter meaning. #961 bounded worker diagnostic retention; #964 documents live/peak as evaluator-thread TLS accounting, not process RSS or retained heap, and cross-thread frees can be attributed elsewhere. Do not reinterpret or zero existing JSON counters. Qualify the remaining queue-fed observation and any distinct process-wide requested-byte metric against joined worker lifetime and independent RSS, with exact output/settlement and no sampling regression.
 - **Fix with:** root-cause
 - **Effort:** S
