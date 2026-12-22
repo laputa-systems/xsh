@@ -122,6 +122,14 @@ def checkFallback (left : Ty) (tail : FallbackTail) : Judgment :=
     -- `Result[T, Error]` would be.
     | plain => handled plain
 
+theorem unit_fallback_checks_the_result_once :
+    (checkFallback (.result (.primitive .unit) (.primitive .error))
+      (.handler (.explicit 1) (.primitive .integer))).diagnostics = [.typeMismatch] := by decide +kernel
+
+theorem wrapped_unit_fallback_checks_the_result_once :
+    (checkFallback (.result (.result (.primitive .unit) (.primitive .error)) (.primitive .error))
+      (.handler (.explicit 1) (.primitive .integer))).diagnostics = [.typeMismatch] := by decide +kernel
+
 /-- A handler's parameter type is the Result's error type, `Error` for a plain
     value. An ordinary expression fallback has no handler binding. -/
 def handlerInput (left : Ty) : Option Ty :=
