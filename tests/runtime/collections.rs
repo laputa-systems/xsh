@@ -510,3 +510,36 @@ fn top_level_list_append_forms_scale_linearly_in_allocation_and_time() {
         );
     }
 }
+
+#[test]
+fn scoped_record_field_appends_scale_in_allocation_traffic() {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/scoped-record-append-scaling.xsh");
+    let allocated = |size: usize, expected: &[u8]| {
+        let report = temp_path(&format!("scoped-record-append-{size}")).with_extension("json");
+        let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+            .args(["runtime-stats", "--json"])
+            .arg(&report)
+            .arg(&fixture)
+            .env("XSH_PREPARED_CACHE", "off")
+            .env("XSH_SCOPED_RECORD_APPEND_SIZE", size.to_string())
+            .output()
+            .expect("run the scoped record-field append fixture");
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "size={size} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout.as_slice(), expected);
+        let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+        let _ = std::fs::remove_file(&report);
+        let report = json_parse(&report_text);
+        json_u64(json_field(json_field(&report, "execution"), "alloc_bytes"))
+    };
+    let small = allocated(500, b"500 250 374750\n");
+    let large = allocated(2000, b"2000 1000 5999000\n");
+    assert!(
+        small > 0 && large > 0 && large < small * 8,
+        "scoped record append allocation bytes for 500 and 2000 rows: {small} and {large}"
+    );
+}
