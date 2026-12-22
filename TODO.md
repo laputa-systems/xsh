@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 581
+Next: 583
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -162,6 +162,24 @@ if true {
 - **Problem:** `on INT [process] { exit 9 }` followed by `run sh -c r"kill -INT $PPID; wait" | run cat` exits 3 with `canceled`. The same script without `| run cat` exits 9. QUIT behaves the same. Seen on release 88bad0d5 and master cfd1eb9e8, macOS arm64.
 - **Recommendation:** Give the pipeline wait the outcome handling of the single command. Test both forms with INT and QUIT.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-581 · P2 · A timed-out process stream can lose its exit status when the child dies slowly
+
+- **Area:** Process streams
+- **Where:** `src/runtime/process.rs` (`reap_timeout_child`, `reap_canceled_stream`, `CANCELLATION_GRACE`)
+- **Problem:** After a stream times out, the runtime waits 150 ms for the signalled child and then hands it to the background reaper. A child that needs longer to die, for example under load, turns the timeout error into `io: could not reap timed out process stream`, without the exit status. Found by review of #1147; not reproduced.
+- **Recommendation:** Reproduce it with the existing deadline test hook. The error must stay a `timeout` error in every case, with the status attached when it is known. Then decide whether waiting longer after SIGKILL is worth it.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
+
+- **Area:** IR verifier
+- **Where:** `src/runtime/eval/indexed/full.rs` (the `ListPipeline` arm of the binding-path preservation check)
+- **Problem:** The arm covers a write in any stage that can run before a read in another, but nothing covers a pipeline inside a loop body, and no test alters the IR to show that the verifier refuses the unsafe form. Found by review of #1147; no wrong result is known.
+- **Recommendation:** Add an altered-IR test for a stage write that follows a cached read, inside and outside a loop. Add the loop-body check if the first fails.
+- **Fix with:** test-audit
 - **Effort:** S
 
 ### XSH-578 · P3 · Two stream reaper tests fail on macOS
