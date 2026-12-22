@@ -4490,11 +4490,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !self.calls[index].execution.inline_expr(instruction).calls_leaf() {
             return Ok(InlineOperand::Pending);
         }
-        self.eval_leaf_operand(index, instruction, span)
+        self.eval_leaf_operand::<false>(index, instruction, span)
     }
 
+    /// `NESTED` for a call inside a tree that has begun to run: what could
+    /// send it to frames was ruled out before the tree's first operand.
     #[inline(never)]
-    fn eval_leaf_operand(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
+    fn eval_leaf_operand<const NESTED: bool>(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         let (call, call_span, propagation) = if tag == FullTag::ExprTry {
@@ -4514,8 +4516,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             kind: site.kind,
             index: target,
         };
-        let Some(row) = self.leaf_row(index, &resolved) else { return Ok(InlineOperand::Pending) };
-        if !self.expr_wrappers(index, call, call_span)?.is_empty()
+        let row = if NESTED { resolved.program.program().leaf_row(target) } else { self.leaf_row(index, &resolved) };
+        let Some(row) = row else { return Ok(InlineOperand::Pending) };
+        if NESTED {
+            debug_assert!(self.leaf.is_none());
+        } else if !self.expr_wrappers(index, call, call_span)?.is_empty()
             || propagation.is_some() && !self.expr_wrappers(index, instruction, span)?.is_empty()
         {
             return Ok(InlineOperand::Pending);
@@ -4523,7 +4528,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // Trace and profile see each method an argument calls, so frames must
         // not evaluate again what ran here: decide before the first argument.
         for argument in &site.arguments {
-            if let StaticArgument::Expression { instruction, .. } = argument
+            if !NESTED && let StaticArgument::Expression { instruction, .. } = argument
                 && !self.expr_wrappers(index, *instruction, site.span)?.is_empty()
             {
                 return Ok(InlineOperand::Pending);
@@ -4697,6 +4702,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         if call.execution.is_in_place(instruction) && !self.inline_tree_evaluates_in_place(index, tag) {
             return self.eval_inline_in_place(index, instruction, span);
+        }
+        if (tag == FullTag::ExprTry || tag.is_static_call()) && self.calls[index].execution.inline_expr(instruction).calls_leaf() {
+            return self.eval_leaf_operand::<true>(index, instruction, span);
         }
         self.eval_inline_tree(index, instruction, span)
     }
@@ -4875,6 +4883,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
+            }
+            FullTag::ExprField => {
+                let ExprView::Field { base, name, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("field tag has a field view")
+                };
+                match self.eval_inline_child(index, base.raw(), value_span)? {
+                    InlineOperand::Value(base) => self.evaluator.indexed_field_value(&execution, base, name, value_span).map(InlineOperand::Value),
+                    InlineOperand::Escaped => Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline field base"),
+                }
             }
             FullTag::ExprStrByteLen => {
                 let ExprView::StrByteLen { receiver, span: value_span } =
@@ -8187,7 +8208,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             return self.eval_inline_in_place(index, instruction, span);
         }
-        if !execution.inline_expr(instruction).fits(depth, &self.evaluator.script_arguments) {
+        let proof = execution.inline_expr(instruction);
+        // A tree around a call runs only when nothing can turn the call away
+        // once its other operands have been evaluated.
+        if !proof.fits(depth, &self.evaluator.script_arguments)
+            && !(proof.fits_around_leaf(depth, &self.evaluator.script_arguments)
+                && self.leaf.is_none() && self.evaluator.coverage.is_none() && !self.evaluator.force_frames
+                && self.evaluator.route_witness_sink.is_none() && self.evaluator.pending_value_block_flow.is_none()
+                && self.scalar_fast_path_ready())
+        {
             return Ok(InlineOperand::Pending);
         }
         self.eval_inline_child(index, instruction, span)
