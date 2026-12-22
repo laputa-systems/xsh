@@ -199,10 +199,10 @@ pub(super) fn retain_map_edit_external_leases(
     leases
 }
 
-pub(in crate::runtime::eval) fn internalize_lowered_binding_value(value: &mut LoweredValue, edges: &mut Vec<u64>) {
+pub(in crate::runtime::eval) fn internalize_lowered_binding_value(value: &mut LoweredValue, edges: &mut impl Extend<u64>) {
     if !lowered_reaches_callable(value, &|callable| callable.has_binding_lease_state()) { return; }
     if let LoweredValue::Callable(callable) = value {
-        if let Some(namespace) = callable.internalize_binding_lease() { edges.push(namespace); }
+        if let Some(namespace) = callable.internalize_binding_lease() { edges.extend([namespace]); }
         return;
     }
     let mut runtime_edges = Vec::new();

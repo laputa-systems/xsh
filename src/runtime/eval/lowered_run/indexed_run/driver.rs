@@ -620,7 +620,7 @@ impl Evaluator {
         check: Option<&LoweredTypeCheck>,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        use crate::runtime::eval::{BindingTargets, ResourceTransferWorklist, apply_map_edge_delta};
+        use crate::runtime::eval::{BindingTargets, ResourceTransferWorklist, apply_map_edge_edits, prepare_map_edge_edits};
         use super::super::module_utils::{internal_map_entry_namespaces, internalize_lowered_binding_value, retain_map_edit_external_leases};
         let LoweredValue::Map(map) = self.canonical_root_map(slots, slot, span)? else {
             unreachable!("root map location resolved to a map");
@@ -636,7 +636,9 @@ impl Evaluator {
         let initial_counts = if matches!(self.binding_values.graph.get(&identity), Some(BindingTargets::Value(_))) {
             let mut counts = std::collections::BTreeMap::new();
             for entry in map.values() {
-                apply_map_edge_delta(&mut counts, &[], &internal_map_entry_namespaces(entry));
+                for namespace in internal_map_entry_namespaces(entry) {
+                    *counts.entry(namespace).or_default() += 1;
+                }
             }
             Some(counts)
         } else {
@@ -650,10 +652,17 @@ impl Evaluator {
         }
 
         let leases = retain_map_edit_external_leases(&value);
-        let mut new = Vec::new();
+        let mut new = smallvec::SmallVec::<[u64; 4]>::new();
         internalize_lowered_binding_value(&mut value, &mut new);
         new.sort_unstable();
         new.dedup();
+        let counts = initial_counts.as_ref().or(match self.binding_values.graph.get(&identity) {
+            Some(BindingTargets::Map(counts)) => Some(counts),
+            _ => None,
+        });
+        let edges = prepare_map_edge_edits(counts, &old, &new).ok_or_else(|| {
+            RuntimeError::new("indexed-ir", "canonical map entry has inconsistent namespace counts").with_span(span)
+        })?;
 
         // The prepared edit has no user code or failing validation after here.
         // Keep the old entry and incoming leases alive through publication.
@@ -669,12 +678,12 @@ impl Evaluator {
             root.scope_revision = self.scope_write_revision;
             removed
         };
-        if initial_counts.is_some() || old.as_slice() != new.as_slice() {
+        if initial_counts.is_some() || !edges.is_empty() {
             let graph = Arc::make_mut(&mut binding_store.graph);
             let targets = graph.entry(identity.clone()).or_insert_with(|| BindingTargets::Map(std::collections::BTreeMap::new()));
             if let Some(counts) = initial_counts { *targets = BindingTargets::Map(counts); }
             let BindingTargets::Map(counts) = targets else { unreachable!("map commit has counted targets"); };
-            apply_map_edge_delta(counts, &old, &new);
+            apply_map_edge_edits(counts, edges);
             if counts.is_empty() { graph.remove(&identity); }
         }
         if !resources.resources.is_empty() || !resources.streams.is_empty() {

@@ -665,22 +665,33 @@ impl BindingTargets {
     }
 }
 
-fn apply_map_edge_delta(counts: &mut BTreeMap<u64, usize>, old: &[u64], new: &[u64]) {
-    for &namespace in old {
-        if new.binary_search(&namespace).is_ok() { continue; }
-        let mut entry = match counts.entry(namespace) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry,
-            std::collections::btree_map::Entry::Vacant(_) => unreachable!("map edge counts include each installed entry"),
-        };
-        if *entry.get() == 1 {
-            entry.remove();
-        } else {
-            *entry.get_mut() -= 1;
+type MapEdgeEdits = smallvec::SmallVec<[(u64, usize); 4]>;
+
+fn prepare_map_edge_edits(
+    counts: Option<&BTreeMap<u64, usize>>, old: &[u64], new: &[u64],
+) -> Option<MapEdgeEdits> {
+    let count = |namespace| counts.and_then(|counts| counts.get(namespace)).copied().unwrap_or(0);
+    let mut edits = MapEdgeEdits::new();
+    for namespace in old {
+        let remaining = count(namespace).checked_sub(1)?;
+        if new.binary_search(namespace).is_err() {
+            edits.push((*namespace, remaining));
         }
     }
-    for &namespace in new {
-        if old.binary_search(&namespace).is_err() {
-            *counts.entry(namespace).or_default() += 1;
+    for namespace in new {
+        if old.binary_search(namespace).is_err() {
+            edits.push((*namespace, count(namespace).checked_add(1)?));
+        }
+    }
+    Some(edits)
+}
+
+fn apply_map_edge_edits(counts: &mut BTreeMap<u64, usize>, edits: MapEdgeEdits) {
+    for (namespace, count) in edits {
+        if count == 0 {
+            counts.remove(&namespace);
+        } else {
+            counts.insert(namespace, count);
         }
     }
 }
