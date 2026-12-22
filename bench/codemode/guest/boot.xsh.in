@@ -1,5 +1,6 @@
 ##! Run one FX task in a diskless Buildlib guest. Use only from a prepared directory.
 
+use imports
 use vm
 
 guard args.len() == 1 else {
@@ -40,7 +41,8 @@ let extra = if pair.exists() {
   }
   [@files, "pair"]
 } else { [] }
-run tar --format=newc -cf guest.cpio -C $root . -C $work work/task.md home/probe/.fx/settings.json @extra
+let modules = imports.members(work, extra)?
+run tar --format=newc -cf guest.cpio -C $root . -C $work work/task.md home/probe/.fx/settings.json @extra @modules
 defer p"guest.cpio".remove()
 let start = time.monotonic()?
 let guest = vm.start(config.qemu, argv, p"console.log", p"qemu.log")?

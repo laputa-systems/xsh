@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 export HOME=/home/probe FX_REQUIRED_PROVIDER=omlx FX_PROVIDER=omlx SHELL=/bin/sh
+if test -f /pair; then
+    export XSH_MODULE_PATH=/modules
+fi
 if test "${1:-}" = check; then
     test "$(id -u)" = 1001
     test ! -e solution.xsh

@@ -81,3 +81,17 @@ symbolic links or partial pairs. Check the field count, bounds, UTF-8
 and absence of NULs in the controller. Grade both files together with
 independent original tests and callers. Preserve the ordinary single-file
 protocol and limit for every task without a selector.
+
+### Read-only imports
+
+A paired task can also supply up to 12 XSH modules under
+`payload/modules/`. Copy only named files from a pinned revision
+into a fresh private directory before boot. Keep that directory
+unchanged until the archive is built. The guest has no mount of it.
+
+Each file uses a module stem as above and a `.xsh` suffix. Subdirectories,
+links, test files, the editable module and `solution.xsh` are refused.
+Each import must contain 1 to 32,768 bytes. The guest sets
+`XSH_MODULE_PATH=/modules` and the unprivileged account can read
+those copies. Only the original pair can be returned. Grade it with
+fresh copies of the pinned modules outside the guest.

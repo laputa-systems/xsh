@@ -38,7 +38,7 @@ guard config.native_arch()? == .Aarch64 and env.get("CODEMODE_MODULE_REVISION")?
 plan.verify_module_toolchain(paths.toolchain, .Aarch64)
 run mkdir -m 700 $kit
 let root = fp"{kit}/root"
-for name in ["bin", "lib", "usr/lib", "proc", "sys", "dev", "home/probe/.fx", "etc", "tmp", "work"] {
+for name in ["bin", "lib", "usr/lib", "proc", "sys", "dev", "home/probe/.fx", "etc", "tmp", "work", "modules"] {
   fp"{root}/{name}".mkdir()
 }
 run cp $vm "$kit/vm.xsh"
@@ -65,4 +65,5 @@ for name in ["init", "agent", "forward"] {
 }
 fp"{root}/snapshot.xsh".write(fp"{here}/linux/snapshot.xsh".read_bytes()?)
 run chmod -R a+rX $root
+fp"{kit}/imports.xsh".write(fp"{here}/imports.xsh".read_bytes()?)
 fp"{kit}/boot.xsh".write(fp"{here}/boot.xsh.in".read_bytes()?)

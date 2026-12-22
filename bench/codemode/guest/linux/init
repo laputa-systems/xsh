@@ -25,6 +25,8 @@ chown -R 1001:1001 /work /home/probe
 if test -f /pair; then
     chown 0:0 /pair
     chmod 444 /pair
+    chown -R 0:0 /modules
+    chmod -R a=rX /modules
 fi
 chmod 1777 /tmp
 su probe -c '/agent check' >/tmp/preflight.log 2>&1 || fail
