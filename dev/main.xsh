@@ -100,6 +100,7 @@ enum InternalOperation {
     TestLinuxCi,
     TestLinuxSplit,
     TestLinuxCiSplit,
+    TestLinuxSplitBuild,
     GateLane,
     GateFull,
     Coverage,
@@ -112,6 +113,7 @@ pure internal_operation(value: Str) -> Result[InternalOperation] {
     "test-linux-ci" => TestLinuxCi
     "test-linux-split" => TestLinuxSplit
     "test-linux-ci-split" => TestLinuxCiSplit
+    "test-linux-split-build" | "test-linux-ci-split-build" => TestLinuxSplitBuild
     "gate-lane" => GateLane
     "gate-full" => GateFull
     "coverage" => Coverage
@@ -406,6 +408,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         TestLinux => return container_internal.linux_developer_test(ctx)
         TestLinuxCi => return container_internal.linux_ci_test(ctx)
         TestLinuxSplit | TestLinuxCiSplit => return container_internal.linux_split_resource_test(ctx)
+        TestLinuxSplitBuild => return container_internal.linux_split_build(ctx)
         GateLane => {
           return container_internal.gate_lane(ctx, rest)
         }

@@ -1200,7 +1200,7 @@ const CORPUS_SHAPES: [(&str, &str, &str, &str, bool); 27] = [
     ("re-export", "export let reading = shared.reading",
         "export let reading: pure(x: Int) -> shared.Reading", "export let reading: pure(x: Int) -> Int", true),
     ("test declaration", "export pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}",
-        "export pure double(n: Int) -> Int", "export pure double(n: Int) -> Str", false),
+        "export pure double(n: Int) -> Int", "export pure double(n: Int) -> Str", true),
     ("literal wire enum", "export enum State: Str { Ready = \"ready\", Empty = \"\" }\n\n## Report.\nexport type Report = {state: State}\n\n## Identity.\nexport pure pass(r: Report) -> Report { r }\n\n## Value.\nexport pure one() -> Int { 1 }",
         "export pure one() -> Int", "export pure one() -> Str", true),
     ("constant wire enum", "const prefix = \"rea\"\n\n## State.\nexport enum State: Str { Ready = prefix + \"dy\", Empty = \"\" }\n\n## Report.\nexport type Report = {state: State}\n\n## Identity.\nexport pure pass(r: Report) -> Report { r }\n\n## Value.\nexport pure one() -> Int { 1 }",
@@ -1254,6 +1254,54 @@ fn prepared_cache_warm_module_interfaces_match_the_checker_for_every_signature_s
         let installed = if bound { (1, 0) } else { (0, 1) };
         assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), installed, "{label} (warm): {line}");
     }
+}
+
+#[test]
+fn prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test() {
+    let fixture = Fixture::new();
+    let plugin = fixture.script("tested.xsh", "##! Plugin.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert double(2) == 4 }\n");
+    let host = fixture.script("test-host.xsh", &format!(
+        "type Plugin = module {{ export pure double(n: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.double(21)\n",
+    ));
+    let cache = fixture.cache("tested-module");
+    let receipt = receipt_path(&cache);
+    let expected = xsh(&host, &[], None);
+    assert_eq!(expected.stdout, b"42\n");
+    let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+    assert_same_run("cold", &expected, &cold);
+    assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{line}");
+    let (warm, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+    assert_same_run("warm", &expected, &warm);
+    assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), (1, 0), "{line}");
+    let images = module_images(&cache);
+    std::fs::write(&plugin, "##! Plugin.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { let wrong: Int = \"bad\"; assert wrong == 4 }\n").unwrap();
+    let expected = xsh(&host, &[], None);
+    assert_eq!(expected.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&expected.stderr).contains("failed to check"));
+    let cached = xsh(&host, &[], Some(&cache));
+    assert_same_run("edited test", &expected, &cached);
+    assert_eq!(module_images(&cache), images);
+}
+
+#[test]
+fn prepared_cache_binds_dynamic_module_with_a_test_in_its_import() {
+    let fixture = Fixture::new();
+    fixture.script("tested_helper.xsh", "##! Helper.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert double(2) == 4 }\n");
+    let plugin = fixture.script("tested_import.xsh", "##! Plugin.\nuse tested_helper\n## Delegates.\nexport pure double(n: Int) -> Int { tested_helper.double(n) }\n");
+    let host = fixture.script("import-host.xsh", &format!(
+        "type Plugin = module {{ export pure double(n: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.double(21)\n",
+    ));
+    let expected = xsh(&host, &[], None);
+    assert_eq!(expected.status.code(), Some(0));
+    assert_eq!(expected.stdout, b"42\n");
+    let cache = fixture.cache("tested-import");
+    let receipt = receipt_path(&cache);
+    let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+    assert_same_run("cold import", &expected, &cold);
+    assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{line}");
+    let (warm, line) = xsh_with_oracle(&host, &cache, &receipt);
+    assert_same_run("warm import", &expected, &warm);
+    assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), (1, 0), "{line}");
 }
 
 #[test]
@@ -2418,6 +2466,34 @@ fn prepared_cache_receipt_counts_module_images() {
     assert_same_run("damaged module", &expected, &output);
     assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("rejected", 1), ("stored", 1)], &[("hit", 1)]));
     assert_eq!(module_images(&cache)[&name].bytes, original.bytes, "the rejected module image was not rebuilt");
+}
+
+#[test]
+fn prepared_cache_declines_inferred_schema_unit_without_changing_results() {
+    let fixture = Fixture::new();
+    fixture.script("common.xsh", "##! Common.\n\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n\n## Reads settings.\nexport pure reading(x: Str) { Settings(name: x) }\n");
+    for name in ["first.xsh", "second.xsh"] {
+        fixture.script(name, "##! Plugin.\nuse common\n\n## Returns the settings level.\nexport pure value(x: Str) -> Int { common.reading(x).level }\n");
+    }
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{\n  export pure value(x: Str) -> Int\n}}\nfor name in [\"first\", \"second\"] {{\n  let plugin = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print (plugin.value(\"hello\"))\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let cache = fixture.cache("units-declined");
+    let (off, line) = xsh_with_receipt(&loader, &[], None, &receipt_path);
+    assert!(off.status.success(), "{off:?}");
+    assert_eq!(off.stdout, b"1\n1\n");
+    assert!(off.stderr.is_empty(), "{off:?}");
+    assert_eq!(line, receipt_with_units("off", "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 1)]));
+    let (cold, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_same_run("cold", &off, &cold);
+    assert_eq!(line, receipt_with_units("directory", "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("store_declined", 1)]));
+    let stored = stored_entries(&cache);
+    let (warm, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_same_run("warm", &off, &warm);
+    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("hit_checked", 2), ("none", 2)], &[]));
+    assert_eq!(stored_entries(&cache), stored, "warm rebuilt the cache");
 }
 
 #[test]

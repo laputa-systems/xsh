@@ -133,11 +133,18 @@ export proc platform(ctx: context.Context) [env, error] -> Result[Str, Error] {
 }
 
 pure linux_test_operation(operation: Str) -> Bool {
-  operation in ["test-linux", "test-linux-ci", "test-linux-split", "test-linux-ci-split"]
+  operation in [
+    "test-linux",
+    "test-linux-ci",
+    "test-linux-split",
+    "test-linux-ci-split",
+    "test-linux-split-build",
+    "test-linux-ci-split-build",
+  ]
 }
 
 pure internal_target_dir(ctx: context.Context, operation: Str) -> Path {
-  if linux_test_operation(operation) {
+  if linux_test_operation(operation) and ctx.profile != "dist" {
     fp"{ctx.target_dir}/linux-test"
   } else {
     ctx.target_dir
@@ -255,7 +262,9 @@ pure container_command(ctx: context.Context, operation: Str, build_only: Bool, f
 pure interpreter_command(ctx: context.Context, operation: Str, build_only: Bool) -> List[Str] {
   if build_only {
     ["cargo", "build", "--quiet", "--profile", ctx.profile, "--target", ctx.target.triple, "-p", "xsh", "--bin", "xsh"]
-  } else if gate_operation(operation) or operation in ["test-linux-split", "test-linux-ci-split"] {
+  } else if operation in ["test-linux-split-build", "test-linux-ci-split-build"] {
+    [f"/work/dist-target/{ctx.target.triple}/dist/xsh", "dev/main.xsh", "--", "internal", operation]
+  } else if gate_operation(operation) or operation in ["test-linux-split", "test-linux-ci-split"] or (operation in ["test-linux", "test-linux-ci"] and ctx.profile == "dist") {
     [f"/work/target/{ctx.target.triple}/{ctx.profile}/xsh", "dev/main.xsh", "--", "internal", operation]
   } else {
     ["cargo", "run", "--quiet", "--target", ctx.target.triple, "-p", "xsh", "--bin", "xsh", "--", "dev/main.xsh", "--", "internal", operation]
@@ -378,8 +387,11 @@ export pure internal_argv(
 
   # Temporary test fixtures need executable scripts and metadata-only device
   # nodes, so /tmp must allow execution while denying device access.
-  if operation == "test-linux" or operation == "test-linux-ci" or operation == "test-linux-split" or operation == "test-linux-ci-split" {
+  if linux_test_operation(operation) {
     argv += ["--tmpfs", "/tmp:rw,nodev,exec,mode=1777"]
+  }
+  if operation in ["test-linux-split-build", "test-linux-ci-split-build"] {
+    argv += ["-v", f"{ctx.target_dir}:/work/dist-target:ro"]
   }
 
   if let file = cidfile {

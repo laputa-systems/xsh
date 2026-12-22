@@ -5,6 +5,7 @@ use docker
 use libc
 use stage as stages
 use targets
+use test_workflows as tests
 use verify
 
 # Closed Docker execution policy.
@@ -149,6 +150,37 @@ export proc native_dist(
     ),
   )
   normalize(ctx)
+  cargo_steps.run_build(
+    stages.command(
+      "dist-test-helper-build",
+      ctx.target.triple,
+      "cargo",
+      [
+        "cargo",
+        "build",
+        "--locked",
+        "--profile",
+        ctx.profile,
+        @build_std,
+        "--target",
+        ctx.target.triple,
+        "-p",
+        "xsh",
+        "--no-default-features",
+        "--features",
+        targets.distribution_features,
+        "--bin",
+        "xsh-test-helper",
+      ],
+      ctx.root,
+      selected_environment,
+    ),
+  )
+  let helper_source = profile_product_path(ctx.target_dir, ctx.target.triple, ctx.profile, "xsh-test-helper")
+  let helper_destination = distribution_product_path(ctx.target_dir, ctx.target.triple, "xsh-test-helper")
+  if helper_source != helper_destination {
+    fs.install(helper_source, helper_destination, 0o755, parents: true, overwrite: true)
+  }
   verify.verify_all(ctx, targets.native_execution(ctx.target, ctx.host_os, ctx.host_arch))
   if let product = crabc_product {
     verify.crabc_links(ctx, product)
@@ -177,5 +209,8 @@ export proc build_distribution(
 
   if ci {
     verify.verify_all(ctx, native_possible)
+  }
+  if native_possible {
+    tests.write_native_plan(ctx, tests.Dist)
   }
 }
