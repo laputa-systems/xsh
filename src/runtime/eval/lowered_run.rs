@@ -1544,13 +1544,13 @@ fn prepare_dynamic_module(
     reads: &crate::loader::ModuleSourceReads,
     cache: Option<&crate::prepared_cache::PreparedCache>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
-    use crate::loader::entry_source_from_bytes;
+    use crate::loader::entry_source_from_path;
 
     let key = operand.resolved_path().to_string_lossy();
     let roots = Arc::clone(&search.roots);
     let module_roots = &roots;
     let byte_script_arguments = search.byte_script_arguments;
-    let entry_source = entry_source_from_bytes(display_path, bytes.clone());
+    let entry_source = entry_source_from_path(operand.path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
             "failed to load",
@@ -1593,9 +1593,12 @@ fn prepare_dynamic_module(
             }
         }
     });
-    let module_sources = loaded.sources;
+    let mut module_sources = loaded.sources;
     let parsed = loaded.parsed;
     let module_source_id = loaded.entry_id;
+    if let Some(origin) = entry_source.sources.get(entry_source.source_id).and_then(SourceFile::origin) {
+        module_sources.record_origin(module_source_id, origin.to_owned());
+    }
     let records = loaded.records;
     let import_resolutions = loaded.import_resolutions;
     if !parsed.diagnostics.is_empty() {
@@ -7333,6 +7336,12 @@ impl Evaluator {
                 )?
             }
             callable; RuntimeOp::ModuleLoad if values.len() == 1 => return self.eval_lowered_module_load_values(values, span),
+            callable; RuntimeOp::ModulePath if values.is_empty() => {
+                self.sources.get(span.source_id).and_then(SourceFile::origin).map_or(
+                    LoweredValue::Null,
+                    |path| LoweredValue::Path(PathValue { bytes: path.as_os_str().as_bytes().to_vec() }),
+                )
+            }
             callable; RuntimeOp::NetValidateRootBundle if values.len() == 1 => {
                 let pem = lowered_bytes_arg(&values[0], "net.validate_root_bundle", span)?;
                 lowered_runtime_result(net_module::validate_root_bundle(pem, span).map(|()| Value::Unit), span)?

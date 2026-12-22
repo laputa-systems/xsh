@@ -919,15 +919,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-464 · P4 · A module cannot find files beside itself
-
-- **Area:** stdlib process, modules
-- **Where:** `process.script_path()` (the entry script, not the calling module)
-- **Problem:** `dev/performance/compression/corpus.xsh` needs a manifest that used to sit beside it as `corpus.json`. `process.script_path()` names the entry script, which differs for a test or another harness importing the module, so the manifest moved into the module as the `PINNED` constant.
-- **Recommendation:** Introduce a distinct lexical defining-file API only after specifying lossless native path provenance on fresh static and dynamic modules and actual cache replay. Proposed contract: `module.path() -> Path?` returns the absolute physical defining file; canonical aliases agree, synthetic/non-file sources return null, and `process.script_path()` remains the entry. Never derive a runtime native path from a lossy diagnostic label. Qualify nested imports, aliases/load-once, non-UTF-8 names, off/cold/warm cache, and resource updates.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-468 · P4 · Replace the ctypes kmod helpers once XSH can reach libcrypto and libkmod
 
 - **Area:** dev tooling · Python port
