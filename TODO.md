@@ -118,14 +118,6 @@ if true {
 - **Recommendation:** Prove a read narrowed by an earlier sibling statement whose failing arm cannot complete, with the same preservation check over the statements between them, and extend the prefix proof to pipeline stages. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
 - **Effort:** M
 
-### XSH-564 · P2 · Two list shapes pass the checker and stop in the full IR verifier
-
-- **Area:** Lowering
-- **Where:** `expected_list_item` in `src/runtime/eval/indexed/full/verify_schemes.rs`; `ExprView::List` and `ExprView::MatchExpr` in `verify_schemes/producers.rs`
-- **Problem:** Both fail `xsht check` and `xsh` with `compact.indexed-build`. A list literal returned as `Any` reports "ground list producer has no item contract": `proc main() -> Result[Any] { [1, 2] }`, in a program that also has a function matching on an enum. An empty list field inside a comprehension that a constructor takes reports "ground match expression has no subject contract … ExprListComp": `type Item = {tags: List[Int], n: Int}`, `type Box = {items: List[Item]}`, `Box(items: [{tags: [], n: n} for n in ns])`. `tags: [0]` or `Item(…)` in place of the literal passes. Found by BPOX (FB-32).
-- **Recommendation:** Give a list expected as `Any` the item type `Any`, and carry the constructor's item type to the comprehension's literal. Anything the checker accepts must not fail in `compact.indexed-build`.
-- **Effort:** S
-
 ### XSH-565 · P2 · `match` on an enum value tests its arms in order
 
 - **Area:** Runtime, performance
