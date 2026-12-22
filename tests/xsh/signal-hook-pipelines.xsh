@@ -99,6 +99,17 @@ print $n
   },
 ]
 
+const SELF_SEND_HOOK = r"""on USR1 [io] {
+  print "hook"
+  exit 7
+}
+"""
+
+const SELF_SEND_INPUT = r"""let me = process.current_pid()?
+let sig = args[0]
+let zero = args[1] as Int
+"""
+
 pure fixture(body: Str) -> Str {
   HOOKED + body + "print \"after\"\n"
 }
@@ -201,4 +212,73 @@ test test_a_deadline_expiring_inside_a_callback_pipeline_reports_timeout {
     Ok(_) => assert false, "a pipeline of 100000000 callbacks finished within 20ms"
     Err(failure) => assert "did not finish within 20ms" in failure.message, failure.message
   }
+}
+
+test test_hooked_self_send_stops_later_operands_in_the_same_expression { |ctx|
+  let bodies = [
+    r"""let record = {sent: process.kill(me, signal: sig) is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+""",
+    r"""let value = [0] |> any process.kill(me, signal: sig) is Ok(_) and 8 / . > 9
+print $value
+""",
+    r"""let value = [0] |> all process.kill(me, signal: sig) is Ok(_) and 8 / . >= 8
+print $value
+""",
+    r"""let value = [0] |> flat-map [process.kill(me, signal: sig) is Ok(_) and 8 / . > 0] |> collect()
+print f"after {value.len()}"
+""",
+  ]
+  for body in bodies {
+    let source = SELF_SEND_HOOK + SELF_SEND_INPUT + body
+    let hooked = test.expect(ctx, source, status: 7, args: ["USR1", "0"])?
+    assert hooked.stdout == "hook\n", hooked.stdout
+    assert hooked.stderr.is_empty(), hooked.stderr
+  }
+}
+
+test test_self_send_checkpoint_preserves_effect_trace { |ctx|
+  let ordered = SELF_SEND_HOOK + SELF_SEND_INPUT + r"""let record = {sent: process.kill(me, signal: sig) is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+"""
+  let traced = test.run_xsht_trace(ctx, ordered, ["--trace", "--raw"], script_args: ["USR1", "0"])?
+  assert traced.status == 7, traced.stderr
+  assert traced.stdout == "hook\n", traced.stdout
+  let signal = traced.stderr.split("kind=signal.received")
+  assert signal.len() == 2, traced.stderr
+  assert "kind=module.result name=\"process.kill\"" in signal[0], traced.stderr
+  assert "division-by-zero" not in traced.stderr, traced.stderr
+}
+
+test test_self_send_checkpoint_preserves_ordinary_failures { |ctx|
+  let earlier_fault = SELF_SEND_HOOK + SELF_SEND_INPUT + r"""let record = {fault: 8 / zero, sent: process.kill(me, signal: sig) is Ok(_)}
+print f"after {record.fault}"
+"""
+  let earlier = test.expect(ctx, earlier_fault, status: 3, stderr: ["division-by-zero"], args: ["USR1", "0"])?
+  assert earlier.stdout.is_empty(), earlier.stdout
+
+  let later_fault = r"""let record = {sent: process.kill(me, signal: sig) is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+"""
+  for source in [
+    SELF_SEND_HOOK + SELF_SEND_INPUT + later_fault,
+    SELF_SEND_INPUT + later_fault + SELF_SEND_HOOK,
+  ] {
+    let unarmed = test.expect(ctx, source, status: 3, stderr: ["division-by-zero"], args: ["0", "0"])?
+    assert unarmed.stdout.is_empty(), unarmed.stdout
+  }
+
+  let invalid = test.expect(
+    ctx,
+    SELF_SEND_HOOK + SELF_SEND_INPUT + r"""let invalid = process.kill(me, signal: sig)
+match invalid {
+  Ok(_) => print "unexpected success"
+  Err(failure) => print f"{failure.message}"
+}
+""",
+    status: 0,
+    args: ["not-a-signal", "0"],
+  )?
+  assert invalid.stdout == "unknown signal\n", invalid.stdout
+  assert invalid.stderr.is_empty(), invalid.stderr
 }

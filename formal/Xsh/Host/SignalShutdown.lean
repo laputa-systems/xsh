@@ -78,6 +78,9 @@ inductive Checkpoint where
   | betweenStatements
   | loopIteration
   | aroundDeferredAction
+  /-- After a self-send has synchronously recorded a signal for an armed
+  hook, before evaluating any later operands of the same statement. -/
+  | armedSelfSignal
   | processWait
   | pipelineWait
   | networkJobWait

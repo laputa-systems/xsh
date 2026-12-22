@@ -306,6 +306,7 @@ impl Evaluator {
         pid: i64,
         signal: &str,
         span: Span,
+        queued_self_hook: &mut bool,
     ) -> Result<Value, RuntimeError> {
         if !(1..=i32::MAX as i64).contains(&pid) {
             return Ok(module_error(
@@ -360,6 +361,7 @@ impl Evaluator {
                 .any(|hook| hook.signal.number == number)
         {
             record_signal(number);
+            *queued_self_hook = true;
             return Ok(Value::ok(Value::Unit));
         }
         let delivered = if let Some(signal) = named {
