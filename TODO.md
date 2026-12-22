@@ -661,15 +661,6 @@ if true {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-546 · P3 · Reprofile remaining stdlib and small-record temporaries
-
-- **Area:** Stdlib modules · Runtime values
-- **Where:** `src/modules/mime.rs` (`mime_table`, `builtin_table`, `insert_entry`, `lookup_path`); `src/modules/shlex.rs` (`quote_word`, `join`); `src/runtime/value.rs` (`unique_sorted_fields`, `RecordMap::from`); `src/runtime/eval/lowered_ops.rs` (`lowered_record_from_runtime`)
-- **Problem:** Before #963/#965/#993, MIME rebuilt its built-in table per suffix and shlex allocated per word. The old `mime_batch` workload attributed 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions to MIME. Those findings are historical after the fixes. Small records built through `RecordMap::from` can still take temporary Vec round trips; measure the current scope before broadening it. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
-- **Recommendation:** MIME table/overlay scanning and shlex buffer/borrowed-word optimizations landed in #963, #965 and #993, with matched GNU verification output parity and measured speedups. Keep host-overlay freshness. Reprofile the remaining RecordMap temporary allocations on current code before changing small-array construction; preserve ordering and last-wins duplicate semantics. Do not treat pre-fix allocation counts as present performance evidence.
-- **Fix with:** make-it-fast
-- **Effort:** S
-
 ### XSH-549 · P4 · The allocator's Darwin branch is unshipped and unqualified
 
 - **Area:** Allocator, macOS
