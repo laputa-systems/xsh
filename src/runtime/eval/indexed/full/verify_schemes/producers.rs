@@ -3016,6 +3016,7 @@ pub(super) struct ProducerProof<'a> {
     driver_output_types: BTreeMap<usize, Rc<BTreeMap<u32, Arc<Type>>>>,
     pattern_types: rustc_hash::FxHashMap<(u32, ProducerBinding), Arc<Type>>,
     binding_types: rustc_hash::FxHashMap<(u32, ProducerBinding, usize), Option<Arc<Type>>>,
+    driver_scoped_argument_bindings: rustc_hash::FxHashSet<(u32, ProducerBinding)>,
     fresh_lists: rustc_hash::FxHashMap<(u32, usize), Option<usize>>,
     contextual_sources: rustc_hash::FxHashMap<(u32, ProducerBinding), (usize, Arc<Type>)>,
     deferred_sources: BTreeMap<(u32, ProducerBinding), usize>,
@@ -3507,7 +3508,7 @@ impl ConditionalProducerType {
 
 impl<'a> ProducerProof<'a> {
     pub(super) fn new(store: &'a FullStore, index: &'a GroundProducerIndex, contexts: ProducerContexts<'a>, applications: BTreeSet<(u32, usize)>, tables: Option<&'a super::super::VerificationTables<'a>>) -> Self {
-        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
+        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), driver_scoped_argument_bindings: rustc_hash::FxHashSet::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
         if index.demand == crate::runtime::eval::ProducerDemand::Needed {
             for call in &store.checked_call_targets {
                 if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
@@ -3662,6 +3663,36 @@ impl<'a> ProducerProof<'a> {
         self.expression(owner, instruction, Arc::clone(&actual), false);
         self.budget.charge_clone(item)?;
         Ok(Some(CheckedArgumentType::ListItems(vec![(**item).clone()])))
+    }
+
+    pub(super) fn driver_scoped_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
+        if super::super::driver_owner_index(owner).is_none() || self.store.tags.get(instruction) != Some(&FullTag::ExprParam) {
+            return Ok(None);
+        }
+        let decoder = self.owner(owner)?;
+        let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { unreachable!("parameter tag and view agree") };
+        let binding = self.binding(owner, instruction, slot)?;
+        let ProducerBinding::ScopedDeclaration(declaration, _) = binding else { return Ok(None) };
+        let key = (owner, binding);
+        self.budget.charge(1)?;
+        if !self.driver_scoped_argument_bindings.contains(&key) {
+            if self.index.owners[&owner].pattern_sources.contains_key(&binding)
+                || !matches!(decoder.statement_view(declaration)?,
+                    schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
+                        | schema::StmtView::LetBool { slot: bound, .. } if bound == slot)
+                || !decoder.is_temporary_slot(slot, &mut |amount| self.budget.charge(amount))?
+            {
+                return Ok(None);
+            }
+            let Some(writers) = self.index.owners[&owner].writers.get(&binding) else { return Ok(None) };
+            self.budget.charge(writers.len())?;
+            if !writers.contains(&declaration) { return Ok(None); }
+            // Only memoize the declaration, not a read's producer contract.
+            self.driver_scoped_argument_bindings.insert(key);
+        }
+        // This is a real block declaration, not a MatchExpr initializer. Its
+        // existing producer derivation raises a Slot obligation for all writers.
+        self.derived_argument_type(owner, instruction)
     }
 
     pub(super) fn derived_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
@@ -7595,11 +7626,95 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge(query.memo.len())?;
         if completes {
             self.budget.charge(1)?;
-            if decoder.is_empty_list_literal_expression(input.raw() as usize)? { return Ok(()); }
-            let source = self.need_context(decoder, input.raw() as usize)?.ok_or_else(|| IrVerifyError::new("captured pipeline input has no executable contract"))?;
+            let source_instruction = input.raw() as usize;
+            if decoder.is_empty_list_literal_expression(source_instruction)? { return Ok(()); }
+            let Some(source) = self.need_context(decoder, source_instruction)? else {
+                let missing = || IrVerifyError::new("captured pipeline input has no executable contract");
+                if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
+                // Generic lowering publishes even a bare input through a
+                // fresh temporary in a lazy value block. Authenticate that
+                // exact copy, not the arbitrary tail of an effectful block.
+                let owner = &self.index.owners[&decoder.owner];
+                let owns_child = |child: u32, parent: u32| {
+                    let child = child as usize;
+                    decoder.instruction_range.contains(&child)
+                        && owner.parent(child - decoder.instruction_range.start) == Some(parent as usize)
+                };
+                let (read, alias) = match decoder.expression_view(source_instruction)? {
+                    schema::ExprView::Param(_) => (input.raw(), None),
+                    schema::ExprView::ValueBlock { mut body, .. } if matches!(body.len(), 1 | 2) => {
+                        self.budget.charge(2 * body.len())?;
+                        let first = body.next().ok_or_else(missing)??.raw();
+                        let last = body.next().transpose()?.map(|statement| statement.raw());
+                        let tail = last.unwrap_or(first);
+                        if !owns_child(tail, input.raw()) { return Err(missing()); }
+                        let schema::StmtView::Value { value } = decoder.statement_view(tail as usize)? else { return Err(missing()); };
+                        let value = value.raw();
+                        if !owns_child(value, tail) { return Err(missing()); }
+                        if last.is_some() {
+                            if !owns_child(first, input.raw()) { return Err(missing()); }
+                            let schema::StmtView::Let { slot, value: initializer, annotation: None } = decoder.statement_view(first as usize)? else { return Err(missing()); };
+                            let initializer = initializer.raw();
+                            if !owns_child(initializer, first)
+                                || !matches!(decoder.expression_view(value as usize)?, schema::ExprView::Param(temp) if temp == slot)
+                            { return Err(missing()); }
+                            let binding = ProducerBinding::ScopedDeclaration(first as usize, slot);
+                            if owner.binding(self.store, decoder.owner, value as usize, slot)? != binding
+                                || owner.header_binding(self.store, decoder.owner, slot)?.is_some()
+                                || owner.storage_bindings.contains_key(&binding)
+                                || owner.writers.get(&binding).is_none_or(|writers| writers.as_slice() != [first as usize])
+                            { return Err(missing()); }
+                            (initializer, Some(value))
+                        } else { (value, None) }
+                    }
+                    _ => return Err(missing()),
+                };
+                let schema::ExprView::Param(slot) = decoder.expression_view(read as usize)? else { return Err(missing()); };
+                if owner.binding(self.store, decoder.owner, read as usize, slot)? != ProducerBinding::HeaderParameter(slot) {
+                    return Err(missing());
+                }
+                let scopes = self.index.scheme_scopes(self.store)?;
+                let Some((source @ super::SchemeType::Parameter(_), scope)) =
+                    super::scoped_expression_in_scope(self.store, decoder, read, &scopes.scopes, &mut self.budget)?
+                else { return Err(missing()); };
+                for instruction in [Some(input.raw()), alias].into_iter().flatten().filter(|&instruction| instruction != read) {
+                    let Some(actual) = super::scoped_expression_type(self.store, decoder, instruction, &scopes.scopes, &mut self.budget)?
+                    else { return Err(missing()); };
+                    if actual != source { return Err(missing()); }
+                }
+                // Use the same scoped iteration contract as generic body
+                // verification, rather than inventing a ground source type.
+                let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
+                if !iteration.policy.is_pipeline() { return Err(missing()); }
+                if !pulls[0].never {
+                    use crate::sema::schemes::IterationPolicy;
+                    // A stream's latent error domain is Error. A closed
+                    // narrower iteration bound can admit an outer Result
+                    // without admitting a stream. The outer Result is not
+                    // captured here, and an open bound proves no exclusion.
+                    let may_pull_error = match iteration.policy {
+                        IterationPolicy::PipelineInfallible => false,
+                        IterationPolicy::PipelineTransport => true,
+                        IterationPolicy::PipelinePropagates(bound) => {
+                            self.budget.charge_scheme_clone(&bound)?;
+                            match bound.closed_ground_type() {
+                                Some(bound) => super::body_type_matches(
+                                    &super::SchemeType::Ground(Type::Error),
+                                    &super::SchemeType::Ground(bound),
+                                    &mut self.budget,
+                                )?,
+                                None => true,
+                            }
+                        }
+                        _ => return Err(missing()),
+                    };
+                    if may_pull_error { errors.push(Type::Error); }
+                }
+                return Ok(());
+            };
             if matches!(source.unvalidated(), Type::Stream(_)) {
-                if !pulls[0].never && self.stream_may_propagate_error(decoder, StreamProducer::Value(input.raw() as usize))? { errors.push(Type::Error); }
-                self.expression(decoder.owner, input.raw() as usize, source, false);
+                if !pulls[0].never && self.stream_may_propagate_error(decoder, StreamProducer::Value(source_instruction))? { errors.push(Type::Error); }
+                self.expression(decoder.owner, source_instruction, source, false);
             }
         }
         Ok(())
@@ -10053,6 +10168,53 @@ if true {\n\
             let (derived, raised) = observed.borrow_mut().take().expect("the probe found the block-local match subject");
             assert_eq!(derived.as_deref(), Some(&expected));
             assert_eq!(raised.unwrap_or_default().iter().map(|ty| ty.as_ref().clone()).collect::<Vec<_>>(), vec![expected]);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn a_driver_generic_argument_raises_its_exact_block_local_writer_obligation() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let source = r#"
+pure identity(value) { value }
+if true {
+    var local = 1
+    local = 2
+    print (identity(local))
+}
+"#;
+            let program = super::super::super::noncompletion_tests::checked_program("driver-generic-local-proof.xsh", source);
+            let observed = Rc::new(Cell::new(false));
+            let sink = Rc::clone(&observed);
+            PROOF_PROBE.with(|probe| *probe.borrow_mut() = Some(Box::new(move |proof: &mut ProducerProof<'_>| {
+                for step in 0..proof.store.driver_steps.len() {
+                    let owner = driver_owner(step).unwrap();
+                    if !proof.index.owners.contains_key(&owner) { continue; }
+                    let decoder = proof.owner(owner)?;
+                    for instruction in decoder.instruction_range.clone() {
+                        if proof.store.call_instantiations.binary_search_by_key(&(instruction as u32), |call| call.instruction).is_err() { continue; }
+                        let mut args = match decoder.expression_view(instruction)? {
+                            schema::ExprView::Call { args, .. } | schema::ExprView::DirectPureCall { args, .. } => args,
+                            _ => continue,
+                        };
+                        let Some(argument) = args.next() else { continue; };
+                        let crate::runtime::eval::indexed::full::decode::CallArgView::Single(value) = argument? else { continue; };
+                        let read = value.raw() as usize;
+                        let schema::ExprView::Param(slot) = decoder.expression_view(read)? else { continue; };
+                        let binding = proof.binding(owner, read, slot)?;
+                        assert!(matches!(binding, ProducerBinding::ScopedDeclaration(_, _)));
+                        let writers = proof.index.owners[&owner].writers.get(&binding).expect("driver-local writer census");
+                        assert_eq!(writers.len(), 2, "declaration and the later assignment");
+                        assert!(proof.pending.iter().any(|obligation| matches!(obligation,
+                            Obligation::Slot(found_owner, found_binding, found_slot, expected)
+                                if *found_owner == owner && *found_binding == binding && *found_slot == slot && **expected == Type::Int
+                        )), "generic argument selection must require all writers of the exact lexical binding");
+                        sink.set(true);
+                    }
+                }
+                Ok(())
+            })));
+            super::super::super::FullVerifier::verify(&program).unwrap();
+            assert!(observed.get(), "the generic call bound to the driver-local variable");
         }).unwrap().join().unwrap();
     }
 

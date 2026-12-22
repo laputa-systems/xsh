@@ -38,7 +38,7 @@ jobs:
   changes:
     if: ${{ github.event.pull_request.draft != true }}
     name: Map the changed paths to job groups
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -65,7 +65,7 @@ jobs:
   reuse:
     if: github.event_name == 'push'
     name: Find a passing pull request run of this tree
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -83,7 +83,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh --
+          dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh --
           find "$GITHUB_REPOSITORY" .github/workflows/ci.yml test-tree
           --require 'Test on Ubuntu (rust)' --require 'Test on Ubuntu (native)'
           --require 'Build and audit the Lean formal project'
@@ -125,7 +125,25 @@ jobs:
           rm -f .work/ci/pull.status .work/ci/pull.status.tmp
           (
             status=0
-            timeout --kill-after=10s 180s docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null || status=$?
+            # The whole pull, including one retry of an observed transient
+            # blob failure, shares the original timeout and kill grace.
+            timeout --kill-after=10s 180s bash -c '
+              image=$1
+              log=$2
+              docker pull --platform linux/arm64 "$image" >"$log" 2>&1 && exit 0
+              first_status=$?
+              [ "$first_status" -eq 1 ] || exit "$first_status"
+              repository=${image#*/}
+              prefix="unknown: failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://${image%%/*}/v2/${repository%@*}/blobs/sha256:"
+              last=$(tail -n 1 "$log")
+              transient="^[0-9a-f]{64}: (500|502|503|504|520)([[:blank:]].*)?$"
+              if [[ "$last" != "$prefix"* ]] || ! [[ "${last#"$prefix"}" =~ $transient ]]; then
+                exit "$first_status"
+              fi
+              printf "\n%s\n" "Retrying the same pinned image after a transient registry blob error" >>"$log"
+              sleep 2 || exit "$?"
+              docker pull --platform linux/arm64 "$image" >>"$log" 2>&1
+            ' _ "$image" .work/ci/pull.log </dev/null || status=$?
             printf '%s\n' "$status" >.work/ci/pull.status.tmp
             mv .work/ci/pull.status.tmp .work/ci/pull.status
           ) >/dev/null 2>&1 </dev/null &
@@ -361,7 +379,7 @@ jobs:
     needs: [changes, reuse, build-lib, build-xsh, test-rust, test-native]
     if: ${{ always() && github.event.pull_request.draft != true }}
     name: Test on Ubuntu (${{ matrix.part }})
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -394,7 +412,7 @@ jobs:
           RUST_SHARDS: ${{ needs.test-rust.result }}
           NATIVE_SHARDS: ${{ needs.test-native.result }}
         run: >-
-          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_changes.xsh --
+          dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_changes.xsh --
           aggregate changes="$CHANGES" build-lib="$BUILD_LIB" build-xsh="$BUILD_XSH" test-rust="$RUST_SHARDS" test-native="$NATIVE_SHARDS"
 
       - uses: actions/download-artifact@v8.0.2
@@ -411,7 +429,7 @@ jobs:
 
       - name: Check that the shards ran every test once
         if: needs.reuse.outputs.run == '' && needs.changes.outputs.test == 'true'
-        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_shards.xsh -- verify "${{ matrix.part }}" .work/ci-plan .work/records/*
+        run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_shards.xsh -- verify "${{ matrix.part }}" .work/ci-plan .work/records/*
 
   test-x86_64-pilot:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.x86_64_pilot }}

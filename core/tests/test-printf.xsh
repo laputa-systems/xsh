@@ -69,6 +69,19 @@ test test_printf_preserves_output_bytes { |ctx|
   assert argument_escape.stdout == b"\xc2\x81"
 }
 
+test test_printf_string_fields_count_raw_bytes { |ctx|
+  for locale in ["C", "C.UTF-8"] {
+    let fields = printf_bytes_run(ctx, ["<%.1s>|<%4s>|<%-4.2s>|<%*.*s>", "中", "中", "中x", "-5", "2", "é🌍"], locale:)?
+    assert fields.status == 0
+    assert fields.stderr == b""
+    assert fields.stdout == b"<\xe4>|< \xe4\xb8\xad>|<\xe4\xb8  >|<\xc3\xa9   >"
+  }
+
+  let raw = b"\xff\xfex" as Path
+  let clipped = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/printf.xsh" -- "<%.*s>" 2 $raw
+  assert clipped == b"<\xff\xfe>"
+}
+
 test test_printf_flushes_stdout_and_reports_write_errors { |ctx|
   guard p"/dev/full".exists() else { test.skip("requires /dev/full"); return }
   let root = test.temp_dir(ctx, name: "printf-write-error")?

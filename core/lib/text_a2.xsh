@@ -354,7 +354,19 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
     } else {
       let unit = if by_bytes { {size: 1, width: if value == 0 { 0 } else { 1 }} } else { character(data, at) }
       at += unit.size
-      if value == 10 { column = 0; leading = true } else if value == 8 { if column > 0 { column -= 1 } } else if value == 9 { let next = next_stop(column, spec); column = if next < 0 { column + 1 } else { next } } else { column += unit.width; if value != 32 { leading = false } }
+      if value == 10 {
+        column = 0
+        leading = true
+      } else if value == 8 {
+        if column > 0 { column -= 1 }
+        leading = false
+      } else if value == 9 {
+        let next = next_stop(column, spec)
+        column = if next < 0 { column + 1 } else { next }
+      } else {
+        column += unit.width
+        if value != 32 { leading = false }
+      }
     }
   }
   bytes.concat([@out, data[held..]])

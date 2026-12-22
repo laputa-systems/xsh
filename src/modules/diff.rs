@@ -25,14 +25,13 @@ pub(crate) fn unified(
         .set_original_filename(patch_filename(&original, "original", span)?)
         .set_modified_filename(patch_filename(&modified, "modified", span)?);
     let patch = options.create_patch(&original_text, &modified_text);
+    let hunks = patch.hunks().len() as i64;
+    let text = if hunks == 0 { String::new() } else { patch.to_string() };
     Ok(Value::ok(Value::Record(
         crate::runtime::value::RecordMap::from([
-            (
-                Arc::from("files"),
-                Value::Int((!patch.hunks().is_empty()) as i64),
-            ),
-            (Arc::from("hunks"), Value::Int(patch.hunks().len() as i64)),
-            (Arc::from("text"), Value::Str(patch.to_string().into())),
+            (Arc::from("files"), Value::Int((hunks != 0) as i64)),
+            (Arc::from("hunks"), Value::Int(hunks)),
+            (Arc::from("text"), Value::Str(text.into())),
         ]),
     )))
 }

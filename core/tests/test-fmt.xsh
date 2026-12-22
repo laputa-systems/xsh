@@ -94,3 +94,14 @@ test test_fmt_goal_only_sets_width_ten_above_goal { |ctx|
     assert implicit == explicit
   }
 }
+
+test test_fmt_trims_horizontal_blank_paragraph_separators { |ctx|
+  let input = test.temp_file(ctx, name: "blank-paragraph-lines", contents: b"first row\n  \n\t\n \t \nsecond row\n  \r\n \t")?
+  let script = fp"{ctx.core_dir}/fmt.xsh"
+  for args in [[], ["-s"], ["-u"], ["-q"], ["-c"], ["-t"], ["-w20", "-g15"]] {
+    let output = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} $script -- @args $input
+    assert output.status.exited_with(0)
+    assert output.stdout == b"first row\n\n\n\nsecond row\n  \r\n\n"
+    assert output.stderr == b""
+  }
+}

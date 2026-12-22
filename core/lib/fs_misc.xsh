@@ -218,20 +218,27 @@ export pure size_value(raw: Str) -> Int? {
   value * multiplier
 }
 
-## Resolve a name with normal, existing, or missing component rules.
+pure absolute_bytes(parts: List[Bytes]) -> Bytes {
+  return b"/" when parts.is_empty()
+  bytes.concat(collect { for part in parts { yield b"/"; yield part } })
+}
+
+## Resolve Unix path bytes with normal, existing, or missing component rules.
 # Components must be resolved before processing .. in physical mode; symlink
 # targets are spliced into the remaining work and bounded to detect cycles.
-export proc canonical(name: Str, missing: Str, logical = false, strip = false) [fs, error] -> Result[Str, Error] {
-  return Err(FsMiscError.Invalid("No such file or directory")) when name == ""
-  var pending = name.split("/")
+export proc canonical_bytes(name: Bytes, missing: Str, logical = false, strip = false) [fs, error] -> Result[Bytes, Error] {
+  return Err(FsMiscError.Invalid("No such file or directory")) when name == b""
+  var pending = name.split(b"/")
   var parts = []
-  if ! name.starts_with("/") { parts = components(fs.cwd()?.display()) }
+  if ! name.starts_with(b"/") {
+    parts = collect { for part in fs.cwd()?.bytes().split(b"/") { yield part when part != b"" } }
+  }
   if logical {
     var normalized = []
     for part in parts.extend(pending) {
-      if part == ".." { if ! normalized.is_empty() { normalized = normalized[0..normalized.len() - 1] } } else if part != "." and part != "" { normalized += [part] }
+      if part == b".." { if ! normalized.is_empty() { normalized = normalized[0..normalized.len() - 1] } } else if part != b"." and part != b"" { normalized += [part] }
     }
-    if name.ends_with("/") or name.ends_with("/.") { normalized += ["."] }
+    if name.ends_with(b"/") or name.ends_with(b"/.") { normalized += [b"."] }
     pending = normalized
     parts = []
   }
@@ -239,21 +246,21 @@ export proc canonical(name: Str, missing: Str, logical = false, strip = false) [
   while ! pending.is_empty() {
     let part = pending[0]
     pending = pending[1..]
-    continue when part == "" or part == "."
-    if part == ".." {
+    continue when part == b"" or part == b"."
+    if part == b".." {
       if ! parts.is_empty() { parts = parts[0..parts.len() - 1] }
       continue
     }
-    let current = "/" + parts.extend([part]).join("/")
+    let current = absolute_bytes(parts.extend([part])) as Path
     if ! strip {
-      let metadata = fs.stat(fp"{current}", follow_symlinks: false)
+      let metadata = fs.stat(current, follow_symlinks: false)
       if let Ok(info) = metadata {
         if info.kind == "symlink" {
           links += 1
           return Err(FsMiscError.Invalid("Too many levels of symbolic links")) when links > 40
-          let target = fp"{current}".readlink()?.display()
-          if target.starts_with("/") { parts = [] }
-          pending = target.split("/").extend(pending)
+          let target = current.readlink()?.bytes()
+          if target.starts_with(b"/") { parts = [] }
+          pending = target.split(b"/").extend(pending)
           continue
         }
         return Err(FsMiscError.Invalid("Not a directory")) when ! pending.is_empty() and info.kind != "dir" and missing != "missing"
@@ -261,13 +268,18 @@ export proc canonical(name: Str, missing: Str, logical = false, strip = false) [
         return Err(failure) when missing == "existing" or (missing == "normal" and remaining_component(pending)) or (failure.errno != 2 and ! (missing == "missing" and failure.errno == 20))
       }
     } else if missing != "missing" {
-      let info = fs.stat(fp"{current}", follow_symlinks: true)
+      let info = fs.stat(current, follow_symlinks: true)
       if let Ok(found) = info { return Err(FsMiscError.Invalid("Not a directory")) when ! pending.is_empty() and found.kind != "dir" }
       if let Err(failure) = info { return Err(failure) when missing == "existing" or remaining_component(pending) or failure.errno != 2 }
     }
     parts += [part]
   }
-  Ok("/" + parts.join("/"))
+  absolute_bytes(parts)
+}
+
+## Resolve a UTF-8 path and require that its canonical name is also UTF-8.
+export proc canonical(name: Str, missing: Str, logical = false, strip = false) [fs, error] -> Result[Str, Error] {
+  canonical_bytes(bytes.from_text(name), missing, logical:, strip:)?.utf8()
 }
 
 ## Express a canonical target relative to a canonical directory.
@@ -302,8 +314,8 @@ export pure canonical_mode(args: List[Str], initial: Str) -> Str {
   mode
 }
 
-pure remaining_component(parts: List[Str]) -> Bool {
-  for part in parts { return true when part != "" }
+pure remaining_component(parts: List[Bytes]) -> Bool {
+  for part in parts { return true when part != b"" }
   false
 }
 
