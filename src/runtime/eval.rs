@@ -4094,6 +4094,8 @@ pub struct Evaluator {
     frame_scratch: crate::runtime::eval::lowered_run::indexed_run::explicit_run::FrameScratch,
     /// Test-only policy that requires executed instructions to have frame handlers.
     force_frames: bool,
+    #[cfg(test)]
+    canonical_root_map_admissions: Option<usize>,
     route_witness_sink: Option<route_witness::RouteWitnessSink>,
     route_witness_invocation: Option<route_witness::InvocationContext>,
     // Suspended process cursors keep signal checkpoints active between pulls.
@@ -4759,6 +4761,8 @@ impl Evaluator {
             force_frames: force_frames_from_marker(
                 std::env::var_os(FORCE_FRAMES_ENV).as_deref(),
             ),
+            #[cfg(test)]
+            canonical_root_map_admissions: None,
             route_witness_sink: None,
             route_witness_invocation: None,
             live_process_streams: 0,
@@ -5278,6 +5282,8 @@ impl Evaluator {
                 crate::runtime::eval::lowered_run::indexed_run::explicit_run::FrameScratch::default(
                 ),
             force_frames: shared.force_frames,
+            #[cfg(test)]
+            canonical_root_map_admissions: None,
             route_witness_sink: shared.route_witness_sink.clone(),
             route_witness_invocation: shared.route_witness_invocation.clone(),
             live_process_streams: 0,

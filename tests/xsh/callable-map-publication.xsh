@@ -62,7 +62,7 @@ MEASURE_REPORT
 measure(args[0] as Int, load_callback(Path(args[1])))
 """
 
-proc map_growth_profile(ctx: TestContext, name: Str, source: Str, expected: Str, extra = 0) [fs, process, error] {
+proc map_growth_profile(ctx: TestContext, name: Str, source: Str, expected: Str, extra = 0) {
   let dir = test.temp_dir(ctx, name: f"callable-map-{name}")?
   let factory = fp"{dir}/factory.xsh"
   factory.write(CALLBACK_FACTORY.replace("OFFSET", with: "101"))
@@ -129,6 +129,11 @@ let key = "right"
 let keyed = handlers[key]
 assert eager(8) == 409
 assert keyed(9) == 110
+assert "left" in handlers
+assert !("missing" in handlers)
+assert "left" in snapshot
+assert "during-rhs" in handlers
+assert !("during-rhs" in snapshot)
 proc select_key() -> Str {
   handlers["left"] = local
   "left"

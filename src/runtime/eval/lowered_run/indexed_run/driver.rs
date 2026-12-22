@@ -115,6 +115,23 @@ impl Evaluator {
                 RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity")
                     .with_span(call_span)
             })?;
+            // Exercise real checked driver instructions with the storage
+            // switch in internal tests only. Production still tracks values.
+            #[cfg(test)]
+            if self.canonical_root_map_admissions.is_some()
+                && slot.mutable
+                && slot.kind == LoweredType::Map
+                && let Some(Binding { value: LoweredValue::Map(_), revision, mutable: true }) =
+                    self.binding_values.get(identity)
+            {
+                crate::runtime::eval::RootBinding::track(
+                    &mut bindings, slot, identity, &self.binding_values, self.binding_keys_revision, *revision,
+                );
+                bindings[slot.slot].as_mut().expect("tracked canonical map slot").map_in_store = true;
+                slots[slot.slot] = LoweredValue::CanonicalMapSlot;
+                *self.canonical_root_map_admissions.as_mut().expect("canonical map test is running") += 1;
+                continue;
+            }
             let binding = self.binding_by_identity(identity).ok_or_else(|| {
                 RuntimeError::new(
                     "unknown-name",
@@ -609,6 +626,66 @@ impl Evaluator {
         Ok(snapshot)
     }
 
+    /// A predicate observes the map while keeping all stored callable owners
+    /// internal. Only its boolean result escapes.
+    pub(super) fn indexed_slot_contains(
+        &self, slots: &[LoweredValue], slot: usize, needle: &LoweredValue, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let value = if matches!(slots[slot], LoweredValue::CanonicalMapSlot) {
+            self.canonical_root_map(slots, slot, span)?
+        } else {
+            &slots[slot]
+        };
+        super::lowered_contains_value(value, needle, span)
+    }
+
+    pub(super) fn indexed_slot_equals(
+        &self, slots: &[LoweredValue], slot: usize, other: &LoweredValue, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let value = if matches!(slots[slot], LoweredValue::CanonicalMapSlot) {
+            self.canonical_root_map(slots, slot, span)?
+        } else {
+            &slots[slot]
+        };
+        Ok(crate::runtime::eval::lowered_values_semantically_equal(value, other))
+    }
+
+    /// A copied frame does not own the live root's locations. Resolve those
+    /// slots to value snapshots before they cross an asynchronous boundary.
+    pub(super) fn indexed_slots_for_escape<'s>(
+        &self, slots: &'s [LoweredValue], span: Span,
+    ) -> Result<std::borrow::Cow<'s, [LoweredValue]>, RuntimeError> {
+        let Some(first) = slots.iter().position(|value| matches!(value, LoweredValue::CanonicalMapSlot)) else {
+            return Ok(std::borrow::Cow::Borrowed(slots));
+        };
+        let mut snapshot = Vec::with_capacity(slots.len());
+        snapshot.extend_from_slice(&slots[..first]);
+        for (slot, value) in slots.iter().enumerate().skip(first) {
+            snapshot.push(if matches!(value, LoweredValue::CanonicalMapSlot) {
+                self.snapshot_canonical_map_slot(slots, slot, span)?
+            } else {
+                value.clone()
+            });
+        }
+        Ok(std::borrow::Cow::Owned(snapshot))
+    }
+
+    /// Use ordinary owned-slot assignment for an edit that the root map
+    /// transaction doesn't implement. This is a post-RHS read, not the
+    /// pre-argument snapshot of a receiver expression.
+    pub(super) fn materialize_map_slot_for_write(
+        &mut self, slots: &mut [LoweredValue], slot: usize, span: Span,
+    ) -> Result<(), RuntimeError> {
+        if !matches!(slots[slot], LoweredValue::CanonicalMapSlot) { return Ok(()); }
+        self.sync_indexed_root_slots(slots, span)?;
+        if !matches!(slots[slot], LoweredValue::CanonicalMapSlot) { return Ok(()); }
+        let value = self.snapshot_canonical_map_slot(slots, slot, span)?;
+        self.indexed_root_slots.as_mut().expect("canonical map frame")
+            .bindings[slot].as_mut().expect("canonical map binding").map_in_store = false;
+        slots[slot] = value;
+        Ok(())
+    }
+
     /// Commit one already context-checked map entry assignment to the live
     /// binding. Selector/RHS evaluation happens before entering this function.
     pub(super) fn commit_canonical_map_entry(
@@ -885,6 +962,7 @@ impl Evaluator {
             stored.value = slots[slot].clone();
             stored.revision = stored.revision.wrapping_add(1);
             binding.write_revision = stored.revision;
+            binding.map_in_store = false;
             if self.root_refresh_pending {
                 root.clear_fault(slot);
                 self.root_refresh_pending = !current || !root.faults.is_empty();
@@ -898,8 +976,16 @@ impl Evaluator {
         slots[slot] = value.clone();
         self.assign_binding_identity(&identity, value, span)?;
         let root = self.indexed_root_slots.as_mut().expect("assignment retains the driver frame");
-        root.bindings[slot].as_mut().expect("root slot was resolved").write_revision =
-            self.binding_values.get_index(handle).expect("assignment retains binding indices").1.revision;
+        let binding = root.bindings[slot].as_mut().expect("root slot was resolved");
+        let (_, entry) = self.binding_values.get_index(handle).expect("assignment retains binding indices");
+        binding.write_revision = entry.revision;
+        if binding.map_in_store {
+            if matches!(entry.value, LoweredValue::Map(_)) {
+                slots[slot] = LoweredValue::CanonicalMapSlot;
+            } else {
+                binding.map_in_store = false;
+            }
+        }
         root.clear_fault(slot);
         if current { root.scope_revision = self.scope_write_revision; }
         self.root_refresh_pending = !current || !root.faults.is_empty();

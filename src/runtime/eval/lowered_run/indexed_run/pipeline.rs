@@ -402,7 +402,13 @@ impl Evaluator {
         let next_item = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shared = self.lowered_shared_state();
         let symbols = execution.program().symbol_owner().clone();
-        let base_slots: Arc<[LoweredValue]> = Arc::from(slots);
+        let base_slots: Arc<[LoweredValue]> = match self.indexed_slots_for_escape(slots, span) {
+            Ok(values) => Arc::from(values),
+            Err(error) => {
+                self.profile_exit();
+                return Err(error);
+            }
+        };
         let call_stack = self.call_stack.clone();
         let profiling = self.profile.is_some();
         let wait_start = profiling.then(std::time::Instant::now);
@@ -859,7 +865,7 @@ impl Evaluator {
         let chunk_size = items.len().div_ceil(worker_count);
         let shared = self.lowered_shared_state();
         let symbols = execution.program().symbol_owner().clone();
-        let base_slots = slots.to_vec();
+        let base_slots = self.indexed_slots_for_escape(slots, span)?.into_owned();
         let call_stack = self.call_stack.clone();
         // Set once a chunk fails or leaves a control flow, so no worker starts
         // another item. Chunks are contiguous, so the earliest chunk that
@@ -1321,10 +1327,13 @@ impl Evaluator {
                 else {
                     unreachable!("parameter tag has a matching borrowed view")
                 };
-                slots.get(slot).map(Some).ok_or_else(|| {
-                    RuntimeError::new("indexed-ir", "field base slot is out of bounds")
-                        .with_span(span)
-                })
+                match slots.get(slot) {
+                    // The borrowed field-chain shortcut never exposes a root
+                    // location. The ordinary operand path owns a value first.
+                    Some(LoweredValue::CanonicalMapSlot) => Ok(None),
+                    Some(value) => Ok(Some(value)),
+                    None => Err(RuntimeError::new("indexed-ir", "field base slot is out of bounds").with_span(span)),
+                }
             }
             FullTag::ExprField => {
                 let ExprView::Field {
