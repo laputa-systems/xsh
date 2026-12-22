@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 568
+Next: 569
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,16 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-568 · P2 · The native syscall helper-count test intermittently times out on hosted Linux
+
+- **Area:** Tests, syscall tracing, Linux process ownership
+- **Where:** `dev/tests/test-performance-workloads.xsh::test_a_real_syscall_trace_counts_its_helpers` and `crates/xsht/src/cli/trace/syscall_trace.rs`
+- **Problem:** The native ARM64 case hit its existing 120 s deadline on [master](https://github.com/laputa-systems/xsh/actions/runs/51093028059/job/157770481799) (5,744 passed, 1 failed, 75 skipped) and again on [#1055, exact `2d6b80232`](https://github.com/laputa-systems/xsh/actions/runs/51162359026/job/158030784641) (6,219 passed, 1 failed, 42 skipped). The [next master run](https://github.com/laputa-systems/xsh/actions/runs/51095572314/job/157779969637) passed in 27 ms. The first timeout predates the capture-reaping change; [#1034](https://github.com/laputa-systems/xsh/actions/runs/51144215378/job/157953571777) passed the same case in 35 ms and [#1019](https://github.com/laputa-systems/xsh/actions/runs/51144951095/job/157959891186) in 21 ms. The fixture and tracer source were unchanged. The cause is unproven; the closed XSH-336 Rust test is a different fixture.
+- **Recommendation:** On a ptrace-enabled native Linux host, repeat the exact three-helper fixture under a bounded watchdog. On a timeout capture bounded fixture-owned evidence to distinguish a missing ptrace wait event, a stopped tracee, or a still-open output pipe. Keep the 120 s deadline, successful exit, complete ordered JSONL trace, exactly three helpers, and positive syscall count. No skip, timeout increase, or closure on a green retry alone.
+- **Owner:** Dot, XSH CI triage; evidence and coordination in [#1133](https://github.com/laputa-systems/xsh/issues/1133). The local sandbox denies `PTRACE_TRACEME`; a supported runner is needed for reproduction.
+- **Fix with:** root-cause
+- **Effort:** M
 
 ### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
 
