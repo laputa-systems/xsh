@@ -1843,7 +1843,7 @@ fn run_capture_stdio(
     } else {
         ChildStdio::Inherit
     };
-    let mut child = command_with_stdio(
+    let command = command_with_stdio(
         invocation,
         executable,
         ChildStdio::Inherit,
@@ -1851,9 +1851,15 @@ fn run_capture_stdio(
         stderr,
         ProcessGroupConfig::NewRoot,
         1 | if capture_stderr { 0 } else { 4 },
-    )?
-    .spawn()
-    .map_err(|error| map_exec_error(error, &invocation.target))?;
+    )?;
+    let mut launch_authority = invocation.timeout
+        .map(|_| begin_waitable_child_launch())
+        .transpose()
+        .map_err(map_wait_error)?;
+    let mut child = command.spawn()
+        .map_err(|error| map_exec_error(error, &invocation.target))?;
+    let identity = launch_authority.as_mut().map(|authority| authority.register(child.id(), false));
+    drop(launch_authority);
     let pid = Some(child.id());
     let group = ProcessGroup::from_child(&child);
     assign_child_to_process_group(&child, group);
@@ -1940,10 +1946,20 @@ fn run_capture_stdio(
         }
 
         if timeout_elapsed(deadline) {
-            group.kill();
-            let status = child.wait().map_err(map_wait_error)?;
-            let status = process_status(status, 0, &invocation.target, pid, child.usage());
-            return Err(RunError::new("timeout", "process timed out").with_status(status));
+            let identity = identity.as_ref().expect("timed capture has a child identity");
+            let mut error = RunError::new("timeout", "process timed out");
+            let mut consumed = false;
+            match terminate_stream_child(group, identity, &mut consumed, false) {
+                Ok(Some((status, usage))) => {
+                    error = error.with_status(process_status(status, 0, &invocation.target, pid, usage));
+                }
+                Ok(None) => {}
+                Err(cleanup) => error = with_cleanup_error(error, cleanup),
+            }
+            if !consumed && let Err(cleanup) = finish_stream_reap(identity) {
+                error = with_cleanup_error(error, cleanup);
+            }
+            return Err(error);
         }
 
         if !capture_limit_hit {
