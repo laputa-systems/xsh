@@ -12110,6 +12110,7 @@ impl<'a> FullDecoder<'a> {
             return Ok(());
         }
         let writers = self.temporary_slot_writers(&temporaries)?;
+        let mut module_field_budget = None;
         let mut pattern_bound = BTreeMap::new();
         for slot in self.store.driver_slots[slots]
             .iter()
@@ -12174,18 +12175,16 @@ impl<'a> FullDecoder<'a> {
                 let actual = match self.expression_checked_type_id(initializer)? {
                     Some(type_id) => Some(self.semantic_type(type_id)?),
                     None => self.derive_checked_expression_type(initializer)?,
-                }
-                .ok_or_else(|| {
-                    IrVerifyError::new(
-                        "temporary module receiver has no checked source type",
-                    )
-                })?;
-                if actual == source {
-                    Ok(())
-                } else {
-                    Err(IrVerifyError::new(
+                };
+                match actual {
+                    Some(actual) if actual == source => Ok(()),
+                    Some(_) => Err(IrVerifyError::new(
                         "temporary module receiver differs from its exact source type",
-                    ))
+                    )),
+                    None if self.prove_local_optional_module_field(initializer, &source, &writers, &mut module_field_budget)? => Ok(()),
+                    None => return Err(IrVerifyError::new(
+                        "temporary module receiver has no checked source type",
+                    )),
                 }
             } else {
                 self.checked_expression_matches_type(initializer, &source)
@@ -12226,6 +12225,109 @@ impl<'a> FullDecoder<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A module field of a mutated local record needs evidence from each
+    /// physical writer, not just the record or optional storage annotation.
+    fn prove_local_optional_module_field(
+        &self, instruction: usize, expected: &Type,
+        writers: &BTreeMap<usize, TemporarySlotWriters>,
+        budget: &mut Option<verify_schemes::SchemeInstantiationBudget>,
+    ) -> Result<bool, IrVerifyError> {
+        let Type::Optional(module) = expected else { return Ok(false) };
+        if !matches!(module.as_ref(), Type::Module(_)) { return Ok(false); }
+        let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false) };
+        let schema::ExprView::Param(mut slot) = self.expression_view(base.raw() as usize)? else { return Ok(false) };
+        let budget = budget.get_or_insert_with(|| verify_schemes::SchemeInstantiationBudget::new(self.store));
+        let mut seen = BTreeSet::new();
+        'aliases: for _ in 0..Self::BINDING_PATH_STEP_LIMIT {
+            budget.charge(1)?;
+            if !seen.insert(slot) { return Ok(false); }
+            let Some(sources) = writers.get(&slot) else { return Ok(false) };
+            if !sources.initializers.is_empty() || !sources.pattern_matches.is_empty() || sources.condition_declarations != 0 {
+                return Ok(false);
+            }
+            let Some(type_id) = self.driver_temporary_slot_type(slot)? else { return Ok(false) };
+            let record = self.semantic_type(type_id)?;
+            let Type::Record(fields) = &record else { return Ok(false) };
+            if fields.get(&name) != Some(expected) { return Ok(false); }
+            let mut declaration = None;
+            let mut accounted = 0;
+            for statement in self.instruction_range.clone() {
+                budget.charge(1)?;
+                if self.store.tags[statement].kind() != schema::InstructionKind::Stmt { continue; }
+                let (writes, _, _) = self.visit_statement_written_slots(statement,
+                    &mut |amount| budget.charge(amount), &mut |written| Ok(written == slot))?;
+                if !writes { continue; }
+                accounted += 1;
+                match self.statement_view(statement)? {
+                    schema::StmtView::Let { slot: written, value, .. } if written == slot => {
+                        if declaration.replace(value.raw() as usize).is_some() { return Ok(false); }
+                    }
+                    schema::StmtView::AssignField { slot: written, field, op: crate::syntax::node::AssignOp::Set, value, .. }
+                        if written == slot && fields.contains_key(&field) =>
+                    {
+                        if field == name && !self.prove_optional_module_field_value(value.raw() as usize, module, budget)? {
+                            return Ok(false);
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            if accounted != sources.other { return Ok(false); }
+            let Some(mut value) = declaration else { return Ok(false) };
+            for _ in 0..Self::BINDING_PATH_STEP_LIMIT {
+                budget.charge(1)?;
+                if !self.instruction_range.contains(&value) { return Ok(false); }
+                match self.expression_view(value)? {
+                    schema::ExprView::Param(source) => {
+                        slot = source;
+                        continue 'aliases;
+                    }
+                    schema::ExprView::CheckedValue { value: inner, check: ValueCheckView::Ground(check), .. }
+                        if check.schema.is_none() && check.ty.materialize()? == record =>
+                    { value = inner.raw() as usize; }
+                    schema::ExprView::CheckedValue { value: inner, check: ValueCheckView::RecordConstructor(_), .. } => {
+                        value = inner.raw() as usize;
+                    }
+                    schema::ExprView::Record(mut entries) => {
+                        budget.charge(entries.len())?;
+                        let mut selected = None;
+                        for entry in self.checked_record_entries(&mut entries)? {
+                            match entry {
+                                CheckedRecordEntry::Field(field, child) if field == name => {
+                                    if selected.replace(child).is_some() { return Ok(false); }
+                                }
+                                CheckedRecordEntry::Field(..) => {}
+                                CheckedRecordEntry::Spread(_) => return Ok(false),
+                            }
+                        }
+                        let Some(selected) = selected else { return Ok(false) };
+                        return self.prove_optional_module_field_value(selected, module, budget);
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            return Ok(false);
+        }
+        Ok(false)
+    }
+
+    fn prove_optional_module_field_value(
+        &self, instruction: usize, module: &Type,
+        budget: &mut verify_schemes::SchemeInstantiationBudget,
+    ) -> Result<bool, IrVerifyError> {
+        budget.charge(1)?;
+        if !self.instruction_range.contains(&instruction) { return Ok(false); }
+        match self.expression_view(instruction)? {
+            schema::ExprView::Null => Ok(true),
+            schema::ExprView::Param(slot) if self.driver_temporary_slot_type(slot)?.is_none() => {
+                let Some(ty) = self.checked_slot_type(slot)? else { return Ok(false) };
+                let ty = self.semantic_type(ty)?;
+                Ok(&ty == module)
+            }
+            _ => Ok(false),
+        }
     }
 
     fn module_pattern_subject(&self, instruction: usize) -> Result<usize, IrVerifyError> {
