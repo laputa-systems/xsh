@@ -148,13 +148,20 @@ test test_profile_warm_dynamic_module_omits_check_phase { |ctx|
 }
 
 type DenseModuleBytes = {check: Int, lower: Int}
-proc dense_module_prepare_bytes(ctx: TestContext, count: Int, body: Str) -> Result[DenseModuleBytes] {
+proc dense_module_prepare_bytes(ctx: TestContext, count: Int, body: Str, captures = false) -> Result[DenseModuleBytes] {
   let root = test.temp_dir(ctx)?
-  let globals = [f"let bump_{i} = {i}\n" for i in range(count)].join("")
+  let globals = [
+    if captures and i > 0 {
+      f"let bump_{i} = bump_{i - 1} + 1\n"
+    } else {
+      f"let bump_{i} = {i}\n"
+    }
+    for i in range(count)
+  ].join("")
   let functions = [
     f"## Compute an amount.\nexport proc case_{i}(input: Int) [] -> Int {{\n" +
       "  let items = [input + offset for offset in [0, 1, 2, 3]]\n" + body +
-      f"\n  let row = {{value: total + {i}}}\n  row.value\n}}\n"
+      f"\n  let row = {{value: total + {if captures { f"bump_{i}" } else { f"{i}" }}}}\n  row.value\n}}\n"
     for i in range(count)
   ].join("")
   fp"{root}/large.xsh".write("##! Generated compound procedures.\n" + globals + functions)
@@ -191,4 +198,53 @@ test test_dense_module_preparation_allocation_traffic_scales_with_declarations {
     assert large.check < small.check * 6, f"checker allocation bytes: 128={small.check}, 512={large.check}"
     assert large.lower < small.lower * 6, f"lowering allocation bytes: 128={small.lower}, 512={large.lower}"
   }
+}
+
+test test_dense_read_selected_layout_allocation_traffic_scales { |ctx|
+  let body = "  var total = 0\n  for item in items { total += item }"
+  let small = dense_module_prepare_bytes(ctx, 128, body, captures: true)?
+  let large = dense_module_prepare_bytes(ctx, 512, body, captures: true)?
+  assert large.lower < small.lower * 6, f"lowering allocation bytes with captures: 128={small.lower}, 512={large.lower}"
+}
+
+test test_module_capture_layout_keeps_source_order_and_binding_identity { |ctx|
+  let root = test.temp_dir(ctx)?
+  fp"{root}/xsht-config.ini".write("module_path = .\n")
+  fp"{root}/choice.xsh".write(r"""##! Captured module bindings.
+pure seed(v: Int) -> Int { v }
+let bias = seed(7)
+let initial = bias - 4
+let {offset, unit} = {offset: 2, unit: 1}
+pure use_default(value = bias + unit) -> Int { value }
+pure recursive(depth: Int) -> Int {
+  if depth == 0 {
+    offset
+  } else {
+    let offset = unit
+    recursive(depth - 1) + offset
+  }
+}
+pure carry(value) { {value: value, initial: initial} }
+## Uses immutable captures in defaults and recursive bodies.
+export proc step() [] -> Int {
+  let report = carry(recursive(3))
+  use_default() + report.initial + report.value
+}
+""")
+  let dynamic = fp"{root}/dynamic.xsh"
+  dynamic.write(r"""type Choice = module { export proc step() [] -> Int }
+let selected = module.load(p"choice.xsh")?.require(Choice)?
+print (selected.step())
+print (selected.step())
+""")
+  let static_script = fp"{root}/static.xsh"
+  static_script.write(r"""use choice
+const bias = 30
+var counter = 40
+let before = counter
+counter = 50
+print (choice.step()) (choice.step()) $before $counter $bias
+""")
+  assert collect_profile(ctx, root, root, dynamic, "off")?.stdout == b"16\n16\n"
+  assert collect_profile(ctx, root, root, static_script, "off")?.stdout == b"16 16 40 50 30\n"
 }

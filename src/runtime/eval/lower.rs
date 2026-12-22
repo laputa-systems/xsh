@@ -26,9 +26,10 @@ use crate::syntax::node::{
     parse_command_word_reference,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -891,7 +892,6 @@ pub(super) fn lower_compact_function_units_into(
     // cursor per module produces every function's prefix in a single pass. A
     // fresh scan per function would make preparation quadratic in a module's
     // size.
-    let global_bindings = global_bindings_by_namespace(declarations, index.defs.iter().map(|function| function.namespace));
     // These probes lower one fixed root. An import owner is unchanged across
     // function units: the key already includes the requesting namespace.
     let pass_memo = Rc::new(RefCell::new(LoweringPassMemo::default()));
@@ -947,7 +947,7 @@ pub(super) fn lower_compact_function_units_into(
             stdlib_linkage,
             function_defs: Rc::clone(&function_defs),
             scratch: Rc::clone(&scratch),
-            global_bindings: Some(&global_bindings),
+            global_bindings: None,
             pass_memo: Rc::clone(&pass_memo),
         };
         let (scc_member_count, scc_group) = index.scc_metadata(&function);
@@ -1039,15 +1039,17 @@ fn clear_function_scratch(scratch: &mut BuildScratch) {
     guard_sites.clear();
 }
 
-type GlobalBindingIndex<'a> = FxHashMap<Option<Name>, Vec<(&'a BindingId, &'a crate::sema::check::BindingDeclaration)>>;
+type GlobalBindingIndex = FxHashMap<Option<Name>, FxHashMap<Name, SmallVec<[BindingId; 1]>>>;
 
-fn global_bindings_by_namespace<'a>(declarations: &'a CompactDeclOutput, namespaces: impl IntoIterator<Item = Option<Name>>) -> GlobalBindingIndex<'a> {
-    let mut global_bindings: GlobalBindingIndex<'a> = namespaces.into_iter().map(|namespace| (namespace, Vec::new())).collect();
-    for (id, declaration) in &declarations.bodies.resolved_bindings.declarations {
-        if *id == BindingId::args() {
-            for bindings in global_bindings.values_mut() { bindings.push((id, declaration)); }
+fn global_bindings_by_namespace(declarations: &CompactDeclOutput, namespaces: impl IntoIterator<Item = Option<Name>>) -> GlobalBindingIndex {
+    let mut global_bindings: GlobalBindingIndex = namespaces.into_iter().map(|namespace| (namespace, FxHashMap::default())).collect();
+    for (&id, declaration) in &declarations.bodies.resolved_bindings.declarations {
+        if id == BindingId::args() {
+            for bindings in global_bindings.values_mut() {
+                bindings.entry(declaration.name).or_default().push(id);
+            }
         } else if declaration.global && let Some(bindings) = global_bindings.get_mut(&declaration.namespace) {
-            bindings.push((id, declaration));
+            bindings.entry(declaration.name).or_default().push(id);
         }
     }
     global_bindings
@@ -1225,7 +1227,9 @@ impl CompactTopLevelPrefix {
             if compact_stmt_contains_function_def(recorder.program, stmt, function_id) {
                 break;
             }
-            recorder.record_top_level_binding(stmt, &mut self.known);
+            recorder.record_top_level_binding(stmt, &mut |name, binding| {
+                self.known.insert(name, binding);
+            });
             self.position += 1;
         }
     }
@@ -1756,6 +1760,33 @@ fn collect_compact_function_def(
     }
 }
 
+/// One program's source-order layout prefix. Mutable slots remain present even
+/// if the read index does not mention them (for example a write-only statement).
+struct TopLevelLayout {
+    bindings: FxHashMap<Name, LoweredTopLevelBinding>,
+    always_slots: BTreeSet<Name>,
+}
+
+impl TopLevelLayout {
+    fn new(bindings: FxHashMap<Name, LoweredTopLevelBinding>) -> Self {
+        let always_slots = bindings.iter().filter_map(|(&name, binding)| Self::always_slot(binding).then_some(name)).collect();
+        Self { bindings, always_slots }
+    }
+
+    fn always_slot(binding: &LoweredTopLevelBinding) -> bool {
+        binding.slot && (binding.mutable || binding.binding_identity.is_none())
+    }
+
+    fn insert(&mut self, name: Name, binding: LoweredTopLevelBinding) {
+        if Self::always_slot(&binding) {
+            self.always_slots.insert(name);
+        } else {
+            self.always_slots.remove(&name);
+        }
+        self.bindings.insert(name, binding);
+    }
+}
+
 struct CompactLowerConstructProbe<'a, 'defs> {
     program: &'a ArenaProgram,
     scope: Rc<CompactRootScope<'a>>,
@@ -1778,7 +1809,7 @@ struct CompactLowerConstructProbe<'a, 'defs> {
     /// rebuilding it per function makes preparation quadratic in program size.
     function_defs: Rc<RefCell<Option<Rc<CompactFunctionIndex>>>>,
     scratch: Rc<RefCell<BuildScratch>>,
-    global_bindings: Option<&'a FxHashMap<Option<Name>, Vec<(&'a BindingId, &'a crate::sema::check::BindingDeclaration)>>>,
+    global_bindings: Option<&'a GlobalBindingIndex>,
     pass_memo: Rc<RefCell<LoweringPassMemo>>,
 }
 
@@ -2665,7 +2696,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let mut known = top_level_known_with_runtime_bindings(self.script_arguments_type());
         self.attach_runtime_bindings(&mut known);
         for stmt in statements {
-            self.record_top_level_binding(*stmt, &mut known);
+            self.record_top_level_binding(*stmt, &mut |name, binding| {
+                known.insert(name, binding);
+            });
         }
         known
     }
@@ -2686,47 +2719,48 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         ty
     }
 
-    fn append_immutable_top_level_captures(&self, slots: &mut SlotScope, reads: Option<&std::collections::BTreeSet<BindingId>>, within: Span) -> LoweredTopLevelSlots {
-        let indexed = self.global_bindings.and_then(|bindings| bindings.get(&self.current_namespace));
-        let mut bindings = indexed.into_iter().flatten().copied()
-            .chain(indexed.is_none().then(|| self.bodies.resolved_bindings.declarations.iter()).into_iter().flatten())
-            .filter(|(id, declaration)| {
-                (**id == BindingId::args() || (declaration.global && declaration.namespace == self.current_namespace)) && reads.is_none_or(|reads| reads.contains(id))
-                    && slots.resolve_binding(**id).is_none()
-                    && !self.declarations.prepared_constants.binding_values.contains_key(id)
-                    && !matches!(declaration.kind, BindingKind::Module(module) if self.scope.needs_no_module_binding(module))
-            })
-            .filter_map(|(&id, declaration)| {
-                let binding = self.top_level_known.get(&declaration.name)?;
-                if binding
-                    .binding_identity
-                    .is_none_or(|identity| identity.id != id)
-                {
-                    return None;
-                }
-                let checked_type = binding.checked.clone().map(|ty| self.canonicalize_checked_type(ty));
-                if id == BindingId::args() && checked_type.is_none() {
-                    return None;
-                }
-                binding.slot.then_some((
-                    id,
-                    declaration.name,
-                    binding.kind,
-                    binding.mutable,
-                    self.binding_identity(id)?,
-                    checked_type,
-                ))
-            })
-            .collect::<Vec<_>>();
+    fn append_immutable_top_level_captures(&self, slots: &mut SlotScope, reads: &BTreeSet<BindingId>, within: Span) -> LoweredTopLevelSlots {
+        let declarations = &self.bodies.resolved_bindings.declarations;
+        let mut bindings = reads.iter().filter_map(|&id| {
+            let declaration = declarations.get(&id)?;
+            if (id != BindingId::args() && (!declaration.global || declaration.namespace != self.current_namespace))
+                || slots.resolve_binding(id).is_some()
+                || self.declarations.prepared_constants.binding_values.contains_key(&id)
+                || matches!(declaration.kind, BindingKind::Module(module) if self.scope.needs_no_module_binding(module))
+            {
+                return None;
+            }
+            let binding = self.top_level_known.get(&declaration.name)?;
+            if binding
+                .binding_identity
+                .is_none_or(|identity| identity.id != id)
+            {
+                return None;
+            }
+            let checked_type = binding.checked.clone().map(|ty| self.canonicalize_checked_type(ty));
+            if id == BindingId::args() && checked_type.is_none() {
+                return None;
+            }
+            binding.slot.then_some((
+                id,
+                declaration.name,
+                binding.kind,
+                binding.mutable,
+                self.binding_identity(id)?,
+                checked_type,
+            ))
+        })
+        .collect::<Vec<_>>();
         bindings.sort_unstable_by_key(|(_, name, _, _, _, _)| *name);
         let mut captures: LoweredTopLevelSlots = Default::default();
         for (binding, name, kind, mutable, binding_identity, checked_type) in bindings {
             let slot = slots.reserve("captured global");
             slots.bind_source_at(binding, name, slot, checked_type.clone());
-            let use_span = self.bodies.binding_reads.expressions_reading(binding).iter()
-                .map(|&(span, _)| span)
-                .filter(|span| span.source_id == within.source_id && span.start() >= within.start() && span.end() <= within.end())
-                .min_by_key(|span| span.start());
+            let uses = self.bodies.binding_reads.expressions_reading(binding);
+            let first = uses.partition_point(|(span, _)| *span < Span::at(within.source_id, within.start()));
+            let use_span = uses[first..].iter().map(|&(span, _)| span)
+                .take_while(|span| span.source_id == within.source_id && span.start() <= within.end())
+                .find(|span| span.end() <= within.end());
             captures.push(LoweredTopLevelSlot {
                 name,
                 slot,
@@ -2746,8 +2780,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn lower_program_statements(&mut self, statements: &[StmtId]) -> ProgramBuild {
-        let mut known = top_level_known_with_runtime_bindings(self.script_arguments_type());
-        self.attach_runtime_bindings(&mut known);
+        let mut bindings = top_level_known_with_runtime_bindings(self.script_arguments_type());
+        self.attach_runtime_bindings(&mut bindings);
+        let mut layout = TopLevelLayout::new(bindings);
         let mut lowered = ProgramBuild {
             statements: Vec::with_capacity(statements.len()),
             scratch: self.scratch.clone(),
@@ -2761,7 +2796,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let mut item = if super::compact_should_skip_auto_main_stmt(self.program, statements, index, automatic_main) {
                 None
             } else {
-                self.lower_top_level_stmt(*stmt, &known)
+                self.lower_top_level_stmt(*stmt, &layout)
             };
             if self.output.blocker_events != blockers_before {
                 item = None;
@@ -2774,7 +2809,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.record_top_level_blocker_detail(*stmt, blocker);
             }
             lowered.statements.push(item);
-            self.record_top_level_binding(*stmt, &mut known);
+            self.record_top_level_binding(*stmt, &mut |name, binding| layout.insert(name, binding));
         }
         lowered
     }
@@ -3200,22 +3235,21 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         for _ in &params {
             slots.reserve("parameter");
         }
-        let ground_reads = scheme_body_facts.is_none().then(|| {
+        let mut ground_reads;
+        let capture_reads = if let Some(facts) = scheme_body_facts.as_ref() {
+            facts.read_bindings()
+        } else {
             let reads = &self.bodies.binding_reads;
-            let mut bindings = reads.read_within(body_span).collect::<std::collections::BTreeSet<_>>();
-            bindings.insert(BindingId::args());
+            ground_reads = reads.read_within(body_span).collect::<BTreeSet<_>>();
+            ground_reads.insert(BindingId::args());
             for param in self.program.arena.params(def.params) {
                 if let Some(default) = param.default {
-                    bindings.extend(reads.read_within(self.program.arena.expr_span(default)));
+                    ground_reads.extend(reads.read_within(self.program.arena.expr_span(default)));
                 }
             }
-            bindings
-        });
-        let captures = self.append_immutable_top_level_captures(
-            &mut slots,
-            scheme_body_facts.as_ref().map(|facts| facts.read_bindings()).or(ground_reads.as_ref()),
-            body_span,
-        );
+            &ground_reads
+        };
+        let captures = self.append_immutable_top_level_captures(&mut slots, capture_reads, body_span);
         let blockers_before = self.output.blocker_events;
         let mut default_prefix = Vec::new();
         let mut scheme_default_types = BTreeMap::new();
@@ -6566,13 +6600,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn lower_top_level_stmt(
         &mut self,
         id: StmtId,
-        known: &FxHashMap<Name, LoweredTopLevelBinding>,
+        layout: &TopLevelLayout,
     ) -> Option<BuildTopStmtId> {
+        let known = &layout.bindings;
         match self.program.arena.stmt_kind(id) {
             ArenaStmtKind::Export(inner)
             | ArenaStmtKind::Sugar {
                 expansion: inner, ..
-            } => self.lower_top_level_stmt(inner, known),
+            } => self.lower_top_level_stmt(inner, layout),
             ArenaStmtKind::Use(use_id) => {
                 let use_stmt = self.program.arena.use_stmt(use_id);
                 let key = use_stmt.resolved.clone()?;
@@ -6673,7 +6708,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 if let ArenaBindingTargetKind::Record { .. } =
                     self.program.arena.binding_target(target).kind
                 {
-                    let mut slots = self.top_level_slots(id, known);
+                    let mut slots = self.top_level_slots(id, layout);
                     let checked = self.top_level_binding_checked_type(ty, value);
                     let binding_identities = self
                         .binding_identities_for_target(target)
@@ -6743,7 +6778,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let target = simple_binding_target(self.program, target)?;
                 if is_discard_name(target) {
-                    let mut slots = self.top_level_slots(id, known);
+                    let mut slots = self.top_level_slots(id, layout);
                     let value = self.lower_expr(value, &mut slots, None, None)?;
                     return Some(self.lowered_top_level_stmt(BuildTopKind::Discard {
                             value,
@@ -6774,7 +6809,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     None => (None, None, None),
                 };
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let checked = self.lower_binding_checked_type(annotation, value);
                 let value = if self.is_empty_record_in_map_context(value, annotation) {
                     push_build_row!(self, expr, BuildExprRow::EmptyMap)
@@ -6830,7 +6865,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             } => {
                 let target = simple_binding_target(self.program, target)?;
                 if is_discard_name(target) {
-                    let mut slots = self.top_level_slots(id, known);
+                    let mut slots = self.top_level_slots(id, layout);
                     let value = self.lower_run_binding_value(run, &mut slots, None, None)?;
                     return Some(self.lowered_top_level_stmt(BuildTopKind::Discard {
                             value,
@@ -6860,7 +6895,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     None => (None, None, None),
                 };
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let value = self.lower_run_binding_value(run, &mut slots, None, None)?;
                 Some(self.lowered_top_level_stmt(BuildTopKind::Let {
                         target,
@@ -6892,7 +6927,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     {
                         return None;
                     }
-                    let mut slots = self.top_level_slots(id, known);
+                    let mut slots = self.top_level_slots(id, layout);
                     let lowered = self.lower_stmt_with_blocker_guard(id, &mut slots, None, None)?;
                     return Some(self.lowered_top_level_stmt(BuildTopKind::Stmt(lowered),
                         known,
@@ -6905,14 +6940,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         .as_ref()
                         .is_some_and(Type::has_unsigned_constraint)
                 }) {
-                    let mut slots = self.top_level_slots(id, known);
+                    let mut slots = self.top_level_slots(id, layout);
                     let lowered = self.lower_stmt_with_blocker_guard(id, &mut slots, None, None)?;
                     return Some(self.lowered_top_level_stmt(BuildTopKind::Stmt(lowered),
                         known,
                         slots,
                     ));
                 }
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let value = match value {
                     ArenaExprOrRun::Expr(expr) => self.lower_expr(expr, &mut slots, None, None)?,
                     ArenaExprOrRun::Run(run) => {
@@ -6937,7 +6972,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ))
             }
             ArenaStmtKind::Guard { target, .. } => {
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let outer = slots.indices.clone();
                 let span = self.program.arena.stmt_span(id);
                 let guard = self.lower_stmt_with_blocker_guard(id, &mut slots, None, None)?;
@@ -6998,7 +7033,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             | ArenaStmtKind::Match { .. }
             | ArenaStmtKind::Loop { .. }
             => {
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let lowered = self.lower_stmt_with_blocker_guard(id, &mut slots, None, None)?;
                 Some(self.lowered_top_level_stmt(BuildTopKind::Stmt(lowered),
                     known,
@@ -7006,7 +7041,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ))
             }
             ArenaStmtKind::Command(command) => {
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let lowered = self
                     .lower_print_stmt(command, &mut slots, None, None)
                     .or_else(|| self.lower_run_stmt(command, &mut slots, None, None))?;
@@ -7017,20 +7052,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ))
             }
             ArenaStmtKind::Expr(value) => {
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let value = self.lower_expr(value, &mut slots, None, None)?;
                 let kind = BuildTopKind::Expr(value);
                 Some(self.lowered_top_level_stmt(kind, known, slots))
             }
             ArenaStmtKind::Exit(status) => {
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let span = self.program.arena.stmt_span(id);
                 let value = self.lower_exit(status, span, &mut slots, None, None)?;
                 let kind = BuildTopKind::Expr(value);
                 Some(self.lowered_top_level_stmt(kind, known, slots))
             }
             ArenaStmtKind::Defer(ArenaExprOrRun::Expr(value), trigger) => {
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let value = self.lower_deferred_expr(value, &mut slots, None, None)?;
                 Some(self.lowered_top_level_stmt(BuildTopKind::Defer {
                         value,
@@ -7042,7 +7077,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ))
             }
             ArenaStmtKind::Defer(ArenaExprOrRun::Run(run), trigger) => {
-                let mut slots = self.top_level_slots(id, known);
+                let mut slots = self.top_level_slots(id, layout);
                 let value = self.lower_run_binding_value(run, &mut slots, None, None)?;
                 Some(self.lowered_top_level_stmt(BuildTopKind::Defer {
                         value,
@@ -7055,7 +7090,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaStmtKind::SignalHook(hook_id) => {
                 let hook = self.program.arena.signal_hook(hook_id);
-                let mut slot_scope = self.top_level_slots(id, known);
+                let mut slot_scope = self.top_level_slots(id, layout);
                 let body = self.lower_block(hook.body, &mut slot_scope, None, None)?;
                 let slot_count = slot_scope.count();
                 let hook_slots: Vec<LoweredTopLevelSlot> = known
@@ -7103,13 +7138,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn record_top_level_binding(
         &self,
         id: StmtId,
-        known: &mut FxHashMap<Name, LoweredTopLevelBinding>,
+        insert: &mut impl FnMut(Name, LoweredTopLevelBinding),
     ) {
         let kind = self.program.arena.stmt_kind(id);
         match kind {
             // `export let X = …` inside a module makes `X` a module-scope binding
             // that the module's functions may capture; record the inner binding.
-            ArenaStmtKind::Export(inner) => self.record_top_level_binding(inner, known),
+            ArenaStmtKind::Export(inner) => self.record_top_level_binding(inner, insert),
             ArenaStmtKind::Use(use_id) => {
                 let use_stmt = self.program.arena.use_stmt(use_id);
                 let Some(resolved) = use_stmt.resolved.as_ref() else {
@@ -7118,7 +7153,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let Some(namespace) = compact_use_import_namespace(self.program, use_id) else {
                     return;
                 };
-                known.insert(
+                insert(
                     namespace,
                     LoweredTopLevelBinding {
                         kind: LoweredType::Module,
@@ -7163,7 +7198,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             .as_ref()
                             .and_then(lowered_checked_type)
                             .unwrap_or(LoweredType::Any);
-                        known.insert(
+                        insert(
                             name,
                             LoweredTopLevelBinding {
                                 kind,
@@ -7183,7 +7218,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return;
                 };
                 if !is_discard_name(name) {
-                    known.insert(name, self.top_level_binding(id, ty, mutable));
+                    insert(name, self.top_level_binding(id, ty, mutable));
                 }
             }
             ArenaStmtKind::Guard {
@@ -7212,7 +7247,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         .as_ref()
                         .and_then(lowered_checked_type)
                         .unwrap_or(LoweredType::Any);
-                    known.insert(
+                    insert(
                         name,
                         LoweredTopLevelBinding {
                             kind,
@@ -10222,45 +10257,65 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         needs
     }
 
-    fn top_level_slots(
-        &self,
-        statement: StmtId,
-        known: &FxHashMap<Name, LoweredTopLevelBinding>,
-    ) -> SlotScope {
+    fn top_level_slots(&self, statement: StmtId, layout: &TopLevelLayout) -> SlotScope {
         let node = self.program.arena.stmt(statement);
-        let bindings = &self.bodies.resolved_bindings;
-        let reads = if matches!(node.kind, ArenaStmtKind::SignalHook(_))
+        let declarations = &self.bodies.resolved_bindings.declarations;
+        let known = &layout.bindings;
+        let mut names = if matches!(node.kind, ArenaStmtKind::SignalHook(_))
             || node.span.start() == node.span.end()
         {
-            None
+            // Synthetic spans cannot identify reads; a hook may see the full prefix.
+            known.iter().filter_map(|(&name, binding)| binding.slot.then_some(name)).collect::<Vec<_>>()
         } else {
-            Some(self.bodies.binding_reads.read_within(node.span)
-                .collect::<std::collections::BTreeSet<_>>())
+            let mut names = layout.always_slots.iter().copied().collect::<Vec<_>>();
+            for id in self.bodies.binding_reads.read_within(node.span) {
+                let name = if id == BindingId::args() {
+                    Name::intern("args")
+                } else if let Some(declaration) = declarations.get(&id) {
+                    declaration.name
+                } else {
+                    continue;
+                };
+                if known.get(&name).is_some_and(|binding| binding.slot && !binding.mutable
+                    && binding.binding_identity.is_some_and(|identity| identity.id == id))
+                {
+                    names.push(name);
+                }
+            }
+            names
         };
-        let mut names = known.iter().filter_map(|(&name, binding)| {
-            (binding.slot && (binding.mutable || reads.as_ref().is_none_or(|reads|
-                binding.binding_identity.is_none_or(|identity| reads.contains(&identity.id)))))
-                .then_some(name)
-        }).collect::<Vec<_>>();
         names.sort_unstable();
+        names.dedup();
         let mut slots = SlotScope::default();
+        let indexed = self.global_bindings.and_then(|bindings| bindings.get(&self.current_namespace));
         for name in names {
             let slot = slots.reserve("top-level layout");
             slots.indices.insert(name, slot);
-        }
-        let indexed = self.global_bindings.and_then(|bindings| bindings.get(&self.current_namespace));
-        let declarations = indexed.into_iter().flatten().copied()
-            .chain(indexed.is_none().then(|| bindings.declarations.iter()).into_iter().flatten());
-        for (&id, declaration) in declarations {
-            if id != BindingId::args()
-                && (!declaration.global || declaration.namespace != self.current_namespace)
+            if let Some((&last, earlier)) = indexed.and_then(|by_name| by_name.get(&name))
+                .and_then(|ids| ids.split_last())
             {
-                continue;
-            }
-            if let Some(&slot) = slots.indices.get(&declaration.name) {
-                let binding = &known[&declaration.name];
+                // Keep every identity previously bound to this name's layout slot;
+                // selecting names and filling the physical slots are distinct.
+                let binding = &known[&name];
                 let ty = binding.checked.clone().or_else(|| type_for_lowered_type(binding.kind));
-                slots.bind_source_at(id, declaration.name, slot, ty);
+                for &id in earlier {
+                    slots.bind_source_at(id, name, slot, ty.clone());
+                }
+                slots.bind_source_at(last, name, slot, ty);
+            }
+        }
+        if indexed.is_none() {
+            for (&id, declaration) in declarations {
+                if id != BindingId::args()
+                    && (!declaration.global || declaration.namespace != self.current_namespace)
+                {
+                    continue;
+                }
+                if let Some(&slot) = slots.indices.get(&declaration.name) {
+                    let binding = &known[&declaration.name];
+                    let ty = binding.checked.clone().or_else(|| type_for_lowered_type(binding.kind));
+                    slots.bind_source_at(id, declaration.name, slot, ty);
+                }
             }
         }
         slots
