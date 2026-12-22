@@ -307,15 +307,6 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-521 · P2 · Capture timeout can block forever waiting for a child outside its launch group
-
-- **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `run_capture_stdio` timeout cleanup
-- **Problem:** Capture timeout termination signals only the launch group, so a child that changes groups can escape the signal while the following blocking wait defeats the timeout. This precedes XSH-256 and is unproven in a live run.
-- **Recommendation:** Test a stopped regrouped child with an outer watchdog and bound the synchronous wait while retaining reaping ownership.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-522 · P2 · Managed cancellation and escalation can miss regrouped children
 
 - **Area:** Runtime, process cancellation
