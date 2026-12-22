@@ -173,12 +173,24 @@ pub(super) fn intercept_test_host_call(
     args: RecordMap,
     span: Span,
 ) -> Option<Value> {
-    let mocks = evaluator.test_mocks.get_mut(op)?;
-    evaluator.test_calls.push(TestCall {
+    let mut state = evaluator
+        .test_mocks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.mocks.contains_key(op) {
+        return None;
+    }
+    state.calls.push(TestCall {
         op: op.to_string(),
         args: args.clone(),
     });
-    for mock in mocks.iter_mut().filter(|mock| mock.remaining > 0) {
+    for mock in state
+        .mocks
+        .get_mut(op)
+        .expect("test mock entry exists")
+        .iter_mut()
+        .filter(|mock| mock.remaining > 0)
+    {
         if test_record_matches(&mock.matcher, &args) {
             mock.remaining -= 1;
             return Some(mock.result.clone());

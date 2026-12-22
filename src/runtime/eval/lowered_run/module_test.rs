@@ -60,6 +60,9 @@ impl Evaluator {
                 )
             } else {
                 self.test_mocks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .mocks
                     .entry(op.to_string())
                     .or_default()
                     .push(TestMock {

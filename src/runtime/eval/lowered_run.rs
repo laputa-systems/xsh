@@ -7841,12 +7841,20 @@ impl Evaluator {
             callable; RuntimeOp::TestCalls if values.len() == 1 || values.len() == 2 => {
                 let _ctx = lowered_record_arg(values.first().cloned(), "test.calls", span)?;
                 let op = lowered_str_arg_owned(values.get(1).cloned(), "", "test.calls", span)?;
+                let recorded = {
+                    let state = self
+                        .test_mocks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state
+                        .calls
+                        .iter()
+                        .filter(|call| op.is_empty() || call.op == op)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
                 let mut calls = Vec::new();
-                for call in self
-                    .test_calls
-                    .iter()
-                    .filter(|call| op.is_empty() || call.op == op)
-                {
+                for call in recorded {
                     let args = lowered_runtime_value(Value::Record(call.args.clone()), span)?;
                     calls.push(LoweredValue::Record(Arc::new(BTreeMap::from([
                         (Arc::from("op"), LoweredValue::Str(call.op.as_str().into())),
@@ -8835,6 +8843,10 @@ impl Evaluator {
         child.module_value_cache = Arc::clone(&self.module_value_cache);
         child.active_modules = self.active_modules.clone();
         child.force_frames = self.force_frames;
+        #[cfg(feature = "native-tests")]
+        {
+            child.test_mocks = Arc::clone(&self.test_mocks);
+        }
         child.route_witness_sink = self.route_witness_sink.clone();
         child.route_witness_invocation = self.route_witness_invocation.clone();
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModuleInit, definition: None, call_site: Some(span), module, function_name: None }); }

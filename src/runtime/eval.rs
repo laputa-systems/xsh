@@ -1040,6 +1040,13 @@ pub(super) struct TestCall {
     pub args: RecordMap,
 }
 
+#[cfg(feature = "native-tests")]
+#[derive(Default)]
+pub(super) struct TestMockState {
+    pub(super) mocks: FxHashMap<String, Vec<TestMock>>,
+    pub(super) calls: Vec<TestCall>,
+}
+
 macro_rules! build_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -4022,9 +4029,7 @@ pub struct Evaluator {
     // Suspended process cursors keep signal checkpoints active between pulls.
     live_process_streams: usize,
     #[cfg(feature = "native-tests")]
-    pub(super) test_mocks: FxHashMap<String, Vec<TestMock>>,
-    #[cfg(feature = "native-tests")]
-    pub(super) test_calls: Vec<TestCall>,
+    pub(super) test_mocks: Arc<std::sync::Mutex<TestMockState>>,
     #[cfg(feature = "native-tests")]
     pub(super) native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
@@ -4311,6 +4316,8 @@ struct LoweredSharedState {
     #[cfg(feature = "native-tests")]
     native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
+    test_mocks: Arc<std::sync::Mutex<TestMockState>>,
+    #[cfg(feature = "native-tests")]
     test_temp_counter: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "native-tests")]
     linux_fake: Option<Arc<LinuxFake>>,
@@ -4387,6 +4394,7 @@ impl PreparedTestProgram {
                 };
                 let mut evaluator = Evaluator::new_lowered_worker(shared);
                 evaluator.test_temp_counter = Arc::default();
+                evaluator.test_mocks = Arc::default();
                 evaluator.route_witness_sink = route_witness_sink;
                 evaluator.route_witness_invocation = route_witness_invocation;
                 evaluator.force_frames |= force_frames;
@@ -4688,9 +4696,7 @@ impl Evaluator {
             route_witness_invocation: None,
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_mocks: Arc::default(),
             #[cfg(feature = "native-tests")]
             native_test_host: None,
             #[cfg(feature = "native-tests")]
@@ -5088,6 +5094,8 @@ impl Evaluator {
             #[cfg(feature = "native-tests")]
             native_test_host: self.native_test_host.clone(),
             #[cfg(feature = "native-tests")]
+            test_mocks: Arc::clone(&self.test_mocks),
+            #[cfg(feature = "native-tests")]
             test_temp_counter: Arc::clone(&self.test_temp_counter),
             #[cfg(feature = "native-tests")]
             linux_fake: self.linux_fake.clone(),
@@ -5210,9 +5218,7 @@ impl Evaluator {
             route_witness_invocation: shared.route_witness_invocation.clone(),
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_mocks: Arc::clone(&shared.test_mocks),
             #[cfg(feature = "native-tests")]
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
