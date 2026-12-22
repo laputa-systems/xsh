@@ -8146,10 +8146,9 @@ impl Evaluator {
         Ok(())
     }
 
-    /// Whether the function's one capture is an argument list whose words have
-    /// the type it was checked with.
+    #[inline]
     fn captures_only_script_arguments(&self, header: &FunctionHeader) -> bool {
-        super::ScriptArgumentWord::for_capture(header).is_some_and(|word| self.script_arguments.matches_word(word))
+        header.script_argument_word.is_some_and(|word| self.script_arguments.matches_word(word))
     }
 
     fn refresh_mutable_lowered_captures(
@@ -8165,6 +8164,7 @@ impl Evaluator {
         Ok(())
     }
 
+    #[inline]
     fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
         if header.captures.is_empty() { return Ok(()); }
         // The verified leaf reads only its integer parameters. An immutable

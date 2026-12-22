@@ -25,8 +25,6 @@ impl InlineExpr {
             && (words & ScriptArgumentWord::Bytes as u8 == 0 || args.matches_word(ScriptArgumentWord::Bytes))
     }
 
-    /// Whether the expression is a call, perhaps under `?`, that nothing but
-    /// frames can run.
     #[inline]
     pub(in crate::runtime::eval) fn runs_on_frames(self) -> bool {
         self.0 == FRAME_CALL

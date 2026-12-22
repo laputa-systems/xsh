@@ -16,7 +16,6 @@ use super::{
 use crate::runtime::eval::lowered_ops::{BitOp, checked_int_binary, lowered_str_value};
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
-    ScriptArgumentWord,
 };
 use crate::sema::types::{CallableKind, Type};
 use crate::symbol::Name;
@@ -2043,7 +2042,7 @@ impl ScalarCall {
         if self.header.captures.is_empty() {
             Some(0)
         } else {
-            ScriptArgumentWord::for_capture(&self.header).map(|word| word as u8)
+            self.header.script_argument_word.map(|word| word as u8)
         }
     }
 

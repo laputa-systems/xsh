@@ -1168,12 +1168,9 @@ struct FullStore {
     scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
     fast_pattern_ifs: std::sync::OnceLock<scalar_calls::FastPatternIfSites>,
     static_calls: static_calls::StaticCallSites,
-    /// The `Type` of each semantic pool entry a value check names.
     checked_types: DecodedRows<Type>,
 }
 
-/// Values decoded from the rows of a verified table, each when it is first
-/// read. The rows do not change, so neither does a decoded value.
 #[derive(Clone, Debug)]
 struct DecodedRows<T>(std::sync::OnceLock<Box<[std::sync::OnceLock<T>]>>);
 
@@ -1991,8 +1988,6 @@ pub(in crate::runtime::eval) struct FullProgram {
     /// holds stay valid because the program owns the symbol owner that
     /// interned them.
     headers: DecodedRows<Arc<FunctionHeader>>,
-    /// What a dynamic call checks its arguments against, for each function
-    /// whose contract is closed, retained as its header is.
     parameter_contracts: DecodedRows<Arc<ParameterContracts>>,
     traceback_names: DecodedRows<crate::trace::TracebackName>,
     /// Function identities are interned once into this program's symbol owner.
@@ -2081,7 +2076,6 @@ pub(in crate::runtime::eval) struct PreparedInvocationBindings {
 
 
 impl PreparedInvocationBindings {
-    /// The bindings of an invocation that instantiates nothing.
     pub(in crate::runtime::eval) fn none() -> &'static Self {
         static NONE: std::sync::LazyLock<PreparedInvocationBindings> = std::sync::LazyLock::new(PreparedInvocationBindings::default);
         &NONE
@@ -5025,7 +5019,6 @@ impl<'a> FullFunctionView<'a> {
         self.program.headers.get(self.program.store.functions.len(), self.index, || self.decode_header().map(Arc::new))
     }
 
-    /// The name a traceback shows for a frame of this function.
     pub(in crate::runtime::eval) fn traceback_name(&self) -> Result<crate::trace::TracebackName, IrVerifyError> {
         let program = self.program;
         program.traceback_names.get(program.store.functions.len(), self.index, || {
@@ -5215,6 +5208,7 @@ impl<'a> FullFunctionView<'a> {
             param_checks,
             param_rest,
             param_defaults,
+            script_argument_word: crate::runtime::eval::ScriptArgumentWord::for_captures(decoded_captures.as_slice()),
             captures: decoded_captures,
             return_kind,
             return_check,
@@ -8177,7 +8171,6 @@ pub(in crate::runtime::eval) struct TestStoreOwner<'p>(&'p FullStore);
 #[derive(Clone)]
 pub(in crate::runtime::eval) enum ProgramOwner<'p> {
     Borrowed(&'p FullProgram),
-    /// The program a frame machine was started for, which outlives its frames.
     Root(&'p Arc<FullProgram>),
     Shared(Arc<FullProgram>),
     #[cfg(test)]

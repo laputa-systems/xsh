@@ -1,5 +1,3 @@
-//! Call sites that name their target, resolved and decoded once per program.
-
 use super::decode::CallArgView;
 use super::schema::ExprView;
 use super::{FullExecution, FullTag, FxHashMap, IrVerifyError, LinkedFunction, LoweredFunctionKey, ProgramOwner, Span};
@@ -12,7 +10,6 @@ use std::sync::{Arc, OnceLock};
 pub(in crate::runtime::eval) struct StaticCall {
     pub(in crate::runtime::eval) target: StaticCallTarget,
     pub(in crate::runtime::eval) function: LoweredFunctionKey,
-    /// The target's kind, except for a target only the evaluator can find.
     pub(in crate::runtime::eval) kind: CallableKind,
     pub(in crate::runtime::eval) arguments: Box<[StaticArgument]>,
     pub(in crate::runtime::eval) slot_count: usize,
@@ -23,11 +20,8 @@ pub(in crate::runtime::eval) struct StaticCall {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::runtime::eval) enum StaticCallTarget {
-    /// A function of the calling program.
     Program(usize),
-    /// An installed link of the calling program.
     Linked(QualifiedName),
-    /// A name the evaluator's dynamic functions may answer differently each call.
     Dynamic,
     DynamicExternal(QualifiedName),
 }
@@ -39,7 +33,6 @@ pub(in crate::runtime::eval) enum StaticArgument {
     Expression { instruction: u32, splice: bool },
 }
 
-/// The static call sites of a program, each prepared when it first runs.
 #[derive(Debug, Default)]
 pub(super) struct StaticCallSites(OnceLock<FxHashMap<u32, OnceLock<Box<StaticCall>>>>);
 
@@ -76,8 +69,6 @@ impl FullTag {
 }
 
 impl<'p> ProgramOwner<'p> {
-    /// The installed target of a link of this program, with an owner for the
-    /// linked program that lasts as long as this one.
     pub(in crate::runtime::eval) fn linked_function(&self, name: QualifiedName) -> Result<Option<(ProgramOwner<'p>, LinkedTarget)>, IrVerifyError> {
         let target = |linked: &LinkedFunction| LinkedTarget { function: linked.function, kind: linked.kind, index: linked.index };
         Ok(match self {

@@ -256,8 +256,6 @@ impl InstructionProof {
         }
     }
 
-    /// The proof of an owner's instructions. A function's statements all run
-    /// on the driver.
     pub(super) fn for_owner(owner: u32, range: Range<usize>) -> Self {
         Self { function: matches!(ExecutableOwner::from_raw(owner), Ok(ExecutableOwner::Function(_))), ..Self::new(range) }
     }

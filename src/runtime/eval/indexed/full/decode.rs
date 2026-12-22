@@ -495,7 +495,6 @@ impl TypeRef<'_> {
     }
 }
 impl<'a> TypeRef<'a> {
-    /// The materialized type, retained with the store.
     pub(in crate::runtime::eval) fn retained(self) -> Result<&'a Type, IrVerifyError> {
         self.store.checked_types.get(self.store.semantic.type_count(), self.id.index(), || self.materialize())
     }

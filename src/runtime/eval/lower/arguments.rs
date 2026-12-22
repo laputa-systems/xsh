@@ -535,8 +535,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some(LoweredArgumentValues { arguments, bindings })
     }
 
-    /// Whether `value` can be written straight into a record field of type
-    /// `field`, with no typed slot to say what it holds.
     pub(super) fn types_its_record_field(&self, value: ExprId, field: &Type) -> bool {
         match self.program.arena.expr_kind(value) {
             ArenaExprKind::List(_) | ArenaExprKind::Record(_) => true,
@@ -552,8 +550,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         }
     }
 
-    /// Gives a `set.empty()` argument, whose own type names no element, the
-    /// type of the parameter or field that consumes it.
     pub(super) fn record_empty_set_context(&self, expression: ExprId, value: BuildExprId, ty: &Type) -> Option<()> {
         if self.bodies.api_calls.get(&expression).is_none_or(|call| call.sig.op != RuntimeOp::SetEmpty)
             || !matches!(ty, Type::Set(_))

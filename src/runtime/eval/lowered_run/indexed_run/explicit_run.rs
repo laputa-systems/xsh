@@ -1249,7 +1249,6 @@ struct ListCompIterState {
 struct CallArgumentsState {
         kind: CallableKind,
         instruction: u32,
-        /// The argument being evaluated.
         ordinal: usize,
         values: Vec<LoweredValue>,
         span: Span,
@@ -2231,7 +2230,6 @@ const STACK_OVERFLOW_PATH_CALLS: usize = 5;
 
 enum CallArguments {
     Values(Vec<LoweredValue>),
-    /// Checked arguments already placed in the callee's slots.
     Slots(Vec<LoweredValue>),
 }
 
@@ -4867,7 +4865,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.push_static_arguments(index, execution, call, instruction, 0, kind, values, next)
     }
 
-    /// Evaluates a static call's arguments from `first` on, then calls.
     fn push_static_arguments(
         &mut self,
         index: usize,
@@ -6058,7 +6055,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
-    /// Starts an operand on frames now rather than on the next step.
     fn start_operand(&mut self, index: usize, instruction: u32, span: Span, next: FrameContinuation) -> Result<(), RuntimeError> {
         if self.evaluator.root_refresh_pending {
             self.push_expr(index, instruction, span, next);
@@ -6324,11 +6320,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     #[inline(never)]
     fn run_call_row(&mut self, index: usize, call: PendingCall) -> Result<SlotStore, RuntimeError> {
         let PendingCall { store, slot, op, value, span } = call;
-        if self.calls[index].execution.inline_expr(value).runs_on_frames() {
-            self.pending_call = Some(call);
-            return Ok(SlotStore::Pending);
-        }
         let stored = match store {
+            CallStore::Assign if self.calls[index].execution.inline_expr(value).runs_on_frames() => SlotStore::Pending,
             CallStore::Assign => {
                 let execution = self.calls[index].execution.thread_local();
                 self.assign_slot_in_place(index, &execution, slot, op, value, span)?
@@ -7617,6 +7610,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         apply_indexed_assignment(&mut self.calls[index].slots[slot], op, value, singleton, span).map(SlotAssignment::Pending)
     }
 
+    #[inline(always)]
     fn apply_fast_slot_assignment(
         &mut self,
         index: usize,
@@ -7763,7 +7757,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         depth: u8,
     ) -> Result<InlineOperand, RuntimeError> {
-        if depth == 0 || !self.expr_wrappers(index, instruction, span)?.is_empty() {
+        if depth == 0
+            || self.calls[index].execution.inline_expr(instruction).runs_on_frames()
+            || !self.expr_wrappers(index, instruction, span)?.is_empty()
+        {
             return Ok(InlineOperand::Pending);
         }
         let execution = self.calls[index].execution.thread_local();
@@ -7818,6 +7815,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Some(value) => InlineOperand::Value(value),
                 None => InlineOperand::Pending,
             });
+        }
+        if execution.inline_expr(instruction).runs_on_frames() {
+            return Ok(InlineOperand::Pending);
         }
         if matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)
             && !execution.program().has_scheme_callable_values()
