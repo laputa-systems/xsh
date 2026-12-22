@@ -1733,6 +1733,13 @@ while they are cheap.
 6. **Expand deployment:** complex resources, dynamic modules, standalone
    binaries and runtime trimming.
 
+A lexer for XSH, written in XSH, is a candidate for the step 3 slice (owner,
+2026-12-22). It is small, does scalar byte work and direct calls, and needs one
+host operation to read a file. The Rust lexer and the corpus that already
+compares it with `formal/Xsh/Lexer.lean` check its output. It is a test program
+for the backend and does not replace the Rust lexer; see
+[XSH in XSH](#xsh-in-xsh) for what would have to hold first.
+
 Target Linux x86-64 and AArch64 first, with the interpreter as the reference
 backend. Evaluate Cranelift, generated Rust and Bun's AOT architecture before
 choosing a backend. Generated Rust can serve as an early feasibility oracle and
@@ -2043,3 +2050,39 @@ become the successor to ish; retiring ish needs a separate decision.
 - LAP-52: owner-deferred platform work.
 - LAP-87, LAP-88: complete the aarch64 musl and zlib security proofs where the host can run them.
 - LAP-16: physical sound and wireless hardware enablement remains out of scope.
+
+### XSH in XSH
+
+An XSH frontend (lexer, parser, checker and lowering) written in XSH, compiled by
+XSH's own native backend. The owner wants the idea kept but not started until nearly
+everything it stands on has matured (2026-12-22). No work is authorized here.
+
+The appeal is a demanding consumer with strong oracles, and a language that carries its
+own implementation. Rust would keep the runtime, the Lean definitions would stay
+independent, and the language would gain nothing that exists only to make a compiler
+convenient.
+
+Why not now:
+
+- Interpreted XSH is too slow for it. A minimal lexer without f-strings, command syntax or
+  diagnostics read `core/lib/awk.xsh` (229,444 bytes, 53,883 tokens) in 106 to 120 ms on an
+  Apple M5 Max, about 2 MB/s. In a hosted Linux arm64 Lint run the Rust frontend read,
+  lexed, parsed and resolved imports for 2,276 files in 1.80 s of thread time. The hosts and
+  inputs differ, so this only shows a gap of several times.
+- The frontend still changes daily, so a second implementation would chase it.
+- The runtime is larger than the frontend and stays in Rust, so the port would not remove
+  the Rust toolchain from the build.
+- [XTS](https://github.com/laputa-systems/xts) already is a compiler written in XSH and finds
+  the same deficiencies, XSH-556 among them.
+
+Revisit its viability when all of these hold:
+
+1. The [stabilization phase](#status) has ended, and XSH-225 and XSH-556 are fixed.
+2. [Native compilation](#campaign-native-compilation) is qualified on fleet workloads.
+3. The natively compiled XSH lexer agrees with the Rust lexer on the whole corpus at a speed
+   close enough to replace it.
+4. The grammar and checker have settled enough for a port to finish.
+5. The port would delete its Rust counterpart, component by component, rather than leave two
+   to maintain.
+
+Then start with the lexer and parser alone, and decide on the checker from that result.
