@@ -758,15 +758,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-332 · P4 · An exported callable that captures a loaded module's stream passes `.require` and fails at the call
-
-- **Area:** Modules
-- **Where:** `module_value_matches_with_contracts` in `src/runtime/eval/lowered_run/module_utils.rs`; `validate_stream_owner` in `src/runtime/eval.rs`
-- **Problem:** `s3.xsh`: `stream ints() [] -> Stream[Int] { yield 1\n yield 2 }; let held = ints(); export proc pull() -> Int { var n = 0; for x in held { n += x }; n }`. `module.load(Path("s3.xsh"))?.require(module { export proc pull() -> Int })` succeeds, and `m.pull()` then fails with `stream-owner: stream belongs to another evaluator` (`.work/tmp/review-scratch-91/t6/main3.xsh`). SPEC 4.9 states this limit; a stream reached through a capture or module binding is not in the callable's type, so `.require` cannot see it.
-- **Recommendation:** Have the loaded module record, per exported callable, whether its body or captures reach a stream owned by that module's evaluator, and refuse such an entry at `.require` with a reason that names it; then replace the SPEC limit sentence with the rule.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-335 · P4 · Schema content identities are computed for every callable declaration though only module contract comparisons read them
 
 - **Area:** Sema, prepared cache, performance
