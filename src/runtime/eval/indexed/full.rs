@@ -2080,6 +2080,14 @@ pub(in crate::runtime::eval) struct PreparedInvocationBindings {
 }
 
 
+impl PreparedInvocationBindings {
+    /// The bindings of an invocation that instantiates nothing.
+    pub(in crate::runtime::eval) fn none() -> &'static Self {
+        static NONE: std::sync::LazyLock<PreparedInvocationBindings> = std::sync::LazyLock::new(PreparedInvocationBindings::default);
+        &NONE
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct PreparedInvocationLayouts {
     arguments: Vec<Arc<crate::sema::arguments::StaticArgumentBinding>>,

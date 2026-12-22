@@ -2006,7 +2006,7 @@ impl Evaluator {
                     if integer_record_matches(fields, &value) {
                         return Ok(ControlFlow::Continue(value));
                     }
-                    return match finish_checked_value(self, execution, &crate::runtime::eval::indexed::full::PreparedInvocationBindings::default(), instruction, &check, value, span)? {
+                    return match finish_checked_value(self, execution, crate::runtime::eval::indexed::full::PreparedInvocationBindings::none(), instruction, &check, value, span)? {
                         CheckedValueOutcome::Value(value) => Ok(ControlFlow::Continue(value)),
                         CheckedValueOutcome::Propagate(value) => match self.indexed_question_value(value, span)? {
                             Ok(value) => Ok(ControlFlow::Continue(value)),
@@ -2017,7 +2017,7 @@ impl Evaluator {
                 let value = value.raw();
                 match self.eval_indexed_expr(execution, value, slots, span)? {
                     ControlFlow::Continue(value) => {
-                        match finish_checked_value(self, execution, &crate::runtime::eval::indexed::full::PreparedInvocationBindings::default(), instruction, &check, value, span)? {
+                        match finish_checked_value(self, execution, crate::runtime::eval::indexed::full::PreparedInvocationBindings::none(), instruction, &check, value, span)? {
                             CheckedValueOutcome::Value(value) => ControlFlow::Continue(value),
                             CheckedValueOutcome::Propagate(value) => match self.indexed_question_value(value, span)? {
                                 Ok(value) => ControlFlow::Continue(value),
