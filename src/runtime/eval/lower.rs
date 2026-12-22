@@ -667,6 +667,8 @@ pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     root_statements: ArenaRange,
     modules: Vec<&'a ArenaUserModule>,
     unreachable_functions: Rc<FxHashSet<FunctionDefId>>,
+    // Tests are checked, but not callable by a dynamically loaded module.
+    test_only_functions: Rc<FxHashSet<FunctionDefId>>,
     /// Functions of other units this scope calls instead of lowering, with
     /// the contract each unit verified.
     links: Rc<FxHashMap<QualifiedName, super::indexed::full::LinkContract>>,
@@ -680,6 +682,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: program.statements,
             modules: program.modules.iter().collect(),
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: false,
@@ -691,10 +694,20 @@ impl<'a> CompactRootScope<'a> {
             root_statements: view.root_statements(),
             modules: view.modules().collect(),
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: false,
         }
+    }
+
+    pub(in crate::runtime::eval) fn without_dynamic_tests(mut self, program: &ArenaProgram) -> Self {
+        self.test_only_functions = Rc::new(program.arena.stmt_ids(self.root_statements)
+            .chain(self.modules.iter().flat_map(|module| program.module_statements(module)))
+            .filter_map(|statement| reachable_imports::module_function_definition(program, statement))
+            .filter(|&definition| program.arena.function_def(definition).test_declaration)
+            .collect());
+        self
     }
 
     /// The scope of one module's unit: every function of `root`, with the
@@ -708,6 +721,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: ArenaRange::default(),
             modules,
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::new(links),
             linked_modules: Rc::new(linked_modules),
             unit: true,
@@ -724,6 +738,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: ArenaRange::default(),
             modules,
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: true,
@@ -815,7 +830,7 @@ impl<'a> CompactRootScope<'a> {
     }
 
     fn reaches_function(&self, definition: FunctionDefId) -> bool {
-        !self.unreachable_functions.contains(&definition)
+        !self.unreachable_functions.contains(&definition) && !self.test_only_functions.contains(&definition)
     }
 
     pub(in crate::runtime::eval) fn root_statements(&self) -> ArenaRange {

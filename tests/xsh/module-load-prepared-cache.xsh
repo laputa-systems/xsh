@@ -303,3 +303,27 @@ test test_a_contract_family_does_not_meet_a_loaded_module_family_of_the_same_nam
     assert "required" not in loaded.stdout, loaded.stdout
   }
 }
+
+# Dynamic module preparation may omit non-callable tests. Direct XSHT
+# execution must still run their bodies, including a failing assertion.
+test test_loaded_module_declarations_still_run_as_native_tests { |ctx|
+  let root = test.temp_dir(ctx, name: "module-native-tests")?
+  fp"{root}/tests".mkdir()
+  fp"{root}/tests/plugin.xsh".write("""##! Plugin.
+## Doubles a number.
+export pure double(n: Int) -> Int { n * 2 }
+
+test doubles { assert double(2) == 4 }
+test sentinel { assert false, "fixture sentinel" }
+""")
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  cd (root) {
+    let passing = run.capture --text $xsht test --jobs 1 --exact-id "tests/plugin.xsh::doubles"
+    assert passing.status.exited_with(0), passing.stdout + passing.stderr
+    assert "1 passed; 0 failed; 0 skipped" in passing.stdout, passing.stdout
+    let failing = run.capture --text $xsht test --jobs 1 --exact-id "tests/plugin.xsh::sentinel"
+    assert failing.status.exited_with(1), failing.stdout + failing.stderr
+    assert "fixture sentinel" in failing.stdout, failing.stdout + failing.stderr
+    assert "0 passed; 1 failed; 0 skipped" in failing.stdout, failing.stdout
+  }
+}

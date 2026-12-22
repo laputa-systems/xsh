@@ -1780,19 +1780,19 @@ fn prepare_dynamic_module(
                         scope,
                     );
                     let (root_units, reached) = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, |candidates| {
-                        super::lower::CompactRootScope::from_view(&view).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
+                        super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
                     });
                     let (linking, unlinked) = match reached {
                         Some(reached) if root_units.is_empty() => (None, Some(reached)),
                         Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
+                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program)
                             .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
                             .flatten(), None),
                     };
                     let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
                     let built = match linked {
                         Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
+                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
                     };
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
@@ -10451,10 +10451,11 @@ export let tuned = tune
     }
 
     #[test]
-    fn a_warm_module_with_test_declarations_is_checked() {
+    fn a_warm_module_with_test_declarations_binds_without_tests() {
         on_large_stack(|| {
-            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", false);
-            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
+            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", true);
+            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "double"));
+            assert!(!warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
         });
     }
 
