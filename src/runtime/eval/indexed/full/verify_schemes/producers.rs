@@ -7626,11 +7626,95 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge(query.memo.len())?;
         if completes {
             self.budget.charge(1)?;
-            if decoder.is_empty_list_literal_expression(input.raw() as usize)? { return Ok(()); }
-            let source = self.need_context(decoder, input.raw() as usize)?.ok_or_else(|| IrVerifyError::new("captured pipeline input has no executable contract"))?;
+            let source_instruction = input.raw() as usize;
+            if decoder.is_empty_list_literal_expression(source_instruction)? { return Ok(()); }
+            let Some(source) = self.need_context(decoder, source_instruction)? else {
+                let missing = || IrVerifyError::new("captured pipeline input has no executable contract");
+                if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
+                // Generic lowering publishes even a bare input through a
+                // fresh temporary in a lazy value block. Authenticate that
+                // exact copy, not the arbitrary tail of an effectful block.
+                let owner = &self.index.owners[&decoder.owner];
+                let owns_child = |child: u32, parent: u32| {
+                    let child = child as usize;
+                    decoder.instruction_range.contains(&child)
+                        && owner.parent(child - decoder.instruction_range.start) == Some(parent as usize)
+                };
+                let (read, alias) = match decoder.expression_view(source_instruction)? {
+                    schema::ExprView::Param(_) => (input.raw(), None),
+                    schema::ExprView::ValueBlock { mut body, .. } if matches!(body.len(), 1 | 2) => {
+                        self.budget.charge(2 * body.len())?;
+                        let first = body.next().ok_or_else(missing)??.raw();
+                        let last = body.next().transpose()?.map(|statement| statement.raw());
+                        let tail = last.unwrap_or(first);
+                        if !owns_child(tail, input.raw()) { return Err(missing()); }
+                        let schema::StmtView::Value { value } = decoder.statement_view(tail as usize)? else { return Err(missing()); };
+                        let value = value.raw();
+                        if !owns_child(value, tail) { return Err(missing()); }
+                        if last.is_some() {
+                            if !owns_child(first, input.raw()) { return Err(missing()); }
+                            let schema::StmtView::Let { slot, value: initializer, annotation: None } = decoder.statement_view(first as usize)? else { return Err(missing()); };
+                            let initializer = initializer.raw();
+                            if !owns_child(initializer, first)
+                                || !matches!(decoder.expression_view(value as usize)?, schema::ExprView::Param(temp) if temp == slot)
+                            { return Err(missing()); }
+                            let binding = ProducerBinding::ScopedDeclaration(first as usize, slot);
+                            if owner.binding(self.store, decoder.owner, value as usize, slot)? != binding
+                                || owner.header_binding(self.store, decoder.owner, slot)?.is_some()
+                                || owner.storage_bindings.contains_key(&binding)
+                                || owner.writers.get(&binding).is_none_or(|writers| writers.as_slice() != [first as usize])
+                            { return Err(missing()); }
+                            (initializer, Some(value))
+                        } else { (value, None) }
+                    }
+                    _ => return Err(missing()),
+                };
+                let schema::ExprView::Param(slot) = decoder.expression_view(read as usize)? else { return Err(missing()); };
+                if owner.binding(self.store, decoder.owner, read as usize, slot)? != ProducerBinding::HeaderParameter(slot) {
+                    return Err(missing());
+                }
+                let scopes = self.index.scheme_scopes(self.store)?;
+                let Some((source @ super::SchemeType::Parameter(_), scope)) =
+                    super::scoped_expression_in_scope(self.store, decoder, read, &scopes.scopes, &mut self.budget)?
+                else { return Err(missing()); };
+                for instruction in [Some(input.raw()), alias].into_iter().flatten().filter(|&instruction| instruction != read) {
+                    let Some(actual) = super::scoped_expression_type(self.store, decoder, instruction, &scopes.scopes, &mut self.budget)?
+                    else { return Err(missing()); };
+                    if actual != source { return Err(missing()); }
+                }
+                // Use the same scoped iteration contract as generic body
+                // verification, rather than inventing a ground source type.
+                let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
+                if !iteration.policy.is_pipeline() { return Err(missing()); }
+                if !pulls[0].never {
+                    use crate::sema::schemes::IterationPolicy;
+                    // A stream's latent error domain is Error. A closed
+                    // narrower iteration bound can admit an outer Result
+                    // without admitting a stream. The outer Result is not
+                    // captured here, and an open bound proves no exclusion.
+                    let may_pull_error = match iteration.policy {
+                        IterationPolicy::PipelineInfallible => false,
+                        IterationPolicy::PipelineTransport => true,
+                        IterationPolicy::PipelinePropagates(bound) => {
+                            self.budget.charge_scheme_clone(&bound)?;
+                            match bound.closed_ground_type() {
+                                Some(bound) => super::body_type_matches(
+                                    &super::SchemeType::Ground(Type::Error),
+                                    &super::SchemeType::Ground(bound),
+                                    &mut self.budget,
+                                )?,
+                                None => true,
+                            }
+                        }
+                        _ => return Err(missing()),
+                    };
+                    if may_pull_error { errors.push(Type::Error); }
+                }
+                return Ok(());
+            };
             if matches!(source.unvalidated(), Type::Stream(_)) {
-                if !pulls[0].never && self.stream_may_propagate_error(decoder, StreamProducer::Value(input.raw() as usize))? { errors.push(Type::Error); }
-                self.expression(decoder.owner, input.raw() as usize, source, false);
+                if !pulls[0].never && self.stream_may_propagate_error(decoder, StreamProducer::Value(source_instruction))? { errors.push(Type::Error); }
+                self.expression(decoder.owner, source_instruction, source, false);
             }
         }
         Ok(())
