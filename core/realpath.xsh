@@ -3,31 +3,21 @@ use lib.fs_misc
 use lib.gnu
 
 type Options = {canonical: Bool, existing: Bool, missing: Bool, logical: Bool, physical: Bool, strip: Bool, quiet: Bool, zero: Bool, relative_to: Str?, relative_base: Str?, help: Bool, version: Bool, paths: List[Str]}
-type RawArgument = {marker: Str, value: Bytes}
-type PreparedArguments = {text: List[Str], raw: List[RawArgument]}
 
-# The shared option parser takes text; NUL-marked operands preserve Unix argv bytes.
-pure prepare_arguments(argv: List[Bytes]) -> PreparedArguments {
-  var text = []
-  var raw: List[RawArgument] = []
-  for index in range(argv.len()) {
-    let argument = argv[index]
-    if let Ok(value) = argument.utf8() {
-      text += [value]
-    } else {
-      let marker = f"\0realpath-raw-argument-{index}\0"
-      text += [marker]
-      raw += [{marker: marker, value: argument}]
+# The accepted relative options consume a following value even if it looks
+# like a mode flag. Abbreviated names use the same unique prefixes as getopt.
+pure mode_arguments(argv: List[Bytes]) -> List[Str] {
+  var value_pending = false
+  collect {
+    for native in argv {
+      if value_pending { value_pending = false; continue }
+      guard let arg = native.utf8() else { |_| continue }
+      break when arg == "--"
+      if arg.starts_with("--relative-") and ("--relative-to".starts_with(arg) or "--relative-base".starts_with(arg)) {
+        value_pending = true
+      } else { yield arg }
     }
   }
-  {text: text, raw: raw}
-}
-
-pure argument_bytes(value: Str, raw: List[RawArgument]) -> Bytes {
-  for argument in raw {
-    return argument.value when argument.marker == value
-  }
-  bytes.from_text(value)
 }
 
 pure path_components(name: Bytes) -> List[Bytes] {
@@ -63,7 +53,7 @@ pure relative_path(target: Bytes, base: Bytes) -> Bytes {
 }
 
 proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
-  let prepared = prepare_arguments(argv)
+  let prepared = gnu.prepare_arguments(argv)
   let opts: Options = cli.applet(prepared.text, {
     gnu: {status: 1},
     canonical: {form: "-E --canonicalize", default: false},
@@ -84,44 +74,38 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   if opts.version { gnu.version("realpath"); return }
   if opts.paths.is_empty() { gnu.missing_operand() }
   var logical = opts.logical and ! opts.physical
-  for arg in prepared.text {
-    break when arg == "--"
+  let ordered = mode_arguments(argv)
+  for arg in ordered {
     if arg == "--logical" { logical = true } else if arg == "--physical" { logical = false } else if arg.starts_with("-") and ! arg.starts_with("--") {
       for flag in arg { if flag == "L" { logical = true } else if flag == "P" { logical = false } }
     }
   }
-  let missing = fs_misc.canonical_mode(prepared.text, if opts.existing { "existing" } else if opts.missing { "missing" } else { "normal" })
+  let missing = fs_misc.canonical_mode(ordered, if opts.existing { "existing" } else if opts.missing { "missing" } else { "normal" })
   if opts.relative_base == "" or opts.relative_to == "" { gnu.error("No such file or directory"); exit 1 }
-  let base_name = opts.relative_base ?? ""
-  let to_name = opts.relative_to ?? base_name
-  var base = ""
-  var to = ""
-  if base_name != "" {
-    let result = fs_misc.canonical(base_name, missing, logical:, strip: opts.strip)
-    if let Err(failure) = result { gnu.name_error(base_name, failure); exit 1 }
+  let base_name = gnu.argument_bytes(opts.relative_base ?? "", prepared.raw)
+  let to_name = gnu.argument_bytes(opts.relative_to ?? opts.relative_base ?? "", prepared.raw)
+  var base = b""
+  var to = b""
+  if base_name != b"" {
+    let result = fs_misc.canonical_bytes(base_name, missing, logical:, strip: opts.strip)
+    if let Err(failure) = result { gnu.error(f"{gnu.quote_bytes(base_name, always: false)}: {gnu.strerror(failure)}"); exit 1 }
     base = result?
-    if missing == "existing" and fs.stat(fp"{base}", follow_symlinks: true)?.kind != "dir" { gnu.error(f"{gnu.quote(base_name)}: Not a directory"); exit 1 }
+    if missing == "existing" and fs.stat(base as Path, follow_symlinks: true)?.kind != "dir" { gnu.error(f"{gnu.quote_bytes(base_name)}: Not a directory"); exit 1 }
   }
-  if to_name != "" {
-    let result = fs_misc.canonical(to_name, missing, logical:, strip: opts.strip)
-    if let Err(failure) = result { gnu.name_error(to_name, failure); exit 1 }
+  if to_name != b"" {
+    let result = fs_misc.canonical_bytes(to_name, missing, logical:, strip: opts.strip)
+    if let Err(failure) = result { gnu.error(f"{gnu.quote_bytes(to_name, always: false)}: {gnu.strerror(failure)}"); exit 1 }
     to = result?
-    if missing == "existing" and fs.stat(fp"{to}", follow_symlinks: true)?.kind != "dir" { gnu.error(f"{gnu.quote(to_name)}: Not a directory"); exit 1 }
+    if missing == "existing" and fs.stat(to as Path, follow_symlinks: true)?.kind != "dir" { gnu.error(f"{gnu.quote_bytes(to_name)}: Not a directory"); exit 1 }
   }
   var failed = false
   for operand in opts.paths {
-    let name = argument_bytes(operand, prepared.raw)
-    let result = if let Ok(text) = name.utf8() {
-      match fs_misc.canonical(text, missing, logical:, strip: opts.strip) { Ok(value) => Ok(bytes.from_text(value)), Err(failure) => Err(failure) }
-    } else {
-      match Path.parse_bytes(name)?.resolve() { Ok(resolved_path) => Ok(resolved_path.bytes()), Err(failure) => Err(failure) }
-    }
+    let name = gnu.argument_bytes(operand, prepared.raw)
+    let result = fs_misc.canonical_bytes(name, missing, logical:, strip: opts.strip)
     if let Ok(resolved_bytes) = result {
-      let base_bytes = bytes.from_text(base)
-      let to_bytes = bytes.from_text(to)
-      let inside_base = base == "" or base == "/" or is_inside(resolved_bytes, base_bytes)
-      let to_inside_base = base == "" or base == "/" or is_inside(to_bytes, base_bytes)
-      let value = if to != "" and inside_base and to_inside_base { relative_path(resolved_bytes, to_bytes) } else { resolved_bytes }
+      let inside_base = base == b"" or is_inside(resolved_bytes, base)
+      let to_inside_base = base == b"" or is_inside(to, base)
+      let value = if to != b"" and inside_base and to_inside_base { relative_path(resolved_bytes, to) } else { resolved_bytes }
       gnu.write_bytes(bytes.concat([value, if opts.zero { b"\0" } else { b"\n" }]))
     } else if let Err(failure) = result { failed = true; if ! opts.quiet { gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}") } }
   }
