@@ -30,9 +30,10 @@ proc passwd(
   files: AccountFiles,
   arguments: List[Str],
   typed: Bytes,
-) [fs, process, error] -> Result[Status] {
+) [fs, process, env, error] -> Result[Status] {
   let input = test.temp_file(ctx, name: "typed.txt", contents: typed)?
-  let ran = run.capture --text XSH_PASSWD_FILE=${files.passwd} XSH_SHADOW_FILE=${files.shadow} ${ctx.xsh_bin} \
+  let xsh = fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}"
+  let ran = run.capture --text XSH_PASSWD_FILE=${files.passwd} XSH_SHADOW_FILE=${files.shadow} ${xsh} \
     fp"{ctx.core_dir}/passwd.xsh" -- @arguments < ${input}
   Ok(ran.status)
 }
