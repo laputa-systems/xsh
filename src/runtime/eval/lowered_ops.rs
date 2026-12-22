@@ -3412,6 +3412,11 @@ pub(super) fn lowered_slice_value(
         Ok(Some(if index >= 0 { distance.min(len) } else { len.saturating_sub(distance) }))
     }
 
+    fn reuse_whole_list_slice(start: usize, end: usize, len: usize, capacity: usize) -> bool {
+        // Keep full snapshots cheap without retaining large spare capacity.
+        start == 0 && end == len && len != 0 && capacity <= len.saturating_mul(2)
+    }
+
     fn scalar_boundary(text: &str, index: i64) -> usize {
         if index == 0 { return 0; }
         let distance = index.unsigned_abs();
@@ -3428,12 +3433,18 @@ pub(super) fn lowered_slice_value(
             let len = values.len();
             let start = to_index(start, len, span)?.unwrap_or(0);
             let end = to_index(end, len, span)?.unwrap_or(len).max(start);
+            if reuse_whole_list_slice(start, end, len, values.capacity()) {
+                return Ok(LoweredValue::List(values));
+            }
             Ok(LoweredValue::List(values[start..end].to_vec()))
         }
         LoweredValue::SharedList(values) => {
             let len = values.len();
             let start = to_index(start, len, span)?.unwrap_or(0);
             let end = to_index(end, len, span)?.unwrap_or(len).max(start);
+            if reuse_whole_list_slice(start, end, len, values.capacity()) {
+                return Ok(LoweredValue::SharedList(values));
+            }
             Ok(LoweredValue::List(values[start..end].to_vec()))
         }
         value @ (LoweredValue::Str(_) | LoweredValue::StrView(_)) => {
@@ -3853,6 +3864,38 @@ mod slice_tests {
 
     use super::{LoweredValue, lowered_bytes_parts, lowered_slice_value, lowered_str_parts};
     use crate::source::{SourceId, Span};
+
+    #[test]
+    fn whole_list_slices_reuse_ordinary_storage_only() {
+        let span = Span::new(SourceId::new(0), 0, 1);
+        let owned = vec![LoweredValue::Bool(true), LoweredValue::Bool(false)];
+        let storage = owned.as_ptr();
+        let selected = lowered_slice_value(LoweredValue::List(owned), None, None, span).unwrap();
+        assert!(matches!(selected, LoweredValue::List(values) if values.as_ptr() == storage));
+
+        let shared = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        let selected = lowered_slice_value(
+            LoweredValue::SharedList(shared.clone()),
+            Some(LoweredValue::Int(i64::MIN)),
+            Some(LoweredValue::Int(i64::MAX)),
+            span,
+        ).unwrap();
+        assert!(matches!(selected, LoweredValue::SharedList(values) if Arc::ptr_eq(&values, &shared)));
+
+        let partial = lowered_slice_value(
+            LoweredValue::SharedList(shared),
+            None,
+            Some(LoweredValue::Int(1)),
+            span,
+        ).unwrap();
+        assert!(matches!(partial, LoweredValue::List(values) if matches!(values.as_slice(), [LoweredValue::Int(1)])));
+
+        let mut oversized = Vec::with_capacity(64);
+        oversized.push(LoweredValue::Int(3));
+        let oversized = LoweredValue::SharedList(Arc::new(oversized));
+        let selected = lowered_slice_value(oversized, None, None, span).unwrap();
+        assert!(matches!(selected, LoweredValue::List(values) if matches!(values.as_slice(), [LoweredValue::Int(3)])));
+    }
 
     #[test]
     fn nested_text_and_byte_slices_retain_immutable_backing_storage() {
