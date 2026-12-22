@@ -3395,6 +3395,31 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
 }
 
+/// Replace one item of a shared list, keeping what is known of the others.
+fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let facts = known_shared_list_facts(items);
+    let inert = facts.inert && value.is_inert();
+    let context_plain = inert || facts.context_plain && value.is_plain_data(true);
+    Arc::make_mut(items)[index] = value;
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replaced_item_keeps_only_the_facts_it_shares() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_inert(&items));
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(2));
+    assert!(known_shared_list_facts(&items).inert);
+    replace_shared_list_item(&mut items, 0, lowered_str_view_value(Arc::from(" row "), 1, 4));
+    let facts = known_shared_list_facts(&items);
+    assert!(facts.context_plain && !facts.inert);
+    replace_shared_list_item(&mut items, 1, LoweredValue::Int(3));
+    assert!(!known_shared_list_facts(&items).inert);
+}
+
 #[cfg(test)]
 #[test]
 fn scoped_plain_list_facts_do_not_imply_inertness_or_survive_other_writes() {

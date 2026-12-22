@@ -4824,6 +4824,41 @@ fn remember_accepted(container: CheckedRecord, ty: &Type) {
     });
 }
 
+/// Gives up what the container at `address` was accepted as, so that a write
+/// can change it where it stands.
+fn release_accepted(address: usize) -> Option<Type> {
+    ACCEPTED.with_borrow_mut(|accepted| {
+        let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
+        slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
+    })
+}
+
+/// Stores one entry. A map that matched its type before still does when the
+/// entry fits, so a loop that stores into a checked map does not have the
+/// whole map read again each time.
+pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key: crate::map_key::MapKeyRef<'_>, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(map) == 1).then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
+        matches!(ty, Type::Map(expected, item)
+            if value_matches_static_type(ValueView::Key(key), expected) && lowered_value_fits(&value, item))
+    });
+    let entries = Arc::make_mut(map);
+    match key.get_mut(entries) {
+        Some(entry) => *entry = value,
+        None => { entries.insert(key.to_owned(), value); }
+    }
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+}
+
+/// `store_map_entry` for an item that `items` already has.
+pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(items) == 1).then(|| release_accepted(Arc::as_ptr(items) as usize)).flatten()
+        .filter(|ty| matches!(ty, Type::List(item) if lowered_value_fits(&value, item)));
+    super::replace_shared_list_item(items, index, value);
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &ty); }
+}
+
 /// `value_matches_static_type`, except that a long list or map inside `value`
 /// that already matched the same type is not read again. A record or container
 /// built around an unchanged list costs its own size, not the list's.

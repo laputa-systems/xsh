@@ -3,6 +3,7 @@ use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 pub(in crate::runtime::eval) mod decode;
 pub(in crate::runtime::eval) mod in_place;
 mod fast_expr_sites;
+mod hand_over;
 pub(in crate::runtime::eval) mod schema;
 mod verify_schemes;
 mod verify_effects;
@@ -965,6 +966,7 @@ struct InstructionMarks {
     immediate: ImmediateRows,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
     inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
+    hand_overs: Box<[std::sync::atomic::AtomicU8]>,
     field_spellings: Arc<PreparedFieldSpellings>,
 }
 
@@ -988,8 +990,9 @@ impl InstructionMarks {
     fn new(in_place: Vec<bool>, immediate: ImmediateRows, field_spellings: Arc<PreparedFieldSpellings>) -> Self {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
-        let inline_exprs = (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { in_place, immediate, plain_factories, inline_exprs, field_spellings }
+        let unknown = || (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
+        let (inline_exprs, hand_overs) = (unknown(), unknown());
+        Self { in_place, immediate, plain_factories, inline_exprs, hand_overs, field_spellings }
     }
 
     #[inline]
@@ -1011,7 +1014,7 @@ impl InstructionMarks {
         self.in_place.capacity() * size_of::<bool>()
             + self.immediate.retained_bytes()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
-            + self.inline_exprs.len() * size_of::<std::sync::atomic::AtomicU8>()
+            + (self.inline_exprs.len() + self.hand_overs.len()) * size_of::<std::sync::atomic::AtomicU8>()
             + self.field_spellings.0.capacity() * size_of::<(Name, NameText)>()
     }
 }

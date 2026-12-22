@@ -5067,6 +5067,27 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(ExprWrappers { stream_contract, scheme_callable })
     }
 
+    /// The collection a parameter read may move out of its slot because
+    /// nothing reads the slot again, so whoever changes it next finds no
+    /// second holder.
+    #[inline]
+    fn take_handed_over(&mut self, index: usize, instruction: u32, span: Span) -> Option<LoweredValue> {
+        let call = &self.calls[index];
+        if !call.execution.hands_over(instruction) {
+            return None;
+        }
+        let slot = indexed_slot_read(&call.execution, instruction, span).ok()??;
+        if !matches!(call.slots.get(slot)?, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::Map(_)
+                | LoweredValue::Set(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_))
+            || call.execution.program().has_scheme_callable_values()
+            || self.evaluator.indexed_root_binds(&call.slots, slot)
+            || self.slot_take_blocked(index, slot, span)
+        {
+            return None;
+        }
+        Some(std::mem::replace(&mut self.calls[index].slots[slot], LoweredValue::Unit))
+    }
+
     /// Evaluates an operand that needs no frame work in place, under the
     /// routing and continuation wrappers `eval_expr` applies to it.
     fn eval_inline_operand(
@@ -5093,6 +5114,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator.sync_indexed_root_slots(&mut call.slots, span)?;
             }
             if let Some(slot) = indexed_slot_read(&call.execution, instruction, span)? {
+                if !publication_pending && let Some(taken) = self.take_handed_over(index, instruction, span) {
+                    return Ok(InlineOperand::Value(taken));
+                }
+                let call = &mut self.calls[index];
                 match call.slots.get_mut(slot) {
                     Some(LoweredValue::Int(value)) => {
                         return Ok(InlineOperand::Value(LoweredValue::Int(*value)));
@@ -5109,6 +5134,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
         }
+        let call = &mut self.calls[index];
         if in_place {
             return match self.evaluator.eval_indexed_expr(
                 &call.execution,
@@ -6475,8 +6501,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             match statement {
                 ImmediateRow::Let { slot, value } => {
-                    let Some(evaluated) = self.eval_immediate_operand(index, value, call_span)? else {
-                        return Ok(BlockRun::Left);
+                    let evaluated = match self.take_handed_over(index, value.instruction, call_span) {
+                        Some(taken) => taken,
+                        None => match self.eval_immediate_operand(index, value, call_span)? {
+                            Some(evaluated) => evaluated,
+                            None => return Ok(BlockRun::Left),
+                        },
                     };
                     self.calls[index].slots[slot as usize] = evaluated;
                     self.declare_slot(index, slot as usize);
@@ -14603,13 +14633,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             let key = crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, span)?;
             crate::runtime::eval::lowered_ops::require_lowered_map_key_domain(map, key, span)?;
-            let map = Arc::make_mut(map);
-            match key.get_mut(map) {
-                Some(entry) => *entry = value,
-                None => {
-                    map.insert(key.to_owned(), value);
-                }
-            }
+            super::super::store_map_entry(map, key, value);
             return self.publish_slot_assignment(index, slot, span);
         }
         let step = resolve_assign_index(key, span)?;

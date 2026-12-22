@@ -55,11 +55,11 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-556 · P2 · Threading a record through a pure function copies its list and map fields on every call
+### XSH-556 · P2 · Threading a record through a pure function at script level copies its list and map fields on every call
 
 - **Area:** Runtime · value ownership
 - **Where:** record field compound assignment (`r.items += [i]`, `r.names[k] = v`) on a record passed into a `pure` function and returned, called as `s = f(s)`
-- **Problem:** Each call copies the whole field because the caller's `s` still holds a reference while the callee mutates its copy, so state-threading code is quadratic. On 6c3cd5e9, 20,000 appends take 2.5 s (list), 7.4 s (map) and 3.7 s (through a wrapper function); 40,000 take 9.8 s, 29.3 s and 14.9 s, about 4x for 2x. XTS hit this in its regex validator and had to keep names as delimited strings, because sets and in-place appends did not help. Repro (`xsh cow.xsh -- N list|map|inner`):
+- **Problem:** Inside a function `s = f(s)` now gives the callee the only reference (`src/runtime/eval/indexed/full/hand_over.rs`), and a checked map or list that has one entry replaced is not read again, so the threading is linear there. At script level `s` is a published binding and is still copied on every call, so the repro below stays quadratic. Repro (`xsh cow.xsh -- N list|map|inner`):
 
 ```xsh
 type S = {n: Int, items: List[Int], names: Map[Int]}
@@ -90,7 +90,7 @@ for i in range(size) {
 print f"{s.n}"
 ```
 
-- **Recommendation:** Treat `x = f(x)` where `x` is a local not otherwise used as a move into the call, so the callee holds the only reference and mutates in place. Prove it with the repro scaling linearly and a test that an aliased value is still copied.
+- **Recommendation:** Extend the hand-over to script-level slots once XSH-225 has one binding representation. `tests/xsh/state-hand-over.xsh` holds the aliasing cases any extension has to keep.
 - **Effort:** M
 
 ### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
@@ -127,12 +127,12 @@ if true {
 - **Recommendation:** Prove a read narrowed by an earlier sibling statement whose failing arm cannot complete, with the same preservation check over the statements between them, and extend the prefix proof to pipeline stages. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
 - **Effort:** M
 
-### XSH-566 · P3 · A byte conversion call costs about fourteen times a `byte_at`
+### XSH-566 · P3 · A byte conversion call costs about ten times a `byte_at`
 
 - **Area:** Runtime, performance
-- **Where:** module calls such as `bytes.unpack_signed`; `step_module_arguments` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** On `fefd5975` one `bytes.unpack_signed(data, 8)` costs 15,838 instructions, 1,136 bytes and 13 allocations, one `data.byte_at(i)` 1,136 instructions and none. `bytes.from_text` is similar, so most of it is the module call. A 100,000-row Arrow decode spends about 40% of its instructions there (BPOX FB-33).
-- **Recommendation:** Find the 13 allocations in the module-call path first. A bulk conversion is new API and needs the owner.
+- **Where:** module calls such as `bytes.unpack_signed`; `prove_inline_expr` in `src/runtime/eval/indexed/full/fast_expr_sites.rs` and the module-call arm of `eval_inline_tree`
+- **Problem:** A conversion whose operands need no frame now runs where its value is due, on the native-argument path every module call uses: @UNPACK@ instructions per `total += bytes.unpack_signed(data[i..i + 8], …)`, from 16,889, against 1,151 for `data.byte_at(i)`. What is left is the generic native argument list, the slice it is given (6,300 on its own) and the `Result` the conversion returns.
+- **Recommendation:** Give the conversions a typed entry that takes a byte range without building the slice. A bulk conversion is new API and needs the owner.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
@@ -144,6 +144,14 @@ if true {
 - **Recommendation:** Run the loop on rows for operands whose instantiated type is known, or add a lint that suggests the annotation when a body loops over an inferred parameter.
 - **Fix with:** make-it-fast
 - **Effort:** M
+
+### XSH-568 · P2 · A map literal that spreads a narrower map into a wider type passes the checker and fails to build
+
+- **Area:** Checker · lowering
+- **Where:** `let wide: Map[Any] = {...ints}` where `ints: Map[Int]`; the ground producer proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `xsht check` accepts it, then the run stops with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': ground producer value disagrees with its checked contract`. Extra entries do not help (`{...ints, b: 1}`). Copying the entries in a loop works. Found on `c664a890`.
+- **Recommendation:** Prove a spread entry by relating the operand's key and item types to the literal's, as a named entry's value already is, rather than requiring the operand to have the literal's own type.
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
