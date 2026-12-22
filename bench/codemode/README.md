@@ -45,6 +45,20 @@ Both binaries must match their independent pins. Unset CODEMODE_MODULE_REVISION
 for the frozen module route. Registered trials and the original development
 split always require the frozen pair.
 
+Pair the module toolchain with the generated `docs/agent-context.md` from
+its source revision. Query `xsht api` inside that same judge image. A newer
+guide can teach Float sort keys that an older checker rejects.
+
+For a separate guidance condition on modules, try this sentence verbatim.
+
+> Use ##! for module documentation, ## immediately before an export, and ordinary # comments for private helpers.
+
+Both local authors initially used export documentation on a private
+helper in a reduced scoring defect. Both passed the 400 input histories
+with the reminder. On a second defect involving Markdown fences, only
+Glimmer passed with the reminder. Each result comes from one submission.
+Keep the original guide intact for comparisons.
+
 ## Luna Medium checkpoint
 
 The [historical HY4 pilot](results/REPORT.md) requested medium and recorded
