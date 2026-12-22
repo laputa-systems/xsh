@@ -154,6 +154,11 @@ fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Result<Arc<RecordShapeDat
 #[inline]
 fn unique_sorted_fields(mut fields: Vec<(Name, Value)>) -> (Box<[Name]>, Vec<Value>) {
     fields.sort_by_key(|(name, _)| *name);
+    collect_sorted_fields(fields.into_iter())
+}
+
+#[inline]
+fn collect_sorted_fields(fields: impl ExactSizeIterator<Item = (Name, Value)>) -> (Box<[Name]>, Vec<Value>) {
     let mut names = Vec::with_capacity(fields.len());
     let mut values = Vec::with_capacity(fields.len());
     for (name, value) in fields {
@@ -545,6 +550,14 @@ impl RecordMap {
 
 impl<const N: usize> From<[(Arc<str>, Value); N]> for RecordMap {
     fn from(fields: [(Arc<str>, Value); N]) -> Self {
+        if N <= 8 {
+            // Intern in source order and sort stably so duplicate fields
+            // retain the same last-wins semantics as the vector path.
+            let mut fields = fields.map(|(key, value)| (Name::intern(key.as_ref()), value));
+            fields.sort_by_key(|(name, _)| *name);
+            let (names, values) = collect_sorted_fields(fields.into_iter());
+            return Self::shaped_or_spelled(names, values);
+        }
         Self::from_name_values(
             fields
                 .into_iter()
@@ -2448,6 +2461,76 @@ mod tests {
     use std::collections::BTreeMap;
     use std::mem::size_of;
     use std::sync::Arc;
+
+    fn vector_record<const N: usize>(fields: [(Arc<str>, Value); N]) -> RecordMap {
+        RecordMap::from_name_values(fields.into_iter()
+            .map(|(key, value)| (Name::intern(key.as_ref()), value)).collect())
+    }
+
+    #[test]
+    fn record_array_keeps_sorted_last_wins_fields() {
+        SymbolOwner::new().with_current(|| {
+            let fields = [
+                (Arc::from("zebra-array-field"), Value::Int(1)),
+                (Arc::from("alpha-array-field"), Value::Int(2)),
+                (Arc::from("zebra-array-field"), Value::Int(3)),
+                (Arc::from("Bool"), Value::Int(4)),
+                (Arc::from("alpha-array-field"), Value::Int(5)),
+            ];
+            let small = RecordMap::from(fields.clone());
+            let vector = vector_record(fields);
+            assert_eq!(small, vector);
+            assert_eq!(small.get("zebra-array-field"), Some(&Value::Int(3)));
+            assert_eq!(small.get("alpha-array-field"), Some(&Value::Int(5)));
+            assert_eq!(small.get("Bool"), Some(&Value::Int(4)));
+            let keys = |record: &RecordMap| record.keys().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(keys(&small), keys(&vector));
+
+            let preloaded = [
+                (Arc::from("Bool"), Value::Bool(true)),
+                (Arc::from("Int"), Value::Int(7)),
+                (Arc::from("Bool"), Value::Bool(false)),
+            ];
+            assert!(preloaded.iter().all(|(name, _)| Name::intern(name.as_ref()).is_preloaded()));
+            let fixed = RecordMap::from(preloaded.clone());
+            assert_eq!(fixed, vector_record(preloaded));
+            assert_eq!(fixed.get("Bool"), Some(&Value::Bool(false)));
+
+            let large: [(Arc<str>, Value); 9] = std::array::from_fn(|i| {
+                (Arc::from(format!("array-field-{}", i % 4)), Value::Int(i as i64))
+            });
+            assert_eq!(RecordMap::from(large.clone()), vector_record(large));
+
+            let empty: [(Arc<str>, Value); 0] = [];
+            assert_eq!(RecordMap::from(empty.clone()), vector_record(empty));
+        });
+    }
+
+    #[test]
+    fn small_record_arrays_avoid_intermediate_allocation() {
+        SymbolOwner::new().with_current(|| {
+            // Keep the shape alive across both samples, including dynamically
+            // interned names. The only differing work is temporary field storage.
+            let fields = [
+                (Arc::from("array-traffic-z"), Value::Int(1)),
+                (Arc::from("array-traffic-a"), Value::Int(2)),
+            ];
+            let warm = vector_record(fields.clone());
+            crate::mem_track::enable_tracking();
+            crate::mem_track::begin_stage();
+            let vector = vector_record(std::hint::black_box(fields.clone()));
+            let vector_traffic = crate::mem_track::end_stage();
+            crate::mem_track::begin_stage();
+            let small = RecordMap::from(std::hint::black_box(fields));
+            let small_traffic = crate::mem_track::end_stage();
+            assert_eq!(small, vector);
+            assert_eq!(small, warm);
+            assert!(vector_traffic.tracking_active && small_traffic.tracking_active);
+            assert_eq!(small_traffic.alloc_count + 1, vector_traffic.alloc_count,
+                "small record array must save its field Vec allocation");
+            assert!(small_traffic.alloc_bytes < vector_traffic.alloc_bytes);
+        });
+    }
 
     #[test]
     fn record_storage_preserves_fields_when_extended() {
