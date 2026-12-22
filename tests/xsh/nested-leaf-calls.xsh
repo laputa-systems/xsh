@@ -18,7 +18,7 @@ proc half(n: Int) [error] -> Result[Int, Error] {
 pure named(n: Int) -> Map[Int] { {[f"k{n}"]: n} }
 
 proc noted(log: Path, text: Str) [fs, error] -> Result[Int, Error] {
-  log.write(log.read_text()? + text)?
+  log.write(log.read_text()? + text)
   Ok(text.byte_len())
 }
 
@@ -72,7 +72,7 @@ test test_a_failure_inside_an_expression_leaves_the_function {
 
 proc order(log: Path) [fs, error] -> Result[Int, Error] {
   var total = 0
-  for n in range(2) {
+  for _ in range(2) {
     total += log.read_text()?.byte_len() * 100 + noted(log, "ab")?
   }
 
@@ -100,8 +100,8 @@ proc parsed(words: List[Str]) [error] -> Result[Int, Error] {
   var total = 0
   var seen = 0
   for word in words {
-    seen = word.parse_int()?
-    total += word.parse_int()? * 2 + [word.parse_int()?, seen].len()
+    seen = word as Int
+    total += word as Int * 2 + [word as Int, seen].len()
     total += bytes.unpack_signed(bytes.pack_signed(seen, 2, "little")?, 0, 2, "little")?
   }
 

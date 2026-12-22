@@ -6541,7 +6541,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             match statement {
                 ImmediateRow::Let { slot, value } => {
-                    let evaluated = match self.take_handed_over(index, value.instruction, call_span) {
+                    // Only an atom names an instruction that may be a slot read.
+                    let atom = value.mode == OperandMode::Atom;
+                    let evaluated = match atom.then(|| self.take_handed_over(index, value.instruction, call_span)).flatten() {
                         Some(taken) => taken,
                         None => match self.eval_immediate_operand(index, value, call_span)? {
                             Some(evaluated) => evaluated,

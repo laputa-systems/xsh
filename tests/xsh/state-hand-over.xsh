@@ -2,8 +2,21 @@
 
 type State = {n: Int, items: List[Int], names: Map[Int]}
 
+## Lazy operands are numbered apart from the reads, so some of these carry the
+## number of the read in one of the `same` functions.
+const NUMBERED = r"""SAMES
+pure any(xs: List[Int], left: Bool, n: Int) -> Int {
+  LETS
+  let all = [HITS]
+  [hit for hit in all if hit].len() * 10 + xs.len()
+}
+
+let xs = [1, 2, 3]
+print f"{same0(xs).len() + same1(xs).len() + same2(xs).len() + same3(xs).len()} {any(xs, false, 3)}"
+"""
+
 pure start() -> State {
-  State(n: 0, items: [i for i in range(20)], names: {first: 1})
+  State(0, [i for i in range(20)], {first: 1})
 }
 
 pure add(state: State, item: Int) -> State {
@@ -20,7 +33,8 @@ pure add_twice(state: State, item: Int) -> State {
 }
 
 pure passed_on(state: State, item: Int) -> State {
-  add(state, item)
+  let next = add(state, item)
+  next
 }
 
 pure filled(state: State) -> State {
@@ -46,7 +60,7 @@ pure ordered(state: State) -> List[Int] {
 }
 
 pure totalled(state: State) -> Int {
-  [1, 2, 3] |> fold(0) { |total, item| total + passed_on(state, item).items.len() }
+  [1, 2, 3] |> fold(0) { |sum, item| sum + passed_on(state, item).items.len() }
 }
 
 pure while_short(state: State) -> Int {
@@ -75,15 +89,15 @@ pure either(state: State, first: Bool) -> State {
 test test_earlier_holders_of_a_threaded_state_keep_their_value {
   var state = start()
   let before = state
-  var kept = [state]
+  var held = [state]
   for item in range(30) {
     state = add(state, item)
-    kept += [state] when item % 10 == 0
+    held += [state] when item % 10 == 0
   }
 
   assert before == start()
-  assert [entry.items.len() for entry in kept] == [20, 21, 31, 41]
-  assert [entry.names.len() for entry in kept] == [1, 2, 12, 22]
+  assert [entry.items.len() for entry in held] == [20, 21, 31, 41]
+  assert [entry.names.len() for entry in held] == [1, 2, 12, 22]
   assert state.n == 30 and state.items.len() == 50 and state.names["k29"] == 29
 }
 
@@ -178,17 +192,29 @@ pure count(state: Counts, name: Str, value: Int) -> Counts {
 pure total(counts: Map[Int]) -> Int { counts.values() |> fold(0) { |sum, n| sum + n } }
 
 test test_a_checked_map_and_list_are_changed_one_entry_at_a_time {
-  var state = Counts(by_name: {}, cells: [null for _ in range(10)])
+  var state = Counts({}, [null for _ in range(10)])
   for n in range(40) { state = count(state, f"n{n % 12}", n) }
   assert state.by_name.len() == 12 and [cell ?? 0 for cell in state.cells] == [n for n in range(30, 40)]
   assert total(state.by_name) == 402
 }
 
 test test_a_snapshot_of_a_checked_map_keeps_its_entries {
-  var state = Counts(by_name: {[f"n{n}"]: n for n in range(12)}, cells: [n for n in range(10)])
-  let before = state.by_name
-  let cells = state.cells
+  var state = Counts({[f"n{n}"]: n for n in range(12)}, [n for n in range(10)])
+  let {by_name: before, cells} = state
   state = count(state, "n3", 100)
   assert total(before) == 66 and total(state.by_name) == 163
   assert cells[0] == 0 and state.cells[0] == 100
+}
+
+test test_a_lazy_operand_is_not_taken_for_a_parameter_read { |ctx|
+  let sames = [f"""pure same{n}(xs: List[Int]) -> List[Int] {{
+  var ys = xs
+  for item in range(3) {{ ys += [item] }}
+  ys
+}}""" for n in range(4)].join("\n")
+  let lets = [f"let b{n} = left or n > 1" for n in range(40)].join("\n  ")
+  let hits = [f"b{n}" for n in range(40)].join(", ")
+  let source = NUMBERED.replace("SAMES", with: sames).replace("LETS", with: lets).replace("HITS", with: hits)
+  let output = test.expect(ctx, source, status: 0)
+  assert output.stdout == "24 403\n"
 }
