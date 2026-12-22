@@ -51,20 +51,110 @@ impl ModuleCallRow {
     }
 }
 
+/// Module operations that reach no host state and so declare no effect.
+#[cfg(test)]
+const NO_EFFECT_MODULE_CALLS: &[(&str, &str)] = &[
+    ("hash", "digest_stream"),
+    ("hash", "md5"),
+    ("hash", "sha1"),
+    ("hash", "sha256"),
+    ("hash", "sha512"),
+    ("test", "timeout"),
+    ("test", "temp_path"),
+    ("test", "mock"),
+    ("test", "calls"),
+    ("test", "linux_fake"),
+    ("test", "unix_fake"),
+    ("utils", "cache"),
+];
+
+/// Method operations that reach no host state and so declare no effect.
+#[cfg(test)]
+const NO_EFFECT_METHODS: &[(MethodReceiver, &str)] = &[];
+
+/// Module-call rows beyond the generated Lean table: operations that were
+/// missing from it still require their effects.
+const EXTRA_MODULE_CALL_ROWS: &[ModuleCallRow] = &[
+    ModuleCallRow {
+        modules: &["cpu"],
+        functions: Functions::Any,
+        linux_only: false,
+        effects: &[Effect::Env],
+    },
+    ModuleCallRow {
+        modules: &["hash"],
+        functions: Functions::Named(&["digest_file", "checksum"]),
+        linux_only: false,
+        effects: &[Effect::Fs],
+    },
+    ModuleCallRow {
+        modules: &["hash"],
+        functions: Functions::Named(&["digest_stdin", "checksum_stdin"]),
+        linux_only: false,
+        effects: &[Effect::Io],
+    },
+    ModuleCallRow {
+        modules: &["json"],
+        functions: Functions::Named(&["write_lines"]),
+        linux_only: false,
+        effects: &[Effect::Fs],
+    },
+    ModuleCallRow {
+        modules: &["path"],
+        functions: Functions::Named(&["absolute"]),
+        linux_only: false,
+        effects: &[Effect::Fs],
+    },
+    ModuleCallRow {
+        modules: &["ssh"],
+        functions: Functions::Any,
+        linux_only: false,
+        effects: &[Effect::Net],
+    },
+    ModuleCallRow {
+        modules: &["test"],
+        functions: Functions::Named(&["temp_dir", "temp_file"]),
+        linux_only: false,
+        effects: &[Effect::Fs],
+    },
+    ModuleCallRow {
+        modules: &["test"],
+        functions: Functions::Named(&["run_script", "run_xsh", "run_xsht_trace", "expect"]),
+        linux_only: false,
+        effects: &[Effect::Process],
+    },
+];
+
+#[cfg(test)]
+fn module_call_row_applies(module: &str, function: &str) -> bool {
+    table::MODULE_CALL_ROWS
+        .iter()
+        .chain(EXTRA_MODULE_CALL_ROWS)
+        .any(|row| row.applies(module, function))
+}
+
+#[cfg(test)]
+fn method_row_applies(receiver: MethodReceiver, pure: bool) -> bool {
+    table::METHOD_ROWS
+        .iter()
+        .any(|row| row.receivers.contains(&receiver) && (!row.impure_only || !pure))
+}
+
 /// The effects a call of `module.function` requires (`moduleCallEffects`).
 pub fn module_call_effects(module: &str, function: &str) -> &'static [Effect] {
     table::MODULE_CALL_ROWS
         .iter()
+        .chain(EXTRA_MODULE_CALL_ROWS)
         .find(|row| row.applies(module, function))
         .map_or(&[], |row| row.effects)
 }
 
 /// The effects a method call on `receiver` requires (`methodEffects`).
 pub fn method_effects(receiver: MethodReceiver, pure: bool) -> &'static [Effect] {
-    table::METHOD_ROWS
+    let row = table::METHOD_ROWS
         .iter()
-        .find(|row| row.receivers.contains(&receiver) && (!row.impure_only || !pure))
-        .map_or(&[], |row| row.effects)
+        .find(|row| row.receivers.contains(&receiver) && (!row.impure_only || !pure));
+    row.map_or(&[], |row| row.effects)
 }
 
 /// Every method receiver, in the order of the Lean `MethodReceiver`.
@@ -235,6 +325,51 @@ mod tests {
     fn receivers_are_listed_once_in_lean_order() {
         let names = RECEIVERS.map(receiver_lean_name);
         assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), RECEIVERS.len());
+    }
+
+    /// Every non-pure operation the registry exposes has an effect row or is
+    /// listed as having none; an operation missing from the table cannot pass
+    /// as effect-free.
+    #[test]
+    fn every_registry_operation_declares_its_effects_or_none() {
+        let spec = xsh_registry::signature::api_spec();
+        let mut missing = Vec::new();
+        let mut declared = 0usize;
+        for module in &spec.modules {
+            for function in &module.sig.functions {
+                if function.overloads.iter().all(|overload| overload.pure) {
+                    continue;
+                }
+                let label = format!("{}.{}", module.name, function.name);
+                if !module_call_row_applies(module.name, function.name)
+                    && !NO_EFFECT_MODULE_CALLS.contains(&(module.name, function.name))
+                {
+                    missing.push(label);
+                } else {
+                    declared += 1;
+                }
+            }
+        }
+        for receiver in &spec.methods {
+            for method in &receiver.methods {
+                if method.overloads.iter().all(|overload| overload.sig.pure) {
+                    continue;
+                }
+                let label = format!("{:?}.{}", receiver.receiver, method.name);
+                if !method_row_applies(receiver.receiver, false)
+                    && !NO_EFFECT_METHODS.contains(&(receiver.receiver, method.name))
+                {
+                    missing.push(label);
+                } else {
+                    declared += 1;
+                }
+            }
+        }
+        assert!(declared > 0, "no effectful registry operations were checked");
+        assert!(
+            missing.is_empty(),
+            "registry operations declare neither effects nor an explicit none entry: {missing:?}"
+        );
     }
 
     /// The facts `ApiClassification.lean` proves, read through the Rust lookup.

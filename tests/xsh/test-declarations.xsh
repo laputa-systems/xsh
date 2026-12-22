@@ -92,6 +92,18 @@ test declarations_enforce_effects_and_result_unit { |ctx|
   }
 }
 
+test declared_effects_cover_missing_host_operations { |ctx|
+  for source in [
+    "test restricted [] { let _ = cpu.count() }",
+    "test restricted [] { let _ = path.absolute(p\"x\") }",
+    "test restricted [] { |ctx| let _ = test.run_script(ctx, \"print 1\") }",
+  ] {
+    let result = test.run_xsh(ctx, source)?
+    assert result.status != 0, source
+    assert "check.effect-violation" in result.stderr, result.stderr
+  }
+}
+
 test main_does_not_execute { |ctx|
   let result = test.run_xsh(
     ctx,

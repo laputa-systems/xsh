@@ -113,7 +113,7 @@ type Ran = {status: Int, stdout: Str, stderr: Str}
 
 # Runs a nested applet whose whole body is `cli.applet(argv, schema)` followed
 # by printing the parsed record as JSON.
-proc run_applet(ctx: TestContext, schema: Str, args: List[Str], environment: Record) [error] -> Result[Ran] {
+proc run_applet(ctx: TestContext, schema: Str, args: List[Str], environment: Record) [process, error] -> Result[Ran] {
   let output = test.run_script(
     ctx,
     "use cli\n\nproc main(...argv: List[Str]) [io, error] {\n  let o = cli.applet(argv, " + schema + ")?\n  print json.encode(o)?\n}\n",
@@ -125,7 +125,7 @@ proc run_applet(ctx: TestContext, schema: Str, args: List[Str], environment: Rec
 
 # A usage error: nothing on stdout, a one-message diagnostic on stderr, the
 # schema's exit status, and no traceback.
-proc assert_diagnostic(ctx: TestContext, args: List[Str], message: Str, status: Int) [error] {
+proc assert_diagnostic(ctx: TestContext, args: List[Str], message: Str, status: Int) [process, error] {
   let ran = run_applet(ctx, SCHEMA_SOURCE, args, {XSH_EXECUTION_PHRASE: ""})?
   assert ran.stderr == f"demo: {message}\nTry 'demo --help' for more information.\n"
   assert ran.status == status
