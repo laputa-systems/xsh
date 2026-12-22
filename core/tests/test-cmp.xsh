@@ -120,6 +120,40 @@ test test_cmp_recorded_cases_match_gnu_cmp { |ctx|
   assert failures.is_empty(), f"{failures.len()} of {all.len()} cases differ from GNU cmp:\n" + failures[0..shown].join("\n\n")
 }
 
+test test_cmp_preserves_raw_operand_names_and_status { |ctx|
+  let root = test.temp_dir(ctx, name: "cmp-raw-operands")?
+  let left = bytes.concat([root.bytes(), b"/file\xff"]) as Path
+  if let Err(failure) = left.write(b"abcdef\n") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  (bytes.concat([root.bytes(), b"/-file\xfe"]) as Path).write(b"ab cdef\n")
+  let out = fp"{root}/out"
+  let err = fp"{root}/err"
+  let base: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/cmp.xsh", "--"]
+  let pair: List[Union[Str, Path]] = ["--", b"file\xff" as Path, b"-file\xfe" as Path]
+  let different = process.command_argv(ctx.xsh_bin, base.extend(pair), root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(different)?.exited_with(1)
+  assert out.read_bytes()? == b"file\xff -file\xfe differ: char 3, line 1\n"
+  assert err.read_bytes()? == b""
+  let quiet: List[Union[Str, Path]] = ["-s", b"missing\xff" as Path, b"file\xff" as Path]
+  let missing = process.command_argv(ctx.xsh_bin, base.extend(quiet), root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(missing)?.exited_with(2)
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b""
+  let shorter: List[Union[Str, Path]] = [b"file\xff" as Path, "-"]
+  let eof = process.command_argv(ctx.xsh_bin, base.extend(shorter), root, {LC_ALL: "C"}, b"abcdef\nlonger", out, err)
+  assert process.run(eof)?.exited_with(1)
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b"cmp: EOF on 'file\\377' after byte 7, line 1\n"
+  let invalid: List[Union[Str, Path]] = ["-i", b"1:\xff" as Path, b"file\xff" as Path]
+  let bad_offset = process.command_argv(ctx.xsh_bin, base.extend(invalid), root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(bad_offset)?.exited_with(2)
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b"cmp: invalid --ignore-initial value '\\377'\ncmp: Try 'cmp --help' for more information.\n"
+}
+
 # The tests below predate the recorded table and keep their names.
 test test_cmp_byte_difference_status { |ctx|
   let left = test.temp_file(ctx, name: "left", contents: b"a\nb")?
