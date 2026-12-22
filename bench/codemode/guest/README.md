@@ -69,12 +69,25 @@ For an interface change the controller may supply `payload/pair`
 containing one module stem without a newline. Use a lowercase ASCII
 letter followed by at most 63 lowercase letters, digits or underscores.
 The name `solution` is reserved. Provide the original
-`payload/work/NAME.xsh` and `payload/work/NAME_test.xsh`. Only those
-two regular files are added to the work directory. Each file must
-contain 1 to 32,768 bytes. The guest cannot change the selector.
+`payload/work/NAME.xsh` and `payload/work/NAME_test.xsh`.
+
+For a change across two packages the selector can instead name exactly
+two distinct files, each one directory deep under `payload/work/`.
+Use the same stem rules for the directory and module names. Separate
+the paths by one LF with no trailing newline.
+
+```text
+system/image.xsh
+installer/rootfs_size.xsh
+```
+
+The host reads only those two regular files through the payload root.
+It copies them and their relative directory structure into fresh staging
+without siblings. Each file must contain 1 to 32,768 bytes. The guest
+receives the ordered paths in a read-only `/pair` file.
 
 In this mode every snapshot and the final ARTIFACT carry two separately
-base64-encoded fields separated by one space, module first. No paths
+base64-encoded fields separated by one space, in selector order. No paths
 come back. A dash or exclamation point applies to the whole snapshot.
 The guest reads both files as the unprivileged account and refuses
 symbolic links or partial pairs. Check the field count, bounds, UTF-8

@@ -7,8 +7,7 @@ let root = fs.open_root(work)?
 defer { root.close() }
 let paired = pair.exists()
 let files = if paired {
-  let name = pair.read_text()?
-  [f"{name}.xsh", f"{name}_test.xsh"]
+  pair.read_text()?.split("\n")
 } else { ["solution.xsh"] }
 let bound = if paired { 32768 } else { 16384 }
 let parts = collect {
