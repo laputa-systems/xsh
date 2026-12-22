@@ -334,6 +334,7 @@ fn load_check_workspace(files: &[std::path::PathBuf]) -> Option<CheckWorkspace> 
             continue;
         };
         inputs.push(loader::ArenaEntryInput {
+            path: Some(file.clone()),
             file: path,
             bytes,
             module_roots: config.module_roots(),

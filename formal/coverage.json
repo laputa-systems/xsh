@@ -2530,7 +2530,8 @@
         "IntWordSar",
         "FloatAsin",
         "FloatAcos",
-        "FloatAtan"
+        "FloatAtan",
+        "ModulePath"
       ]
     },
     "types.callable_contract": {

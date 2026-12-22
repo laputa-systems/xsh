@@ -1201,6 +1201,9 @@ fn module_module() -> ModuleSig {
             false,
             RuntimeOp::ModuleLoad,
         ),
+    ), (
+        "path",
+        sig(Vec::new(), Type::Optional(Box::new(Type::Path)), true, RuntimeOp::ModulePath),
     )])
 }
 

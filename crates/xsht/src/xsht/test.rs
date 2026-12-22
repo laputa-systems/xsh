@@ -1444,6 +1444,7 @@ fn discover_native_tests(
             }
         };
         inputs.push(ArenaEntryInput {
+            path: Some(file.path.clone()),
             file: file_name,
             bytes,
             module_roots: file.module_roots.clone(),

@@ -822,4 +822,5 @@ pub enum RuntimeOp {
     FloatAsin,
     FloatAcos,
     FloatAtan,
+    ModulePath,
 }

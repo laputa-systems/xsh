@@ -520,6 +520,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Command and fallback descriptors own positional conversion and rest-argument behavior. Literal and prepared const descriptors retain the fields common to every command/fallback shape; command-specific fields and genuinely dynamic descriptors still require explicit validation. The same normalized command plan supplies checking and runtime parsing.",
             &["cli", "subcommands", "typed"],
         )),
+        ("module", "path") => Some((
+            "Returns the physical defining file of this call, or null for a non-file source.",
+            "The absolute native path preserves bytes and resolves symlinks. Use its parent to find data beside the defining module. Unlike process.script_path(), the result is independent of the entry operand.",
+            &["module", "path", "source"],
+        )),
         ("module", "load") => Some((
             "Loads a documented XSH module and returns its export record.",
             "Runtime-loaded modules must have a ##! module doc and ## docs on every export before they are checked or lowered.",

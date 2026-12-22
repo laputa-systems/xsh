@@ -456,6 +456,7 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
                     let content = reads.read_opened_regular(path, file, &actual)?;
                     if kind == b'f' {
                         let id = sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
+                        sources.record_origin(id, canonical.to_owned());
                         if module_files.insert(canonical, id).is_some() { return None; }
                     } else if sources.get(*module_files.get(canonical)?)?.text().as_bytes() != content {
                         return None;
@@ -463,7 +464,8 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
                 } else if kind == b'f' {
                     let mut content = Vec::new();
                     file.read_to_end(&mut content).ok()?;
-                    sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
+                    let id = sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
+                    sources.record_origin(id, canonical.to_owned());
                 }
             }
             b's' => {
