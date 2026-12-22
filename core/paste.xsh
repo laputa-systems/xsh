@@ -97,8 +97,8 @@ proc next_record(reader: Reader, mark: Int, prefix: Bytes) -> Step {
 }
 
 proc main(...argv: List[Bytes]) {
-  let arguments = text.normalize_arguments(argv, ["-d", "--delimiters"])
-  let opts: Options = cli.applet(arguments.values, {
+  let arguments = gnu.prepare_arguments(argv)
+  let opts: Options = cli.applet(arguments.text, {
     gnu: {status: 1},
     serial: {form: "-s --serial", default: false},
     delimiters: {form: "-d --delimiters LIST", default: "\t"},
@@ -109,8 +109,8 @@ proc main(...argv: List[Bytes]) {
   })?
   if opts.help { gnu.help("Usage: paste [OPTION]... [FILE]...\nMerge lines of files.\n  -s, --serial\n  -d, --delimiters=LIST\n  -z, --zero-terminated"); return }
   if opts.version { gnu.version("paste"); return }
-  let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
-  let separators = delimiters(text.argument_bytes(arguments, opts.delimiters))
+  let paths = if opts.paths.is_empty() { [b"-"] } else { [gnu.argument_bytes(value, arguments.raw) for value in opts.paths] }
+  let separators = delimiters(gnu.argument_bytes(opts.delimiters, arguments.raw))
   let end = if opts.zero { b"\0" } else { b"\n" }
   let mark = if opts.zero { 0 } else { 10 }
   var failed = false
