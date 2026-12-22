@@ -3016,6 +3016,7 @@ pub(super) struct ProducerProof<'a> {
     driver_output_types: BTreeMap<usize, Rc<BTreeMap<u32, Arc<Type>>>>,
     pattern_types: rustc_hash::FxHashMap<(u32, ProducerBinding), Arc<Type>>,
     binding_types: rustc_hash::FxHashMap<(u32, ProducerBinding, usize), Option<Arc<Type>>>,
+    driver_scoped_argument_bindings: rustc_hash::FxHashSet<(u32, ProducerBinding)>,
     fresh_lists: rustc_hash::FxHashMap<(u32, usize), Option<usize>>,
     contextual_sources: rustc_hash::FxHashMap<(u32, ProducerBinding), (usize, Arc<Type>)>,
     deferred_sources: BTreeMap<(u32, ProducerBinding), usize>,
@@ -3507,7 +3508,7 @@ impl ConditionalProducerType {
 
 impl<'a> ProducerProof<'a> {
     pub(super) fn new(store: &'a FullStore, index: &'a GroundProducerIndex, contexts: ProducerContexts<'a>, applications: BTreeSet<(u32, usize)>, tables: Option<&'a super::super::VerificationTables<'a>>) -> Self {
-        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
+        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), driver_scoped_argument_bindings: rustc_hash::FxHashSet::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
         if index.demand == crate::runtime::eval::ProducerDemand::Needed {
             for call in &store.checked_call_targets {
                 if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
@@ -3672,17 +3673,23 @@ impl<'a> ProducerProof<'a> {
         let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { unreachable!("parameter tag and view agree") };
         let binding = self.binding(owner, instruction, slot)?;
         let ProducerBinding::ScopedDeclaration(declaration, _) = binding else { return Ok(None) };
-        if self.index.owners[&owner].pattern_sources.contains_key(&binding)
-            || !matches!(decoder.statement_view(declaration)?,
-                schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
-                    | schema::StmtView::LetBool { slot: bound, .. } if bound == slot)
-            || !decoder.is_temporary_slot(slot, &mut |amount| self.budget.charge(amount))?
-        {
-            return Ok(None);
+        let key = (owner, binding);
+        self.budget.charge(1)?;
+        if !self.driver_scoped_argument_bindings.contains(&key) {
+            if self.index.owners[&owner].pattern_sources.contains_key(&binding)
+                || !matches!(decoder.statement_view(declaration)?,
+                    schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
+                        | schema::StmtView::LetBool { slot: bound, .. } if bound == slot)
+                || !decoder.is_temporary_slot(slot, &mut |amount| self.budget.charge(amount))?
+            {
+                return Ok(None);
+            }
+            let Some(writers) = self.index.owners[&owner].writers.get(&binding) else { return Ok(None) };
+            self.budget.charge(writers.len())?;
+            if !writers.contains(&declaration) { return Ok(None); }
+            // Only memoize the declaration, not a read's producer contract.
+            self.driver_scoped_argument_bindings.insert(key);
         }
-        let Some(writers) = self.index.owners[&owner].writers.get(&binding) else { return Ok(None) };
-        self.budget.charge(writers.len())?;
-        if !writers.contains(&declaration) { return Ok(None); }
         // This is a real block declaration, not a MatchExpr initializer. Its
         // existing producer derivation raises a Slot obligation for all writers.
         self.derived_argument_type(owner, instruction)
