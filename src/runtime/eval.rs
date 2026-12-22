@@ -1956,6 +1956,7 @@ struct RootBinding {
     index: usize,
     keys_revision: u64,
     write_revision: u64,
+    map_in_store: bool,
 }
 
 impl RootBinding {
@@ -1970,6 +1971,9 @@ impl RootBinding {
             index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),
             keys_revision,
             write_revision,
+            // Switch only when every use of this frame's map slot understands
+            // the binding location. Until then preserve the frame-value path.
+            map_in_store: false,
         });
     }
 
@@ -2696,6 +2700,8 @@ enum LoweredValue {
     Tag(Box<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
+    // Not a value: only the matching root frame may resolve this location.
+    CanonicalMapSlot,
     UnavailableBinding,
 }
 
@@ -3536,6 +3542,7 @@ impl LoweredValue {
 
     fn into_value(self) -> Value {
         match self {
+            Self::CanonicalMapSlot => unreachable!("canonical map slot escaped its root frame"),
             Self::UnavailableBinding => unreachable!("unavailable root binding escaped its frame"),
             Self::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
             Self::Null => Value::Null,

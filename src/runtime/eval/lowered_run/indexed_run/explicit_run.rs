@@ -4681,7 +4681,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let call = &mut self.calls[index];
         let (tag, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
         if tag.is_eager_atom() && tag != FullTag::ExprParam {
-            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            let value = super::indexed_eager_atom_value(self.evaluator, &call.execution, tag, payload, &mut call.slots, span)?;
             return Ok(InlineOperand::Value(value));
         }
         if tag == FullTag::ExprParam {
@@ -4887,6 +4887,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 if !self.evaluator.indexed_root_publication_pending()
                     && let Some(value) = super::indexed_slot_index_value(
+                        self.evaluator,
                         &execution,
                         base.raw(),
                         key.raw(),
@@ -5066,8 +5067,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             && !matches!(held, LoweredValue::Stream(_) | LoweredValue::ResultOk(_))
                             && !call.execution.program().has_scheme_callable_values() =>
                     {
-                        super::lowered_freeze_large_slot_list(held);
-                        return Ok(InlineOperand::Value(held.clone()));
+                        return super::read_indexed_slot_value(self.evaluator, &mut call.slots, slot, span)
+                            .map(InlineOperand::Value);
                     }
                     _ => {}
                 }
@@ -5088,7 +5089,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             };
         }
         let (_, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
-        super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)
+        super::indexed_eager_atom_value(self.evaluator, &call.execution, tag, payload, &mut call.slots, span)
             .map(InlineOperand::Value)
     }
 
@@ -6110,7 +6111,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 return self.eval_immediate_lazy(index, operand.instruction);
             }
             let (tag, payload) = indexed_value(call.execution.instruction_id(operand.instruction), span)?;
-            let value = super::indexed_eager_atom_value(&call.execution, tag, payload, &mut call.slots, span)?;
+            let value = super::indexed_eager_atom_value(self.evaluator, &call.execution, tag, payload, &mut call.slots, span)?;
             if tag == FullTag::ExprParam {
                 return super::materialize_indexed_callable(self.evaluator, &call.execution, &call.applications, operand.instruction, value, span).map(Some);
             }
@@ -7699,6 +7700,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if tag.is_eager_atom() {
             let call = &mut self.calls[index];
             let value = super::indexed_eager_atom_value(
+                self.evaluator,
                 &call.execution,
                 tag,
                 payload,
@@ -8102,6 +8104,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let call = &mut self.calls[index];
             let (_, payload) = indexed_value(call.execution.instruction_id(instruction), span)?;
             let value = super::indexed_eager_atom_value(
+                self.evaluator,
                 &call.execution,
                 tag,
                 payload,
@@ -16194,7 +16197,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                         faults: Vec::new(),
                         address: frames.calls[0].slots.as_ptr() as usize, scope_revision: eval.scope_write_revision,
                         bindings: vec![Some(RootBinding { identity: identity.clone(), kind: LoweredType::Int,
-                            index, keys_revision: eval.binding_keys_revision, write_revision: 0 })],
+                            index, keys_revision: eval.binding_keys_revision, write_revision: 0, map_in_store: false })],
                     });
                     let store = &mut Arc::make_mut(&mut eval.binding_values).entries;
                     if missing {
@@ -16235,6 +16238,79 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
     }
 
     #[test]
+    fn canonical_map_slot_reads_own_only_the_requested_value() {
+        use crate::map_key::MapKey;
+        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        crate::runtime::eval::run_eval(|| {
+            let (mut program, source_id) = full_program("pure report(value: Int) -> Int { value }\n");
+            let namespace = FullProgram::fresh_binding_namespace();
+            Arc::make_mut(&mut program).set_binding_namespace(namespace);
+            program.symbol_owner().with_current(|| {
+                let mut evaluator = Evaluator::new(Vec::new());
+                let span = Span::at(source_id, 0);
+                let mut callback = LoweredValue::Callable(crate::runtime::value::CallableValue::named(
+                    CallableKind::Pure, crate::runtime::value::FunctionName::name(Name::intern("report")),
+                ));
+                evaluator.retain_forwarded_callable_owners(&program, &mut callback, span).unwrap();
+                let identity = RuntimeBindingIdentity {
+                    namespace: 0, name: "published".into(), source: "probe".into(),
+                    start: 0, len: 9, owner: None,
+                };
+                evaluator.publish_binding_identity(&identity, Binding {
+                    revision: 0,
+                    mutable: true,
+                    value: LoweredValue::Map(Arc::new(std::collections::BTreeMap::from([
+                        (MapKey::Int(1), callback.clone()), (MapKey::Int(2), callback),
+                    ]))),
+                });
+                let mut slots = [LoweredValue::CanonicalMapSlot];
+                evaluator.indexed_root_slots = Some(IndexedRootSlots {
+                    address: slots.as_ptr() as usize,
+                    scope_revision: evaluator.scope_write_revision,
+                    faults: Vec::new(),
+                    bindings: vec![Some(RootBinding {
+                        index: evaluator.binding_values.get_index_of(&identity).unwrap(),
+                        identity: identity.clone(),
+                        kind: LoweredType::Map,
+                        keys_revision: evaluator.binding_keys_revision,
+                        write_revision: 0,
+                        map_in_store: true,
+                    })],
+                });
+                let error = evaluator.read_canonical_map_entry(&slots, 0, &LoweredValue::Int(3), span).unwrap_err();
+                assert_eq!(error.kind, "map-missing");
+                assert_eq!(error.span, Some(span));
+                let mut unrelated_slots = [LoweredValue::CanonicalMapSlot];
+                let error = super::super::read_indexed_slot_value(&evaluator, &mut unrelated_slots, 0, span).unwrap_err();
+                assert_eq!(error.kind, "indexed-ir");
+                let selected = evaluator.read_canonical_map_entry(&slots, 0, &LoweredValue::Int(1), span).unwrap();
+                let LoweredValue::Callable(selected) = selected else { panic!("point read returned a different kind"); };
+                assert_eq!(selected.binding_lease().unwrap().namespace(), namespace);
+                let stored = evaluator.binding_values.get(&identity).unwrap();
+                let LoweredValue::Map(stored) = &stored.value else { panic!("expected canonical map"); };
+                assert!(stored.values().all(|value| matches!(value, LoweredValue::Callable(callback)
+                    if callback.internal_binding_namespace() == Some(namespace))));
+
+                let snapshot = super::super::read_indexed_slot_value(&evaluator, &mut slots, 0, span).unwrap();
+                let LoweredValue::Map(snapshot) = snapshot else { panic!("snapshot returned a different kind"); };
+                assert!(!Arc::ptr_eq(stored, &snapshot));
+                assert!(snapshot.values().all(|value| matches!(value, LoweredValue::Callable(callback)
+                    if callback.binding_lease().is_some())));
+
+                evaluator.assign_binding_identity(&identity,
+                    LoweredValue::Map(Arc::new(std::collections::BTreeMap::new())), span).unwrap();
+                let error = evaluator.read_canonical_map_entry(&slots, 0, &LoweredValue::Int(1), span).unwrap_err();
+                assert_eq!(error.kind, "indexed-ir");
+                evaluator.sync_indexed_root_slots(&mut slots, span).unwrap();
+                let error = evaluator.read_canonical_map_entry(&slots, 0, &LoweredValue::Int(1), span).unwrap_err();
+                assert_eq!(error.kind, "map-missing");
+                assert_eq!(snapshot.len(), 2);
+                assert_eq!(selected.binding_lease().unwrap().namespace(), namespace);
+            });
+        });
+    }
+
+    #[test]
     fn root_refresh_reports_each_changed_failure_and_rearms_on_assignment() {
         use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
         crate::runtime::eval::run_eval(|| {
@@ -16253,7 +16329,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                     let (index, _) = Arc::make_mut(&mut evaluator.binding_values).entries.insert_full(identity.clone(),
                         Binding { value: LoweredValue::Bool(false), revision: 1, mutable: true });
                     bindings.push(Some(RootBinding { identity: identity.clone(),
-                        kind: LoweredType::Int, index, keys_revision: evaluator.binding_keys_revision, write_revision: 0 }));
+                        kind: LoweredType::Int, index, keys_revision: evaluator.binding_keys_revision, write_revision: 0, map_in_store: false }));
                     identities.push(identity);
                 }
                 evaluator.indexed_root_slots = Some(IndexedRootSlots {

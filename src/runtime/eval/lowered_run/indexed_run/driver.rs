@@ -553,6 +553,62 @@ impl Evaluator {
         }
     }
 
+    // This borrow never passes to general value operations. Read the exact
+    // lexical binding belonging to this live frame or report its refresh fault.
+    fn canonical_root_map(
+        &self, slots: &[LoweredValue], slot: usize, span: Span,
+    ) -> Result<&LoweredValue, RuntimeError> {
+        use crate::runtime::eval::RootRefreshFault;
+        let invalid = || RuntimeError::new("indexed-ir", "canonical map slot has no live root binding").with_span(span);
+        if !matches!(slots.get(slot), Some(LoweredValue::CanonicalMapSlot)) { return Err(invalid()); }
+        let root = self.indexed_root_slots.as_ref()
+            .filter(|root| root.address == slots.as_ptr() as usize).ok_or_else(invalid)?;
+        let binding = root.bindings.get(slot).and_then(Option::as_ref)
+            .filter(|binding| binding.kind == LoweredType::Map && binding.map_in_store)
+            .ok_or_else(invalid)?;
+        if let Some(error) = root.fault(span) { return Err(error); }
+        let handle = if binding.keys_revision == self.binding_keys_revision {
+            Some(binding.index)
+        } else {
+            self.binding_values.get_index_of(&binding.identity)
+        };
+        let (_, stored) = handle.and_then(|handle| self.binding_values.get_index(handle))
+            .filter(|(identity, _)| *identity == &binding.identity)
+            .ok_or_else(|| RootRefreshFault::Missing.error(binding, span))?;
+        if root.scope_revision != self.scope_write_revision || stored.revision != binding.write_revision {
+            return Err(RuntimeError::new("indexed-ir", "canonical map slot was not synchronized").with_span(span));
+        }
+        if !stored.mutable || !matches!(&stored.value, LoweredValue::Map(_)) {
+            return Err(RootRefreshFault::WrongType {
+                revision: stored.revision, actual: stored.value.type_name(),
+            }.error(binding, span));
+        }
+        Ok(&stored.value)
+    }
+
+    /// A point index owns only the selected entry, not an externalized
+    /// copy of the entire map. The indexed callers admit eager keys only.
+    pub(super) fn read_canonical_map_entry(
+        &self, slots: &[LoweredValue], slot: usize, key: &LoweredValue, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let map = self.canonical_root_map(slots, slot, span)?;
+        let mut selected = crate::runtime::eval::lowered_ops::lowered_index_borrowed(map, key, span)
+            .expect("canonical root map has a borrowed index")?;
+        self.promote_lowered_binding_value(&mut selected);
+        Ok(selected)
+    }
+
+    /// Whole-value reads are snapshot boundaries. Materialize a map in the
+    /// ordinary value representation and promote its internal callable owners
+    /// before letting the value outlive the binding.
+    pub(super) fn snapshot_canonical_map_slot(
+        &self, slots: &[LoweredValue], slot: usize, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let mut snapshot = self.canonical_root_map(slots, slot, span)?.clone();
+        self.promote_lowered_binding_value(&mut snapshot);
+        Ok(snapshot)
+    }
+
     /// Whether an expression that reads only slots must still synchronize the
     /// script's root bindings first: scopes were written since the last
     /// synchronization. A signal hook reads the bindings captured when it
@@ -810,12 +866,18 @@ impl Evaluator {
         let (identity, entry) = self.binding_values.get_index(handle).ok_or(RootRefreshFault::Missing)?;
         if !recovering && entry.revision == binding.write_revision { return Ok(()); }
         if identity != &binding.identity { return Err(RootRefreshFault::Missing); }
+        if binding.map_in_store && entry.mutable && matches!(&entry.value, LoweredValue::Map(_)) {
+            *slot = LoweredValue::CanonicalMapSlot;
+            binding.write_revision = entry.revision;
+            return Ok(());
+        }
         let stored = self.binding_by_identity(identity).ok_or(RootRefreshFault::Missing)?;
         let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| RootRefreshFault::WrongType {
             revision: stored.revision, actual: stored.value.type_name(),
         })?;
         *slot = Self::share_indexed_root_value(value);
         binding.write_revision = stored.revision;
+        binding.map_in_store = false;
         Ok(())
     }
 

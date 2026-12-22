@@ -24601,6 +24601,9 @@ lowered_value_schema! {
         }
     }
     reject {
+        Self::CanonicalMapSlot => {
+            return Err(IrBuildError::format("canonical_map_slot_literal", None, 0, 0));
+        },
         Self::UnavailableBinding => {
             return Err(IrBuildError::format("unavailable_binding_literal", None, 0, 0));
         },

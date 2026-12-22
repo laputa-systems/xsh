@@ -316,7 +316,25 @@ enum ContextScopeRestore {
     },
 }
 
+/// Materialize a slot as a value that can escape the current expression.
+/// Unlike a point read, an argument, returned value or alias keeps the whole
+/// receiver, including its callable owners, across subsequent effects.
+#[inline]
+fn read_indexed_slot_value(
+    evaluator: &Evaluator, slots: &mut [LoweredValue], slot: usize, span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    match &mut slots[slot] {
+        LoweredValue::CanonicalMapSlot => evaluator.snapshot_canonical_map_slot(slots, slot, span),
+        value @ LoweredValue::List(_) => {
+            lowered_freeze_large_slot_list(value);
+            Ok(value.clone())
+        }
+        value => Ok(value.clone()),
+    }
+}
+
 fn indexed_eager_atom_value<'e>(
+    evaluator: &Evaluator,
     execution: &'e FullExecution<'_>,
     tag: FullTag,
     payload: FullPayload<'e>,
@@ -341,16 +359,14 @@ fn indexed_eager_atom_value<'e>(
             PathValue::new(value.to_vec())
                 .map_err(|error| indexed_error(IrVerifyError::at(None, error.message.clone()), span))?,
         ),
-        ExprView::Param(slot) => {
-            lowered_freeze_large_slot_list(&mut slots[slot]);
-            slots[slot].clone()
-        }
+        ExprView::Param(slot) => read_indexed_slot_value(evaluator, slots, slot, span)?,
         _ => unreachable!("only eager atom tags reach this value helper"),
     };
     Ok(value)
 }
 
 fn indexed_slot_index_value(
+    evaluator: &Evaluator,
     execution: &FullExecution<'_>,
     base: u32,
     key: u32,
@@ -370,7 +386,10 @@ fn indexed_slot_index_value(
     else {
         unreachable!("parameter tag has a typed parameter view")
     };
-    let key = indexed_eager_atom_value(execution, key_tag, key_payload, slots, span)?;
+    let key = indexed_eager_atom_value(evaluator, execution, key_tag, key_payload, slots, span)?;
+    if matches!(slots[slot], LoweredValue::CanonicalMapSlot) {
+        return evaluator.read_canonical_map_entry(slots, slot, &key, span).map(Some);
+    }
     lowered_freeze_large_slot_list(&mut slots[slot]);
     crate::runtime::eval::lowered_ops::lowered_index_ref(&slots[slot], &key, span).map(Some)
 }
@@ -1728,6 +1747,7 @@ impl Evaluator {
         }
         if tag.is_eager_atom() {
             return Ok(ControlFlow::Continue(indexed_eager_atom_value(
+                self,
                 execution,
                 tag,
                 payload,
@@ -1947,7 +1967,7 @@ impl Evaluator {
                     return Err(RuntimeError::new("indexed-ir", "a literal generic index requires invocation-bound scheduling").with_span(span));
                 };
                 let index = index.raw();
-                if let Some(value) = indexed_slot_index_value(execution, base, index, slots, span)? {
+                if let Some(value) = indexed_slot_index_value(self, execution, base, index, slots, span)? {
                     return Ok(ControlFlow::Continue(value));
                 }
                 let base = match self.eval_indexed_expr(execution, base, slots, span)? {

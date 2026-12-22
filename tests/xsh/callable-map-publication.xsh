@@ -124,6 +124,11 @@ assert left(1) == 402
 assert right(2) == 103
 assert during_rhs(3) == 10
 assert before(4) == 105
+let eager = handlers["left"]
+let key = "right"
+let keyed = handlers[key]
+assert eager(8) == 409
+assert keyed(9) == 110
 proc select_key() -> Str {
   handlers["left"] = local
   "left"
