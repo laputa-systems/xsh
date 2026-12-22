@@ -87,6 +87,7 @@ if args.len() == 0 {
   holder.plugin = plugin
   print ${holder.plugin?.plain("4") ?? -1}
 }
-""", status: 2, stderr: ["[check.type-mismatch]", "mismatched export `plain`"], env: {XSH_MODULE_PATH: root})?
+""", status: 2, stderr: ["[check.type-mismatch]", "expected Module?, found Module"], env: {XSH_MODULE_PATH: root})?
   assert wrong.stdout == "", wrong.stdout
+  assert "compact.indexed-build" not in wrong.stderr, wrong.stderr
 }

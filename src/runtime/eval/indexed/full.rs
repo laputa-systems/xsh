@@ -12240,7 +12240,7 @@ impl<'a> FullDecoder<'a> {
         let schema::ExprView::Param(mut slot) = self.expression_view(base.raw() as usize)? else { return Ok(false) };
         let budget = budget.get_or_insert_with(|| verify_schemes::SchemeInstantiationBudget::new(self.store));
         let mut seen = BTreeSet::new();
-        'aliases: loop {
+        'aliases: for _ in 0..Self::BINDING_PATH_STEP_LIMIT {
             budget.charge(1)?;
             if !seen.insert(slot) { return Ok(false); }
             let Some(sources) = writers.get(&slot) else { return Ok(false) };
@@ -12276,7 +12276,7 @@ impl<'a> FullDecoder<'a> {
             }
             if accounted != sources.other { return Ok(false); }
             let Some(mut value) = declaration else { return Ok(false) };
-            loop {
+            for _ in 0..Self::BINDING_PATH_STEP_LIMIT {
                 budget.charge(1)?;
                 if !self.instruction_range.contains(&value) { return Ok(false); }
                 match self.expression_view(value)? {
@@ -12308,7 +12308,9 @@ impl<'a> FullDecoder<'a> {
                     _ => return Ok(false),
                 }
             }
+            return Ok(false);
         }
+        Ok(false)
     }
 
     fn prove_optional_module_field_value(
