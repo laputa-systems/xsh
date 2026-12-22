@@ -208,3 +208,50 @@ test test_join_separated_fields_and_records_keep_undecodable_bytes { |ctx|
   assert join_run(ctx, root, ["-t,", "one", "two"])?.stdout == b"a,\xff1,\xfex,\xfe\nb,,2,\xff\nc\xff,y\n"
   assert join_run(ctx, root, ["-t,", "-a1", "-a2", "-o", "auto", "-e", "E", "one", "two"])?.stdout == b"a,\xff1,\xfex,\xfe\nb,E,2,\xff\nc\xff,E,E,y\n"
 }
+
+test test_join_repeated_empty_filler_compares_values_before_operands { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-filler")?
+  fp"{root}/one".write(b"a\n")
+  fp"{root}/two".write(b"a sample\n")
+  let opts = ["-o", "0,1.2,2.2"]
+
+  for pair in [["-e", "PAD", "-ePAD"], ["-ePAD", "-e", "PAD"]] {
+    let same = join_run(ctx, root, [@pair, @opts, "one", "two"])?
+    assert same.status == 0 and same.stdout == b"a PAD sample\n" and same.stderr == "", same.stderr
+  }
+
+  let empty = join_run(ctx, root, ["-e", "", "-e", "", @opts, "one", "two"])?
+  assert empty.status == 0 and empty.stdout == b"a  sample\n" and empty.stderr == "", empty.stderr
+
+  for argv in [
+    ["-ePAD", "-eOTHER", "one", "two"],
+    ["-e", "", "-ePAD", "one", "two"],
+    ["-ePAD", "-e", "", "one", "two"],
+    ["-ePAD", "-eOTHER"],
+    ["-ePAD", "-eOTHER", "--help"],
+    ["-ePAD", "-eOTHER", "--version"],
+    ["-ePAD", "-eOTHER", "missing", "two"],
+  ] {
+    let conflict = join_run(ctx, root, argv)?
+    assert conflict.status == 1 and conflict.stdout == b""
+    assert conflict.stderr == "join: conflicting empty-field replacement strings\n", conflict.stderr
+  }
+
+  let help = join_run(ctx, root, ["--help", "-ePAD", "-eOTHER"])?
+  assert help.status == 0 and help.stdout.starts_with(b"Usage: join ") and help.stderr == "", help.stderr
+}
+
+test test_join_repeated_empty_filler_preserves_original_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-raw-filler")?
+  fp"{root}/one".write(b"a\n")
+  fp"{root}/two".write(b"a sample\n")
+
+  let same: List[Union[Str, Path]] = ["-e", b"\xff" as Path, b"-e\xff" as Path, "-o0,1.2,2.2", "one", "two"]
+  let filled = join_run_mixed(ctx, root, same)?
+  assert filled.status == 0 and filled.stdout == b"a \xff sample\n" and filled.stderr == "", filled.stderr
+
+  let different: List[Union[Str, Path]] = [b"-e\xff" as Path, "-e", b"\xfe" as Path, "one", "two"]
+  let conflict = join_run_mixed(ctx, root, different)?
+  assert conflict.status == 1 and conflict.stdout == b""
+  assert conflict.stderr == "join: conflicting empty-field replacement strings\n", conflict.stderr
+}
