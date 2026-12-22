@@ -20,7 +20,9 @@ rebuilds the standard library (`-Z build-std=std`) with
 aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
 `xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
-or fixture environment overrides. Linux products link statically against Crabc, or
+or fixture environment overrides. A third, separate Cargo command builds the
+unshipped `xsh-test-helper` beside them for the native suite; it is not packaged
+as a release product. Linux products link statically against Crabc, or
 against stock musl with `XSH_LIBC=musl` ([C library](#c-library)). The musl link uses the
 host's mold on x86_64 Linux hosts, and `rust-lld` (the image default) elsewhere.
 Every Linux product link passes `--build-id=sha1` (`build_id_link_argument` in
@@ -186,9 +188,11 @@ musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 
 Linux `dist` products link [Crabc](https://github.com/joshuarli/crabc)'s sealed
 static product. `XSH_LIBC=musl` builds the stock musl products instead, and
-they stay the fallback. Every other build links musl: tests, CI, `cargo dev install`
-and the Release workflow's `test-runner` step, which builds and runs the
-suite from source rather than running the shipped bytes. `dev/libc.xsh` owns
+they stay the fallback. Every other build links musl: tests, CI, `cargo dev install`,
+the Release workflow's split-test build and its native-test child runtime. The
+Linux `test-runner` step runs the full native suite on the shipped `dist`
+products, so it exercises Crabc on
+the default release and stock musl when `XSH_LIBC=musl` built them. `dev/libc.xsh` owns
 the selection.
 
 `dev/crabc.lock` pins one archive per Linux target: its release URL, size,
@@ -365,12 +369,54 @@ archive checksums are unchanged. Dispatch the workflow to release a master
 commit by hand; dispatch requires every other workflow on the commit to be
 green.
 
+### What the release tests
+
+On Linux, `cargo dev dist` builds the shipped `xsh`, `xsht` and `xshi` once,
+and also builds the unshipped `xsh-test-helper` for the suite. `cargo dev release
+test-runner linux` then runs the full native `xsht test` suite against those
+exact files under `target/$TARGET/dist`, without rebuilding any shipped
+product. Before running it verifies the `.work/ci-plan/native-products.json`
+receipt written by `cargo dev dist` (commit, tree, target, profile, native test
+inventory and each product's SHA-256), so a missing product or a product whose
+digest changed since the build fails the release. `xsht` is the one shipped
+product built with `xsht/native-tests,xsht/allocator-bun`; `xsh` and `xshi`
+stay without native-test seams. The few child scripts that need the `test`
+module, `TestContext`, test fakes or fixture environment overrides run a
+verification `xsh` built from source by the split build; the suite itself and
+every other child run the shipped files. The native suite therefore exercises
+the shipped LLVM build, fat LTO, `immediate-abort`, `build-std`, target CPU
+(`x86-64-v3` or `neoverse-n2` without SVE) and the selected C library (Crabc or
+stock musl).
+
+The Linux release keeps only the Rust test the native suite and CI do not
+cover: the `core_compat_extra` `split::` cases, which run under the
+resource-limited container. They are built in verification once in a separate
+non-privileged container, before the native suite, into the target directory
+that the split container mounts, so their quota starts only for test execution.
+That build also supplies the verification `xsh` for the native suite's
+native-test children. The rest of the verification Rust suite and its product
+rebuild were dropped because the
+release preflight requires the latest exact-commit push run of Test and Lint to
+pass (`dev/release_ci.xsh`), and Test's `Test on Ubuntu (rust)` and `Test on
+Ubuntu (native)` gates require the Rust shards and native suite to have passed
+on that commit or on a pull-request run of the same tree (`dev/ci_reuse.xsh`).
+CI also covers the privileged Rust and native tests. The CI test builds use
+Forge and stock musl with no target-CPU flags, so only the release native suite
+covers the shipped LLVM products, C library and target CPU.
+
+Darwin has no CI test lane at the same commit, so its release test-runner still
+builds and runs the verification Rust and native suite from source, keeping
+that unique macOS coverage. The dist profile and receipt support the prebuilt
+native path in code, but the Darwin release runner's prebuilt proof is pending.
+
 ### Without the workflow
 
 XSH is the fleet's integration point, so a release should not wait on a busy
 queue. When the workflow cannot start or finish promptly, any maintainer may
 build and publish the same release from their own hosts. Run the workflow's
-steps for each target, with the workflow's environment: `XSH_CODEGEN=llvm`,
+steps for each target, on a commit whose push runs of Test and Lint both passed,
+because the Linux release does not repeat the Rust tests those runs cover. Use the
+workflow's environment: `XSH_CODEGEN=llvm`,
 `XSH_LIBC=crabc`, `CARGO_INCREMENTAL=0`, `XSH_SOURCE_REVISION=<sha>`, and
 `RELEASE_TAG=release-<sha>` for packaging.
 
