@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 563
+Next: 564
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -119,12 +119,12 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-559 · P2 · An optional proc field read in a nested if-let passes the checker and fails at run time
+### XSH-563 · P2 · A proc-typed field narrowed by an early exit passes the checker and fails at run time
 
 - **Area:** Lowering
-- **Where:** `if let w = a.b.c { return f(a, w) }` where `c` is an optional proc field
-- **Problem:** On 6c3cd5e9 and master e1b8d6867, `xsht check` passes and running fails with `compact.indexed-build: indexed IR could not encode 'full_ir_verification': ground producer parameter disagrees with its signature`. Binding the field first (`let found = a.b.c`, then `if let w = found`) runs, and so does removing the record's other `Map[Any]` field. XMCP works around it in `mcp/dispatch.xsh`. The repro is in BPOX `docs/feedback-index.md#optional-proc-field-in-a-nested-if-let` (FB-23). XSH-557 is another checked program that reaches the same internal error.
-- **Recommendation:** Make the lowered producer for a nested optional field read carry the field's declared proc type, and add a regression that checks and runs the repro. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
+- **Where:** the narrowed-read proof in `src/runtime/eval/indexed/full.rs` (`checked_binding_path_is_narrowed`, `checked_eager_prefix_preserves_binding_path`)
+- **Problem:** Left over from XSH-559, found with the same record. `xsht check` passes and running fails with `compact.indexed-build` when the null test that narrows an optional proc field is not an enclosing branch: `guard r.watch != null else { return Ok(9) }`, or `if r.watch == null { return Ok(9) }`, followed by `r.watch`, `r.watch("x")` or `f(r)` (`checked expression fact disagrees with its structural producer`). A test in an enclosing branch also fails when a pipeline stage inside the branch reads the record: `if let w = r.watch { xs |> map { |i| f(r) + i } |> collect }` (`checked guard path crosses an unproved pipeline stage prefix`). The proof walks enclosing branches only. An `Int?` field in the same shapes works, because its read carries no callable fact. Binding the field first (`let found = r.watch`, then `if let w = found`) runs.
+- **Recommendation:** Prove a read narrowed by an earlier sibling statement whose failing arm cannot complete, with the same preservation check over the statements between them, and extend the prefix proof to pipeline stages. Anything `xsht check` accepts must not fail in `compact.indexed-build`.
 - **Effort:** M
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
