@@ -489,3 +489,66 @@ print holder.callback(4)
   let after = test.expect(ctx, fixed, status: 0)?
   assert after.stdout == before.stdout
 }
+
+test test_record_constructors_type_an_empty_set_field_wherever_the_record_goes { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""type Row = {name: Str, items: List[Str], seen: Set[Str]}
+pure named() -> Result[Row] { Ok(Row(name: "n", items: [], seen: set.empty())) }
+pure positional() -> Result[Row] { Ok(Row("p", [], set.empty())) }
+pure tail() -> Row { Row(name: "t", items: ["a"], seen: set.empty()) }
+pure size(row: Row) -> Int { row.seen.len() + row.items.len() }
+print f"{named()?.seen.len()} {positional()?.seen.len()} {size(tail())} {size(Row(name: "x", items: [], seen: set.empty()))}"
+""",
+    status: 0,
+  )?
+  assert result.stdout == "0 0 1 0\n", result.stdout
+}
+
+test test_record_constructors_keep_source_order_and_fresh_fields_on_every_pass { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""type Mixed = {a: Int, b: Str, c: List[Int], d: Map[Int] = {}, e: Int = 7}
+proc number(label: Str, value: Int) [io] -> Int {
+  print $label
+  return value
+}
+proc text(value: Str) [io] -> Str {
+  print "text"
+  return value
+}
+proc main() [io] {
+  for round in range(2) {
+    let mixed = Mixed(c: [number("c", round)], a: number("a", round), d: {k: number("d", round)}, b: text("x"))
+    print f"{mixed.a} {mixed.b} {mixed.c[0]} {mixed.d["k"]} {mixed.e}"
+  }
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "c\na\nd\ntext\n0 x 0 0 7\nc\na\nd\ntext\n1 x 1 1 7\n", result.stdout
+}
+
+test test_record_constructors_build_tags_and_default_maps_afresh { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""enum Shade { Plain, Dyed(Int) }
+type Card = {name: Str, shade: Shade, marks: Map[Int] = {}, notes: List[Str] = []}
+proc main() [io] {
+  for round in range(2) {
+    var card = Card(name: f"card {round}", shade: Dyed(round + 1))
+    card.marks["seen"] = round
+    let plain = Card(name: "plain", shade: Plain)
+    match card.shade {
+      Dyed(depth) => { print f"{card.name} {depth} {card.marks.len()} {plain.marks.len()}" }
+      Plain => { print "plain" }
+    }
+  }
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "card 0 1 1 0\ncard 1 2 1 0\n", result.stdout
+}

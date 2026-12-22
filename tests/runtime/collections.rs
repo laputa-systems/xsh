@@ -232,6 +232,46 @@ fn range_loop_leaving_early_allocates_independently_of_range_size() {
     );
 }
 
+fn call_form_allocations(form: &str, count: usize) -> (u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/call-allocations.xsh");
+    let report = temp_path(&format!("call-allocations-{form}-{count}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args(["runtime-stats", "--json", report.to_str().unwrap(), fixture.to_str().unwrap()])
+        .env("XSH_CALL_FORM", form)
+        .env("XSH_CALL_COUNT", count.to_string())
+        .output()
+        .expect("run call allocation fixture");
+    assert!(
+        output.status.success(),
+        "{form} count={count} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let allocations = json_u64(json_field(json_field(&report_json, "execution"), "alloc_count"));
+    let _ = std::fs::remove_file(&report);
+    (allocations, String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"))
+}
+
+#[test]
+fn calls_and_record_constructions_allocate_only_their_values() {
+    for (form, limit, total) in [
+        ("mapped", 0, "1500\n"),
+        ("fallible", 2, "1125750\n"),
+        ("held", 2, "1125750\n"),
+        ("record", 3, "1124250\n"),
+        ("defaulted", 8, "1124250\n"),
+    ] {
+        let idle = call_form_allocations("idle", 500).0;
+        let idle_long = call_form_allocations("idle", 1500).0;
+        let (short, _) = call_form_allocations(form, 500);
+        let (long, printed) = call_form_allocations(form, 1500);
+        assert_eq!(printed, total, "{form}");
+        let each = ((long - short) as f64 - (idle_long - idle) as f64) / 1000.0;
+        assert!(each < f64::from(limit) + 0.5, "one {form} allocates {each:.2} times, over {limit}");
+    }
+}
+
 /// Reading a map must not copy all of its entries.
 ///
 /// `xsht runtime-stats` runs the disk-backed XSH fixture at two sizes and read-pass counts.

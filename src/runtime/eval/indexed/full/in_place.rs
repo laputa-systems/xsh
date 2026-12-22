@@ -1,5 +1,5 @@
 use super::schema::{InPlaceClass, InstructionKind};
-use super::IR_NONE;
+use super::{ExecutableOwner, IR_NONE};
 use crate::runtime::eval::{AssignOp, LoweredStrPredicate};
 use crate::symbol::Name;
 use crate::source::Span;
@@ -189,6 +189,7 @@ pub(in crate::runtime::eval) enum ImmediateRow {
 
 pub(super) struct InstructionProof {
     range: Range<usize>,
+    function: bool,
     marks: Vec<bool>,
     parents: Vec<u32>,
     statements: Vec<u32>,
@@ -228,8 +229,8 @@ struct OpenInstruction {
     depth: u16,
     immediate: bool,
     role: OpenRole,
-    /// Inside a loop's body, where the driver may run this instruction.
-    looped: bool,
+    /// Inside a body the driver may run.
+    driven: bool,
     row: u32,
 }
 
@@ -238,6 +239,7 @@ impl InstructionProof {
         let len = range.len();
         Self {
             range,
+            function: false,
             marks: vec![false; len],
             parents: vec![IR_NONE; len],
             statements: vec![IR_NONE; len],
@@ -254,14 +256,18 @@ impl InstructionProof {
         }
     }
 
-    /// Whether the instruction about to be entered lies in a loop body. Only
-    /// loop bodies and the branches inside them run on the driver, so only
-    /// their statements get rows.
-    pub(super) fn entering_loop_body(&self) -> bool {
-        self.open.last().is_some_and(|parent| parent.looped)
+    pub(super) fn for_owner(owner: u32, range: Range<usize>) -> Self {
+        Self { function: matches!(ExecutableOwner::from_raw(owner), Ok(ExecutableOwner::Function(_))), ..Self::new(range) }
     }
 
-    /// Records the row of the statement just entered, a loop body statement.
+    /// Whether the instruction about to be entered lies in a function body or
+    /// a loop body. Only those bodies and the branches inside them run on the
+    /// driver, so only their statements get rows.
+    pub(super) fn entering_driven_body(&self) -> bool {
+        self.open.last().map_or(self.function, |parent| parent.driven)
+    }
+
+    /// Records the row of the statement just entered, one of a driven body.
     /// It becomes a `Frames` row unless the statement proves immediate, and is
     /// installed with its block once the whole program verifies.
     pub(super) fn record_row(&mut self, row: ImmediateRow, branches: &[ImmediateBranch], arms: &[ImmediateArm]) {
@@ -385,10 +391,10 @@ impl InstructionProof {
     pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool, lazy: bool) {
         debug_assert!(self.range.contains(&instruction));
         let local = u32::try_from(instruction - self.range.start).expect("instruction owner range fits a u32 index");
-        let mut looped = looping;
+        let mut driven = looping || self.function;
         if let Some(parent) = self.open.last() {
             self.parents[local as usize] = parent.local;
-            looped |= parent.looped;
+            driven |= parent.driven;
         }
         let statement = kind == InstructionKind::Stmt;
         let role = if statement {
@@ -409,7 +415,7 @@ impl InstructionProof {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push(OpenInstruction { local, height, depth: 1, immediate, role, looped, row: IR_NONE });
+        self.open.push(OpenInstruction { local, height, depth: 1, immediate, role, driven, row: IR_NONE });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {

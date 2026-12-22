@@ -16,7 +16,6 @@ use super::{
 use crate::runtime::eval::lowered_ops::{BitOp, checked_int_binary, lowered_str_value};
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
-    ScriptArgumentWord,
 };
 use crate::sema::types::{CallableKind, Type};
 use crate::symbol::Name;
@@ -509,7 +508,7 @@ impl ScalarBodyPlan {
         let (kind, observed) = ObservedBody::split(compiled.kind, compiled.call_sites, compiled.forward_call);
         Some(Self {
             definition_span: view.definition_span().ok()?,
-            header,
+            header: Arc::clone(header),
             statement_spans: compiled.statement_spans.into_boxed_slice(),
             needs_frame_for_observation: compiled.needs_frame_for_observation,
             param_layouts: param_layouts.into_boxed_slice(),
@@ -2017,7 +2016,7 @@ impl ScalarCall {
             call_span,
             definition_span: view.definition_span().ok()?,
             statement_spans: compiled.statement_spans.into_boxed_slice(),
-            header,
+            header: Arc::clone(header),
             applications,
             needs_frame_for_observation: compiled.needs_frame_for_observation,
             arg_sources: arg_sources.into_boxed_slice(),
@@ -2043,7 +2042,7 @@ impl ScalarCall {
         if self.header.captures.is_empty() {
             Some(0)
         } else {
-            ScriptArgumentWord::for_capture(&self.header).map(|word| word as u8)
+            self.header.script_argument_word.map(|word| word as u8)
         }
     }
 

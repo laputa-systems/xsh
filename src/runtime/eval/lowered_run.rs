@@ -4514,19 +4514,20 @@ pub(in crate::runtime::eval) fn bind_indexed_comp_target(
 fn checked_storage_value(
     evaluator: &Evaluator,
     value: &LoweredValue,
-    check: &super::LoweredTypeCheck,
+    ty: &Type,
+    name: &str,
     span: Span,
 ) -> Result<(), RuntimeError> {
-    if let Some(checked) = super::require::require_module_contract(evaluator, value, &check.ty, "$", span) {
+    if let Some(checked) = super::require::require_module_contract(evaluator, value, ty, "$", span) {
         return checked;
     }
-    if !evaluator.checked_storage_record.accepts(value, &check.ty) {
+    if !evaluator.checked_storage_record.accepts(value, ty) {
         return Err(RuntimeError::new(
             "type-error",
-            if check.ty.has_unsigned_constraint() {
-                format!("value violates UInt constraint in {}", check.name)
+            if ty.has_unsigned_constraint() {
+                format!("value violates UInt constraint in {name}")
             } else {
-                format!("value violates {} constraint in {}", check.ty, check.name)
+                format!("value violates {ty} constraint in {name}")
             },
         )
         .with_span(span));
@@ -8135,10 +8136,19 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<(), RuntimeError> {
+        if self.captures_only_script_arguments(lowered) {
+            slots[lowered.captures[0].slot] = self.script_arguments.lowered();
+            return Ok(());
+        }
         for (slot, value) in self.lowered_capture_values(lowered, call_span)? {
             slots[slot] = value;
         }
         Ok(())
+    }
+
+    #[inline]
+    fn captures_only_script_arguments(&self, header: &FunctionHeader) -> bool {
+        header.script_argument_word.is_some_and(|word| self.script_arguments.matches_word(word))
     }
 
     fn refresh_mutable_lowered_captures(
@@ -8154,15 +8164,12 @@ impl Evaluator {
         Ok(())
     }
 
+    #[inline]
     fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
         if header.captures.is_empty() { return Ok(()); }
         // The verified leaf reads only its integer parameters. An immutable
         // argument list of the checked word type needs no lowered slot.
-        if let Some(word) = super::ScriptArgumentWord::for_capture(header)
-            && self.script_arguments.matches_word(word)
-        {
-            return Ok(());
-        }
+        if self.captures_only_script_arguments(header) { return Ok(()); }
         self.lowered_capture_values(header, span).map(drop)
     }
 
@@ -9841,22 +9848,18 @@ mod checked_storage_tests {
         let signature = |return_ty| crate::sema::types::CallableType {
             params: Vec::new(), return_ty: Box::new(return_ty), effects: crate::sema::types::CallableEffects::unknown(),
         };
-        let check = super::super::LoweredTypeCheck {
-            schema: None,
-            ty: Type::Module(crate::sema::types::Composite::new(crate::sema::types::ModuleType::open(BTreeMap::from([
-                (name, crate::sema::types::ModuleExportType::Callable { kind: crate::sema::types::CallableKind::Pure, sig: signature(Type::Int), optional: false }),
-            ])))),
-            name: Arc::from("Service"),
-        };
+        let ty = Type::Module(crate::sema::types::Composite::new(crate::sema::types::ModuleType::open(BTreeMap::from([
+            (name, crate::sema::types::ModuleExportType::Callable { kind: crate::sema::types::CallableKind::Pure, sig: signature(Type::Int), optional: false }),
+        ]))));
         let value = LoweredValue::Module(Arc::new(BTreeMap::from([
             (Arc::from("item"), LoweredValue::Callable(crate::runtime::value::CallableValue::named(crate::sema::types::CallableKind::Pure, function))),
         ])));
         let mut evaluator = Evaluator::new(Vec::new());
         Arc::make_mut(&mut evaluator.module_export_signatures).insert(function, super::super::ModuleExportSignature { kind: CallableKind::Pure, sig: signature(Type::Int) });
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
-        checked_storage_value(&evaluator, &value, &check, span).unwrap();
+        checked_storage_value(&evaluator, &value, &ty, "Service", span).unwrap();
         Arc::make_mut(&mut evaluator.module_export_signatures).insert(function, super::super::ModuleExportSignature { kind: CallableKind::Pure, sig: signature(Type::Str) });
-        let error = checked_storage_value(&evaluator, &value, &check, span).unwrap_err();
+        let error = checked_storage_value(&evaluator, &value, &ty, "Service", span).unwrap_err();
         assert!(error.message.contains("mismatched export `item`"), "{}", error.message);
     }
 }

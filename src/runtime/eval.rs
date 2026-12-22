@@ -664,7 +664,7 @@ struct ScriptArguments {
     byte_entry: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 enum ScriptArgumentWord {
     Text = 1,
@@ -681,8 +681,8 @@ impl ScriptArgumentWord {
         }
     }
 
-    fn for_capture(header: &FunctionHeader) -> Option<Self> {
-        let [capture] = header.captures.as_slice() else { return None; };
+    fn for_captures(captures: &[LoweredTopLevelSlot]) -> Option<Self> {
+        let [capture] = captures else { return None; };
         if capture.kind != LoweredType::List
             || !capture.runtime_identity.as_ref().is_some_and(RuntimeBindingIdentity::is_script_args)
         {
@@ -1557,6 +1557,7 @@ struct FunctionHeader {
     param_rest: LoweredParamRest,
     param_defaults: LoweredParamDefaults,
     captures: LoweredTopLevelSlots,
+    script_argument_word: Option<ScriptArgumentWord>,
     return_kind: LoweredReturnKind,
     return_check: Option<LoweredTypeCheck>,
     slot_count: usize,

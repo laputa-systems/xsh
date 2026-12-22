@@ -12,6 +12,7 @@ mod scheme_values;
 mod value_materialization;
 pub(in crate::runtime::eval) mod statement_matches;
 pub(in crate::runtime::eval) mod scalar_calls;
+pub(in crate::runtime::eval) mod static_calls;
 mod structure;
 pub(in crate::runtime::eval) use structure::VerifiedProgram;
 use schemes::{
@@ -1166,6 +1167,31 @@ struct FullStore {
     in_place: std::sync::OnceLock<InstructionMarks>,
     scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
     fast_pattern_ifs: std::sync::OnceLock<scalar_calls::FastPatternIfSites>,
+    static_calls: static_calls::StaticCallSites,
+    checked_types: DecodedRows<Type>,
+}
+
+#[derive(Clone, Debug)]
+struct DecodedRows<T>(std::sync::OnceLock<Box<[std::sync::OnceLock<T>]>>);
+
+impl<T> Default for DecodedRows<T> {
+    fn default() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
+
+impl<T> DecodedRows<T> {
+    fn get(&self, rows: usize, index: usize, decode: impl FnOnce() -> Result<T, IrVerifyError>) -> Result<&T, IrVerifyError> {
+        let slots = self.0.get_or_init(|| (0..rows).map(|_| std::sync::OnceLock::new()).collect());
+        let slot = slots.get(index).ok_or_else(|| IrVerifyError::new("decoded row is out of bounds"))?;
+        if let Some(value) = slot.get() { return Ok(value); }
+        let value = decode()?;
+        Ok(slot.get_or_init(|| value))
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.0.get().map_or(0, |slots| size_of_val(slots.as_ref()))
+    }
 }
 
 impl Default for FullStore {
@@ -1294,6 +1320,8 @@ impl Default for FullStore {
             in_place: std::sync::OnceLock::new(),
             scalar_calls: std::sync::OnceLock::new(),
             fast_pattern_ifs: std::sync::OnceLock::new(),
+            static_calls: static_calls::StaticCallSites::default(),
+            checked_types: DecodedRows::default(),
         }
     }
 }
@@ -1746,6 +1774,8 @@ impl FullStore {
             + self.in_place.get().map_or(0, InstructionMarks::retained_bytes)
             + self.scalar_calls.get().map_or(0, scalar_calls::ScalarCallSites::retained_bytes)
             + self.fast_pattern_ifs.get().map_or(0, scalar_calls::FastPatternIfSites::retained_bytes)
+            + self.static_calls.retained_bytes()
+            + self.checked_types.retained_bytes()
             + self
                 .semantic
                 .retained_bytes()
@@ -1957,7 +1987,9 @@ pub(in crate::runtime::eval) struct FullProgram {
     /// it is indexed by function and dies with the program, and the names it
     /// holds stay valid because the program owns the symbol owner that
     /// interned them.
-    headers: Vec<std::sync::OnceLock<Arc<FunctionHeader>>>,
+    headers: DecodedRows<Arc<FunctionHeader>>,
+    parameter_contracts: DecodedRows<Arc<ParameterContracts>>,
+    traceback_names: DecodedRows<crate::trace::TracebackName>,
     /// Function identities are interned once into this program's symbol owner.
     /// A malformed directly constructed fixture leaves this empty so the
     /// fallback scan reports its original verification error.
@@ -1967,6 +1999,15 @@ pub(in crate::runtime::eval) struct FullProgram {
 }
 
 const _: () = assert!(std::mem::offset_of!(FullProgram, store) == 0);
+
+pub(in crate::runtime::eval) type SchemaContracts =
+    BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>;
+
+#[derive(Debug)]
+pub(in crate::runtime::eval) struct ParameterContracts {
+    pub(in crate::runtime::eval) types: Vec<Type>,
+    pub(in crate::runtime::eval) schemas: BTreeMap<usize, SchemaContracts>,
+}
 
 /// The installed targets of a program's link rows, keyed by the qualified
 /// name each `ExternalCall` names.
@@ -2033,6 +2074,13 @@ pub(in crate::runtime::eval) struct PreparedInvocationBindings {
     layouts: Arc<PreparedInvocationLayouts>,
 }
 
+
+impl PreparedInvocationBindings {
+    pub(in crate::runtime::eval) fn none() -> &'static Self {
+        static NONE: std::sync::LazyLock<PreparedInvocationBindings> = std::sync::LazyLock::new(PreparedInvocationBindings::default);
+        &NONE
+    }
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct PreparedInvocationLayouts {
@@ -2437,7 +2485,9 @@ impl FullProgram {
             dynamic_identities: self.dynamic_identities.clone(),
             external_scopes: self.external_scopes.clone(),
             function_definition_spans: self.function_definition_spans.clone(),
-            headers: (0..self.headers.len()).map(|_| std::sync::OnceLock::new()).collect(),
+            headers: DecodedRows::default(),
+            parameter_contracts: DecodedRows::default(),
+            traceback_names: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -2982,9 +3032,24 @@ impl FullProgram {
         verify_schemes::invocation_parameter_types(&self.store, function, &invocation.substitution).map(Some)
     }
 
-    pub(in crate::runtime::eval) fn invocation_parameter_schema_contracts(
+    pub(in crate::runtime::eval) fn invocation_parameter_contracts(
+        &self, function: usize, invocation: &PreparedInvocationBindings,
+    ) -> Result<Arc<ParameterContracts>, IrVerifyError> {
+        let build = || {
+            let types = verify_schemes::invocation_parameter_types(&self.store, function, &invocation.substitution)?;
+            let schemas = self.invocation_parameter_schema_contracts(function, invocation, &types)?;
+            Ok(Arc::new(ParameterContracts { types, schemas }))
+        };
+        match self.store.functions.get(function).map(|function| function.contract) {
+            Some(FullCallableContract::Ground(_)) =>
+                self.parameter_contracts.get(self.store.functions.len(), function, build).map(Arc::clone),
+            _ => build(),
+        }
+    }
+
+    fn invocation_parameter_schema_contracts(
         &self, function: usize, invocation: &PreparedInvocationBindings, types: &[Type],
-    ) -> Result<BTreeMap<usize, BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>>, IrVerifyError> {
+    ) -> Result<BTreeMap<usize, SchemaContracts>, IrVerifyError> {
         self.symbols.with_current(|| {
             let mut contracts = BTreeMap::new();
             let mut identities = None;
@@ -4281,7 +4346,8 @@ impl FullProgram {
             instruction_states: Some(RefCell::new(vec![0; instruction_range.len()])),
             borrowed_instruction_parents: None,
             producer_prefix: None,
-            instruction_proof: Some(RefCell::new(in_place::InstructionProof::new(
+            instruction_proof: Some(RefCell::new(in_place::InstructionProof::for_owner(
+                owner,
                 instruction_range.clone(),
             ))),
             instruction_range,
@@ -4949,26 +5015,19 @@ impl<'a> FullFunctionView<'a> {
     /// slot; every later call — from any evaluator, including worker
     /// evaluators, which share the program — reads the same `Arc`. The store is
     /// immutable once verified, so there is nothing to invalidate.
-    pub(in crate::runtime::eval) fn header(&self) -> Result<Arc<FunctionHeader>, IrVerifyError> {
-        // A program built without slots — the verifier fixtures construct one
-        // directly — decodes without caching rather than failing.
-        let Some(slot) = self.program.headers.get(self.index) else {
-            return Ok(Arc::new(self.decode_header()?));
-        };
-        if let Some(header) = slot.get() {
-            return Ok(Arc::clone(header));
-        }
-        let decoded = Arc::new(self.decode_header()?);
-        // A concurrent worker may have filled the slot first; either value is
-        // the same header, so the stored one wins.
-        match slot.set(Arc::clone(&decoded)) {
-            Ok(()) => Ok(decoded),
-            Err(_) => Ok(Arc::clone(
-                slot.get().expect("a losing `set` means the slot is filled"),
-            )),
-        }
+    pub(in crate::runtime::eval) fn header(&self) -> Result<&'a Arc<FunctionHeader>, IrVerifyError> {
+        self.program.headers.get(self.program.store.functions.len(), self.index, || self.decode_header().map(Arc::new))
     }
 
+    pub(in crate::runtime::eval) fn traceback_name(&self) -> Result<crate::trace::TracebackName, IrVerifyError> {
+        let program = self.program;
+        program.traceback_names.get(program.store.functions.len(), self.index, || {
+            program.symbols.with_current(|| program.function_identity(self.index).map(|(function, _)| function.traceback_name()))
+        }).cloned()
+    }
+
+    #[cold]
+    #[inline(never)]
     fn decode_header(&self) -> Result<FunctionHeader, IrVerifyError> {
         let function = self.program.store.functions[self.index];
         let execution = self.execution()?;
@@ -5149,6 +5208,7 @@ impl<'a> FullFunctionView<'a> {
             param_checks,
             param_rest,
             param_defaults,
+            script_argument_word: crate::runtime::eval::ScriptArgumentWord::for_captures(decoded_captures.as_slice()),
             captures: decoded_captures,
             return_kind,
             return_check,
@@ -5664,9 +5724,6 @@ impl FullBuilder {
     ) -> Result<FullProgram, IrBuildError> {
         self.finish_scheme_callable_values()?;
         self.store.shrink_to_fit();
-        let headers = (0..self.store.functions.len())
-            .map(|_| std::sync::OnceLock::new())
-            .collect();
         let mut statement_spans = self.statement_spans;
         statement_spans.resize(self.store.tags.len(), None);
         let mut program = FullProgram {
@@ -5680,7 +5737,9 @@ impl FullBuilder {
             dynamic_identities: None,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
-            headers,
+            headers: DecodedRows::default(),
+            parameter_contracts: DecodedRows::default(),
+            traceback_names: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
@@ -8112,6 +8171,7 @@ pub(in crate::runtime::eval) struct TestStoreOwner<'p>(&'p FullStore);
 #[derive(Clone)]
 pub(in crate::runtime::eval) enum ProgramOwner<'p> {
     Borrowed(&'p FullProgram),
+    Root(&'p Arc<FullProgram>),
     Shared(Arc<FullProgram>),
     #[cfg(test)]
     TestStore(TestStoreOwner<'p>),
@@ -8121,6 +8181,7 @@ impl ProgramOwner<'_> {
     pub(in crate::runtime::eval) fn program(&self) -> &FullProgram {
         match self {
             Self::Borrowed(program) => program,
+            Self::Root(program) => program,
             Self::Shared(program) => program,
             #[cfg(test)]
             Self::TestStore(_) => unreachable!("test store has no executable program"),
@@ -8137,6 +8198,7 @@ impl ProgramOwner<'_> {
             Self::Borrowed(program) => root
                 .filter(|active| std::ptr::eq(active.as_ref(), *program))
                 .cloned(),
+            Self::Root(program) => Some(Arc::clone(program)),
             Self::Shared(program) => Some(Arc::clone(program)),
             #[cfg(test)]
             Self::TestStore(_) => None,
@@ -8147,6 +8209,7 @@ impl ProgramOwner<'_> {
     fn store(&self) -> &FullStore {
         match self {
             Self::Borrowed(program) => &program.store,
+            Self::Root(program) => &program.store,
             Self::Shared(program) => &program.store,
             #[cfg(test)]
             Self::TestStore(owner) => owner.0,
@@ -8525,7 +8588,11 @@ impl<'p> FullExecution<'p> {
     /// The first decoded row of an admitted statement block.
     #[inline]
     pub(in crate::runtime::eval) fn immediate_block_rows(&self, raw: u32) -> Option<u32> {
-        let block = IrBlockId::from_raw(raw)?;
+        self.immediate_rows_of(IrBlockId::from_raw(raw)?)
+    }
+
+    #[inline]
+    pub(in crate::runtime::eval) fn immediate_rows_of(&self, block: IrBlockId) -> Option<u32> {
         let start = *self.store().in_place.get()?.immediate.blocks.get(block.index())?;
         (start != IR_NONE).then_some(start)
     }
@@ -9551,7 +9618,7 @@ impl<'a> FullDecoder<'a> {
             let looping = matches!(tag, FullTag::StmtWhile | FullTag::StmtWhileBool | FullTag::StmtPatternWhile | FullTag::StmtFor
                 | FullTag::StmtForRecord | FullTag::StmtForStrLines | FullTag::StmtScanLines | FullTag::StmtScanBytes | FullTag::StmtLoop);
             if tag.kind() == schema::InstructionKind::Stmt {
-                let row = if !proof.borrow().entering_loop_body() {
+                let row = if !proof.borrow().entering_driven_body() {
                     None
                 } else if self.store.resource_transfers.get(index).copied().unwrap_or(true) {
                     Some((in_place::ImmediateRow::Frames, SmallVec::new(), SmallVec::new(), None))
@@ -9572,7 +9639,7 @@ impl<'a> FullDecoder<'a> {
                     proof.expect_range(iter, body, range);
                 }
             } else {
-                let immediate = proof.borrow().entering_loop_body() && !self.carries_scheme_callable_contract(index)?;
+                let immediate = proof.borrow().entering_driven_body() && !self.carries_scheme_callable_contract(index)?;
                 let lazy = immediate && scheduled_binary && matches!(self.expression_view(index)?, schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or, .. });
                 proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, lazy);
             }
@@ -22669,7 +22736,8 @@ impl FullVerifier {
                 instruction_states: Some(RefCell::new(vec![0; instruction_len])),
                 borrowed_instruction_parents: None,
             producer_prefix: None,
-                instruction_proof: Some(RefCell::new(in_place::InstructionProof::new(
+                instruction_proof: Some(RefCell::new(in_place::InstructionProof::for_owner(
+                    owner,
                     instructions.clone(),
                 ))),
                 block_states: Some(OwnedBlockStates::new(owner, &owned_blocks)),
@@ -27445,6 +27513,7 @@ assert nested({end: 7}, {end: -1}) == 7
                 let value_slot = words.start;
                 let mut unchecked_domain = (*program).clone();
                 unchecked_domain.store.extra[words.start] = 1;
+                unchecked_domain.store.in_place.take();
                 FullVerifier::verify(&unchecked_domain).unwrap();
                 let words = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap();
                 assert_eq!(program.store.extra[words.start + 3], 1);
@@ -27458,6 +27527,7 @@ assert nested({end: 7}, {end: -1}) == 7
                 let len = u32::try_from(unchecked_domain.store.extra.len()).unwrap() - start;
                 unchecked_domain.store.data[assignment] = IrData::from_range(IrRange::new(start, len));
                 unchecked_domain.store.extra[value_slot] = 0;
+                unchecked_domain.store.in_place.take();
                 FullVerifier::verify(&unchecked_domain).unwrap();
                 unchecked_domain.store.extra[value_slot] = 1;
                 let error = FullVerifier::verify(&unchecked_domain).unwrap_err();
@@ -40889,7 +40959,7 @@ proc printer(n: Int) [io] -> Int {
         assert!(marks.immediate.admits(admitted[0]));
         assert!(!function_instruction_indices(&program, "scalar", FullTag::StmtAssignBool).is_empty());
         let body = statement_blocks_of(&program, function_instruction_indices(&program, "scalar", FullTag::StmtLetInt)[0]);
-        assert!(body.iter().all(|block| !marks.immediate.admits(*block) || *block == admitted[0]));
+        assert!(body.iter().all(|block| marks.immediate.admits(*block)));
         let empty = program.store.blocks.iter().enumerate()
             .filter(|(_, block)| block.flags & BLOCK_SEQUENCE_KIND_MASK == BLOCK_STATEMENTS
                 && program.store.payload(block.instructions).unwrap().first() == Some(&0))
@@ -41265,20 +41335,26 @@ assert pick(2, \"b\") == 4\n");
     }
 
     #[test]
-    fn immediate_rows_cover_only_loop_bodies() {
+    fn immediate_rows_cover_function_and_loop_bodies() {
         run_with_large_stack(|| {
             let program = fixture("immediate-rows-loops.xsh", "\
 proc straight(n: Int, word: Str) -> Int {\n  var x = n\n  x += 1\n  if x > 2 { x += 2 }\n  match word { \"a\" => x += 3, else => x += 4 }\n  x\n}\n\
-proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    x += 1\n    if x > 2 { x += 2 }\n    match word { \"a\" => x += 3, else => x += 4 }\n  }\n  x\n}\n");
+proc looped(n: Int, word: Str) -> Int {\n  var x = 0\n  for i in range(n) {\n    x += 1\n    if x > 2 { x += 2 }\n    match word { \"a\" => x += 3, else => x += 4 }\n  }\n  x\n}\n\
+var total = straight(1, \"a\")\nif total > 2 { total += 2 }\nassert total == 7\n");
             FullVerifier::verify(&program).unwrap();
             let table = &program.store.in_place.get().unwrap().immediate;
             let admitted = |function: &str, tag: FullTag| function_instruction_indices(&program, function, tag).into_iter()
                 .flat_map(|site| statement_blocks_of(&program, site)).filter(|&block| table.admits(block)).count();
             for tag in [FullTag::StmtAssignInt, FullTag::StmtStrMatch] {
-                assert_eq!(admitted("straight", tag), 0, "{tag:?} outside a loop has no rows");
+                assert!(admitted("straight", tag) > 0, "{tag:?} in a function body has rows");
                 assert!(admitted("looped", tag) > 0, "{tag:?} in a loop body has rows");
             }
-            assert_eq!(table.arms.len(), 1);
+            let top_level: Vec<_> = (0..program.store.driver_steps.len())
+                .flat_map(|step| program.store.driver_instruction_range(step).unwrap())
+                .filter(|&site| matches!(program.store.tags[site], FullTag::StmtAssignInt | FullTag::StmtAssign))
+                .flat_map(|site| statement_blocks_of(&program, site)).collect();
+            assert!(!top_level.is_empty() && top_level.iter().all(|&block| !table.admits(block)), "a branch of a top-level statement has no rows");
+            assert_eq!(table.arms.len(), 2);
             let pool = |(start, len): (u32, u32)| std::str::from_utf8(&program.store.string_bytes[start as usize..][..len as usize]).unwrap().to_owned();
             assert_eq!(pool(table.arms[0].key), "a", "an arm key refers to its verified spelling");
         });
@@ -41431,7 +41507,7 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
             FullVerifier::verify(&program).unwrap();
             let marks = program.store.in_place.get().unwrap();
             let let_int = function_instruction_indices(&program, "rows", FullTag::StmtLetInt).into_iter()
-                .find(|&statement| statement_blocks_of(&program, statement).iter().any(|&block| marks.immediate.admits(block)))
+                .rfind(|&statement| statement_blocks_of(&program, statement).iter().any(|&block| marks.immediate.admits(block)))
                 .expect("the loop body's let is admitted");
             let body = statement_blocks_of(&program, let_int);
             assert_eq!(body.len(), 1);
@@ -44278,6 +44354,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                     if program.store.extra[word] == number_slot as u32 { program.store.extra[word] = text_slot as u32; }
                 }
             }
+            program.store.in_place.take();
             FullVerifier::verify(&program).expect("disjoint lexical lifetimes may share one physical slot");
             let program = Arc::new(program);
             let _symbols = program.symbol_owner().enter();
@@ -45042,7 +45119,7 @@ print $fallthrough_text
     }
 
     /// The per-program header cache: one decode per function, shared by every
-    /// later call, and a program built without slots still decodes.
+    /// later call.
     ///
     /// The header is what the call path binds arguments, hydrates captures, and
     /// checks returns against, so `Arc::ptr_eq` here is the evidence that a
@@ -45066,6 +45143,7 @@ print $fallthrough_text
                     .expect("the fixture declares `plus`")
                     .header()
                     .expect("the header decodes")
+                    .clone()
             })
         };
         let first = header(&program);
@@ -45076,13 +45154,6 @@ print $fallthrough_text
         );
         assert_eq!(first.params.len(), second.params.len());
         assert_eq!(first.slot_count, second.slot_count);
-
-        // A program that carries no slots — the verifier fixtures build one
-        // directly — decodes without caching instead of failing.
-        let mut unslotted = program.clone();
-        unslotted.headers.clear();
-        let decoded = header(&unslotted);
-        assert_eq!(decoded.params.len(), first.params.len());
     }
 
     #[test]
@@ -61980,7 +62051,9 @@ let rejected = captured(stopped)
             dynamic_identities: None,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: Vec::new(),
-            headers: Vec::new(),
+            headers: DecodedRows::default(),
+            parameter_contracts: DecodedRows::default(),
+            traceback_names: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
         };
