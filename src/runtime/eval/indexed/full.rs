@@ -12224,11 +12224,20 @@ impl<'a> FullDecoder<'a> {
         let schema::StmtView::For { slot: bound, iter, .. } = self.statement_view(writer)? else {
             return Err(IrVerifyError::new("temporary module loop writer is not a for statement"));
         };
-        if bound != slot || !self.proven_callable_writers.borrow().contains(&slot) {
-            return Err(IrVerifyError::new("temporary module loop writer did not prove its slot"));
+        if bound != slot {
+            return Err(IrVerifyError::new("temporary module loop writer binds another slot"));
         }
         let iter = iter.raw();
-        if !matches!(self.checked_expression_type(iter as usize)?, Some(Type::List(item)) if item.as_ref() == expected) {
+        // Direct module contracts are not the typed-callable storage class.
+        // Prove the exact list item from its physical source instead of a
+        // typed-callable writer marker or a contextual expression fact.
+        let iterable = match self.expression_view(iter as usize)? {
+            schema::ExprView::Param(source) => self.checked_slot_type(source)?
+                .map(|id| self.semantic_type(id)).transpose()?,
+            schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
+            _ => return Ok(false),
+        };
+        if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
             return Ok(false);
         }
         // Re-use the structural slot verifier on the actual iterable input:
