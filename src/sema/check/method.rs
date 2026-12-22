@@ -281,8 +281,8 @@ impl Checker {
         {
             self.require_set_element_type(item, span);
         }
-        if matches!(base_ty, Type::List(_)) {
-            return self.check_registered_method_arena(
+        if let Type::List(item) = &base_ty {
+            let result = self.check_registered_method_arena(
                 arena,
                 source,
                 call_source.clone(),
@@ -295,6 +295,18 @@ impl Checker {
                 expected,
                 self.schema_expectation_for_expr(arena, base),
             );
+            if name == "len"
+                && args.is_empty()
+                && result == Type::Int
+                && item.as_ref() == &Type::Unknown
+                && let HostCallSource::Expression(call) = call_source
+                && let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = arena.arena.expr_kind(call)
+                && matches!(arena.arena.expr_kind(callee), crate::syntax::arena::ArenaExprKind::Field { base: receiver, .. } if receiver == base)
+                && self.api_calls.get(&span).is_some_and(|call| call.sig.op == xsh_registry::RuntimeOp::ListLen)
+            {
+                self.note_script_empty_list_len(arena, base, span);
+            }
+            return result;
         }
         if matches!(base_ty, Type::Set(_)) {
             return self.check_registered_method_arena(
