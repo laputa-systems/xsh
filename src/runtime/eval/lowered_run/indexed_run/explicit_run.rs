@@ -5774,11 +5774,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 body,
                 span,
             } => self.step_for_pipeline(index, slot, pipeline, body, span),
-            FrameWork::StageValue(boxed) => { let WorkStageValueState {
-                pipeline,
-                span,
-                next,
-            } = *boxed; self.step_stage_value(index, pipeline, span, next) },
+            FrameWork::StageValue(state) => self.step_stage_value(index, state),
             FrameWork::ForStrLines {
                 slot,
                 text,
@@ -14293,17 +14289,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn step_stage_value(
         &mut self,
         index: usize,
-        mut pipeline: Box<IndexedStageEngine>,
-        span: Span,
-        next: FrameContinuation,
+        mut state: Box<WorkStageValueState>,
     ) -> Result<(), RuntimeError> {
+        let span = state.span;
         let polled = self
             .evaluator
             .service_pending_signal(span)
             .and_then(|()| self.evaluator.shutdown_abort(span));
         if let Err(error) = polled {
             if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
-                pipeline.finish(evaluator, Some(&error))
+                state.pipeline.finish(evaluator, Some(&error))
             }) {
                 if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
                     return Err(cleanup);
@@ -14317,45 +14312,38 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let pulled = {
             let call = &mut self.calls[index];
             let program = std::ptr::from_ref(call.execution.program()) as usize;
-            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &call.applications, &mut call.slots)
+            state.pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &call.applications, &mut call.slots)
         };
         self.refresh_caller_bindings(index, span)?;
         match pulled {
             Ok(IndexedStageStep::Done(value)) => {
                 self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, None)
+                    state.pipeline.finish(evaluator, None)
                 })?;
-                self.push_value(index, FrameValue::Value(value), next);
+                self.push_value(index, FrameValue::Value(value), state.next);
                 Ok(())
             }
             Ok(IndexedStageStep::Expr(expression)) => {
-                self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
-                    pipeline,
-                    span,
-                    next,
-                })));
+                // The callback resumes this same owned stage work.
+                self.calls[index].work.push(FrameWork::StageValue(state));
                 self.push_expr(index, expression, span, FrameContinuation::StageResult);
                 Ok(())
             }
             Ok(IndexedStageStep::Block(block)) => {
-                self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
-                    pipeline,
-                    span,
-                    next,
-                })));
+                self.calls[index].work.push(FrameWork::StageValue(state));
                 self.push_statement_block(index, block, span)
             }
             Ok(IndexedStageStep::Break(value)) => {
                 self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, None)
+                    state.pipeline.finish(evaluator, None)
                 })?;
-                self.push_value(index, FrameValue::Break(value), next);
+                self.push_value(index, FrameValue::Break(value), state.next);
                 Ok(())
             }
             Err(error) => {
-                let stage_item = pipeline.pending_item_error();
+                let stage_item = state.pipeline.pending_item_error();
                 if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, Some(&error))
+                    state.pipeline.finish(evaluator, Some(&error))
                 }) {
                     if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
                         return Err(cleanup);
