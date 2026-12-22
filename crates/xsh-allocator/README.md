@@ -62,7 +62,7 @@ The scavenger's thread purges slices that stay free, within `purge_delay`. A thr
 `mi_on_thread_idle_start`, and the scavenger _sweeps_ it while it sleeps: it releases the thread's empty pages and discards
 the free parts of the others (`sweep.rs`).
 
-On Linux and Windows, purged memory reads as zeros without being resident, so `calloc` does not touch it. On macOS only
+On Linux, purged memory reads as zeros without being resident, so `calloc` does not touch it. On macOS only
 memory that was never used does. Mapping over part of an arena there is no substitute: the old pages stay in their VM object, and
 `MADV_FREE_REUSABLE` silently does nothing for an object that two map entries share.
 

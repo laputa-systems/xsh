@@ -33,7 +33,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Dev tooling, tests
 - **Where:** `dev/tests/test-consolidation-harness.xsh`, `test_a_termination_signal_cleans_the_group_of_the_running_child` (line 472)
 - **Problem:** On Threadripper (Linux x86_64, busy host) the test failed 2 of 3 runs on master 9dd11b932 with no change applied. The par-map worker reuse lane (xsh#959) found it during its full native run; the failure is not caused by that change.
-- **Recommendation:** Run it alone 20 times on master to measure the failure rate, then find the race: likely the signal arriving before the child's process group exists, or the cleanup check reading the group before the kernel reaps it. Make the test wait on the observable state instead of time.
+- **Recommendation:** #962 now publishes the complete PID readiness record atomically and waits for process-group verification. The named hosted test and 20 local exact copies passed; the delayed-empty-marker control changed from 0/3 to 3/3. Repeat on the original Threadripper host to establish whether its natural failure is resolved. Do not relax the cleanup assertion.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -93,7 +93,7 @@ print f"{s.n}"
 - **Recommendation:** Treat `x = f(x)` where `x` is a local not otherwise used as a move into the call, so the callee holds the only reference and mutates in place. Prove it with the repro scaling linearly and a test that an aliased value is still copied.
 - **Effort:** M
 
-### XSH-557 · P3 · An untyped empty list in a nested script block reports an internal error
+### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
 
 - **Area:** Checker · lowering
 - **Where:** a `var x = []` inside an `if` or `for` block at script level (not in a function), followed by a method call on it
@@ -107,7 +107,7 @@ if true {
 ```
 
   The same happens with `for item in [1, 2] { var levels = []; ... }`.
-- **Recommendation:** Run local inference on nested script blocks as it runs in functions, so the annotation diagnostic fires before lowering.
+- **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
 - **Effort:** S
 
 ### XSH-558 · P2 · Calls that need frames and record constructions cost 5 to 15 times a scalar call
@@ -195,7 +195,7 @@ if true {
 - **Area:** Runtime, liveness
 - **Where:** materialized stages and standalone folds in `src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs` and `pipeline.rs`; `any`/`all`, expression-form `flat-map` and projected fields in `values.rs`; expression continuations in `explicit_run.rs`
 - **Problem:** On master, on the default route and with forced frames alike, `within 1ms { xs |> sum() }` over a collected list of three million integers returns the sum instead of `Err(Timeout)`, and so does `within 10ms { [0] |> repeat(4000000) }`: a materialized stage is drained between polls, against SPEC 10.4. A record literal that sends its own process `USR1` and then divides by zero in a later field reports the division before the hook runs; `any` and `all` predicates, an expression-form `flat-map` and a projected-field fault likewise run ahead of a pending signal. Witnesses: `.work/evidence/lane49r/materialized-sum-deadline.xsh`, `materialized-repeat-deadline.xsh`, `signal-before-fault.xsh`. On the default route an integer pipeline also takes about 8 ms from a delivered hook or an unhooked SIGINT to process exit, against 1.7 ms with forced frames (measured at `6cb41a7d6`; cause not established).
-- **Recommendation:** The parked branch `perf/lane49-live-contexts` (`7d5f629de`, `ac8edbe71`) fixes all but the short in-place record with one evaluator work budget charged on every route, proves each charge with a mutation, and adds the native witnesses in `tests/xsh/scalar-routes-live-contexts.xsh`; it costs +0.96% on an integer pipeline with no live context and +0.66% on the Laputa world plan, over the campaign limit, so it was not landed. Carry its tests and its route audit (`.work/evidence/lane49r/round2-route-audit.md`) into the statement-driver rewrite (roadmap item 17, slice (a)), where one checkpoint per statement and per loop turn can pay for the budget, and land the polls there.
+- **Recommendation:** #675, #694, #935 and #941 landed narrower checkpoint changes for sum, repeat, projected and grouped routes; five named witnesses passed the full 46604308 release. Reproduce the remaining signal-before-fault ordering and other materialized/inline routes on the current pinned release, keeping forced-frame parity and the existing no-live-context performance budget. The parked broad work-budget branch is historical, not an admission candidate.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
@@ -231,7 +231,7 @@ if true {
 - **Area:** Tooling, test runner
 - **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
 - **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts. Progress: #577 flushes `case_started` before admission with `--events-jsonl`. Unfinished starts name the possibly active tests after an abort; this does not isolate them or complete the run. Evidence: On pinned Linux x86-64 musl XSHT `702157aa`, 16 real tests in 11 files had identical successful ID ledgers in seven warm alternating pairs. Re-executing the existing CLI once per file raised serial median wall/child CPU from 118/118 to 213/181 ms; at four slots, from 67/139 to 80/206 ms. This is a small cloud sample, not full-suite qualification.
-- **Recommendation:** Keep shared preparation as the default. First qualify opt-in file isolation using the existing selector and lifecycle records: deliberately stop one owned worker after its flushed start, prove unrelated files still finish, retain the failed or incomplete result, and bound cleanup of any processes the worker started. Preserve exact selection, skip status and coverage semantics before extending it beyond that bounded mode.
+- **Recommendation:** The opt-in Linux exact-ID file-isolation worker has landed in #951/#952, with owned worker failure containment, cleanup, and exact lifecycle receipts tested. Keep shared preparation as the default. Remaining work is qualification of other selection modes, coverage and foreground interruption, and Darwin support; preserve exact selection, skip, failure and coverage semantics.
 - **Fix with:** none
 - **Effort:** L
 
@@ -334,15 +334,6 @@ if true {
 - **Recommendation:** Keep current behavior. Use live `defer` for cleanup during unwind, or capture stable state before arming the hook. Revisit only if a consumer must see live state before cancellation and cannot use either approach.
 - **Fix with:** architect
 - **Effort:** M
-
-### XSH-547 · P3 · xsh-allocator carries backends for platforms the platform policy leaves unclassified
-
-- **Area:** Allocator, platform policy
-- **Where:** crates/xsh-allocator/os/windows.rs (486 lines); os/mod.rs; os/unix.rs and os/tls.rs FreeBSD and Android branches; arena.rs Windows branches
-- **Problem:** The 2026-12-20 allocator audit found 19 `target_os` branches for Windows, FreeBSD and Android plus a whole Windows backend, inherited from the Bun donor. Under the [platform policy](docs/ARCHITECTURE.md#platform-policy) those platforms are unclassified: no code paths. Nothing ships them; they only add review and build surface.
-- **Recommendation:** Delete the Windows backend and the FreeBSD and Android branches, keep Linux and the thin Darwin path, and note the removal in PROVENANCE.md.
-- **Fix with:** delete
-- **Effort:** S
 
 ### XSH-548 · P3 · Qualify allocator tests on larger-page ARM64 Linux
 
@@ -647,7 +638,7 @@ if true {
 - **Area:** Runtime qualification
 - **Where:** tests/runtime/collections.rs::list_append_forms_scale_linearly_in_allocation_and_time and top_level_list_append_forms_scale_linearly_in_allocation_and_time
 - **Problem:** At 57c2e10a0 on busy x86-64 threadripper, cargo dev gate tests/libc_hygiene.rs tests/core_compat_extra/cp.rs tests/linux_priv.rs tests/runtime/coverage.rs failed both push CPU ratios at 35.4× and 40.1× for 16× the input, above the 35× bound. The identical verification integration executable passed both with --test-threads=1, including a full serial runtime:: --skip runtime::coverage:: control (218/218). This does not isolate contention from a cost regression.
-- **Recommendation:** Interleave parallel and isolated controls on a quiet host. Inspect cpu_time_ns and allocation scaling for each form without changing either bound.
+- **Recommendation:** Re-run the original same-executable verification-profile mixed runtime gate with interleaved parallel and isolated controls on the relevant quiet host, keeping both bounds. A fefd5975 release diagnostic found one serial plus CPU ratio of 66.56× with identical allocation ratios; pinned follow-up max 18.74×. Neither the release diagnostic nor the earlier serial pass establishes the original parallel-only cause.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -687,21 +678,21 @@ if true {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-544 · P3 · Spawned children always get /dev/null stdin
+### XSH-544 · P3 · Consider opt-in inherited stdin for background launchers
 
 - **Area:** Stdlib, process
 - **Where:** spawn / process.command_argv / unix.spawn_process_group stdin handling; release 50bcdcc5
-- **Problem:** Every spawn form connects the child's stdin to /dev/null, so an interactive supervisor cannot pass its terminal stdin to a child the way Node's stdio: 'inherit' does.
-- **Recommendation:** Add `stdin: .Inherit` (or accept the parent's stdin) to process.command_argv, honored by spawn and spawn_process_group, with a test.
+- **Problem:** The current owned `spawn` and `process.run` inherit stdin; owned same-group spawn passed a real Linux PTY control on fefd5975. `process.spawn` defaults to headless EOF but honors explicit Bytes or Path input, and `process.spawn_duplex` is available. `unix.spawn_process_group` starts headless and currently ignores explicit plan stdin as well.
+- **Recommendation:** Keep existing defaults. Add opt-in inherited fd 0 only on a concrete background-launch consumer that cannot use owned, PTY, or duplex routes. Preserve session, notification, and reaping semantics; test with a private pipe and closed fd 0. Treat explicit group-plan redirection as a separate API-policy question rather than silently changing all supervisor stdio.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-546 · P3 · Stdlib calls rebuild tables and temporaries on every call; mime lookup rebuilds its built-in table per extension
+### XSH-546 · P3 · Reprofile remaining stdlib and small-record temporaries
 
 - **Area:** Stdlib modules · Runtime values
 - **Where:** `src/modules/mime.rs` (`mime_table`, `builtin_table`, `insert_entry`, `lookup_path`); `src/modules/shlex.rs` (`quote_word`, `join`); `src/runtime/value.rs` (`unique_sorted_fields`, `RecordMap::from`); `src/runtime/eval/lowered_ops.rs` (`lowered_record_from_runtime`)
-- **Problem:** `mime_table()` rebuilds the whole built-in table for each lookup and each suffix `lookup_path` tries, cloning every extension and MIME string. In the `mime_batch` development workload this accounts for 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions. `shlex.join` allocates a `String` per word plus reallocations and an intermediate `Vec<String>`. Small records built through `RecordMap::from` take two `Vec` round trips each. LLVM and Forge builds of the same source make exactly the same number of allocations, so no compiler change removes them. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
-- **Recommendation:** Build the static built-in table once (a lazily initialized table) and keep reading `/etc/mime.types` per lookup so the host-overlay semantics stay; borrow the matched entry instead of cloning it, and iterate `lookup_path` suffixes over slices. Make `shlex.join` write into one buffer and borrow safe words. Acceptance: same outputs on the stdlib-port workloads and the mime/shlex tests, fewer allocations and retired instructions on `mime_batch`, `quote_batch` and `cli_repeated_parse` measured as in the evidence document.
+- **Problem:** Before #963/#965/#993, MIME rebuilt its built-in table per suffix and shlex allocated per word. The old `mime_batch` workload attributed 158,505 of 197,027 allocations (80.4%) and an estimated 14% of retired instructions to MIME. Those findings are historical after the fixes. Small records built through `RecordMap::from` can still take temporary Vec round trips; measure the current scope before broadening it. Evidence: [r4-allocation-sites.md](https://github.com/laputa-systems/forge/blob/9eaa899d7834d40d67a5b436eeaf6d17f1f99278/docs/research/meta-isa/r4-allocation-sites.md).
+- **Recommendation:** MIME table/overlay scanning and shlex buffer/borrowed-word optimizations landed in #963, #965 and #993, with matched GNU verification output parity and measured speedups. Keep host-overlay freshness. Reprofile the remaining RecordMap temporary allocations on current code before changing small-array construction; preserve ordering and last-wins duplicate semantics. Do not treat pre-fix allocation counts as present performance evidence.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
@@ -969,7 +960,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** stdlib process, modules
 - **Where:** `process.script_path()` (the entry script, not the calling module)
 - **Problem:** `dev/performance/compression/corpus.xsh` needs a manifest that used to sit beside it as `corpus.json`. `process.script_path()` names the entry script, which differs for a test or another harness importing the module, so the manifest moved into the module as the `PINNED` constant.
-- **Recommendation:** Add a way to name the current module's own file (for example `module.path()`), so a module can read data files beside it; add a native test importing it from another directory.
+- **Recommendation:** Introduce a distinct lexical defining-file API only after specifying lossless native path provenance on fresh static and dynamic modules and actual cache replay. Proposed contract: `module.path() -> Path?` returns the absolute physical defining file; canonical aliases agree, synthetic/non-file sources return null, and `process.script_path()` remains the entry. Never derive a runtime native path from a lossy diagnostic label. Qualify nested imports, aliases/load-once, non-UTF-8 names, off/cold/warm cache, and resource updates.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
@@ -987,7 +978,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** stdlib · process
 - **Where:** `dev/performance/consolidation_harness.xsh` (`max_rss_bytes`, `resource_scope`); `Status.usage()`; `bench/consolidation/README.md`
 - **Problem:** On Linux, raw wait RSS can include the XSH launcher's high-water mark. It is not equivalent to the dedicated `/usr/bin/time` child's peak in the consolidation comparison; keep that comparator until a native measurement is qualified. Progress: #548 records child CPU time in both benchmark harnesses and keeps raw wait RSS separate as `status_max_rss_bytes`. Untimed and deadline-killed runs do not claim completed-child CPU.
-- **Recommendation:** Demonstrate an equivalent child peak using a high-RSS launcher, a small child, and a child that touches a large allocation. Compare against the existing dedicated Linux samples before removing the wrapper. Keep the original CPU and output/effect checks; neither raw wait RSS nor aggregate tree memory is a substitute.
+- **Recommendation:** Keep dedicated GNU Time and raw wait RSS separate. On Linux 6.18.64, 12/12 exited own-child pidfd observations exposed no VmHWM/VmRSS; 64 MiB launcher ballast inflated raw wait RSS of a tiny child without changing its live-image high water. A direct child waiting for a larger descendant reported the descendant high-water contribution, so direct image-only RSS is not equivalent either. Qualify any native replacement against high-parent/small/large, waited-descendant, and real startup controls with the original CPU and output/effect gates.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
 
@@ -1036,6 +1027,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
   }
   print f"seen={seen}"
   ```
-- **Recommendation:** Find where frees on worker threads of a queue-fed par-map escape the execution accounting (likely a cross-thread free or a skipped decrement) and add a runtime-stats test asserting live bytes return to baseline.
+- **Recommendation:** Separate instrumentation retention from counter meaning. #961 bounded worker diagnostic retention; #964 documents live/peak as evaluator-thread TLS accounting, not process RSS or retained heap, and cross-thread frees can be attributed elsewhere. Do not reinterpret or zero existing JSON counters. Qualify the remaining queue-fed observation and any distinct process-wide requested-byte metric against joined worker lifetime and independent RSS, with exact output/settlement and no sampling regression.
 - **Fix with:** root-cause
 - **Effort:** S
