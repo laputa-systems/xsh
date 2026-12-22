@@ -63,5 +63,6 @@ for name in ["init", "agent", "forward"] {
   let dest = if name == "forward" { fp"{root}/bin/forward" } else { fp"{root}/{name}" }
   dest.write(fp"{here}/linux/{name}".read_bytes()?, mode: 0o755)
 }
+fp"{root}/snapshot.xsh".write(fp"{here}/linux/snapshot.xsh".read_bytes()?)
 run chmod -R a+rX $root
 fp"{kit}/boot.xsh".write(fp"{here}/boot.xsh.in".read_bytes()?)

@@ -22,6 +22,10 @@ chown 1001:1001 /dev/vport0p1
 echo 'probe:x:1001:1001:probe:/home/probe:/bin/sh' >/etc/passwd
 echo 'probe:x:1001:' >/etc/group
 chown -R 1001:1001 /work /home/probe
+if test -f /pair; then
+    chown 0:0 /pair
+    chmod 444 /pair
+fi
 chmod 1777 /tmp
 su probe -c '/agent check' >/tmp/preflight.log 2>&1 || fail
 echo GUEST-READY
@@ -31,10 +35,8 @@ echo "FX-STATUS $rc"
 echo "TOOLS $(grep -c '"type":"tool_end"' /tmp/agent.log)"
 echo "FAILED-TOOLS $(grep -c '"status":"failed"' /tmp/agent.log)"
 test "$rc" = 0 || fail
-test -f solution.xsh && test ! -L solution.xsh && test -s solution.xsh || fail
-test "$(wc -c < solution.xsh)" -le 16384 || fail
-printf 'ARTIFACT '
-head -c 16385 solution.xsh | base64 | tr -d '\n'
-echo
+artifact=$(su probe -c 'xsh /snapshot.xsh') || fail
+case "$artifact" in ''|'-'|'!') fail ;; esac
+printf 'ARTIFACT %s\n' "$artifact"
 echo VM-LINKED
 sleep 30

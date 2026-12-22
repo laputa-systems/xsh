@@ -48,7 +48,7 @@ transport is virtio serial port 1, connected by QEMU to a private Unix
 socket created by the controller. Each frame begins with the decimal
 request byte count, a space and a base64 snapshot of solution.xsh,
 followed by LF and exactly that many request bytes. A dash means no
-file and an exclamation point means an empty file. Reject requests above
+file and an exclamation point means an invalid or empty file. Reject requests above
 1 MiB. Treat snapshots above 16 KiB as invalid. The controller replies
 with one SSE data line per LF, ending with `data: [DONE]`. The guest
 adds HTTP framing and SSE blank lines.
@@ -62,3 +62,22 @@ after shutdown. A zero FX exit and the VM-LINKED marker establish delivery,
 not behavioral correctness. The console frame ends with one line consisting
 of ARTIFACT, a space and base64 text followed by a VM-LINKED line. Keep
 all captures private.
+
+## Paired module edits
+
+For an interface change the controller may supply `payload/pair`
+containing one module stem without a newline. Use a lowercase ASCII
+letter followed by at most 63 lowercase letters, digits or underscores.
+The name `solution` is reserved. Provide the original
+`payload/work/NAME.xsh` and `payload/work/NAME_test.xsh`. Only those
+two regular files are added to the work directory. Each file must
+contain 1 to 32,768 bytes. The guest cannot change the selector.
+
+In this mode every snapshot and the final ARTIFACT carry two separately
+base64-encoded fields separated by one space, module first. No paths
+come back. A dash or exclamation point applies to the whole snapshot.
+The guest reads both files as the unprivileged account and refuses
+symbolic links or partial pairs. Check the field count, bounds, UTF-8
+and absence of NULs in the controller. Grade both files together with
+independent original tests and callers. Preserve the ordinary single-file
+protocol and limit for every task without a selector.

@@ -12,11 +12,7 @@ while IFS= read -r line; do
     esac
 done
 test "$bytes" -gt 0 && test "$bytes" -le 1048576 || exit 1
-snapshot=-
-if test -f /work/solution.xsh && test ! -L /work/solution.xsh; then
-    snapshot=$(head -c 16385 /work/solution.xsh | base64 | tr -d '\n')
-    snapshot=${snapshot:-!}
-fi
+snapshot=$(xsh /snapshot.xsh)
 printf '%s %s\n' "$bytes" "$snapshot" >&3
 head -c "$bytes" >&3
 printf 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n'

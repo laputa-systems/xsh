@@ -17,7 +17,30 @@ let argv = [f"{config.qemu}", "-machine", target.machine, @target.machine_args, 
   "-kernel", f"{kit}/Image", "-initrd", "guest.cpio", "-append", "console=hvc0 panic=1"]
 let root = fp"{kit}/root"
 let work = p"payload".resolve()?
-run tar --format=newc -cf guest.cpio -C $root . -C $work work/task.md home/probe/.fx/settings.json
+let pair = work / "pair"
+let extra = if pair.exists() {
+  let info = pair.metadata()?
+  guard info.kind == "file" and info.size <= 64 else {
+    eprint "expected a short module name in payload/pair"
+    exit 2
+  }
+  let name = pair.read_text()?
+  guard rx"^[a-z][a-z0-9_]*$".matches(name) and name != "solution" else {
+    eprint "expected a module basename in payload/pair"
+    exit 2
+  }
+  let files = [f"work/{name}.xsh", f"work/{name}_test.xsh"]
+  for file in files {
+    let input = work / file
+    let entry = input.metadata()?
+    guard entry.kind == "file" and entry.size > 0 and entry.size <= 32768 else {
+      eprint f"expected a regular input of 1 to 32768 bytes at {input}"
+      exit 2
+    }
+  }
+  [@files, "pair"]
+} else { [] }
+run tar --format=newc -cf guest.cpio -C $root . -C $work work/task.md home/probe/.fx/settings.json @extra
 defer p"guest.cpio".remove()
 let start = time.monotonic()?
 let guest = vm.start(config.qemu, argv, p"console.log", p"qemu.log")?
