@@ -202,6 +202,7 @@ pub(super) struct InstructionProof {
     arms: Vec<ImmediateArm>,
     lazies: Vec<ImmediateLazy>,
     nodes: Vec<ImmediateNode>,
+    operand_visits: usize,
     /// The range expression of the `for` statement just entered, with the
     /// loop's body block and bounds, until that expression finishes.
     expected_range: Option<(u32, u32, ImmediateRange)>,
@@ -250,6 +251,7 @@ impl InstructionProof {
             arms: Vec::new(),
             lazies: Vec::new(),
             nodes: Vec::new(),
+            operand_visits: 0,
             expected_range: None,
             ranges: Vec::new(),
             fallbacks: Vec::new(),
@@ -304,6 +306,16 @@ impl InstructionProof {
         let index = u32::try_from(self.lazies.len()).expect("lazy rows fit a u32 index");
         self.lazies.push(lazy);
         index
+    }
+
+    /// Counts one instruction visited by an operand decode, which runs before
+    /// the walk has proved that no two instructions share a child, and returns
+    /// whether the decode may go on. A statement decodes each instruction
+    /// beneath it at most twice, for the sum and the right operand of an
+    /// `AssignSum` row, so only a refused image exceeds the bound.
+    pub(super) fn visit_operand(&mut self) -> bool {
+        self.operand_visits = self.operand_visits.saturating_add(1);
+        self.operand_visits <= 2 * self.range.len()
     }
 
     /// Records a decoded operand node and returns its index among this
