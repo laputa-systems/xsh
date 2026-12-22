@@ -131,8 +131,8 @@ if true {
 
 - **Area:** Runtime, performance
 - **Where:** module calls such as `bytes.unpack_signed`; `prove_inline_expr` in `src/runtime/eval/indexed/full/fast_expr_sites.rs` and the module-call arm of `eval_inline_tree`
-- **Problem:** A conversion whose operands need no frame now runs where its value is due, on the native-argument path every module call uses: @UNPACK@ instructions per `total += bytes.unpack_signed(data[i..i + 8], …)`, from 16,889, against 1,151 for `data.byte_at(i)`. What is left is the generic native argument list, the slice it is given (6,300 on its own) and the `Result` the conversion returns.
-- **Recommendation:** Give the conversions a typed entry that takes a byte range without building the slice. A bulk conversion is new API and needs the owner.
+- **Problem:** A conversion whose operands need no frame now runs where its value is due, on the native-argument path every module call uses: 11,846 instructions per `total += bytes.unpack_signed(data, i * 4, 4, "little")?`, down from 16,889, against 1,151 for `data.byte_at(i)`. What is left is the statement around it, the generic native argument list and the `Result` the conversion returns.
+- **Recommendation:** Give the conversions a typed entry that skips the generic argument list. A bulk conversion is new API and needs the owner.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
