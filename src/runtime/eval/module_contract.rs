@@ -116,6 +116,9 @@ fn export_mismatch(
     contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
     span: Span,
 ) -> Result<Option<String>, RuntimeError> {
+    if evaluator.loaded_callable_reaches_foreign_stream(value, span)? {
+        return Ok(Some("it reaches a stream, and a stream cannot leave the evaluator that runs the module".to_string()));
+    }
     Ok(match (expected, value) {
         (ModuleExportType::Value { .. }, value) if evaluator.holds_foreign_stream(value) => {
             Some("it holds a stream, and a stream cannot leave the evaluator that runs the module".to_string())
