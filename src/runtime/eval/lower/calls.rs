@@ -803,7 +803,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let span = self.program.arena.expr_span(id);
         let source_args = self.program.arena.call_args(args);
         let direct_record_fields = source_args.iter().all(|arg| matches!(arg.kind, ArenaCallArgKind::Named { .. }))
-            && self.checked_record_construction(id).is_some();
+            && self.checked_record_construction(id).is_some_and(|construction| {
+                matches!(construction.schema, Type::Record(fields) if source_args.iter().all(|arg| {
+                    matches!(arg.kind, ArenaCallArgKind::Named { name, value, .. }
+                        if fields.get(&name).is_some_and(|field| self.types_its_record_field(value, field)))
+                }))
+            });
         if prepared_arguments.is_none()
             && !direct_record_fields
             && source_args.iter().any(|arg| {
