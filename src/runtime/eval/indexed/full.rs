@@ -5260,20 +5260,20 @@ impl<'a> FullFunctionView<'a> {
         })
     }
 
-    /// Local executable targets called or named as values by this body.
-    pub(in crate::runtime::eval) fn referenced_functions(&self) -> Result<Vec<usize>, IrVerifyError> {
+    /// Executable targets called or named as values by this body; linked units keep their owning program.
+    pub(in crate::runtime::eval) fn referenced_functions(&self) -> Result<Vec<(Option<Arc<FullProgram>>, usize)>, IrVerifyError> {
         let _symbols = self.program.symbol_owner().enter();
         let execution = self.execution()?;
         let decoder = execution.decoder();
         let mut targets = Vec::new();
         for instruction in self.program.store.function_instruction_range(self.index)? {
             match self.program.store.tags[instruction] {
-                FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprFunctionRef => {}
+                FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprFunctionRef | FullTag::ExprExternalCall => {}
                 _ => continue,
             }
             match decoder.decode_expression_view(instruction)? {
                 schema::ExprView::Call { function, .. } | schema::ExprView::DirectPureCall { function, .. } => {
-                    targets.push(function.id.index());
+                    targets.push((None, function.id.index()));
                 }
                 schema::ExprView::FunctionRef { function, kind } => {
                     let key = match function {
@@ -5281,7 +5281,12 @@ impl<'a> FullFunctionView<'a> {
                         decode::FunctionNameView::Qualified(name) => LoweredFunctionKey::Qualified(name),
                     };
                     if let Some(function) = self.program.function_view(key, kind)? {
-                        targets.push(function.index());
+                        targets.push((None, function.index()));
+                    }
+                }
+                schema::ExprView::ExternalCall { function, .. } => {
+                    if let Some(link) = self.program.linked_function(function)? {
+                        targets.push((Some(Arc::clone(&link.program)), link.index));
                     }
                 }
                 _ => {}
