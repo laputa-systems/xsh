@@ -581,6 +581,46 @@ print "accepted"
   }
 }
 
+const COMPOSITE_HOLDER_EXPORTS = """##! Composite holders.
+use rows
+use other
+use hs
+pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }
+pure alternate(r: other.Row[Str]) -> other.Row[Str] { r }
+pure mk() -> hs.H { {f: keep} }
+let h: hs.H = {f: keep}
+let g: hs.G = {f: alternate}
+## A list.
+export let ul = [h]
+## A join.
+export let uj = if true { h } else { mk() }
+## A list of two distinct declared schemas.
+export let mixed = [h, g]
+"""
+
+test test_static_module_compares_list_and_joined_holder_schemas { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-composite-holder")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  fp"{root}/hs.xsh".write(HOLDER_SHAPES)
+  let plugin = fp"{root}/holders.xsh"
+  plugin.write(COMPOSITE_HOLDER_EXPORTS)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  for entry in ["ul: List[hs.H]", "uj: hs.H"] {
+    let contract = f"use hs\ntype K = module {{ export let {entry} }}\n"
+    let static_result = test.expect(ctx, "use holders\n" + contract + "pure need(m: K) -> Int { 1 }\nprint need(holders)\n", status: 0, env: vars)?
+    assert static_result.stdout == "1\n", static_result.stdout
+    let loaded = test.expect(ctx, contract + "let m = module.load(Path(args[0]))?.require(K)?\nprint \"accepted\"\n", status: 0, args: [f"{plugin}"], env: vars)?
+    assert loaded.stdout == "accepted\n", loaded.stdout
+  }
+  for entry in ["ul: List[hs.G]", "uj: hs.G", "mixed: List[hs.H]", "mixed: List[hs.G]"] {
+    let contract = f"use hs\ntype K = module {{ export let {entry} }}\n"
+    test.expect(ctx, "use holders\n" + contract + "pure need(m: K) -> Int { 1 }\nprint need(holders)\n", status: 2, stderr: ["check.type-mismatch", "schema declarations"], env: vars)?
+    let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(error) => { assert error is MismatchedExport; print \"refused\" } }\n", status: 0, args: [f"{plugin}"], env: vars)?
+    assert loaded.stdout == "refused\n", loaded.stdout
+  }
+}
+
 # A statically imported generalized export is instantiated at the contract's
 # entry as `.require` instantiates it: an entry it instantiates at holds in
 # every form, and one it cannot instantiate at is refused on both routes.

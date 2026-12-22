@@ -1843,7 +1843,7 @@ pub(super) struct UserModuleSig {
     streams: FxHashMap<Name, FunctionSig>,
     /// The callable requirement at each path below a value export, from
     /// the schemas its annotation names.
-    value_contracts: BTreeMap<Vec<super::constants::SchemaComponent>, CheckedCallableContract>,
+    value_contracts: BTreeMap<Vec<super::constants::SchemaComponent>, Vec<CheckedCallableContract>>,
     types: BTreeMap<Name, TypeDefBody>,
     resolved_types: BTreeMap<Name, Type>,
     tag_variants: BTreeMap<Name, TagVariantInfo>,
@@ -2018,6 +2018,7 @@ pub struct Checker {
     record_constructors: RecordConstructors,
     record_constructor_instances: BTreeMap<Span, super::constants::CheckedRecordConstructor>,
     checked_schema_origins: FxHashMap<Span, super::constants::SchemaExpectation>,
+    export_schema_alternatives: FxHashMap<Span, Vec<super::constants::SchemaExpectation>>,
     requirement_targets: BTreeMap<Span, RequirementTarget>,
     requirement_expected_targets: BTreeMap<Span, RequirementTarget>,
     constructor_group_depth: usize,
@@ -2489,6 +2490,7 @@ impl Checker {
             record_constructors: RecordConstructors::default(),
             record_constructor_instances: BTreeMap::new(),
             checked_schema_origins: FxHashMap::default(),
+            export_schema_alternatives: FxHashMap::default(),
             requirement_targets: BTreeMap::new(),
             requirement_expected_targets: BTreeMap::new(),
             constructor_group_depth: 0,
