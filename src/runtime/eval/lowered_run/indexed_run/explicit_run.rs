@@ -30,7 +30,8 @@ use super::{
     RedirectionKind, RunKind, StmtFlow, StreamValue, TraceArg, TraceKind, TracePayload,
     TracebackFrame, TracebackFrameKind,
     append_call_argument, append_lowered_list_element, append_lowered_map_literal,
-    apply_indexed_assignment, apply_indexed_path_assignment, assign_lowered_bytes_view,
+    append_checked_local_record_list, apply_indexed_assignment, apply_indexed_path_assignment,
+    assign_lowered_bytes_view,
     assign_lowered_str_view,
     bind_indexed_comp_target, bind_lowered_comp_target, capture_checked_error,
     checked_indexed_assignment,
@@ -9869,15 +9870,25 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if let Some(value) = self.update_root_path(
                         index, state.slot, &state.selectors, state.op, value, state.singleton, state.check.as_ref(), state.span,
                     )? {
-                        apply_indexed_path_assignment(
-                            &mut self.calls[index].slots[state.slot],
-                            &state.selectors,
-                            state.op,
-                            value,
-                            state.singleton,
-                            state.check.as_ref(),
-                            state.span,
-                        )?;
+                        let frame = &mut self.calls[index];
+                        let pending = if let Some(check) = state.check.as_ref()
+                            && matches!(frame.owner, FrameOwner::Function(_, CallableKind::Proc | CallableKind::Pure))
+                            && matches!(&frame.slots, FrameSlots::Owned(_))
+                            && !self.evaluator.indexed_root_binds(&frame.slots, state.slot)
+                        {
+                            append_checked_local_record_list(
+                                &mut frame.slots[state.slot], &state.selectors, state.op,
+                                value, state.singleton, check, state.span,
+                            )?
+                        } else {
+                            Some(value)
+                        };
+                        if let Some(value) = pending {
+                            apply_indexed_path_assignment(
+                                &mut frame.slots[state.slot], &state.selectors, state.op, value, state.singleton,
+                                state.check.as_ref(), state.span,
+                            )?;
+                        }
                         self.publish_slot_assignment(index, state.slot, state.span)?;
                     }
                     if let Some(incoming) = incoming {
