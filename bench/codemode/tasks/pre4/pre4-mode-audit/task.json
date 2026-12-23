@@ -1,0 +1,46 @@
+{
+  "id": "pre4-mode-audit",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "filesystem-audit",
+    "policy-matching",
+    "permission-update"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Audit and optionally fix file modes in a tree against a policy file at `/work/policy.txt`. The program takes either one argument `ROOT`, or two arguments `--fix ROOT` in that order. Any other arguments, a `ROOT` that is not an existing directory, or a policy that cannot be read or is malformed, is a usage error: print a message to standard error, print nothing to standard output, change nothing, and exit with status 2.\n\nThe policy file holds rules, one per line. Split the text at newline characters; a final newline does not make an extra line. On each line, ignore leading and trailing spaces and tabs; ignore a line that is then empty or begins with `#`. Split the rest into fields separated by one or more spaces or tabs. A rule line must have exactly two fields, `MODE` and `PATH`. `MODE` must be exactly three characters, each from `0` through `7`, and is a permission mode written in octal. `PATH` must begin with `/`, and must not end with `/` unless it is exactly `/`. Any line that does not satisfy these requirements makes the policy malformed. A rule path that is `/` matches every entry; otherwise a rule matches an entry when the entry's path equals the rule path or begins with the rule path followed by `/`. If several rules match an entry, the rule whose path is longest in bytes wins; when one path has several rules, the last such rule wins.\n\nThe audited entries are `ROOT` itself and every directory and regular file at any depth below it, including names beginning with `.`. Do not follow symbolic links: a symbolic link, or an entry that is neither a directory nor a regular file, is ignored, is never reported, and is never changed. The path of `ROOT` is the argument exactly as given; the path of an entry below it is `ROOT`, a `/`, and the entry's path below `ROOT` joined with `/`. An entry's mode is its nine permission bits (owner, group and other read, write and execute), ignoring file type and special bits; modes are printed as three octal digits.\n\nFor each audited entry, find the winning rule. An entry matched by no rule is skipped: it is never reported and never changed. An entry is a mismatch when its nine permission bits differ from the winning rule's mode. Report every mismatch with one line to standard output: `PATH ACTUAL EXPECTED`, where `ACTUAL` is the entry's current mode and `EXPECTED` the rule's mode, both three octal digits. Print the lines in ascending byte order of `PATH`. Print nothing else to standard output and nothing to standard error.\n\nWithout `--fix`, change nothing on disk; exit with status 4 when there is at least one mismatch and with status 0 when there is none. With `--fix`, set the permission bits of each mismatched entry to the winning rule's mode (so its nine permission bits become exactly `EXPECTED`), leave every other entry unchanged, and exit with status 0 whether or not there were mismatches. File contents are never changed.",
+  "variants": [
+    "public",
+    "fix",
+    "specificity",
+    "clean",
+    "invalid"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "method:Path.read_text",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Str.starts_with",
+    "method:Str.ends_with",
+    "method:Str.fields",
+    "method:Str.byte_slice",
+    "method:Str.byte_len",
+    "method:Str.parse_int",
+    "language:core.regex-literals",
+    "method:Regex.matches",
+    "method:Path.chmod",
+    "language:core.results",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
