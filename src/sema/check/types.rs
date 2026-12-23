@@ -1662,7 +1662,7 @@ impl Checker {
         let right = arena.arena.expr_span(right);
         // A parenthesis after `??` groups the comparison on purpose.
         let ungrouped = source.get(left.end()..right.start()).is_some_and(|between| between.trim() == "??");
-        if !compares || !ungrouped || value.contains_recovery() || matches!(value, Type::Bool | Type::Any | Type::Inference(_)) {
+        if !compares || !ungrouped || value.contains_recovery() || matches!(value, Type::Inference(_)) || Type::Bool.matches_expected(value) {
             return None;
         }
         let fallback_span = arena.arena.expr_span(fallback);

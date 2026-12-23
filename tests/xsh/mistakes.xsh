@@ -223,6 +223,22 @@ test test_nested_inline_record_types_each_ask_for_a_name { |ctx|
   assert [shown.code for shown in found] == ["parse.expected-ident", "parse.expected-ident"]
 }
 
+test test_a_fallback_that_may_be_a_bool_keeps_its_comparison { |ctx|
+  let found = check_json(ctx, "bool_fallback", b"type Flag = Union[Bool, Int]\nlet flag: Flag? = null\nlet any = flag ?? true != false\nlet plain: Bool? = null\nprint ${any is Bool} ${plain ?? 1 == 1}\n")?
+  assert [shown.code for shown in found] == []
+}
+
+test test_a_value_named_like_an_enum_is_still_a_value { |ctx|
+  let found = check_json(ctx, "enum_shadow", b"enum Shape { Dot, Line(Int) }\ntype Row = {Dot: Int}\nproc show(Shape: Row) { print ${Shape.Dot} }\nshow({Dot: 4})\nlet Shape: Row = {Dot: 5}\nprint ${Shape.Dot}\n")?
+  assert [shown.code for shown in found] == []
+}
+
+test test_a_chain_of_fallbacks_is_grouped_before_its_comparison { |ctx|
+  let script = test.temp_file(ctx, name: "chain.xsh", contents: b"let a: Str? = null\nlet b: Str? = null\nif a ?? b ?? \"\" != \"x\" { print yes }\n")?
+  let _ = run.capture --text "xsht" lint --fix --only check.ambiguous-grouping,check.redundant-parens $script
+  assert "if (a ?? b ?? \"\") != \"x\" { print yes }" in script.read_text()?
+}
+
 test test_dropping_try_from_a_failing_call_keeps_its_result { |ctx|
   let wrapped = test.temp_file(ctx, name: "try_call.xsh", contents: bytes.from_text("let n = try \"12\".parse_int()\nprint (n ?? 0)\n"))?
   let rejected = run.capture --text "xsht" check $wrapped
@@ -566,6 +582,18 @@ print ${shape == Dot}
 """,
       code: "check.unresolved-name",
       cause: "its variants, written bare, are `Dot`, `Line`",
+      fix: "",
+    },
+    {
+      name: "constructor_pattern_from_another_language",
+      source: r"""let n: Int = 4
+match n {
+  Some(x) => { print $x }
+  else => { print none }
+}
+""",
+      code: "check.pattern-constructor",
+      cause: "unknown constructor pattern",
       fix: "",
     },
     {

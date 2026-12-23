@@ -55,8 +55,20 @@ impl Checker {
         };
         (self.lookup_value_binding_for_expr(arena, base).binding().is_none()
             && !self.error_families.contains_key(&name)
-            && self.tag_variants.values().any(|info| info.type_name == name))
+            && !self.bare_variants(name).is_empty())
         .then_some(name)
+    }
+
+    /// The variants of `qualifier` in scope by their own names, sorted.
+    fn bare_variants(&self, qualifier: Name) -> Vec<String> {
+        let mut variants: Vec<String> = self
+            .tag_variants
+            .iter()
+            .filter(|(spelling, info)| info.type_name == qualifier && !spelling.as_str().contains('.'))
+            .map(|(spelling, _)| spelling.to_string())
+            .collect();
+        variants.sort();
+        variants
     }
 
     /// Reports `Shape.Dot` where `Shape` is an enum in scope: a variant is
@@ -69,16 +81,10 @@ impl Checker {
         variant: Name,
         span: Span,
     ) -> Option<Type> {
-        let mut variants: Vec<String> = self
-            .tag_variants
-            .iter()
-            .filter(|(spelling, info)| info.type_name == qualifier && !spelling.as_str().contains('.'))
-            .map(|(spelling, _)| spelling.to_string())
-            .collect();
+        let variants = self.bare_variants(qualifier);
         if variants.is_empty() || self.error_families.contains_key(&qualifier) {
             return None;
         }
-        variants.sort();
         let declared = variants.contains(&variant.to_string());
         let label = Span::new(span.source_id, span.start(), span.start() + qualifier.as_str().len());
         let mut diagnostic = Diagnostic::error(if declared {
