@@ -1,3 +1,15 @@
+const rejected_spellings = r"""proc label(count: Int, ready: Bool) -> Str {
+  let words = {"none": "empty", some: "full"}
+  if not count == 0 and ready {
+    return words.some
+  }
+  else {
+    return words.none
+  }
+}
+print ${label(1, true)}
+"""
+
 type Captured = {status: Status, stdout: Str, stderr: Str}
 
 # Runs `xsht lint` with `arguments` on `file`.
@@ -129,4 +141,50 @@ run printf "%s" f"{raw}" ?
 run printf "%s" f"{raw}" ?
 """
   assert fixed_by(file, "lint.redundant-command-fmt", fixed)? == fixed
+}
+
+test test_fix_repairs_rejected_spellings_without_formatting { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-spellings")?
+  let file = fp"{dir}/label.xsh"
+  assert fixed_by(file, "parse.detached-else", rejected_spellings)? == rejected_spellings.replace(
+    "}\n  else",
+    with: "} else",
+  )
+  assert fixed_by(file, "parse.not-prefix", rejected_spellings)? == rejected_spellings.replace(
+    "not count == 0",
+    with: "!(count == 0)",
+  )
+  assert fixed_by(file, "parse.quoted-field-label", rejected_spellings)? == rejected_spellings.replace(
+    "\"none\":",
+    with: "none:",
+  )
+
+  file.write(rejected_spellings)
+  assert lint(file, [])?.status.exited_with(2)
+  assert file.read_text()? == rejected_spellings
+  let fixed = lint(file, ["--fix"])?
+  assert "err[" not in fixed.stderr, fixed.stderr
+  assert_checks_and_formatted(file)
+  let ran = run.capture --text "xsh" $file
+  assert ran.stdout == "full\n", ran.stderr
+}
+
+test test_fix_keeps_spelling_repairs_beside_other_errors { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-beside-errors")?
+  let file = fp"{dir}/label.xsh"
+  let repaired = "let ready = false\nif !ready { print waiting }\n"
+  for other in ["let count: Int = \"one\"\n", "let count = = 1\n"] {
+    file.write(repaired.replace("!ready", with: "not ready") + other)
+    assert fixed_by(file, "parse.not-prefix", file.read_text()?)? == repaired + other
+    let checked = run.capture --text "xsht" check $file
+    assert checked.status.exited_with(2), checked.stderr
+    assert "err[parse.not-prefix]" not in checked.stderr, checked.stderr
+  }
+}
+
+test test_fix_leaves_a_detached_else_whose_comment_it_would_drop { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-comment")?
+  let file = fp"{dir}/label.xsh"
+  let source = "let ready = false\nif ready {\n  print yes\n}\n# otherwise wait\nelse {\n  print no\n}\n"
+  assert fixed_by(file, "parse.detached-else", source)? == source
 }

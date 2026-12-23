@@ -6,6 +6,7 @@ use crate::xsht::cli::{
 use crate::xsht::config::FileToolConfig;
 use crate::xsht::edit::{
     SourceEdit, apply_cst_guarded_edits, apply_cst_guarded_migration_edits, migration_lint_code,
+    repair_rejected_spelling,
 };
 use crate::xsht::export_analysis::{self, ExportModule};
 use crate::xsht::lint::{
@@ -92,6 +93,20 @@ pub fn lint_files_timed(
     };
 
     discovered.only = only;
+    if fix
+        && let Err(message) = timings.time(Stage::Fix, || repair_rejected_files(&discovered))
+    {
+        return CliOutput {
+            status: 4,
+            stdout: Vec::new(),
+            stderr: text_bytes(format!("xsht: {message}\n")),
+            trace_text: String::new(),
+            syscall_summary: None,
+        };
+    }
+    if let Some(output) = cancellation_output() {
+        return output;
+    }
     let config_cache = ConfigCache::default();
     let mut results = lint_workspace(&discovered, fix, runless, &config_cache, timings);
     if let Some(output) = cancellation_output() {
@@ -175,6 +190,26 @@ pub fn lint_files_timed(
         trace_text: String::new(),
         syscall_summary: None,
     }
+}
+
+/// Repairs rejected spellings on disk before the workspace is loaded. A file
+/// with other errors keeps its repairs, and the run then reports the rest.
+fn repair_rejected_files(discovered: &LintDiscovery) -> Result<(), String> {
+    for file in &discovered.files {
+        // An unreadable file is reported when the workspace loads it.
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        let repaired = repair_rejected_spelling(&text, discovered.only.as_deref());
+        // A pending signal ends the command, which then writes no file.
+        if cancellation_output().is_some() {
+            return Ok(());
+        }
+        if let Some(repaired) = repaired {
+            fs::write(file, repaired).map_err(|err| format!("failed to write '{file}': {err}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The printed findings of one run, with notes apart from the findings that
