@@ -151,24 +151,35 @@ pub fn run_startup() -> ScriptOutput {
 /// Parsing, checking, and lowering recurse once per level of source nesting,
 /// which the parser limits. An optimized build prepares the deepest source
 /// the limit allows in under 2 MiB, so `work` runs where it is called: on the
-/// main thread, whose stack is 8 MiB on every supported host. An unoptimized
-/// build has frames several times larger and needs more than 9 MiB, so there
-/// `work` runs on a thread whose stack does not depend on the host's limit.
+/// main thread, whose stack is 8 MiB by default on every supported host. Linux
+/// grows that stack only up to `RLIMIT_STACK`, and an ordinary command needs
+/// about 256 KiB, so under a lower limit `work` runs on a thread of the default
+/// size. An unoptimized build has frames several times larger and needs more
+/// than 9 MiB, so there it always runs on a thread.
 pub fn on_preparation_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    const STACK_BYTES: usize = 8 * 1024 * 1024;
     const UNOPTIMIZED_STACK_BYTES: usize = 64 * 1024 * 1024;
-    if !cfg!(debug_assertions) {
-        return work();
+    if cfg!(debug_assertions) {
+        crate::runtime::eval::on_stack_of(UNOPTIMIZED_STACK_BYTES, work)
+    } else if main_stack_limit_below(STACK_BYTES) {
+        crate::runtime::eval::on_stack_of(STACK_BYTES, work)
+    } else {
+        work()
     }
-    std::thread::scope(|scope| {
-        let worker = std::thread::Builder::new()
-            .stack_size(UNOPTIMIZED_STACK_BYTES)
-            .spawn_scoped(scope, work)
-            .expect("spawn the preparation thread");
-        let routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
-        routed
-            .join(worker)
-            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-    })
+}
+
+#[cfg(target_os = "linux")]
+fn main_stack_limit_below(bytes: usize) -> bool {
+    rustix::process::getrlimit(rustix::process::Resource::Stack)
+        .current
+        .is_some_and(|limit| limit < bytes as u64)
+}
+
+/// Darwin sizes the main stack when it starts the program, from the size the
+/// `xsh` executable links.
+#[cfg(not(target_os = "linux"))]
+fn main_stack_limit_below(_bytes: usize) -> bool {
+    false
 }
 
 pub fn run_script(options: RunOptions) -> ScriptOutput {

@@ -10560,12 +10560,7 @@ fn main_thread_stack_holds(_size: usize) -> bool {
 
 fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     const EVAL_STACK_SIZE: usize = 12 * 1024 * 1024;
-    let parent_death_signal = inherited_parent_death_signal();
-    let work = std::sync::Mutex::new(Some(f));
     let execute = || {
-        let f = work.lock().expect("evaluation work lock").take()
-            .expect("evaluation work runs once");
-        restore_parent_death_signal(parent_death_signal);
         // Measure allocation traffic on the thread that executes the script;
         // both calls are inert unless allocation counting is enabled.
         crate::mem_track::begin_stage();
@@ -10577,6 +10572,21 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     if main_thread_stack_holds(stack_size) {
         return execute();
     }
+    on_stack_of(stack_size, execute)
+}
+
+/// Runs `f` on a thread with `stack_size` bytes of stack that stands for the
+/// process: it receives the process's signals and keeps the parent-death
+/// signal the caller had.
+pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
+    let parent_death_signal = inherited_parent_death_signal();
+    let work = std::sync::Mutex::new(Some(f));
+    let execute = || {
+        let f = work.lock().expect("evaluation work lock").take()
+            .expect("evaluation work runs once");
+        restore_parent_death_signal(parent_death_signal);
+        f()
+    };
     std::thread::scope(|scope| {
         match std::thread::Builder::new()
             .stack_size(stack_size)
