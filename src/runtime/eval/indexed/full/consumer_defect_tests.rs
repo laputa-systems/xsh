@@ -705,6 +705,60 @@ fn a_payload_is_read_from_its_own_program_under_any_execution() {
     assert!(schema::ExprView::decode(&execution, FullTag::ExprStr, unproved).is_err(), "a payload no proof covers stays checked");
 }
 
+const RECURSIVE_STEP: &str = "enum Step { Next(pure(x: Int) -> Step), Done }
+pure stop(x: Int) -> Step { Done }
+pure middle(x: Int) -> Step { Next(stop) }
+pure wrong(x: Int) -> Int { x }
+pure text(x: Str) -> Step { Done }
+pure depth(cur: Step) -> Int {
+  match cur {
+    Next(f) => 1 + depth(f(1))
+    Done => 0
+  }
+}
+assert depth(Next(middle)) == 2
+assert wrong(1) == 1
+assert depth(text(\"\")) == 0
+";
+
+#[test]
+fn a_recursive_callable_result_refuses_a_cycle_whose_producer_breaks_its_declaration() {
+    let mut program = checked_program("recursive-step.xsh", RECURSIVE_STEP);
+    let references = (0..program.store.tags.len()).filter(|&site| program.store.tags[site] == FullTag::ExprFunctionRef).collect::<Vec<_>>();
+    assert_eq!(references.len(), 2, "one producer outside the cycle and one inside it");
+    program.store.in_place.take();
+    program.store.checked_expr_types.retain(|fact| fact.is_contract() && !references.contains(&(fact.instruction as usize)));
+    FullVerifier::verify(&program).unwrap();
+    program.store.in_place.take();
+    for &reference in &references {
+        let forge = |other| {
+            let mut forged = program.clone();
+            forged.store.extra[first_word(&program, reference) + 1] = owned_field_symbol(&program, other);
+            refusal(&forged)
+        };
+        assert_eq!(forge("wrong"), "ground callable has no resolved lexical function identity for ExprInt");
+        assert_eq!(forge("text"), "ground producer value disagrees with its checked contract");
+    }
+    let reissue = |target| refusal(&reissued(&program, function_index(&program, target), |callable| *callable.return_ty = Type::Int));
+    assert_eq!([reissue("stop"), reissue("middle")], ["ground callable producer disagrees with its executable signature"; 2]);
+}
+
+#[test]
+fn a_recursive_callable_payload_needs_no_function_in_the_program_that_only_declares_it() {
+    for (name, result, tail) in [("flat-payload.xsh", "Int", "f(1)"), ("recursive-payload.xsh", "Step", "depth(f(1))")] {
+        let source = format!("enum Step {{ Next(pure(x: Int) -> {result}), Done }}
+pure depth(cur: Step) -> Int {{
+  match cur {{
+    Next(f) => {tail}
+    Done => 0
+  }}
+}}
+assert depth(Done) == 0
+");
+        FullVerifier::verify(&checked_program(name, &source)).unwrap();
+    }
+}
+
 const NARROWED_PROC_FIELD: &str = "type Watcher = proc(since: Str) [error] -> Result[Int, Error]\n\
 type Registry = {watch: Watcher?, offered: Map[Any]}\n\
 proc tick(since: Str) -> Result[Int, Error] { Ok(7) }\n\
