@@ -189,6 +189,25 @@ pub(in crate::runtime::eval) enum ImmediateRow {
     Call { store: CallStore, slot: u32, op: AssignOp, value: u32, span: Option<Span> },
 }
 
+#[derive(Default)]
+pub(super) struct InstructionProofScratch {
+    marks: Vec<bool>,
+    parents: Vec<u32>,
+    statements: Vec<u32>,
+}
+
+/// Reuse capacity, not previous owners' facts. Free an undersized buffer before
+/// allocating its replacement, so growing scratch cannot keep two sets alive.
+pub(super) fn reset_owner_scratch<T: Clone>(mut buffer: Vec<T>, len: usize, value: T) -> Vec<T> {
+    if buffer.capacity() < len {
+        drop(buffer);
+        return vec![value; len];
+    }
+    buffer.clear();
+    buffer.resize(len, value);
+    buffer
+}
+
 pub(super) struct InstructionProof {
     range: Range<usize>,
     function: bool,
@@ -241,14 +260,19 @@ struct OpenInstruction {
 }
 
 impl InstructionProof {
+    #[cfg(test)]
     pub(super) fn new(range: Range<usize>) -> Self {
+        Self::with_scratch(range, InstructionProofScratch::default())
+    }
+
+    fn with_scratch(range: Range<usize>, scratch: InstructionProofScratch) -> Self {
         let len = range.len();
         Self {
             range,
             function: false,
-            marks: vec![false; len],
-            parents: vec![IR_NONE; len],
-            statements: vec![IR_NONE; len],
+            marks: reset_owner_scratch(scratch.marks, len, false),
+            parents: reset_owner_scratch(scratch.parents, len, IR_NONE),
+            statements: reset_owner_scratch(scratch.statements, len, IR_NONE),
             open: Vec::new(),
             rows: Vec::new(),
             row_statements: Vec::new(),
@@ -264,7 +288,18 @@ impl InstructionProof {
     }
 
     pub(super) fn for_owner(owner: u32, range: Range<usize>) -> Self {
-        Self { function: matches!(ExecutableOwner::from_raw(owner), Ok(ExecutableOwner::Function(_))), ..Self::new(range) }
+        Self::for_owner_with_scratch(owner, range, InstructionProofScratch::default())
+    }
+
+    pub(super) fn for_owner_with_scratch(owner: u32, range: Range<usize>, scratch: InstructionProofScratch) -> Self {
+        Self {
+            function: matches!(ExecutableOwner::from_raw(owner), Ok(ExecutableOwner::Function(_))),
+            ..Self::with_scratch(range, scratch)
+        }
+    }
+
+    pub(super) fn into_scratch(self) -> InstructionProofScratch {
+        InstructionProofScratch { marks: self.marks, parents: self.parents, statements: self.statements }
     }
 
     /// Whether the instruction about to be entered lies in a function body or
@@ -520,5 +555,44 @@ impl InstructionProof {
     pub(super) fn statement_of(&self, instruction: usize) -> Option<usize> {
         if !self.range.contains(&instruction) { return None; }
         instruction_from_offset(self.range.start, self.statements[instruction - self.range.start])
+    }
+}
+
+#[cfg(test)]
+mod owner_scratch_tests {
+    use super::*;
+
+    #[test]
+    fn instruction_proof_reuses_only_reinitialized_owner_buffers() {
+        let mut scratch = InstructionProofScratch::default();
+        let mut states = Vec::new();
+        for (start, len) in [(10, 128), (200, 1), (500, 0), (700, 64), (1000, 256)] {
+            let grown = states.capacity() < len;
+            let states_ptr = states.as_ptr();
+            let proof_ptr = scratch.parents.as_ptr();
+            states = reset_owner_scratch(states, len, 0u8);
+            let mut proof = InstructionProof::with_scratch(start..start + len, scratch);
+            assert_eq!(proof.range, start..start + len);
+            assert!(!proof.function);
+            assert_eq!(states.as_slice(), vec![0; len]);
+            assert_eq!(proof.marks, vec![false; len]);
+            assert_eq!(proof.parents, vec![IR_NONE; len]);
+            assert_eq!(proof.statements, vec![IR_NONE; len]);
+            assert!(proof.open.is_empty() && proof.rows.is_empty() && proof.row_statements.is_empty()
+                && proof.branches.is_empty() && proof.arms.is_empty() && proof.lazies.is_empty()
+                && proof.nodes.is_empty() && proof.ranges.is_empty() && proof.fallbacks.is_empty());
+            assert_eq!(proof.operand_visits, 0);
+            assert!(proof.expected_range.is_none());
+            if !grown {
+                assert_eq!(states.as_ptr(), states_ptr);
+                assert_eq!(proof.parents.as_ptr(), proof_ptr);
+            }
+            // Dirty scratch only. No fabricated program or instruction enters verification.
+            states.fill(2);
+            proof.marks.fill(true);
+            proof.parents.fill(1);
+            proof.statements.fill(2);
+            scratch = proof.into_scratch();
+        }
     }
 }

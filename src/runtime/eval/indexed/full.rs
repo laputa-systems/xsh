@@ -22921,6 +22921,11 @@ impl FullVerifier {
         let mut in_place_marks = ProofMarks::new(store.tags.len());
         let owned_blocks = owned_block_counts(store);
         let mut previous_slot_type_fact_end = 0usize;
+        // Only recycle the four dense, fixed-width buffers of small function
+        // owners. Large owners start with no retained scratch.
+        const MAX_REUSED_OWNER_INSTRUCTIONS: usize = 4096;
+        let mut instruction_scratch = Vec::new();
+        let mut proof_scratch = in_place::InstructionProofScratch::default();
         for (index, function) in store.functions.iter().enumerate() {
             crate::runtime::process::preparation_checkpoint();
             store.string(function.name)?;
@@ -23126,18 +23131,26 @@ impl FullVerifier {
             let owner = IrFunctionId::new(index)
                 .map_err(|_| IrVerifyError::new("function id is invalid"))?
                 .raw();
+            let reuse_scratch = instruction_len <= MAX_REUSED_OWNER_INSTRUCTIONS;
+            if !reuse_scratch {
+                instruction_scratch = Vec::new();
+                proof_scratch = in_place::InstructionProofScratch::default();
+            }
+            let instruction_states = in_place::reset_owner_scratch(
+                std::mem::take(&mut instruction_scratch), instruction_len, 0,
+            );
+            let instruction_proof = in_place::InstructionProof::for_owner_with_scratch(
+                owner, instructions.clone(), std::mem::take(&mut proof_scratch),
+            );
             let mut decoder = FullDecoder {
                 unavailable_slot: None,
                 store,
                 owner,
                 instruction_range: instructions.clone(),
-                instruction_states: Some(RefCell::new(vec![0; instruction_len])),
+                instruction_states: Some(RefCell::new(instruction_states)),
                 borrowed_instruction_parents: None,
             producer_prefix: None,
-                instruction_proof: Some(RefCell::new(in_place::InstructionProof::for_owner(
-                    owner,
-                    instructions.clone(),
-                ))),
+                instruction_proof: Some(RefCell::new(instruction_proof)),
                 block_states: Some(OwnedBlockStates::new(owner, &owned_blocks)),
                 slot_count: function.slot_count,
                 pattern_ceiling: Cell::new(usize::MAX),
@@ -23299,7 +23312,14 @@ impl FullVerifier {
                     "function {index} body does not terminate with a return"
                 )));
             }
+            if reuse_scratch {
+                instruction_scratch = decoder.instruction_states
+                    .expect("the function verifier tracks instruction states").into_inner();
+                proof_scratch = decoder.instruction_proof
+                    .expect("the function verifier builds an instruction proof").into_inner().into_scratch();
+            }
         }
+        drop((instruction_scratch, proof_scratch));
         if previous_slot_type_fact_end != store.slot_type_facts.len() {
             return Err(IrVerifyError::new(
                 "unowned function callable slot type rows",
