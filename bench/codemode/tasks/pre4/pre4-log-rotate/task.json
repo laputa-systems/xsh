@@ -14,7 +14,10 @@
     "boundary",
     "keep",
     "gap",
-    "usage"
+    "usage",
+    "absent",
+    "live-link",
+    "usage-dir"
   ],
   "exit_codes": [
     0,

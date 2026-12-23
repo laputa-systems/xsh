@@ -14,7 +14,10 @@
     "existing",
     "reasons",
     "empty",
-    "failure"
+    "failure",
+    "checks-error",
+    "deployments-error",
+    "usage"
   ],
   "exit_codes": [
     0,

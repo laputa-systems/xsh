@@ -14,7 +14,9 @@
     "execbits",
     "dangling",
     "cycles",
-    "usage"
+    "usage",
+    "not-dir",
+    "depends-link"
   ],
   "exit_codes": [
     0,

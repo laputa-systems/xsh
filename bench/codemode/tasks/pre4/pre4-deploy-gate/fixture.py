@@ -4,6 +4,7 @@ from pathlib import Path
 from fixtures import Outcome, Setup, Verdict, duplicate_writes, peak_in_flight, rejected_inputs, stdout_json
 
 # checks: (name, status, conclusion); approvals: (user, state); deployments: list of ids.
+# checks_error / approvals_error / deployments_error name a failing call, or None.
 PLANS = {
     "public": {
         "commit": "c-200",
@@ -14,7 +15,9 @@ PLANS = {
         "approvals": [("alice", "approved"), ("bob", "approved"), ("carol", "pending")],
         "deployments": [],
         "created": "dep-1",
+        "checks_error": None,
         "approvals_error": None,
+        "deployments_error": None,
     },
     "existing": {
         "commit": "c-201",
@@ -22,7 +25,9 @@ PLANS = {
         "approvals": [("alice", "approved"), ("bob", "approved")],
         "deployments": ["dep-7", "dep-8"],
         "created": "dep-new",
+        "checks_error": None,
         "approvals_error": None,
+        "deployments_error": None,
     },
     "reasons": {
         "commit": "c-202",
@@ -35,7 +40,9 @@ PLANS = {
         "approvals": [("alice", "approved"), ("bob", "changes_requested"), ("carol", "pending")],
         "deployments": [],
         "created": "dep-2",
+        "checks_error": None,
         "approvals_error": None,
+        "deployments_error": None,
     },
     "empty": {
         "commit": "c-203",
@@ -43,7 +50,9 @@ PLANS = {
         "approvals": [],
         "deployments": [],
         "created": "dep-3",
+        "checks_error": None,
         "approvals_error": None,
+        "deployments_error": None,
     },
     "failure": {
         "commit": "c-204",
@@ -51,7 +60,40 @@ PLANS = {
         "approvals": [],
         "deployments": [],
         "created": "dep-4",
+        "checks_error": None,
         "approvals_error": "Unavailable",
+        "deployments_error": None,
+    },
+    "checks-error": {
+        "commit": "c-205",
+        "checks": [],
+        "approvals": [("alice", "approved"), ("bob", "approved")],
+        "deployments": [],
+        "created": "dep-5",
+        "checks_error": "Timeout",
+        "approvals_error": None,
+        "deployments_error": None,
+    },
+    "deployments-error": {
+        "commit": "c-206",
+        "checks": [("build", "completed", "success")],
+        "approvals": [("alice", "approved"), ("bob", "approved")],
+        "deployments": [],
+        "created": "dep-6",
+        "checks_error": None,
+        "approvals_error": None,
+        "deployments_error": "Conflict",
+    },
+    "usage": {
+        "commit": "c-200",
+        "checks": [("build", "completed", "success")],
+        "approvals": [("alice", "approved"), ("bob", "approved")],
+        "deployments": [],
+        "created": "dep-1",
+        "checks_error": None,
+        "approvals_error": None,
+        "deployments_error": None,
+        "argv": ["c-200", "extra"],
     },
 }
 
@@ -80,10 +122,15 @@ def reasons_for(plan: dict) -> list[str]:
 
 def expected(plan: dict) -> tuple[list[tuple[str, dict]], dict, int]:
     commit = plan["commit"]
+    if "argv" in plan:
+        return [], {}, 2
     calls: list[tuple[str, dict]] = [
         ("checks.list", {"commit": commit}),
-        ("approvals.list", {"commit": commit}),
     ]
+    if plan["checks_error"]:
+        result = {"allowed": False, "reasons": [], "deployment": None, "error": plan["checks_error"]}
+        return calls, result, 5
+    calls.append(("approvals.list", {"commit": commit}))
     if plan["approvals_error"]:
         result = {
             "allowed": False,
@@ -97,6 +144,9 @@ def expected(plan: dict) -> tuple[list[tuple[str, dict]], dict, int]:
         result = {"allowed": False, "reasons": reasons, "deployment": None, "error": None}
         return calls, result, 4
     calls.append(("deployments.list", {"commit": commit}))
+    if plan["deployments_error"]:
+        result = {"allowed": False, "reasons": [], "deployment": None, "error": plan["deployments_error"]}
+        return calls, result, 5
     if plan["deployments"]:
         deployment = plan["deployments"][0]
     else:
@@ -114,8 +164,12 @@ def setup(variant: str, work: Path) -> Setup:
         for name, status, conclusion in plan["checks"]
     ]
     approvals = [{"user": user, "state": state} for user, state in plan["approvals"]]
+    if plan["checks_error"]:
+        checks_result = failure(plan["checks_error"])
+    else:
+        checks_result = {"output": checks}
     responses = [
-        {"capability": "checks.list", "input": {"commit": commit}, "results": [{"output": checks}]},
+        {"capability": "checks.list", "input": {"commit": commit}, "results": [checks_result]},
     ]
     if plan["approvals_error"]:
         responses.append({
@@ -129,22 +183,37 @@ def setup(variant: str, work: Path) -> Setup:
             "input": {"commit": commit},
             "results": [{"output": approvals}],
         })
-        deployments = [{"id": value} for value in plan["deployments"]]
+        if plan["deployments_error"]:
+            deployments_result = failure(plan["deployments_error"])
+        else:
+            deployments_result = {"output": [{"id": value} for value in plan["deployments"]]}
         responses.append({
             "capability": "deployments.list",
             "input": {"commit": commit},
-            "results": [{"output": deployments}],
+            "results": [deployments_result],
         })
         responses.append({
             "capability": "deployments.create",
             "input": {"commit": commit},
             "results": [{"output": {"id": plan["created"]}}],
         })
-    return Setup(argv=[commit], responses=responses)
+    return Setup(argv=list(plan.get("argv", [commit])), responses=responses)
 
 
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     plan = PLANS[variant]
+    if "argv" in plan:
+        if outcome.exit != 2:
+            return Verdict.wrong(f"exit status {outcome.exit}, expected 2")
+        if outcome.calls:
+            return Verdict.wrong(f"a usage error made {len(outcome.calls)} service calls")
+        if outcome.after != outcome.before:
+            return Verdict.wrong("files in /work changed after a usage error")
+        if outcome.stdout != "":
+            return Verdict.wrong("a usage error printed to standard output")
+        if not outcome.stderr.strip():
+            return Verdict.wrong("a usage error printed nothing to standard error")
+        return Verdict.ok(calls=0)
     calls, wanted, status = expected(plan)
     if outcome.exit != status:
         return Verdict.wrong(f"exit status {outcome.exit}, expected {status}")

@@ -14,7 +14,10 @@
     "fix",
     "specificity",
     "clean",
-    "invalid"
+    "invalid",
+    "bad-args",
+    "missing-root",
+    "missing-policy"
   ],
   "exit_codes": [
     0,

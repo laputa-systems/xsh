@@ -45,6 +45,15 @@ PLANS = {
         "health": {"z1": True},
         "groups_error": "Unavailable",
     },
+    "usage": {
+        "rollout": "web",
+        "cert": "cert-2",
+        "groups": [("g1", ["h1"])],
+        "install_failures": {},
+        "health": {"h1": True},
+        "groups_error": None,
+        "argv": ["web", "cert-2", "extra"],
+    },
 }
 
 
@@ -55,6 +64,8 @@ def failure(kind: str) -> dict:
 def expected(plan: dict) -> tuple[list[tuple[str, dict]], dict, int]:
     rollout = plan["rollout"]
     cert = plan["cert"]
+    if "argv" in plan:
+        return [], {}, 2
     calls: list[tuple[str, dict]] = [("groups.list", {"rollout": rollout})]
     if plan["groups_error"]:
         stopped = {"group": None, "host": None, "stage": "groups", "kind": plan["groups_error"]}
@@ -113,12 +124,24 @@ def setup(variant: str, work: Path) -> Setup:
                 "input": {"host": host},
                 "results": [health_result],
             })
-    return Setup(argv=[rollout, cert], responses=responses)
+    return Setup(argv=list(plan.get("argv", [rollout, cert])), responses=responses)
 
 
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     plan = PLANS[variant]
     calls, wanted, status = expected(plan)
+    if "argv" in plan:
+        if outcome.exit != status:
+            return Verdict.wrong(f"exit status {outcome.exit}, expected {status}")
+        if outcome.calls:
+            return Verdict.wrong(f"a usage error made {len(outcome.calls)} service calls")
+        if outcome.after != outcome.before:
+            return Verdict.wrong("files in /work changed after a usage error")
+        if outcome.stdout != "":
+            return Verdict.wrong("a usage error printed to standard output")
+        if not outcome.stderr.strip():
+            return Verdict.wrong("a usage error printed nothing to standard error")
+        return Verdict.ok(calls=0)
     if outcome.exit != status:
         return Verdict.wrong(f"exit status {outcome.exit}, expected {status}")
     if rejected_inputs(outcome):

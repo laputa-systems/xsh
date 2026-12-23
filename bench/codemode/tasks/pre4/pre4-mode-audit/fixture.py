@@ -1,11 +1,13 @@
 import os
 import re
+import stat
 from pathlib import Path
 
 from fixtures import Outcome, Setup, Verdict, symlink, write
 
 OCTAL = re.compile(r"^[0-7]{3}$")
 
+# policy is the text of /work/policy.txt, or None when the file is absent.
 PLANS = {
     "public": {
         "argv": ["/work/tree"],
@@ -27,16 +29,21 @@ PLANS = {
             ("tree/private", "dir", 0o750),
             ("tree/private/key", "file", 0o640),
             ("tree/readme", "file", 0o750),
+            ("tree/pipe", "fifo", 0o600),
         ],
         "links": [("tree/private/link", "../readme")],
     },
     "specificity": {
         "argv": ["/work/site"],
         "policy": (
-            "700 /work/site/a/b\n"
-            "750 /work/site/a\n"
+            "# site policy with comments and odd spacing\n"
+            "\n"
+            "\t751\t/\t\n"
+            "  700 /work/site/a/b\n"
+            "\t750\t\t/work/site/a\n"
             "740 /work/site/a\n"
-            "755 /work/site/c\n"
+            "   # indented comment\n"
+            "755\t/work/site/c\t\n"
             "755 /work/site/c/d\n"
         ),
         "entries": [
@@ -48,16 +55,22 @@ PLANS = {
             ("site/c", "dir", 0o755),
             ("site/c/d", "file", 0o600),
             ("site/unruled", "file", 0o666),
+            ("site/.hidden", "file", 0o640),
+            ("site/.dir", "dir", 0o755),
+            ("site/.dir/.deep", "file", 0o644),
         ],
         "links": [],
     },
     "clean": {
         "argv": ["/work/tree"],
-        "policy": "755 /work/tree\n",
+        "policy": "755 /work/tree/sub\n",
         "entries": [
             ("tree", "dir", 0o755),
             ("tree/sub", "dir", 0o755),
             ("tree/sub/run", "file", 0o755),
+            ("tree/sub/suid", "file", 0o4755),
+            ("tree/sub/sgid", "file", 0o2755),
+            ("tree/sub/sticky", "dir", 0o1755),
             ("tree/file", "file", 0o755),
         ],
         "links": [],
@@ -68,6 +81,33 @@ PLANS = {
         "entries": [
             ("tree", "dir", 0o755),
             ("tree/data", "file", 0o600),
+        ],
+        "links": [],
+    },
+    "bad-args": {
+        "argv": ["--fix", "/work/tree", "extra"],
+        "policy": "755 /work/tree\n",
+        "entries": [
+            ("tree", "dir", 0o755),
+            ("tree/file", "file", 0o600),
+        ],
+        "links": [],
+    },
+    "missing-root": {
+        "argv": ["/work/missing"],
+        "policy": "755 /work/missing\n",
+        "entries": [
+            ("tree", "dir", 0o755),
+            ("tree/file", "file", 0o600),
+        ],
+        "links": [],
+    },
+    "missing-policy": {
+        "argv": ["/work/tree"],
+        "policy": None,
+        "entries": [
+            ("tree", "dir", 0o755),
+            ("tree/file", "file", 0o600),
         ],
         "links": [],
     },
@@ -92,6 +132,18 @@ def parse_policy(text: str) -> list[tuple[str, int]] | None:
     return rules
 
 
+def usage_error(plan: dict) -> bool:
+    argv = plan["argv"]
+    if not (len(argv) == 1 or (len(argv) == 2 and argv[0] == "--fix")):
+        return True
+    directories = {"/work/" + relative for relative, kind, _ in plan["entries"] if kind == "dir"}
+    if argv[-1] not in directories:
+        return True
+    if plan["policy"] is None:
+        return True
+    return parse_policy(plan["policy"]) is None
+
+
 def winner(path: str, rules: list[tuple[str, int]]) -> int | None:
     best_length = -1
     best_mode: int | None = None
@@ -107,11 +159,17 @@ def winner(path: str, rules: list[tuple[str, int]]) -> int | None:
 
 def setup(variant: str, work: Path) -> Setup:
     plan = PLANS[variant]
-    write(work, "policy.txt", plan["policy"])
+    if plan["policy"] is not None:
+        write(work, "policy.txt", plan["policy"])
     for relative, kind, mode in plan["entries"]:
         if kind == "dir":
             path = work / relative
             path.mkdir(parents=True, exist_ok=True)
+            os.chmod(path, mode)
+        elif kind == "fifo":
+            path = work / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.mkfifo(path)
             os.chmod(path, mode)
         else:
             write(work, relative, "content " + relative + "\n", mode=mode)
@@ -122,8 +180,7 @@ def setup(variant: str, work: Path) -> Setup:
 
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     plan = PLANS[variant]
-    rules = parse_policy(plan["policy"])
-    if rules is None:
+    if usage_error(plan):
         if outcome.after != outcome.before:
             return Verdict.wrong("the tree changed after a usage error")
         if outcome.exit != 2:
@@ -133,12 +190,16 @@ def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
         if not outcome.stderr.strip():
             return Verdict.wrong("a usage error printed nothing to standard error")
         return Verdict.ok()
+    rules = parse_policy(plan["policy"])
     fix = plan["argv"][0] == "--fix"
     mismatches: list[tuple[str, int, int]] = []
     expected_modes: dict[str, int] = {}
     for relative, kind, mode in plan["entries"]:
+        if kind == "fifo":
+            expected_modes[relative] = mode
+            continue
         full = "/work/" + relative
-        expected_modes[relative] = mode & 0o777
+        expected_modes[relative] = mode
         wanted = winner(full, rules)
         if wanted is not None and (mode & 0o777) != wanted:
             mismatches.append((full, mode & 0o777, wanted))
@@ -162,11 +223,20 @@ def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
         extra = sorted(set(outcome.after) - set(outcome.before))
         missing = sorted(set(outcome.before) - set(outcome.after))
         return Verdict.wrong(f"entries changed: created {extra}, deleted {missing}")
-    if outcome.after["policy.txt"] != outcome.before["policy.txt"]:
+    if plan["policy"] is not None and outcome.after["policy.txt"] != outcome.before["policy.txt"]:
         return Verdict.wrong("the policy file changed")
     for relative, kind, _ in plan["entries"]:
         before = outcome.before[relative]
         after = outcome.after[relative]
+        if kind == "fifo":
+            if after.get("kind") != "other" or before.get("kind") != "other":
+                return Verdict.wrong(f"{relative} is no longer a special file")
+            info = os.lstat(work / relative)
+            if not stat.S_ISFIFO(info.st_mode):
+                return Verdict.wrong(f"{relative} is no longer a FIFO")
+            if stat.S_IMODE(info.st_mode) != (expected_modes[relative] & 0o777):
+                return Verdict.wrong(f"{relative} changed its mode")
+            continue
         if after.get("mode") != expected_modes[relative]:
             return Verdict.wrong(f"{relative} has mode {after.get('mode')}, expected {expected_modes[relative]}")
         if kind == "file":
