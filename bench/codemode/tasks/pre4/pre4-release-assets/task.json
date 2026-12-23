@@ -1,0 +1,87 @@
+{
+  "id": "pre4-release-assets",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "file-tree-walking",
+    "partial-failure"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Upload a release's files as release assets. The program takes one argument, `RELEASE`. The directory `/work/assets` always exists and may be empty. List the release's existing assets once with `assets_list` (`svc.assetsList`), passing `RELEASE`. Each asset is `{name, size, sha256}`, and at most one existing asset has a given name.\n\nAn asset of the release directory is each immediate child entry of `/work/assets` that is a regular file; directories, symbolic links and other entries are ignored, and subdirectories are not searched. Its name is the entry's name, its size is its byte length, and its `sha256` is the lowercase hexadecimal SHA-256 digest of its bytes. Handle the local assets one at a time in ascending byte order of name.\n\nFor each local asset in that order: when an existing asset has the same name, the same size and the same `sha256`, skip it without calling `assets_upload` (`svc.assetsUpload`) and record its name as skipped. Otherwise call `assets_upload`, passing `RELEASE` as `release` and the local asset's `name`, `size` and `sha256` as the same fields; on success record its name as uploaded. Existing assets whose names are not local assets are left alone.\n\nIf an `assets_upload` call fails, whatever the failure kind, stop at once: make no further upload calls, leave later local assets unprocessed, record the failed asset as `{\"name\": NAME, \"kind\": KIND}` where `KIND` is the failure kind's name (such as `Unavailable`), and do not call `releases_publish`. If every local asset was either uploaded or skipped, call `releases_publish` (`svc.releasesPublish`), passing `RELEASE`; this call always succeeds when it is made.\n\nPrint one JSON line to standard output: `{\"uploaded\": [NAME, ...], \"skipped\": [NAME, ...], \"failed\": [{\"name\": NAME, \"kind\": KIND}], \"published\": BOOL}`. `uploaded` and `skipped` list, in the order the local assets were handled, the names uploaded successfully and the names skipped; `failed` is empty unless an upload failed, in which case it holds that one object; `published` is true when `releases_publish` was called and false otherwise. Print nothing to standard error, change no files, and exit with status 0 when no upload failed and status 4 when one failed.",
+  "variants": [
+    "public",
+    "same-size",
+    "order",
+    "failure",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Asset": {
+      "type": "{name: Str, size: Int, sha256: Str}",
+      "doc": "One release asset with its name, byte size and lowercase SHA-256 hex digest."
+    },
+    "Published": {
+      "type": "{release: Str, state: Str}",
+      "doc": "A published release."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "assets.list",
+      "effect": "read",
+      "input": {
+        "release": "Str"
+      },
+      "output": "List[Asset]",
+      "description": "Lists the assets already attached to a release."
+    },
+    {
+      "id": "assets.upload",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "release": "Str",
+        "name": "Str",
+        "size": "Int",
+        "sha256": "Str"
+      },
+      "output": "Asset",
+      "description": "Uploads or replaces one release asset and returns it."
+    },
+    {
+      "id": "releases.publish",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "release": "Str"
+      },
+      "output": "Published",
+      "description": "Publishes a release."
+    }
+  ],
+  "xsh_api": [
+    "api:fs.children",
+    "method:Path.read_bytes",
+    "method:Bytes.len",
+    "method:Bytes.sha256",
+    "method:Digest.hex",
+    "method:Map.set",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:crypto"
+  ]
+}
