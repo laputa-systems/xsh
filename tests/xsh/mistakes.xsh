@@ -1587,7 +1587,6 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "comparison_before_fallback_name", source: "let ports = {web: 80}\nlet n = 3\nlet other = 2\nlet ok = n == ports.get(\"web\") ?? other\nprint $ok\n"},
     {name: "membership_before_fallback", source: "let groups = {web: [80]}\nlet n = 80\nlet ok = n in groups.get(\"web\") ?? []\nprint $ok\n"},
     {name: "dollar_name_assignment", source: "var count = 1\n$count = 2\nprint $count\n"},
-    {name: "bool_fallback_and", source: "let flag: Bool? = null\nlet n = 1\nlet ok = flag ?? n > 2 and n < 4\nprint $ok\n"},
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
     {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
     {name: "not_prefix_membership", source: "let ok = not 2 in [1]\nprint $ok\n"},

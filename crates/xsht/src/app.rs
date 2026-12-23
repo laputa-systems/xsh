@@ -754,7 +754,7 @@ fn parse_lint(args: &[String]) -> Result<Command, String> {
                         let unknown = format!("unknown lint rule '{name}' for `xsht lint --only`");
                         match DiagnosticCode::nearest(name, lint_selectable_codes()) {
                             Some(nearby) => format!("{unknown}; did you mean '{nearby}'?"),
-                            None => unknown,
+                            None => format!("{unknown}; '{EXACT_REPAIRS}' selects every repair with one meaning"),
                         }
                     })?;
                 only.get_or_insert_with(Vec::new).push(code);
