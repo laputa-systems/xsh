@@ -409,6 +409,14 @@ print (m.value("note", "not an Int"))
   assert wrong.stdout == "", wrong.stdout
   assert "compact.indexed-build" not in wrong.stderr, wrong.stderr
 
+  let binding_only = test.expect(ctx, prelude + r"""let m: C = plugin
+if true {
+  let m: C = other
+  print 42
+}
+""", status: 0, env:)?
+  assert binding_only.stdout == "42\n", binding_only.stdout
+
   let exact = test.expect(ctx, prelude + r"""let m: C = plugin
 print (m.value("note", 41))
 if true {
@@ -419,4 +427,17 @@ print (m.value("note", 41))
 """, status: 0, env:)?
   assert exact.stdout == "41\n43\n41\n", exact.stdout
   assert exact.stderr == "", exact.stderr
+
+  let projected = test.expect(ctx, prelude + r"""let m: C = plugin
+let outer = m.value
+print (outer("note", 41))
+if true {
+  let m: C = other
+  let inner = m.value
+  print (inner("note", 41))
+}
+print (outer("note", 41))
+""", status: 0, env:)?
+  assert projected.stdout == "41\n43\n41\n", projected.stdout
+  assert projected.stderr == "", projected.stderr
 }

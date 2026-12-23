@@ -5618,6 +5618,15 @@ impl Checker {
             && matches!(arena.arena.expr_kind(expression), ArenaExprKind::Ident(_))
             && self.lookup_value_binding_for_expr(arena, expression).binding().is_some_and(|binding| binding.static_namespace)
         { Some(key) } else { None };
+        if let Some(key) = static_contract_source
+            && self.stream_origin_owner.is_none()
+            && matches!(arena.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(_))
+            && let Some(Type::Module(expected)) = &expected
+            && let Type::Module(actual) = &actual
+            && let ArenaExprOrRun::Expr(expression) = initializer
+        {
+            let _ = self.materialize_static_contract_binding(arena, expression, expected, actual, key);
+        }
         let final_ty = if ty.is_none() {
             self.infer_local_binding(arena, target, initializer, mutable, span, actual)
         } else {
