@@ -71,6 +71,26 @@ fn imported_generic_callable_storage_authenticates_selected_export() {
 }
 
 #[test]
+fn undemanded_generic_export_arguments_authenticate_selected_export() {
+    let mut program = module_fixture(
+        "use model\ntype IntIdentity = pure(value: Int) -> Int\npure hold(step: IntIdentity) -> Int { 7 }\nassert hold(model.identity) == 7\n",
+        "##! Generic callable fixture.\n## Preserves its input.\nexport pure identity(value) { value }\n## Doubles its input.\nexport pure double(value: Int) -> Int { value * 2 }\n",
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    let identity = owned_field_symbol(&program, "identity");
+    let double = owned_field_symbol(&program, "double");
+    let field = program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
+        if *tag != FullTag::ExprField { return None; }
+        let words = program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap();
+        (program.store.extra[words.start + 1] == identity).then_some(words.start + 1)
+    }).unwrap();
+    program.store.extra[field] = double;
+    assert_eq!(FullVerifier::verify(&program).unwrap_err().message, "materialized callable field has no imported function source");
+}
+
+#[test]
 fn imported_module_storage_executes_after_frontend_disposal() {
     let program = module_fixture(
         "use model\nvar total = 0\nproc imported() [] -> Int { total += model.marker; total }\nassert imported() == 7\n",

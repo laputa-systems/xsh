@@ -128,15 +128,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-603 · P2 · An unannotated export passed to a callable parameter that never calls it fails to load
-
-- **Area:** Runtime, verifier
-- **Where:** `src/runtime/eval/indexed/full.rs`, the `materialized callable field has no producer proof` error in the full IR verifier
-- **Problem:** With `lib1.xsh` holding `export pure same(n) { n }`, a script that declares `proc wait_for(step: pure(n: Int) -> Int) [error] { print "waited" }` and runs `wait_for(lib1.same)` type-checks, then fails with `err[compact.indexed-build] ... materialized callable field has no producer proof`. It loads when `wait_for` calls `step`, and when the export has annotations. The failure is present on `release-99c70c4b0594de876fd8328d6a60e30b0c34028e`. Pull request #1322 fixes the annotated case only.
-- **Recommendation:** Publish the producer proof for an instantiated export that no call demands, or drop the materialized field when nothing reads it. Add this script as a regression test beside `tests/xsh/typing-imported-pure.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-604 · P2 · `try { f() }` around a failing call that returns a Result is never `Err`
 
 - **Area:** Checker, language
