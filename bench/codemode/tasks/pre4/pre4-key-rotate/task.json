@@ -1,0 +1,109 @@
+{
+  "id": "pre4-key-rotate",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "ordered-effects",
+    "partial-failure"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Rotate the access keys of the service accounts of one group. The program's only argument is the group name.\n\nList the group's accounts once with `accounts_list` (`svc.accountsList` in TypeScript), passing the group. This call always succeeds. Each account is `{name, current}`, where `current` is the id of its current key. Handle the accounts in ascending byte order of `name`, one account at a time: finish one account before starting the next, and make one call at a time.\n\nFor each account, in this order, stopping that account at the first failure:\n\n1. Create a new key with `keys_create` (`svc.keysCreate`), passing the account's name as `account`. It returns `{id, secret}`, with an id different from the account's current key. If this call fails, the account's outcome is `failed` with stage `create` and the failure kind's name, and no further call is made for this account.\n2. Store the new key's secret with `keys_store` (`svc.keysStore`), passing the account's name as `account`, the new key's id as `key` and its secret as `secret`. If this call fails, the account's outcome is `failed` with stage `store` and the failure kind's name, and no further call is made for this account.\n3. Verify the new key with `keys_verify` (`svc.keysVerify`), passing the account's name as `account` and the new key's id as `key`. This call succeeds only when the key works. If this call fails, the account's outcome is `failed` with stage `verify` and the failure kind's name, and no further call is made for this account.\n4. Revoke the account's old key (the account's `current` id) with `keys_revoke` (`svc.keysRevoke`), passing the account's name as `account` and the old key's id as `key`. If this call succeeds, the account's outcome is `rotated`. If it fails, the account's outcome is `failed` with stage `revoke` and the failure kind's name. Either way, no further call is made for this account.\n\nNever revoke the old key before the new key was verified: when any step before revocation fails, the old key stays working and the account keeps a working key. Never revoke the new key. The create, store and revoke calls are not idempotent: never repeat a call that has failed or succeeded. A failed account does not stop the later accounts.\n\nPrint one line to standard output: a JSON object `{\"results\": [{\"account\": NAME, \"outcome\": OUTCOME, \"stage\": STAGE, \"kind\": KIND}, ...]}` with one object per account in the order the accounts were handled. For an account whose outcome is `rotated`, `stage` and `kind` are null; otherwise `outcome` is `failed`, `stage` is `create`, `store`, `verify` or `revoke`, and `kind` is the failure kind's name (such as `Conflict`). Print nothing else. Change no files. Exit with status 0 when every account rotated (also when the list of accounts is empty), and with status 5 when at least one account failed.",
+  "variants": [
+    "public",
+    "create-fail",
+    "store-fail",
+    "verify-fail",
+    "revoke-fail"
+  ],
+  "exit_codes": [
+    0,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Account": {
+      "type": "{name: Str, current: Str}",
+      "doc": "One service account and the id of its current access key."
+    },
+    "Key": {
+      "type": "{id: Str, secret: Str}",
+      "doc": "A newly created access key and its secret."
+    },
+    "Stored": {
+      "type": "{key: Str}",
+      "doc": "The id of the key whose secret was stored."
+    },
+    "Verified": {
+      "type": "{key: Str}",
+      "doc": "The id of a key that works."
+    },
+    "Revoked": {
+      "type": "{key: Str}",
+      "doc": "The id of a revoked key."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "accounts.list",
+      "effect": "read",
+      "input": {
+        "group": "Str"
+      },
+      "output": "List[Account]",
+      "description": "Lists the service accounts of a group."
+    },
+    {
+      "id": "keys.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "account": "Str"
+      },
+      "output": "Key",
+      "description": "Creates a new pending access key for an account."
+    },
+    {
+      "id": "keys.store",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "account": "Str",
+        "key": "Str",
+        "secret": "Str"
+      },
+      "output": "Stored",
+      "description": "Stores the secret of a new access key."
+    },
+    {
+      "id": "keys.verify",
+      "effect": "read",
+      "input": {
+        "account": "Str",
+        "key": "Str"
+      },
+      "output": "Verified",
+      "description": "Verifies that an access key works; it fails when the key does not work."
+    },
+    {
+      "id": "keys.revoke",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "account": "Str",
+        "key": "Str"
+      },
+      "output": "Revoked",
+      "description": "Revokes an access key."
+    }
+  ],
+  "xsh_api": [
+    "language:core.results",
+    "language:core.list-splicing",
+    "language:stream.sort-by",
+    "language:stream.any",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}
