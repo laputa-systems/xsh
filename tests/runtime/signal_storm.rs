@@ -260,6 +260,12 @@ impl Plan {
 }
 
 #[derive(Debug)]
+struct GatedSignals {
+    acknowledged: bool,
+    sent: u8,
+}
+
+#[derive(Debug)]
 struct Outcome {
     exit: std::process::ExitStatus,
     stdout: Vec<u8>,
@@ -267,6 +273,7 @@ struct Outcome {
     markers: Vec<String>,
     elapsed: Duration,
     signaled_at: Option<Duration>,
+    gated_signals: Option<GatedSignals>,
     stderr: String,
 }
 
@@ -456,6 +463,7 @@ fn execute_with_signal_gate(plan: &Plan, body: &str, liveness: Liveness, gated: 
         }
     }
     let mut signaled_at = None;
+    let mut signals_sent = 0;
     let registered = markers_dir.join("registered");
     let mut injection_origin = (!gated).then_some(Duration::ZERO);
     let mut observed = progress(&stdout_bytes, &markers_dir, &tag);
@@ -497,13 +505,17 @@ fn execute_with_signal_gate(plan: &Plan, body: &str, liveness: Liveness, gated: 
             && pending.first().is_some_and(|injection| elapsed.saturating_sub(origin) >= injection.after)
         {
             let injection = pending.remove(0);
-            unsafe {
-                libc::kill(pid, injection.signal);
-            }
+            let delivered = unsafe { libc::kill(pid, injection.signal) } == 0;
             if gated {
-                let sent = started.elapsed();
-                signaled_at.get_or_insert(sent);
-                injection_origin = Some(sent);
+                if delivered {
+                    signals_sent += 1;
+                    let sent = started.elapsed();
+                    signaled_at.get_or_insert(sent);
+                    injection_origin = Some(sent);
+                } else {
+                    // Without a successful first send, there is nothing to escalate.
+                    pending.clear();
+                }
             } else {
                 signaled_at.get_or_insert(elapsed);
             }
@@ -532,6 +544,7 @@ fn execute_with_signal_gate(plan: &Plan, body: &str, liveness: Liveness, gated: 
         markers: numbered.into_iter().map(|(_, label)| label).collect(),
         elapsed,
         signaled_at,
+        gated_signals: gated.then(|| GatedSignals { acknowledged: registered.exists(), sent: signals_sent }),
         stderr: fs::read_to_string(dir.join("stderr")).unwrap_or_default(),
     }
 }
@@ -574,13 +587,46 @@ fn check_cleanup_sequence(
     Ok(())
 }
 
+fn check_ownership(tag: &str, bystander: &mut Bystander) -> Result<(), String> {
+    let deadline = Instant::now() + STRAGGLER_BOUND;
+    let mut survivors = live_tagged_processes(tag);
+    while !survivors.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        survivors = live_tagged_processes(tag);
+    }
+    if !survivors.is_empty() {
+        kill_tagged(tag);
+        return Err(format!("xsh left live processes behind: {survivors:?}"));
+    }
+    if !bystander.alive() {
+        return Err("a bystander outside the run was signalled".to_owned());
+    }
+    Ok(())
+}
+
+fn cleanup_context(plan: &Plan, ready: bool, gate: Option<&GatedSignals>) -> Result<(Plan, bool), String> {
+    let Some(gate) = gate else { return Ok((*plan, ready)) };
+    if !gate.acknowledged {
+        return Err("xsh never acknowledged the cleanup registration gate".to_owned());
+    }
+    let second = plan.second.filter(|_| gate.sent == 2);
+    Ok((Plan { second, ..*plan }, true))
+}
+
 fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Bystander) -> Result<(), String> {
+    let gate = outcome.gated_signals.as_ref();
+    // A gated failure must still be checked for escaped children before
+    // its private working directory is removed by the caller.
+    if gate.is_some() {
+        check_ownership(tag, bystander)?;
+    }
+    let (cleanup_plan, cleanup_ready) = cleanup_context(plan, outcome.ready, gate)?;
     let cancelled = outcome.exit.code() == Some(3);
     let completed = outcome.exit.code() == Some(0);
-    let signalled_before_handlers = outcome.exit.signal().is_some() && !outcome.ready;
-    let killed_after_teardown = outcome.ready
+    let signalled_before_handlers = gate.is_none() && outcome.exit.signal().is_some() && !outcome.ready;
+    let killed_after_teardown = cleanup_ready
         && outcome.exit.signal().is_some_and(|signal| {
-            plan.second.is_some_and(|second| second.signal == signal)
+            cleanup_plan.second.is_some_and(|second| second.signal == signal)
         });
     let closed_stdout_failure = plan.scenario == Scenario::ClosedStdout
         && matches!(outcome.exit.code(), Some(1 | 3));
@@ -600,19 +646,8 @@ fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Byst
     {
         return Err(format!("xsh exited {:?} after the first signal", outcome.elapsed - signaled));
     }
-
-    let deadline = Instant::now() + STRAGGLER_BOUND;
-    let mut survivors = live_tagged_processes(tag);
-    while !survivors.is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-        survivors = live_tagged_processes(tag);
-    }
-    if !survivors.is_empty() {
-        kill_tagged(tag);
-        return Err(format!("xsh left live processes behind: {survivors:?}"));
-    }
-    if !bystander.alive() {
-        return Err("a bystander outside the run was signalled".to_owned());
+    if gate.is_none() {
+        check_ownership(tag, bystander)?;
     }
     if signalled_before_handlers {
         if outcome.markers.is_empty() {
@@ -620,14 +655,14 @@ fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Byst
         }
         return Err("a run killed before readiness still ran cleanup".to_owned());
     }
+    if killed_after_teardown {
+        let settled = Plan { second: None, ..cleanup_plan };
+        return check_cleanup_sequence(&settled, true, true, &outcome.markers);
+    }
     if !outcome.ready && !cancelled {
         return Err(format!("a script that never became ready exited {:?}", outcome.exit.code()));
     }
-    if killed_after_teardown {
-        let settled = Plan { second: None, ..*plan };
-        return check_cleanup_sequence(&settled, true, true, &outcome.markers);
-    }
-    check_cleanup_sequence(plan, cancelled || closed_stdout_failure, outcome.ready, &outcome.markers)?;
+    check_cleanup_sequence(&cleanup_plan, cancelled || closed_stdout_failure, cleanup_ready, &outcome.markers)?;
     if completed
         && plan.close_stdout_after.is_none()
         && let Some(want) = plan.scenario.completed_stdout()
@@ -693,14 +728,14 @@ fn signal_storm_checks_cleanup_at_each_registration_phase() {
             let mut bystander = Bystander::start();
             let outcome = execute_with_signal_gate(&plan, &body, STORM_LIVENESS, true);
             let tag = tag_for(plan.seed);
+            let ownership = check_ownership(&tag, &mut bystander);
             let _ = fs::remove_dir_all(format!(".work/tmp/storm-{tag}"));
-            assert!(outcome.signaled_at.is_some(), "{phase}: {outcome:?}");
+            assert!(outcome.gated_signals.as_ref().is_some_and(|gate| gate.acknowledged && gate.sent == 1), "{phase}: {outcome:?}");
             assert_eq!(outcome.exit.code(), Some(3), "{phase}: {outcome:?}");
             assert!(!outcome.ready, "{phase}: {outcome:?}");
             assert!(outcome.stdout.is_empty() && outcome.stderr.is_empty(), "{phase}: {outcome:?}");
             assert!(outcome.markers.iter().map(String::as_str).eq(expected.iter().copied()), "{phase}: {outcome:?}");
-            assert!(live_tagged_processes(&tag).is_empty(), "{phase}: {outcome:?}");
-            assert!(bystander.alive(), "{phase} signalled the bystander");
+            assert!(ownership.is_ok(), "{phase}: {ownership:?}");
         }
     }
 }
@@ -794,6 +829,26 @@ fn signal_storm_oracle_rejects_duplicated_and_reordered_cleanup() {
     assert!(check_cleanup_sequence(&single, true, true, &owned(&["outer-err", "outer"])).is_err());
     assert!(check_cleanup_sequence(&single, true, false, &owned(&["outer-err", "outer"])).is_ok());
     assert!(check_cleanup_sequence(&single, true, true, &owned(&["hook", "outer-err", "outer"])).is_ok());
+}
+
+#[test]
+fn signal_storm_oracle_requires_registered_cleanup_until_escalation_is_sent() {
+    let injection = Injection { signal: libc::SIGINT, after: Duration::ZERO };
+    let plan = Plan {
+        seed: 0,
+        scenario: Scenario::SpawnSetup,
+        first: Some(injection),
+        second: Some(injection),
+        close_stdout_after: None,
+    };
+    let partial = ["outer-err".to_owned()];
+    let complete = ["outer-err".to_owned(), "outer".to_owned()];
+    assert!(cleanup_context(&plan, false, Some(&GatedSignals { acknowledged: false, sent: 0 })).is_err());
+    for sent in [0, 1, 2] {
+        let (actual, ready) = cleanup_context(&plan, false, Some(&GatedSignals { acknowledged: true, sent })).unwrap();
+        assert!(check_cleanup_sequence(&actual, true, ready, &complete).is_ok());
+        assert_eq!(check_cleanup_sequence(&actual, true, ready, &partial).is_ok(), sent == 2);
+    }
 }
 
 const SIGNAL_INSIDE_OUTER_DEFER: &str = r#"proc main(...argv: List[Str]) [fs, process, error] {
