@@ -1752,6 +1752,60 @@ fn prepared_cache_rechecks_every_path_to_a_shared_module() {
 }
 
 #[test]
+fn prepared_cache_rechecks_dynamic_aliases_after_same_length_edits_and_retargeting() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let shared_source = "##! Shared.\n## Value.\nexport pure value() -> Int { 1 }\n";
+    let shared = fixture.script("shared.xsh", shared_source);
+    let alias = root.join("other.xsh");
+    std::os::unix::fs::symlink(&shared, &alias).unwrap();
+    let mut imports = String::new();
+    let mut calls = Vec::new();
+    for index in 0..8 {
+        let name = format!("m{index}");
+        let dependency = if index == 7 { "other" } else { "shared" };
+        fixture.script(&format!("{name}.xsh"), &format!(
+            "##! Peer.\nuse {dependency}\n## Value.\nexport pure value() -> Int {{ {dependency}.value() }}\n"
+        ));
+        imports.push_str(&format!("use {name}\n"));
+        calls.push(format!("{name}.value()"));
+    }
+    let plugin = fixture.script("plugin.xsh", &format!(
+        "##! Plugin.\n{imports}## Value.\nexport pure value() -> Int {{ {} }}\n", calls.join(" + ")
+    ));
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{ export pure value() -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.value()\n"
+    ));
+    let cache = fixture.cache("dynamic-aliases");
+    let receipt = receipt_path(&cache);
+    let run = |label: &str, expected: &str, module: &str| {
+        let uncached = xsh(&loader, &[], None);
+        let (cached, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt);
+        assert_same_run(label, &uncached, &cached);
+        assert_eq!(cached.status.code(), Some(0), "{label}: {cached:?}");
+        assert_eq!(cached.stdout, expected.as_bytes(), "{label}");
+        assert_eq!(module_count(&line, module), 1, "{label}: {line}");
+    };
+    run("cold", "8\n", "miss");
+    run("warm", "8\n", "hit");
+
+    let metadata = std::fs::metadata(&shared).unwrap();
+    let modified = metadata.modified().unwrap();
+    std::fs::write(&shared, shared_source.replace("{ 1 }", "{ 2 }")).unwrap();
+    std::fs::File::open(&shared).unwrap().set_modified(modified).unwrap();
+    let edited = std::fs::metadata(&shared).unwrap();
+    assert_eq!((edited.len(), edited.modified().unwrap()), (metadata.len(), modified));
+    run("same-length edit", "16\n", "miss");
+    run("edited warm", "16\n", "hit");
+
+    let independent = fixture.script("independent.xsh", &shared_source.replace("{ 1 }", "{ 3 }"));
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&independent, &alias).unwrap();
+    run("retargeted alias", "17\n", "miss");
+    run("retargeted warm", "17\n", "hit");
+}
+
+#[test]
 fn prepared_cache_validates_the_selected_command_closure() {
     let fixture = Fixture::new();
     let peer = fixture.script("neighbor.xsh", &HELPER.replace("{ 1 }", "{ 2 }"));
