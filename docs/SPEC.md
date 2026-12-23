@@ -2389,7 +2389,7 @@ expression stage (`xs |> map x * 2`), a suffix or operator is part of the
 stage's expression, and a later `|>` adds a stage.
 
 The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses
-(`xsht lint --only <code> --fix`).
+(`xsht lint --fix --only <code>`, or `--only exact` for every repair that has one meaning).
 
 Parentheses are legal only where removing them would change the parse or break
 one of these grouping rules (`check.redundant-parens`, whose fix removes
