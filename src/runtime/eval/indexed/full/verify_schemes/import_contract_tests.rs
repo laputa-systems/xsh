@@ -317,3 +317,43 @@ fn static_module_materialization_rejects_forged_evidence() {
         forged.store.materialization_nodes[root].kind = super::super::value_materialization::FullMaterializationKind::Record;
     }), evidence);
 }
+
+#[test]
+fn a_named_argument_call_through_a_record_field_authenticates_the_stored_generic() {
+    let mut program = module_graph_fixture(
+        "pure first(a, b) { a }\npure second(a, b) { b }\nlet r = {pick: first}\nlet spare = second\nassert r.pick(5, b: 2) == 5\nassert r.pick(\"x\", b: 2) == \"x\"\n",
+        &[],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    let references = program.store.tags.iter().enumerate()
+        .filter_map(|(instruction, tag)| (*tag == FullTag::ExprFunctionRef).then_some(instruction)).collect::<Vec<_>>();
+    let [stored, spare] = references[..] else { panic!("the record field and the spare binding each read one function: {references:?}") };
+    program.store.data[stored] = program.store.data[spare];
+    let spare_target = program.store.checked_call_targets.iter().find(|target| target.instruction as usize == spare).map(|target| target.function);
+    for target in &mut program.store.checked_call_targets {
+        if target.instruction as usize == stored { target.function = spare_target.unwrap(); }
+    }
+    let error = FullVerifier::verify(&program).unwrap_err();
+    assert!(error.message.contains("disagrees with its actual singleton producer"), "{}", error.message);
+}
+
+#[test]
+fn a_call_on_a_member_of_an_empty_list_keeps_its_callable_contract() {
+    let mut program = module_graph_fixture(
+        "type Step = pure(value: Int) -> Int\nlet steps: List[Step] = []\nfor step in steps { assert step(1) == 1 }\n",
+        &[],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    let call = program.store.tags.iter().position(|tag| *tag == FullTag::ExprTypedCall).unwrap();
+    let start = program.store.data[call].range().bounds(program.store.extra.len()).unwrap().start;
+    let step = TypeId::from_raw(program.store.extra[start + 2]).unwrap();
+    let semantic = &program.store.semantic;
+    let returned = semantic.signature_return_type(semantic.typed_callable_signature(step).unwrap()).unwrap();
+    program.store.extra[start + 2] = returned.raw();
+    let error = FullVerifier::verify(&program).unwrap_err();
+    assert!(error.message.contains("typed call signature"), "{}", error.message);
+}

@@ -1540,16 +1540,20 @@ struct ProducerTargets {
     functions: BTreeSet<usize>,
     opaque: bool,
     absent: bool,
+    vacant: bool,
     parameters: BTreeSet<(usize, Vec<FunctionProjection>)>,
 }
 
 impl ProducerTargets {
-    fn is_unresolved(&self) -> bool { self.functions.is_empty() && !self.opaque }
+    fn is_unresolved(&self) -> bool {
+        self.functions.is_empty() && !self.opaque && !(self.vacant && !self.absent && self.parameters.is_empty())
+    }
 
     fn absorb(&mut self, other: &ProducerTargets) {
         self.functions.extend(other.functions.iter().copied());
         self.opaque |= other.opaque;
         self.absent |= other.absent;
+        self.vacant |= other.vacant;
         self.parameters.extend(other.parameters.iter().cloned());
     }
 }
@@ -5543,6 +5547,7 @@ impl<'a> ProducerProof<'a> {
         let mut targets = BTreeSet::new();
         let mut has_contract_source = false;
         let mut absent = false;
+        let mut vacant = false;
         // An approximation in the recursive solver is never a reusable proof.
         let memoize = purpose == ProducerTargetPurpose::Callable && summary.is_none() && recursive.is_none();
         let mut total = ProducerTargets::default();
@@ -5552,6 +5557,7 @@ impl<'a> ProducerProof<'a> {
                 functions: std::mem::take(&mut targets),
                 opaque: std::mem::take(&mut has_contract_source),
                 absent: std::mem::take(&mut absent),
+                vacant: std::mem::take(&mut vacant),
                 parameters: std::mem::take(&mut parameters),
             };
             total.absorb(&expansion);
@@ -5575,6 +5581,7 @@ impl<'a> ProducerProof<'a> {
                 parameters.extend(known.parameters.iter().cloned());
                 has_contract_source |= known.opaque;
                 absent |= known.absent;
+                vacant |= known.vacant;
                 continue;
             }
             if !visited.insert((owner, source, path.clone())) {
@@ -5755,7 +5762,7 @@ impl<'a> ProducerProof<'a> {
                     }
                     if let Some(source) = self.index.owners[&owner].pattern_sources.get(&binding) {
                         let (source, pattern, preceding) = (source.source, source.pattern, source.preceding.clone());
-                        if self.pattern_binding_type(&decoder, binding, slot)?.is_some_and(|ty| ty.contains_typed_callable()) {
+                        if self.pattern_binding_type(&decoder, binding, slot)?.is_some_and(|ty| ty.contains_typed_callable() && !ty.contains_scheme_callable()) {
                             has_contract_source = true;
                         }
                         let ty = self.need_context(&decoder, source)?.ok_or_else(|| IrVerifyError::new("callable pattern subject has no input contract"))?;
@@ -6072,6 +6079,7 @@ impl<'a> ProducerProof<'a> {
                 }
                 schema::ExprView::List(mut values) => {
                     if !matches!(path.pop(), Some(FunctionProjection::Element | FunctionProjection::IterationItem)) { return Err(IrVerifyError::new("callable list projection has no element")); }
+                    vacant |= values.len() == 0;
                     for value in &mut values { pending.push((owner, CallableProducer::Expression(value?.raw() as usize), path.clone())); }
                 }
                 schema::ExprView::ListBuild(mut values) => {
@@ -6174,7 +6182,7 @@ impl<'a> ProducerProof<'a> {
                         }
                     }
                 }
-                schema::ExprView::EmptyMap => {}
+                schema::ExprView::EmptyMap => vacant = true,
                 schema::ExprView::ModuleCall { .. } => {
                     has_contract_source = true;
                 }
@@ -10592,6 +10600,19 @@ fn is_nominal_error_type(ty: &Type) -> bool {
 #[cfg(test)]
 mod declared_producer_fact_tests {
     use super::*;
+
+    #[test]
+    fn only_a_collection_without_members_resolves_a_callee_without_targets() {
+        let empty = ProducerTargets { vacant: true, ..ProducerTargets::default() };
+        assert!(!empty.is_unresolved());
+        assert!(ProducerTargets::default().is_unresolved());
+        let mut nullable = ProducerTargets { absent: true, ..ProducerTargets::default() };
+        nullable.absorb(&empty);
+        assert!(nullable.is_unresolved());
+        let mut parameter = ProducerTargets { parameters: BTreeSet::from([(0, Vec::new())]), ..ProducerTargets::default() };
+        parameter.absorb(&empty);
+        assert!(parameter.is_unresolved());
+    }
 
     #[test]
     fn a_block_local_retained_type_raises_its_own_slot_obligation() {
