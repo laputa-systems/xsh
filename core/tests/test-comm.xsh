@@ -170,6 +170,13 @@ test test_comm_operand_and_file_errors { |ctx|
   let directory = comm_run(ctx, root, ["dir", "dir"])?
   assert directory.status == 1
   assert directory.stderr == "comm: dir: Is a directory\n", directory.stderr
+
+  let left_read_error = comm_run(ctx, root, ["dir", "nosuch1"])?
+  assert left_read_error.status == 1 and left_read_error.stdout == b""
+  assert left_read_error.stderr == "comm: dir: Is a directory\n"
+  let left_open_error = comm_run(ctx, root, ["nosuch1", "dir"])?
+  assert left_open_error.status == 1 and left_open_error.stdout == b""
+  assert left_open_error.stderr == "comm: nosuch1: No such file or directory\n"
 }
 
 test test_comm_reads_standard_input_and_help { |ctx|
@@ -181,6 +188,82 @@ test test_comm_reads_standard_input_and_help { |ctx|
   let help = comm_run(ctx, root, ["--help"])?
   assert help.status == 0
   assert help.stdout.utf8()?.starts_with("Usage: comm [OPTION]... FILE1 FILE2")
+}
+
+# The producer keeps stdin open until comm exits. The unsorted second
+# record is sufficient, so neither side should need to wait for EOF.
+proc check_open_disorder(ctx: TestContext, zero: Bool) [fs, process, error] {
+  let root = test.temp_dir(ctx, name: "comm-open-disorder")?
+  let ack = fp"{root}/ack"
+  fs.mkfifo(ack, mode: 384)
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  fp"{root}/a".write(if zero { b"a\0c\0" } else { b"a\nc\n" })
+  let handshake = r"""set -eu
+(
+  if [ "$2" = nul ]; then printf 'b\0a\0'; else printf 'b\na\n'; fi
+  IFS= read -r done
+) < "$1" | (
+  exec 4> "$1"
+  shift 2
+  status=0
+  "$@" || status=$?
+  printf 'done\n' >&4
+  exit "$status"
+)
+"""
+  let mode = if zero { p"nul" } else { p"lines" }
+  let flags = if zero { [p"-z"] } else { [] }
+  let plan = process.command_argv(
+    "sh",
+    [
+      p"sh", p"-c", handshake as Path, p"sh", ack, mode,
+      ctx.xsh_bin, fp"{ctx.core_dir}/comm.xsh", p"--", @flags, p"--check-order", p"a", p"-",
+    ],
+    cwd: root, stdout: out, stderr: err, timeout: 5s,
+  )
+  assert process.run(plan)?.exited_with(1), err.read_text()?
+  assert out.read_bytes()? == (if zero { b"a\0\tb\0" } else { b"a\n\tb\n" })
+  assert err.read_text()? == "comm: file 2 is not in sorted order\n"
+  Ok()
+}
+
+test test_comm_detects_disorder_before_stdin_eof { |ctx|
+  check_open_disorder(ctx, false)
+}
+
+test test_comm_detects_nul_disorder_before_stdin_eof { |ctx|
+  check_open_disorder(ctx, true)
+}
+
+test test_comm_merges_long_records_and_an_unterminated_tail { |ctx|
+  let root = test.temp_dir(ctx, name: "comm-long-record")?
+  var row = b"x"
+  for _ in range(15) { row = bytes.concat([row, row]) }
+  fp"{root}/a".write(bytes.concat([b"a\0", row, b"\0", b"z\xff"]))
+  let input = bytes.concat([b"b\0", row, b"\0", b"z\xff\0"])
+  let result = comm_run(ctx, root, ["-z", "--check-order", "--total", "a", "-"], input)?
+  assert result.status == 0 and result.stderr == "", result.stderr
+  assert result.stdout == bytes.concat([b"a\0\tb\0\t\t", row, b"\0\t\tz\xff\0", b"1\t1\t2\ttotal\0"])
+}
+
+test test_comm_rechecks_the_final_pair_across_chunks { |ctx|
+  let root = test.temp_dir(ctx, name: "comm-chunk-order")?
+  var prefix = b"b"
+  for _ in range(15) { prefix = bytes.concat([prefix, prefix]) }
+  let first = bytes.concat([prefix[..32767], b"\n"])
+  fp"{root}/a".write(bytes.concat([first, b"a\n"]))
+  fp"{root}/b".write(bytes.concat([first, b"z\n"]))
+
+  let default = comm_run(ctx, root, ["a", "b"])?
+  assert default.status == 1
+  assert default.stdout == bytes.concat([b"\t\t", first, b"a\n\tz\n"])
+  assert default.stderr == "comm: file 1 is not in sorted order\ncomm: input is not in sorted order\n"
+
+  let checked = comm_run(ctx, root, ["--check-order", "a", "b"])?
+  assert checked.status == 1
+  assert checked.stdout == bytes.concat([b"\t\t", first])
+  assert checked.stderr == "comm: file 1 is not in sorted order\n"
 }
 
 test test_comm_rechecks_final_pair_after_an_unpairable_record { |ctx|

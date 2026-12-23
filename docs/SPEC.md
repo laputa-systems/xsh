@@ -5898,6 +5898,10 @@ hold fails with a catchable allocation error, before the first item is pulled.
 Pipeline `range` retains its eager materialization and its catchable allocation
 failures.
 
+The items run from `start`, or from `0`, towards `end` and never include it.
+When `end` is below `start` they count down: `range(2, 0)` gives `2, 1` and
+`range(-2)` gives `0, -1`, so test a count that may be negative before the loop.
+
 Range source bounds must be positional `Int` expressions. The checker validates
 each bound before execution, including bounds inside functions that are never
 called.
