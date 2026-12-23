@@ -65,9 +65,10 @@ form reports `parse.repeat-statement`.
 Builtin type and constructor names:
 
 ```text
-Any Bool Bytes Command Digest Duration Err Error Float Int List Map Module Null
-Ok Path ProcessError ProcessHandle Proc Pure Record Regex Result Status Str
-Stream UInt Union Unit
+Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsLock FsRoot
+FsTree HttpStream Int List Map Module NetJob Null Ok Path ProcessError
+ProcessHandle Proc Pure Record Regex RelPath Result SqliteDb SshSession Status
+Str Stream TcpConnection TcpListener UInt UdpSocket Union Unit
 ```
 
 ### 2.4 Identifiers and reserved names
@@ -82,7 +83,15 @@ function even where `error` is bound.
 A type or `error` declaration may not take the name of a builtin error
 family such as `NetError` or `ProcessError` (`check.duplicate-name`): the builtin family
 takes precedence wherever the name resolves, so the declaration could never
-be named.
+be named. The builtin names in section 2.3 are reserved the same way, except
+`List`, `Stream`, `Union`, `Ok` and `Err`.
+
+The library's record types, such as `User`, `Group` and `FsEntry`, are not
+reserved. A `type` declaration with such a name replaces it in that file or
+module, and other files keep the library's meaning. Records are compared by
+their fields, so a library function still accepts and returns its own record
+type there. An `error` declaration or an enum constructor may not take one of
+these names.
 
 Record destructuring may bind fields named like modules, because standard
 records commonly have fields such as `path`.
