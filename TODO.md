@@ -539,13 +539,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** direct
 - **Effort:** S
 
-### XSH-619 · P3 · A command plan cannot be captured or bounded
+### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
 
 - **Area:** Processes, stdlib
-- **Where:** `run.capture` and `process.command_argv`, `process.run` in `src/runtime/process.rs` and `src/runtime/stdlib/module_process.rs`
-- **Problem:** `run.capture` returns a child's output but fixes the limit at 16 MiB per stream and cannot start the child from an empty environment. A plan can (`env_clear: true`), but `process.run` only sends its output to a file. The caller who needs both, `tools/swarm/src/host_git.xsh` in usr, runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. That glue is why its Git calls stay out of `stdlib.git`.
-- **Recommendation:** Add `process.capture(plan: Command, max_output: Int = 16 MiB, address_space: Int? = null)`, which returns `Result[{status: Status, stdout: Bytes, stderr: Bytes}, ProcessError]`. The limit is per stream. A stream over it kills the child's process group, reaps the child and fails with `CaptureLimit`. `address_space` sets `RLIMIT_AS` in the child before it starts the program; macOS does not enforce that limit, so a value there is refused rather than ignored. State the remaining hole in the documentation: a descendant that leaves the process group is not killed. Then give `stdlib.git` a call for untrusted repositories and move `host_git.xsh` to it. Starts after the `fix/fifo-waits` branch (XSH-461) merges, because that branch rewrites the same files.
-- **Fix with:** lifecycle-concurrency
+- **Where:** `stdlib/git.xsh`; `tools/swarm/src/host_git.xsh` in usr
+- **Problem:** `host_git.xsh` runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. `process.capture` replaces that glue, but no `stdlib.git` call uses it.
+- **Recommendation:** Give `stdlib.git` a call for untrusted repositories on `process.capture` with `env_clear`, `max_output` and, on Linux, `address_space`. Then move `host_git.xsh` to it.
+- **Fix with:** direct
 - **Effort:** M
 
 ### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
