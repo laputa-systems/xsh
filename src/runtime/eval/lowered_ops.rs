@@ -2949,7 +2949,10 @@ pub(super) fn lowered_status_method_value(
                     RuntimeError::new("type-error", "exited_with expected Int").with_span(span)
                 );
             };
-            Ok(LoweredValue::Bool(status.code == Some(code as i32)))
+            Ok(LoweredValue::Bool(
+                matches!(status.kind, ProcessStatusKind::Exit)
+                    && status.code.is_some_and(|exit| i64::from(exit) == code),
+            ))
         }
         "exit_code" if args.is_empty() => {
             if matches!(status.kind, ProcessStatusKind::Exit) {

@@ -506,6 +506,15 @@ test test_signaled_status_exposes_total_signal_helpers {
   assert status.signal_number()? > 0
 }
 
+test test_exited_with_matches_only_the_exact_exit_code {
+  let signaled = run sh -c "kill -9 $$"
+  assert signaled.signal_number()? == 9
+  assert ! signaled.exited_with(9)
+  let exited = run sh -c "exit 9"
+  assert exited.exited_with(9)
+  assert ! exited.exited_with(4294967305)
+}
+
 test test_large_stdout_capture_drains_and_limit_is_error {
   let out = run.bytes head -c 131072 /dev/zero
   assert out.len() == 131072
