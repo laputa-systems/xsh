@@ -41,6 +41,7 @@ PLANS = {
         "existing": [("old.bin", "old")],
         "local": [],
         "dirs": ["nested"],
+        "nested": {"nested/hidden.bin": "hidden\n"},
         "links": {"link.bin": "nowhere"},
         "failures": {},
     },
@@ -89,6 +90,8 @@ def setup(variant: str, work: Path) -> Setup:
     assets_dir.mkdir(parents=True, exist_ok=True)
     for name in plan["dirs"]:
         (assets_dir / name).mkdir(parents=True, exist_ok=True)
+    for relative, content in plan.get("nested", {}).items():
+        write(work, f"assets/{relative}", content)
     for name, content in plan["local"]:
         write(work, f"assets/{name}", content)
     for name, target in plan["links"].items():
@@ -116,6 +119,8 @@ def setup(variant: str, work: Path) -> Setup:
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     if outcome.after != outcome.before:
         return Verdict.wrong("files changed")
+    if outcome.stderr != "":
+        return Verdict.wrong("standard error was not empty")
     if rejected_inputs(outcome):
         return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
     if duplicate_writes(outcome):
