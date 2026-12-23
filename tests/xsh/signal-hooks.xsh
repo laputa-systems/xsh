@@ -37,6 +37,33 @@ print "after"
   assert output.stdout == "hook\n"
 }
 
+test test_signal_hook_exit_sets_the_byte_pipeline_status { |ctx|
+  for signal in ["INT", "QUIT"] {
+    let command = f"""sh -c r"kill -{signal} $PPID; exec sleep 2" """
+    let forms = [
+      f"run {command}",
+      f"let _ = run.text sleep 2 | run {command}",
+      f"run sleep 2 | run {command}",
+    ]
+    for form in forms {
+      let output = test.expect(
+        ctx,
+        f"""on {signal} [process] {{
+  print "hook"
+  exit 9
+}}
+{form}
+print "after"
+""",
+        status: 9,
+        name: f"hook-{signal}",
+      )?
+      assert output.stdout == "hook\n"
+      assert output.stderr == ""
+    }
+  }
+}
+
 test test_signal_hook_without_exit_ends_with_the_signal_status { |ctx|
   let output = test.expect(
     ctx,
