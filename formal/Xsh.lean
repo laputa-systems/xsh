@@ -80,6 +80,7 @@ import Xsh.Values.Regex
 import Xsh.Values.Digests
 import Xsh.Calls.ApplicationProvenance
 import Xsh.Calls.ArgumentOrder
+import Xsh.Calls.DefaultParameters
 import Xsh.Calls.OrdinaryInvocation
 import Xsh.Calls.QuantifiedRows
 import Xsh.Calls.VariadicLayout
