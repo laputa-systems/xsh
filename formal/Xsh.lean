@@ -82,6 +82,7 @@ import Xsh.Values.Digests
 import Xsh.Calls.ApplicationProvenance
 import Xsh.Calls.ArgumentOrder
 import Xsh.Calls.OrdinaryInvocation
+import Xsh.Calls.AuthoredCallable
 import Xsh.Calls.QuantifiedRows
 import Xsh.Calls.VariadicLayout
 import Xsh.Collect.Block

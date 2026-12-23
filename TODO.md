@@ -861,20 +861,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** direct
 - **Effort:** S
 
-### XSH-617 · P4 · An unannotated function with another parameter name is refused without a reason
-
-- **Area:** Diagnostics
-- **Where:** `fit_named_callable` and `name_typed_callable` in `src/sema/check/typed_callable.rs`
-- **Problem:** This program reports `inferred types disagree`. With `pure same(v: Int) -> Int` the message names the cause, that parameter 1 is named `v` and not `n`.
-
-  ```xsh
-  pure both(f: pure(n: Int) -> Int) -> Int { f(1) }
-  pure same(v) { v }
-  print ${both(same)}
-  ```
-
-- **Recommendation:** Report the callable mismatch reason for an unannotated function too.
-- **Fix with:** direct
 ### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
 
 - **Area:** Standard library, tests
