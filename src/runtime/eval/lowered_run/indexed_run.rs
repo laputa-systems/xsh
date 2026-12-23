@@ -13,7 +13,7 @@ use super::{
     TracePayload, Traceback, TracebackFrame, TracebackFrameKind, Type, Value,
     append_lowered_list_element, append_lowered_map_literal, assign_lowered_bytes_view,
     assign_lowered_str_view, bind_indexed_comp_target, bind_lowered_comp_target, btree_map,
-    bytes_contains, bytes_module,
+    bytes_contains,
     check_env_name, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, compound_assignment_value,
     error_constructor, execute_run_with_policy, exit_status, fs_module,
     lowered_assign_value, lowered_binary_value, lowered_bool_arg_or,
@@ -121,45 +121,29 @@ fn indexed_allocation_error(kind: &str, span: Span) -> RuntimeError {
     error
 }
 
-fn indexed_range_values<T>(start: i64, end: i64, span: Span, integer: impl FnMut(i64) -> T) -> Result<Vec<T>, RuntimeError> {
-    indexed_range_values_with_deadline(start, end, span, integer, None)
-}
-
-fn indexed_range_values_with_deadline<T>(
+fn indexed_range_values<T>(
     start: i64,
     end: i64,
     span: Span,
-    integer: impl FnMut(i64) -> T,
-    poll: Option<&mut dyn FnMut() -> Result<(), RuntimeError>>,
+    mut integer: impl FnMut(i64) -> T,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
 ) -> Result<Vec<T>, RuntimeError> {
-    fn fill<T>(
-        values: &mut Vec<T>,
-        range: impl Iterator<Item = i64>,
-        integer: impl FnMut(i64) -> T,
-        poll: Option<&mut dyn FnMut() -> Result<(), RuntimeError>>,
-    ) -> Result<(), RuntimeError> {
-        if let Some(poll) = poll {
-            let mut integer = integer;
-            for (index, value) in range.enumerate() {
-                if index & 1023 == 0 {
-                    poll()?;
-                }
-                values.push(integer(value));
-            }
-        } else {
-            values.extend(range.map(integer));
-        }
-        Ok(())
-    }
-
     let count = usize::try_from(start.abs_diff(end))
         .map_err(|_| indexed_allocation_error("range", span))?;
     let mut values = Vec::new();
     values.try_reserve_exact(count).map_err(|_| indexed_allocation_error("range", span))?;
-    if start <= end {
-        fill(&mut values, start..end, integer, poll)?;
-    } else {
-        fill(&mut values, (end + 1..=start).rev(), integer, poll)?;
+    let mut next = start;
+    while next != end {
+        poll()?;
+        if start < end {
+            let stop = next.saturating_add(1024).min(end);
+            values.extend((next..stop).map(&mut integer));
+            next = stop;
+        } else {
+            let stop = next.saturating_sub(1024).max(end);
+            values.extend((stop + 1..=next).rev().map(&mut integer));
+            next = stop;
+        }
     }
     Ok(values)
 }

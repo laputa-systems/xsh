@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 618
+Next: 619
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -65,15 +65,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-274 · P2 · A deadline or signal waits for a whole materialized stage or expression to finish
-
-- **Area:** Runtime, liveness
-- **Where:** materialized stages and standalone folds in `src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs` and `pipeline.rs`; `any`/`all`, expression-form `flat-map` and projected fields in `values.rs`; expression continuations in `explicit_run.rs`
-- **Problem:** On master, on the default route and with forced frames alike, `within 1ms { xs |> sum() }` over a collected list of three million integers returns the sum instead of `Err(Timeout)`, and so does `within 10ms { [0] |> repeat(4000000) }`: a materialized stage is drained between polls, against SPEC 10.4. A script that sends its own armed hook signal now runs the hook before later operands of the same expression, in a record literal, `any` and `all` predicates and an expression-form `flat-map`, on both routes (#1032, `tests/xsh/signal-hook-pipelines.xsh`). A projected-field fault behind a pending signal was not rechecked there, and a signal from another process still waits for the next checkpoint. Witnesses: `.work/evidence/lane49r/materialized-sum-deadline.xsh`, `materialized-repeat-deadline.xsh`, `signal-before-fault.xsh`. On the default route an integer pipeline also takes about 8 ms from a delivered hook or an unhooked SIGINT to process exit, against 1.7 ms with forced frames (measured at `6cb41a7d6`; cause not established).
-- **Recommendation:** #675, #694, #935 and #941 landed narrower checkpoint changes for sum, repeat, projected and grouped routes; five named witnesses passed the full 46604308 release. Reproduce the projected-field ordering and other materialized/inline routes on the current pinned release, keeping forced-frame parity and the existing no-live-context performance budget. The parked broad work-budget branch is historical, not an admission candidate.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-381 · P2 · Hold inferred pipeline inputs and inferred .collect() receivers to the stream pull rule
 
 - **Area:** sema
@@ -91,15 +82,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** The original Linux owned output-FIFO case is fixed in #678/#687: exact hosted Test/Lint and named TERM/INT and descriptor controls passed, repeated on released fefd5975 with no reader and exact delayed-reader append transfer. Remaining non-Linux, input and non-owned launch routes were explicitly deferred. Reproduce those independently before changing them; preserve blocking, append and cancellation semantics.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
-
-```xsh
-if true {
-  var levels = []
-  print f"{levels.len()}"
-}
-```
-
-The same happens with `for item in [1, 2] { var levels = []; ... }`.
 
 ### XSH-483 · P2 · Prepared-cache hits re-derive semantic proofs that are deterministic in the image bytes
 
@@ -136,6 +118,15 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Reject a `try` block whose last expression is an unpropagated Result, and offer two exact forms: `try { failing()? }` or `failing()`. Check the repository for deliberate uses first. Cover it in `tests/xsh/mistakes.xsh`.
 - **Fix with:** design
 - **Effort:** S
+
+### XSH-274 · P3 · One long runtime call holds a deadline or signal until it returns
+
+- **Area:** Runtime, liveness
+- **Where:** string, bytes and regex methods, `json.encode`, `List.join` and list spread; `begin_error_unwind_traced` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** Stages, their input copies and comprehensions now end at a deadline or signal while they run, on the default route and with forced frames (`tests/xsh/stage-deadlines.xsh`). One call into the runtime still runs to its end, as SPEC 10.4 allows: over 92 MB of text `Regex.find` took 3.8 s, `Regex.replace` 3.2 s, `Str.replace` 0.7 s and `Str.split` 0.45 s, and `List.join` of 4 million strings 0.1 s, each past a 5 ms deadline. A signal from another process that arrives within 1,024 items before a stage's own fault still loses to that fault, because only a deadline is rechecked when a failure starts to unwind. With no deadline, hook or stage owner open, a sort polls every 1,048,576 items instead of every 8,192.
+- **Recommendation:** Decide whether regular expression and text calls over large inputs should stop at a deadline. If so, give the matcher and the text builders the same bounded polling the stages use, and change SPEC 10.4 with them.
+- **Fix with:** root-cause, lifecycle-concurrency
+- **Effort:** M
 
 ### XSH-192 · P3 · Repeated fused par-map stages create workers
 
@@ -486,6 +477,15 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
 - **Fix with:** root-cause
 - **Effort:** S
+
+```xsh
+if true {
+  var levels = []
+  print f"{levels.len()}"
+}
+```
+
+The same happens with `for item in [1, 2] { var levels = []; ... }`.
 
 ### XSH-566 · P3 · A byte conversion call costs about five times a `byte_at`
 
@@ -937,6 +937,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Recommendation:** Report the callable mismatch reason for an unannotated function too.
 - **Fix with:** direct
+### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
+
+- **Area:** Standard library, tests
+- **Where:** `tests/xsh/stdlib/fs_prims.xsh`; `fs.set_times` with `mtime_now` and `atime_now`
+- **Problem:** The test failed in 3 of 25 and 2 of 25 runs on macOS. It sets one timestamp to now and expects the other to keep its value of 1 s. The failing assertion and the cause are not recorded.
+- **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
