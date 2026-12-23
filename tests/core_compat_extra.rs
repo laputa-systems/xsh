@@ -32,8 +32,6 @@ mod startup;
 mod rm;
 #[path = "core_compat_extra/split.rs"]
 mod split;
-#[path = "core_compat_extra/more.rs"]
-mod more;
 
 const HANG_BACKSTOP: Duration = Duration::from_secs(60);
 
