@@ -5049,14 +5049,23 @@ impl Evaluator {
             }
         }
         if let Some(coverage) = &self.coverage {
-            for &(span, value) in recorder.bool_coverage_events() {
-                match value {
-                    Some(taken) => coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 1),
-                    None => {
+            for &event in recorder.coverage_events() {
+                match event {
+                    profile::ScalarCoverageEvent::Bool(span, Some(taken)) =>
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 1),
+                    profile::ScalarCoverageEvent::Bool(span, None) => {
                         for taken in [false, true] {
                             coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 0);
                         }
                     }
+                    profile::ScalarCoverageEvent::IfSelection { span, branches, selected } => {
+                        for ordinal in 0..branches {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::IfArm(usize::from(ordinal))), u64::from(selected == ordinal));
+                        }
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::IfElse), u64::from(selected == branches));
+                    }
+                    profile::ScalarCoverageEvent::Statement(span) =>
+                        coverage_count(coverage, sources, span, None, 1),
                 }
             }
         }
