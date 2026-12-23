@@ -331,6 +331,30 @@ test test_nc_scan_reports_open_and_closed_ports_in_order { |ctx|
   assert loud.stderr == f"nc: connect to 127.0.0.1 port {shut} (tcp) failed: Connection refused\n", loud.stderr
 }
 
+# Hold three consecutive ports, transferring only the listening middle
+# descriptor. Only an occupied port makes another attempt worthwhile.
+proc hold_adjacent_middle(seed: Int) [net, process, error] -> Result[Int?] {
+  let c = linux.net_constants()
+  var held = []
+  var middle = -1
+  defer {
+    for fd in held {
+      if fd != middle { unix.close_fd(fd) }
+    }
+  }
+  for offset in range(3) {
+    let fd = linux.socket(c.AF_INET, c.SOCK_STREAM)?
+    held += [fd]
+    if let Err(failure) = linux.bind(fd, {family: "inet", address: "127.0.0.1", port: seed + offset}) {
+      return Ok(null) when failure.errno == 98
+      return Err(failure)
+    }
+  }
+  linux.listen(held[1], 4)
+  middle = held[1]
+  Ok(middle)
+}
+
 test test_nc_scans_ascending_ranges_even_when_given_backwards { |ctx|
   requires.linux_kernel("Linux socket families are unavailable on this host")
   # Three consecutive ports of which only the middle one listens.
@@ -338,31 +362,11 @@ test test_nc_scans_ascending_ranges_even_when_given_backwards { |ctx|
   var middle = -1
   for _ in range(20) {
     let seed = closed_port()?
-    let c = linux.net_constants()
-    var usable = true
-    let held = collect {
-      for offset in range(3) {
-        let fd = linux.socket(c.AF_INET, c.SOCK_STREAM)?
-        match linux.bind(fd, {family: "inet", address: "127.0.0.1", port: seed + offset}) {
-          Ok(_) => yield fd
-          Err(_) => {
-            unix.close_fd(fd)
-            usable = false
-            break
-          }
-        }
-      }
-    }
-    if usable {
-      linux.listen(held[1], 4)
-      middle = held[1]
+    continue when seed > 65533
+    if let fd = hold_adjacent_middle(seed)? {
+      middle = fd
       base = seed
-      unix.close_fd(held[0])
-      unix.close_fd(held[2])
       break
-    }
-    for fd in held {
-      unix.close_fd(fd)
     }
   }
   if middle < 0 {
