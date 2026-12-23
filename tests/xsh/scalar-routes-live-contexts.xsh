@@ -196,6 +196,25 @@ test test_a_deadline_handled_as_a_value_still_ends_the_body { |ctx|
   assert failures.is_empty(), failures.join("\n")
 }
 
+# The deadline passes inside the first operand, one long call that nothing
+# interrupts. The scalar call after it is the next checkpoint.
+test test_a_deadline_that_passed_in_an_earlier_operand_is_seen_by_the_next_call { |ctx|
+  let setup = HELPERS + "let digits = [\"0123456789\"] |> repeat(2000000)\nlet text = digits.join(\"\")\nproc long(text: Str) -> Int { text.replace(\"5\", with: \"55\").byte_len() }\n"
+  let failures = collect {
+    for expr in [
+      "{long: text.replace(\"5\", with: \"55\").byte_len(), next: step(3)}.next",
+      "{long: long(text), next: step(3)}.next",
+      "text.replace(\"5\", with: \"55\").byte_len() + step(3)",
+    ] {
+      let source = setup + f"let result = within 1ms {{\n  {expr}\n}}\nprint (if result is Err(is Timeout) {{ \"timed out\" }} else {{ \"went on\" }})\n"
+      for output in both_routes(ctx, source, expr)? {
+        yield shown(output) when output.stdout != "timed out\n"
+      }
+    }
+  }
+  assert failures.is_empty(), failures.join("\n")
+}
+
 test test_children_cancelled_or_exiting_during_a_helper_loop_are_observed { |ctx|
   let source = HELPERS + r"""let sleeper = spawn run sleep 600 ?
 let sleeper_pid = sleeper.pid

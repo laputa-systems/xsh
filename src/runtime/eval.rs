@@ -5566,7 +5566,7 @@ impl Evaluator {
 
     /// The open scope whose deadline has passed and has not been delivered:
     /// the earliest deadline, and of equal ones the outermost scope.
-    fn due_within_deadline(&self) -> Option<usize> {
+    pub(super) fn due_within_deadline(&self) -> Option<usize> {
         if self.within_deadlines.is_empty() {
             return None;
         }

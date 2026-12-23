@@ -4855,6 +4855,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
+                // The callee's body is a statement, so a deadline that passed
+                // while an earlier operand ran ends the expression here.
+                if !self.evaluator.within_deadlines.is_empty() {
+                    self.check_statement_interruptions(plan.call_span)?;
+                }
                 let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
@@ -8321,6 +8326,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let span = plan.call_span;
         if self.scalar_fast_path_ready()
+            && self.evaluator.due_within_deadline().is_none()
             && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, caller, plan)
         {
             self.push_value(index, FrameValue::Value(value), next);
