@@ -45,6 +45,8 @@ impl std::fmt::Display for SealedOperationError {
             Self::StorageConstraint(error) => write!(formatter, "storage requires {}, found {}", error.expected, error.actual),
             Self::FieldConstraint(error) => write!(formatter, "field projection requires {}, found {}", error.expected, error.actual),
             Self::MapKey(error) => write!(formatter, "operation Set item requires MapKey: {error:?}"),
+            Self::UnsupportedTypePredicate { domain: crate::sema::sealed_operation::TypeDomain::CacheCallback, .. } =>
+                formatter.write_str("`utils.cache` needs a checked callable instance; pass a function with concrete parameter types"),
             Self::UnsupportedTypePredicate { domain, subject } => write!(formatter, "{domain:?} does not support {subject}"),
             Self::UnsupportedVariant { subject, name } => write!(formatter, "{subject} has no visible zero-field variant `{name}`"),
             Self::UnsupportedEquality { left, right } => write!(formatter, "equality is not defined for {left} and {right}"),
@@ -324,7 +326,7 @@ impl TypeConstraints {
                                             if !domain.may_accept(ty) { return Err(SealedOperationError::UnsupportedTypePredicate { domain, subject: ty.clone() }); }
                                         }
                                     }
-                                    crate::sema::sealed_operation::TypeDomain::CollectItem => {},
+                                    crate::sema::sealed_operation::TypeDomain::CollectItem | crate::sema::sealed_operation::TypeDomain::CacheCallback => {},
                                     crate::sema::sealed_operation::TypeDomain::CountKey | crate::sema::sealed_operation::TypeDomain::OrderingOperand | crate::sema::sealed_operation::TypeDomain::NegationOperand => return Err(SealedOperationError::UnsupportedTypePredicate { domain, subject: key }),
                                 }
                             }
@@ -638,6 +640,36 @@ impl TypeConstraints {
             if self.resolve(storage)? == expected { return Ok(true); }
         }
         self.pending_guard_stores_into(instance, &expected)
+    }
+
+    pub(crate) fn has_cache_callback_requirement(
+        &self, instance: &super::InstantiatedRequirements, expected: &Type,
+    ) -> Result<bool, ConstraintResolutionError> {
+        let expected = self.resolve(expected)?;
+        if !matches!(expected, Type::Inference(_)) { return Ok(false); }
+        self.cache_callback_requirement_in_pack(instance, &expected)
+    }
+
+    fn cache_callback_requirement_in_pack(
+        &self, instance: &super::InstantiatedRequirements, expected: &Type,
+    ) -> Result<bool, ConstraintResolutionError> {
+        for id in &instance.operations {
+            let operation = &self.operations.entries.get(id).ok_or(ConstraintResolutionError::ForeignVariable)?.operation;
+            if let SealedOperation::TypePredicate { domain: crate::sema::sealed_operation::TypeDomain::CacheCallback, subject, .. } = operation
+                && self.resolve(subject)? == *expected
+            {
+                return Ok(true);
+            }
+        }
+        for id in instance.guards.iter().chain(&instance.guard_calls) {
+            let guard = self.wrappers.guard_instances.get(id).ok_or(ConstraintResolutionError::ForeignVariable)?;
+            if let super::wrapper_constraints::GuardInstanceState::NonNull(pack) | super::wrapper_constraints::GuardInstanceState::Optional(pack) = &guard.state
+                && self.cache_callback_requirement_in_pack(pack, expected)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn collect_live_store_values(

@@ -1,3 +1,5 @@
+use support.uu
+
 test test_tr_translate_delete_squeeze_and_stdin { |ctx|
   let input = test.temp_file(ctx, name: "tr.txt", contents: b"abbc\n")?
   let translated = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/tr.xsh" -- a A < $input
@@ -101,6 +103,43 @@ test test_tr_distinguishes_repeated_equals_from_equivalence_classes { |ctx|
     let status = run.status env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/tr.xsh" -- -d ${item.spec} < $input 2> $error
     assert status.exited_with(1)
     assert error.read_text()? == "tr: " + item.message + "\n"
+  }
+}
+
+test test_tr_rejects_equivalence_classes_in_translation_targets { |ctx|
+  let s = uu.scene(ctx)?
+  for args in [
+    ["a", "[=x=]"],
+    ["-ct", "a", "x[=y=]"],
+    ["-s", "a", "[x*][=y=]"],
+    ["a", "[:upper:][=x=]"],
+    ["a", r"[=\377=]"],
+  ] {
+    let result = uu.invoke(s, "tr", args, stdin: b"aaaxxxx\n")?
+    uu.fails_with_code(result, 1)
+    uu.stdout_is_bytes(result, b"")
+    uu.stderr_is(result, "tr: [=c=] expressions may not appear in string2 when translating\n")
+  }
+
+  let malformed = uu.invoke(s, "tr", ["a", "[=x=][=ab=]"], stdin: b"aaaxxxx\n")?
+  uu.fails_with_code(malformed, 1)
+  uu.stdout_is_bytes(malformed, b"")
+  uu.stderr_is(malformed, "tr: ab: equivalence class operand must be a single character\n")
+}
+
+test test_tr_allows_equivalence_classes_outside_translation_targets { |ctx|
+  let s = uu.scene(ctx)?
+  for item in [
+    {args: ["[=a=]", "x"], output: b"xxxxxxx\n"},
+    {args: ["-s", "[=x=]"], output: b"aaax\n"},
+    {args: ["-ds", "a", "[=x=]"], output: b"x\n"},
+    {args: ["a", "[=*2]"], output: b"===xxxx\n"},
+    {args: ["a", r"\[=x=]"], output: b"[[[xxxx\n"},
+  ] {
+    let result = uu.invoke(s, "tr", item.args, stdin: b"aaaxxxx\n")?
+    uu.succeeds(result)
+    uu.stdout_is_bytes(result, item.output)
+    uu.stderr_is(result, "")
   }
 }
 

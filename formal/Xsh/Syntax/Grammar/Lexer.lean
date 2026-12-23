@@ -25,10 +25,12 @@ hand. Two checks keep the two in step:
 ## Preparation checkpoints
 
 The Rust runner can poll for process cancellation between completed lexical
-steps. A poll either ends preparation without a lexer result or returns
-without changing the offset, tokens, continuations or diagnostics. The byte
-windows do not split tokens or their interpolations. `lexLoop` describes the
-completed lexical result, so it has no checkpoint or window state.
+steps and within long runs of whitespace and comments. A poll either ends
+preparation without a lexer result or returns without changing the offset,
+tokens, continuations or diagnostics. The byte windows do not split tokens
+or their interpolations. An offset inside trivia is not a token boundary, and
+polling does not slice the source there. `lexLoop` describes only the completed
+lexical result, so it has no checkpoint or window state.
 
 ## Termination
 
@@ -45,7 +47,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust lexer text that implements this module. -/
 def lexerRustDigest : String :=
-  "193e2c34733cd5e1dad70c325d6b8ccc9ee73b6b406216260939ee8ba080b954"
+  "19c39168b7b26ae6c35430b905c67d3632b0ca1b8706ca4f9752d42bec5ded6e"
 
 /-- How many interpolation scans may be open at once (`MAX_NESTING_DEPTH`). -/
 def maxNestingDepth : Nat := 128

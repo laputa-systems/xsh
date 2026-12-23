@@ -1,7 +1,7 @@
 #!/bin/xsh
 ##! nl: number lines. A `-d` argument of one character gets `:` appended. The
-##! C and POSIX locales count bytes; other locales count UTF-8 characters, and
-##! each malformed byte is a unit of its own.
+##! For section delimiters, C and POSIX locales count bytes; other locales
+##! count UTF-8 characters, and each malformed byte is a unit of its own.
 use lib.gnu
 use lib.text_a2 as text
 
@@ -80,7 +80,8 @@ proc main(...argv: List[Bytes]) {
   let single_delimiter_character = if text.byte_columns() { delimiter_arg.len() == 1 } else { character_count(delimiter_arg) == 1 }
   let delimiter = if single_delimiter_character { bytes.concat([delimiter_arg, b":"]) } else { delimiter_arg }
   let separator = text.argument_bytes(arguments, opts.separator)
-  let separator_count = character_count(separator)
+  # The unnumbered prefix reserves one space per separator byte.
+  let separator_count = separator.len()
   var failed = false
   let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
   let lines = collect {

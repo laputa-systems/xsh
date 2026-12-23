@@ -332,7 +332,7 @@ pub fn parse_script_with_module_roots(
     let bytes = fs::read(script)?;
     Ok(parse_load_entry_source_arena_only(
         script,
-        entry_source_from_bytes(script, bytes),
+        entry_source_from_path(Path::new(script), bytes),
         module_roots.to_vec(),
     ))
 }
@@ -345,6 +345,14 @@ pub fn entry_source_from_text(file: &str, text: String) -> EntrySource {
         source_id,
         diagnostics: Vec::new(),
     }
+}
+
+pub(crate) fn entry_source_from_path(path: &Path, bytes: Vec<u8>) -> EntrySource {
+    let mut entry = entry_source_from_bytes(&path.to_string_lossy(), bytes);
+    if let Ok(origin) = path.canonicalize() && origin.is_file() {
+        entry.sources.record_origin(entry.source_id, origin);
+    }
+    entry
 }
 
 pub fn entry_source_from_bytes(file: &str, bytes: Vec<u8>) -> EntrySource {
@@ -1110,6 +1118,8 @@ pub fn parse_load_entry_source_shared_arena_only(
 /// Source bytes and import roots for one entry in a shared tooling workspace.
 pub struct ArenaEntryInput {
     pub file: String,
+    /// Native filesystem path, if the bytes were read from a real file.
+    pub path: Option<PathBuf>,
     pub bytes: Vec<u8>,
     pub module_roots: Vec<PathBuf>,
 }
@@ -1161,6 +1171,9 @@ pub fn parse_load_entries_shared_arena_only_with_cancellation(
     for input in inputs {
         check_load_cancellation(&mut cancellation_requested)?;
         let (source_id, mut diagnostics) = add_source_bytes(&mut sources, &input.file, input.bytes);
+        if let Some(path) = input.path && let Ok(origin) = path.canonicalize() && origin.is_file() {
+            sources.record_origin(source_id, origin);
+        }
         let source = sources
             .get(source_id)
             .expect("entry source was just inserted")
@@ -1393,6 +1406,9 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
         let original_bytes = bytes.clone();
         let (source_id, mut diagnostics) =
             add_source_bytes(self.sources, &path.to_string_lossy(), bytes);
+        if let Ok(origin) = path.canonicalize() && origin.is_file() {
+            self.sources.record_origin(source_id, origin);
+        }
         let text = self
             .sources
             .get(source_id)
@@ -2066,11 +2082,13 @@ mod tests {
 
         let loaded = parse_load_entries_shared_arena_only(vec![
             ArenaEntryInput {
+                path: None,
                 file: first.to_string_lossy().into_owned(),
                 bytes: b"use shared\nconst first = 1\n".to_vec(),
                 module_roots: Vec::new(),
             },
             ArenaEntryInput {
+                path: None,
                 file: second.to_string_lossy().into_owned(),
                 bytes: b"use shared\nconst second = 2\n".to_vec(),
                 module_roots: Vec::new(),
@@ -2097,11 +2115,13 @@ mod tests {
         let nested = format!("let nested = {}1{}\n", "[".repeat(depth), "]".repeat(depth));
         let loaded = parse_load_entries_shared_arena_only(vec![
             ArenaEntryInput {
+                path: None,
                 file: root.path().join("deep.xsh").to_string_lossy().into_owned(),
                 bytes: nested.into_bytes(),
                 module_roots: Vec::new(),
             },
             ArenaEntryInput {
+                path: None,
                 file: root.path().join("plain.xsh").to_string_lossy().into_owned(),
                 bytes: b"const first = 1\nconst second = [2]\n".to_vec(),
                 module_roots: Vec::new(),
@@ -2214,6 +2234,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(file, module_roots)| ArenaEntryInput {
+            path: None,
             file: file.to_string_lossy().into_owned(),
             bytes: b"use shared\n".to_vec(),
             module_roots,
@@ -2290,6 +2311,7 @@ mod tests {
         let mut polls = 0;
         let result = parse_load_entries_shared_arena_only_with_cancellation(
             vec![ArenaEntryInput {
+                path: None,
                 file: entry.to_string_lossy().into_owned(),
                 bytes: b"use shared\n".to_vec(),
                 module_roots: Vec::new(),

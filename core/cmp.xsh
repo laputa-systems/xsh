@@ -58,8 +58,8 @@ proc trouble(message: Str) [process, env] -> Unit {
 
 # A name quoted the way GNU `quote` does in the current locale. In a UTF-8
 # locale the curly quotes need no escape for an apostrophe inside the name.
-proc locale_quote(name: Str) [env] -> Str {
-  let quoted = gnu.quote_value(name)
+proc locale_quote(name: Bytes) [env] -> Str {
+  let quoted = gnu.quote_value_bytes(name)
   return quoted.replace("\\'", with: "'") when quoted.starts_with("‘")
   quoted
 }
@@ -162,14 +162,56 @@ pure digits_of(value: Int) -> Int {
 }
 
 # The device and inode identity of an operand that exists, "" for stdin.
-proc identity_of(name: Str) [fs] -> Str {
-  return "" when name == "-"
-  let info = fs.stat(fp"{name}", follow_symlinks: true)
+proc identity_of(name: Bytes) [fs] -> Str {
+  return "" when name == b"-"
+  guard let path = Path.parse_bytes(name) else { return "" }
+  let info = fs.stat(path, follow_symlinks: true)
   if let Ok(found) = info { return f"{found.dev}:{found.ino}" }
   ""
 }
 
-proc main(...argv: List[Str]) [fs, io, process, env, error] {
+proc source_for(name: Bytes) -> Result[tio.Source, Error] {
+  if let Ok(text) = name.utf8() {
+    return tio.open_source(text)
+  }
+  let input = name as Path
+  let target = input.resolve()?
+  tio.source_of(target.display(), target)
+}
+
+proc name_error(name: Bytes, failure: Error) {
+  if let Ok(text) = name.utf8() {
+    gnu.name_error(text, failure)
+  } else {
+    gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}")
+  }
+}
+
+# An undecodable separate -i value is represented wholly by a marker. When
+# its first count is valid, report only the invalid second count, as for text.
+pure initial_error_bytes(bad: Str, value: Str, raw: List[gnu.RawArgument]) -> Bytes {
+  let original = gnu.argument_bytes(bad, raw)
+  return original when bad != value or original.utf8() is Ok(_)
+  for at in range(original.len()) {
+    if original.byte_at(at) == 58 {
+      if let Ok(prefix) = original[..at].utf8() {
+        if let found = diffutils.parse_size(prefix) {
+          return original[at + 1..] when found.rest == ""
+        }
+      }
+      break
+    }
+  }
+  original
+}
+
+proc write_difference(left: Bytes, right: Bytes, detail: Str) {
+  gnu.write_bytes(bytes.concat([left, b" ", right, bytes.from_text(detail)]))
+}
+
+proc main(...raw_argv: List[Bytes]) [fs, io, process, env, error] {
+  let prepared = gnu.prepare_arguments(raw_argv)
+  let argv = prepared.text
   let outcome = cli.applet(argv, {
     gnu: {status: 2},
     print_bytes: {form: "-b -c --print-bytes", default: false},
@@ -205,12 +247,12 @@ proc main(...argv: List[Str]) [fs, io, process, env, error] {
       quiet = true
     } else if event.kind == "n" {
       let count = parse_skip(event.value)
-      if count == null { trouble(f"invalid --bytes value {gnu.quote_value(event.value)}") }
+      if count == null { trouble(f"invalid --bytes value {gnu.quote_value_bytes(gnu.argument_bytes(event.value, prepared.raw))}") }
       limit = count ?? 0
       limited = true
     } else {
       let skips = parse_initial(event.value)
-      if let bad = skips.bad { trouble(f"invalid --ignore-initial value {gnu.quote_value(bad)}") }
+      if let bad = skips.bad { trouble(f"invalid --ignore-initial value {gnu.quote_value_bytes(initial_error_bytes(bad, event.value, prepared.raw))}") }
       skip_first = skips.first
       skip_second = skips.second
     }
@@ -220,38 +262,38 @@ proc main(...argv: List[Str]) [fs, io, process, env, error] {
   for word in argv {
     if word != "--" { last = word }
   }
-  if opts.files.is_empty() { trouble(f"missing operand after {gnu.quote_value(last)}") }
-  let left = opts.files[0]
-  let right = opts.files.get(1) ?? "-"
+  if opts.files.is_empty() { trouble(f"missing operand after {gnu.quote_value_bytes(gnu.argument_bytes(last, prepared.raw))}") }
+  let left = gnu.argument_bytes(opts.files[0], prepared.raw)
+  let right = gnu.argument_bytes(opts.files.get(1) ?? "-", prepared.raw)
   if opts.files.len() > 2 {
     let count = parse_skip(opts.files[2])
-    if count == null { trouble(f"invalid --ignore-initial value {gnu.quote_value(opts.files[2])}") }
+    if count == null { trouble(f"invalid --ignore-initial value {gnu.quote_value_bytes(gnu.argument_bytes(opts.files[2], prepared.raw))}") }
     skip_first = count ?? 0
   }
   if opts.files.len() > 3 {
     let count = parse_skip(opts.files[3])
-    if count == null { trouble(f"invalid --ignore-initial value {gnu.quote_value(opts.files[3])}") }
+    if count == null { trouble(f"invalid --ignore-initial value {gnu.quote_value_bytes(gnu.argument_bytes(opts.files[3], prepared.raw))}") }
     skip_second = count ?? 0
   }
-  if opts.files.len() > 4 { trouble(f"extra operand {gnu.quote_value(opts.files[4])}") }
+  if opts.files.len() > 4 { trouble(f"extra operand {gnu.quote_value_bytes(gnu.argument_bytes(opts.files[4], prepared.raw))}") }
 
   # Open phase: a missing or unreadable file ends the run at the first one.
   let sources: List[tio.Source] = collect {
     for operand in [left, right] {
-      if operand == "" {
+      if operand == b"" {
         if !quiet { gnu.error("'': No such file or directory") }
         exit 2
       }
-      let found = tio.open_source(operand)
+      let found = source_for(operand)
       if let Err(failure) = found {
-        if !quiet { gnu.name_error(operand, failure) }
+        if !quiet { name_error(operand, failure) }
         exit 2
       }
-      let source = found ?? {name: operand, path: p"/dev/null", mode: "whole", kind: 0, size: 0}
+      let source = found ?? {name: "", path: p"/dev/null", mode: "whole", kind: 0, size: 0}
       if source.mode != "stdin" and source.kind != 4 {
         let check = bytes.read_at(source.path, 0, 0)
         if let Err(failure) = check {
-          if !quiet { gnu.name_error(operand, failure) }
+          if !quiet { name_error(operand, failure) }
           exit 2
         }
       }
@@ -290,12 +332,12 @@ proc main(...argv: List[Str]) [fs, io, process, env, error] {
     let count = if limit - offset < CHUNK { limit - offset } else { CHUNK }
     let left_result = tio.read_chunk(first, skip_first + offset, count)
     if let Err(failure) = left_result {
-      if !quiet { gnu.name_error(left, failure) }
+      if !quiet { name_error(left, failure) }
       exit 2
     }
     let right_result = tio.read_chunk(second, skip_second + offset, count)
     if let Err(failure) = right_result {
-      if !quiet { gnu.name_error(right, failure) }
+      if !quiet { name_error(right, failure) }
       exit 2
     }
     let a = left_result?
@@ -327,9 +369,9 @@ proc main(...argv: List[Str]) [fs, io, process, env, error] {
         let before = if found.byte > 1 { diffutils.newline_count(head_a[0..found.byte - 1]) } else { 0 }
         let line = lines + before + 1
         if opts.print_bytes {
-          gnu.write_text(f"{left} {right} differ: byte {place}, line {line} is {diffutils.octal(found.left)} {diffutils.display_byte(found.left)} {diffutils.octal(found.right)} {diffutils.display_byte(found.right)}\n")
+          write_difference(left, right, f" differ: byte {place}, line {line} is {diffutils.octal(found.left)} {diffutils.display_byte(found.left)} {diffutils.octal(found.right)} {diffutils.display_byte(found.right)}\n")
         } else {
-          gnu.write_text(f"{left} {right} differ: char {place}, line {line}\n")
+          write_difference(left, right, f" differ: char {place}, line {line}\n")
         }
         exit 1
       }

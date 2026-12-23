@@ -704,3 +704,98 @@ fn a_payload_is_read_from_its_own_program_under_any_execution() {
     let unproved = FullPayload { store: &held.store, cursor: FullCursor::new(&[u32::MAX]) };
     assert!(schema::ExprView::decode(&execution, FullTag::ExprStr, unproved).is_err(), "a payload no proof covers stays checked");
 }
+
+const NARROWED_PROC_FIELD: &str = "type Watcher = proc(since: Str) [error] -> Result[Int, Error]\n\
+type Registry = {watch: Watcher?, offered: Map[Any]}\n\
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }\n\
+pure offers(registry: Registry) -> Int { registry.offered.len() }\n\
+var shared = Registry(watch: tick, offered: {})\n\
+proc wipe() { shared = Registry(watch: null, offered: {}) }\n";
+
+fn narrowed_proc_field_program(name: &str, body: &str) -> FullProgram {
+    let program = checked_program(name, &format!("{NARROWED_PROC_FIELD}{body}"));
+    FullVerifier::verify(&program).unwrap();
+    program
+}
+
+fn body_statement_words(program: &FullProgram, owner: usize) -> Vec<usize> {
+    let body = IrBlockId::from_raw(program.store.functions[owner].body).unwrap();
+    let words = program.store.blocks[body.index()].instructions.bounds(program.store.extra.len()).unwrap();
+    (words.start + 1..words.end).collect()
+}
+
+fn swap_body_statements(program: &FullProgram, owner: usize, first: usize, second: usize) -> String {
+    let words = body_statement_words(program, owner);
+    let mut forged = program.clone();
+    forged.store.extra.swap(words[first], words[second]);
+    FullVerifier::verify(&forged).unwrap_err().message.clone()
+}
+
+const NARROWED_READ_REFUSED: &str = "checked expression fact disagrees with its structural producer";
+
+#[test]
+fn a_proc_field_read_after_an_early_exit_needs_the_record_unchanged_in_between() {
+    let program = narrowed_proc_field_program("early-exit-writer.xsh", "proc go(first: Registry) [error] -> Result[Int, Error] {\n\
+  var registry = first\n\
+  if registry.watch == null { return Ok(9) }\n\
+  let offered = offers(registry)\n\
+  registry = first\n\
+  Ok(offered)\n\
+}\nassert go(shared)? == 0\n");
+    let owner = function_index(&program, "go");
+    assert_eq!(swap_body_statements(&program, owner, 2, 3), NARROWED_READ_REFUSED);
+    assert_eq!(swap_body_statements(&program, owner, 1, 2), NARROWED_READ_REFUSED);
+}
+
+#[test]
+fn a_proc_field_read_after_an_early_exit_needs_no_call_that_could_rewrite_the_record() {
+    let program = narrowed_proc_field_program("early-exit-call.xsh", "proc go() [error] -> Result[Int, Error] {\n\
+  if shared.watch == null { return Ok(9) }\n\
+  let offered = offers(shared)\n\
+  wipe()\n\
+  Ok(offered)\n\
+}\nassert go()? == 0\n");
+    let owner = function_index(&program, "go");
+    assert_eq!(swap_body_statements(&program, owner, 1, 2), NARROWED_READ_REFUSED);
+}
+
+#[test]
+fn a_proc_field_read_after_an_early_exit_needs_an_arm_that_cannot_complete() {
+    let program = narrowed_proc_field_program("early-exit-arm.xsh", "proc go(registry: Registry, stop: Bool) [error] -> Result[Int, Error] {\n\
+  if stop { let unused = 1 }\n\
+  if registry.watch == null { return Ok(9) }\n\
+  Ok(offers(registry))\n\
+}\nassert go(shared, false)? == 0\n");
+    let owner = function_index(&program, "go");
+    let word_of = |statement: usize| program.store.blocks.iter().find_map(|block| {
+        if block.flags & BLOCK_STATEMENTS == 0 { return None; }
+        let words = block.instructions.bounds(program.store.extra.len())?;
+        (words.start + 1..words.end).find(|&word| program.store.extra[word] as usize == statement)
+    }).expect("the statement sits in a block");
+    let exit = word_of(instruction_with_tag(&program, owner, FullTag::StmtReturn, 0));
+    let unused = program.store.function_instruction_range(owner).unwrap()
+        .find(|&instruction| matches!(program.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt))
+        .expect("the other arm declares a local");
+    let mut forged = program.clone();
+    forged.store.extra.swap(exit, word_of(unused));
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
+}
+
+#[test]
+fn a_proc_field_read_in_a_pipeline_stage_needs_every_stage_to_leave_the_record_unchanged() {
+    let program = narrowed_proc_field_program("pipeline-stage-writer.xsh", "proc go(registry: Registry, second: Registry) -> Int {\n\
+  var other = second\n\
+  if registry.watch != null {\n\
+    [1, 2] |> map { |i| offers(registry) + i } |> each { |i| other = second }\n\
+  }\n\
+  offers(other)\n\
+}\nassert go(shared, shared) == 0\n");
+    let owner = function_index(&program, "go");
+    let assignment = instruction_with_tag(&program, owner, FullTag::StmtAssign, 0);
+    let slot = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap().start;
+    let registry = 0;
+    assert_ne!(program.store.extra[slot], registry);
+    let mut forged = program.clone();
+    forged.store.extra[slot] = registry;
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
+}

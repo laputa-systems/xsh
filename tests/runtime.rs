@@ -37,8 +37,6 @@ mod root_install;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "runtime/signal_storm.rs"]
 mod signal_storm;
-#[path = "runtime/stack_depth.rs"]
-mod stack_depth;
 #[path = "runtime/streams.rs"]
 mod streams;
 #[path = "runtime/syslog_boottime.rs"]
