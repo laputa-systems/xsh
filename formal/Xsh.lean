@@ -56,6 +56,7 @@ import Xsh.Values.OrderedSet
 import Xsh.Sets.Algebra
 import Xsh.Values.MapPresence
 import Xsh.Results.ContextualConstruction
+import Xsh.Results.AuthoredTail
 import Xsh.Results.Diagnostics
 import Xsh.Results.Fallback
 import Xsh.Results.OrdinaryJoins

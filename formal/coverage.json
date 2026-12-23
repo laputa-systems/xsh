@@ -17585,6 +17585,69 @@
       "status": "fragment",
       "scope": "In the 12.2 signal-capture model, unix.signal_setup keeps each named signal once, so unix.take_signals coalesces repeats.",
       "boundary": "Signals are Linux numbers. Runtime agreement, handler installation, thread signal masks and asynchronous delivery lie outside this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bare block preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ground actual type, authored non-Unit Result return."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A tail branch preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ordinary branch type; branch inference and incompatible joins excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A direct Result-valued tail is retained rather than implicitly nested.",
+      "boundary": "Authored non-Unit Result completion, not inferred returns."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A capturing scope wraps a Result-valued body as data.",
+      "boundary": "Compatible scope error type supplied; propagation and runtime resource management excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raw Result[Int] body in a capture returning a nonnested Result[Int] produces two mismatches.",
+      "boundary": "Ground Int and Error, checker body and outer-value checks."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A plain Int body fits the capture of Result[Int].",
+      "boundary": "Ground Int and Error, with compatible scope error."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result[Int] body fits a capture of Result[Result[Int]].",
+      "boundary": "Ground nested result data and compatible scope error."
     }
   ],
   "artifact_certificates": [
