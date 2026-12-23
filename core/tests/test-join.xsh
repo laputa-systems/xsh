@@ -326,3 +326,41 @@ test test_join_repeated_field_separators_compare_original_bytes { |ctx|
   let wide = join_run(ctx, root, ["-t§", "-t", "§", "one", "two"], locale: "C.utf8")?
   assert wide.status == 0 and wide.stdout == bytes.from_text("a§x§y\n") and wide.stderr == "", wide.stderr
 }
+
+test test_join_ignore_case_folds_only_ascii_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-ascii-case")?
+  fp"{root}/left".write("A first\nß sharp\n")
+  fp"{root}/right".write("a second\nSS capitals\nß exact\n")
+
+  for locale in ["C", "C.utf8", "en_US.UTF-8"] {
+    let joined = join_run(ctx, root, ["-i", "--check-order", "left", "right"], locale:)?
+    assert joined.status == 0 and joined.stderr == "", joined.stderr
+    assert joined.stdout == bytes.from_text("A first second\nß sharp exact\n")
+
+    let all = join_run(ctx, root, ["-i", "-a2", "left", "right"], locale:)?
+    assert all.status == 0 and all.stderr == "", all.stderr
+    assert all.stdout == bytes.from_text("A first second\nSS capitals\nß sharp exact\n")
+  }
+}
+
+test test_join_ignore_case_orders_raw_keys_like_sort_fold { |ctx|
+  let root = test.temp_dir(ctx, name: "join-raw-case-order")?
+  fp"{root}/left".write(b"z\xff left\n[\xff bracket-left\n")
+  fp"{root}/right".write(b"Z\xff right\n[\xff bracket-right\n")
+
+  for locale in ["C", "C.utf8", "en_US.UTF-8"] {
+    let joined = join_run(ctx, root, ["--ignore-case", "--check-order", "left", "right"], locale:)?
+    assert joined.status == 0 and joined.stderr == "", joined.stderr
+    assert joined.stdout == b"z\xff left right\n[\xff bracket-left bracket-right\n"
+  }
+}
+
+test test_join_ignore_case_ignores_locale_collation_for_order { |ctx|
+  let root = test.temp_dir(ctx, name: "join-ascii-order")?
+  fp"{root}/left".write("z letter-left\n[ bracket-left\n")
+  fp"{root}/right".write("Z letter-right\n[ bracket-right\n")
+
+  let joined = join_run(ctx, root, ["-i", "--check-order", "left", "right"], locale: "en_US.UTF-8")?
+  assert joined.status == 0 and joined.stderr == "", joined.stderr
+  assert joined.stdout == b"z letter-left letter-right\n[ bracket-left bracket-right\n"
+}
