@@ -848,3 +848,59 @@ test test_send_some_carries_a_whole_body_over_tls { |ctx|
   } |> collect()
   assert outcomes == [true, true]
 }
+
+# Everything was taken, so the caller has nothing left to wait for writing with.
+test test_wait_ready_goes_on_with_tls_records_send_some_left_queued { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let block = b"0123456789abcdef".repeat(4096)?
+  let outcomes = ["server", "client"] |> par-map(jobs: 2) { |role|
+    if role == "server" {
+      let server = listener.accept(timeout: 10s)?
+      let side = listener.accept(timeout: 10s)?
+      server.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+      # Reads nothing before the client could queue no more.
+      let expected = side.recv(32, timeout: 10s)?.utf8()?.parse_int()?
+      var received = 0
+      while received < expected {
+        let chunk = server.recv(32768, timeout: 5s)?
+        assert chunk == block[received % 16..received % 16 + chunk.len()]
+        received += chunk.len()
+      }
+      server.send(b"all")
+      received == expected
+    } else {
+      let client = net.connect("127.0.0.1", listener.port, timeout: 10s)?
+      let side = net.connect("127.0.0.1", listener.port, timeout: 10s)?
+      client.tls_connect("localhost", ca_certificate: files.ca, timeout: 10s)
+      var sent = 0
+      while true {
+        match client.send_some(block[sent % 65536..], timeout: 0ms) {
+          Ok(more) => sent += more
+          Err(.Timeout {..}) => break
+          Err(other) => fail other.message
+        }
+      }
+      side.send(bytes.from_text(f"{sent}"))
+      let ready = net.wait_ready([client], timeout: 5s)?
+      ready.readable == [0] and client.recv(16, timeout: 1s)? == b"all"
+    }
+  } |> collect()
+  assert outcomes == [true, true]
+}
+
+test test_wait_ready_fails_when_another_worker_closes_a_listener {
+  let shared = {listener: net.listen("127.0.0.1", 0)?}
+  let port = shared.listener.port
+  let outcomes = ["wait", "close"] |> par-map(jobs: 2) { |role|
+    if role == "wait" {
+      net.wait_ready([], listeners: [shared.listener], timeout: 10s) is Err(.Io {..})
+    } else {
+      time.sleep(100ms)
+      shared.listener.close()
+      true
+    }
+  } |> collect()
+  assert outcomes == [true, true]
+  assert net.connect("127.0.0.1", port, timeout: 1s) is Err(.Connect {..})
+}

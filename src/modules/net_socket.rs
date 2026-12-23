@@ -196,6 +196,15 @@ impl Connection {
         }
     }
 
+    /// Sends what earlier calls left queued. Returns whether nothing is left.
+    pub(crate) fn flush(&mut self) -> io::Result<bool> {
+        match self {
+            Self::Plain(_) => Ok(true),
+            #[cfg(feature = "net")]
+            Self::Tls(session) => session.flush(),
+        }
+    }
+
     /// Whether `recv` has something to report without reading the socket.
     pub(crate) fn has_unread(&self) -> bool {
         match self {
@@ -233,7 +242,7 @@ pub(crate) enum Readiness {
 }
 
 impl Readiness {
-    fn flags(self) -> PollFlags {
+    pub(crate) fn flags(self) -> PollFlags {
         match self {
             Self::Read => PollFlags::IN,
             Self::Write => PollFlags::OUT,
@@ -366,14 +375,13 @@ fn timespec(limit: Duration) -> Timespec {
     }
 }
 
-/// Waits at most `limit` until one of `sockets` is ready for what it is paired
-/// with, and says which are. A socket whose peer left or that failed is ready
-/// for either, because the next call on it returns at once. A signal ends the
-/// wait early with nothing ready.
-pub(crate) fn wait_any_ready(sockets: &[(BorrowedFd<'_>, Readiness)], limit: Duration) -> io::Result<Vec<bool>> {
-    let mut fds: Vec<_> = sockets.iter().map(|(socket, readiness)| PollFd::new(socket, readiness.flags())).collect();
+/// Waits at most `limit` until one of `sockets` has an event it is paired with,
+/// and returns the events of each. A peer that left or a failure is an event
+/// whether asked for or not. A signal ends the wait early with no events.
+pub(crate) fn wait_any_ready(sockets: &[(BorrowedFd<'_>, PollFlags)], limit: Duration) -> io::Result<Vec<PollFlags>> {
+    let mut fds: Vec<_> = sockets.iter().map(|(socket, events)| PollFd::new(socket, *events)).collect();
     match poll(&mut fds, Some(&timespec(limit))) {
-        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(fds.iter().map(|fd| !fd.revents().is_empty()).collect()),
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(fds.iter().map(PollFd::revents).collect()),
         Err(error) => Err(error.into()),
     }
 }

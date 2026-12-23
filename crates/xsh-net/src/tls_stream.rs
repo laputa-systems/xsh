@@ -265,7 +265,7 @@ impl TlsStream {
     }
 
     /// Whether every queued record reached the socket.
-    fn flush(&mut self) -> io::Result<bool> {
+    pub fn flush(&mut self) -> io::Result<bool> {
         while self.connection.wants_write() {
             match self.connection.write_tls(&mut SendOnly(&self.socket)) {
                 Ok(_) => {}

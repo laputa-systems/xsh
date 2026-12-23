@@ -321,35 +321,53 @@ impl Evaluator {
         }
         let mut listeners = Vec::new();
         for socket in sockets(2)? {
-            match shared_listener(Some(socket)).map(|listener| listener.socket()) {
-                Some(Ok(listener)) => listeners.push(listener),
-                Some(Err(_)) | None => return Ok(closed(OPERATION, span)),
-            }
+            let Some(listener) = shared_listener(Some(socket)) else {
+                return Ok(closed(OPERATION, span));
+            };
+            listeners.push(listener);
         }
         let deadline = deadline(values.get(3), OPERATION, span)?;
         let waited = self.wait_socket(deadline, span, |evaluator, slice| {
-            let mut unread = Vec::new();
-            let mut waits = Vec::with_capacity(connections.len() + listeners.len());
-            for (position, (index, readiness)) in connections.iter().enumerate() {
+            // `send_some` may have left TLS records queued, and the peer may need
+            // them before it sends anything, so the wait goes on with them.
+            let mut ready = Vec::with_capacity(connections.len() + listeners.len());
+            let mut queued = Vec::with_capacity(connections.len());
+            for (index, readiness) in &connections {
+                let connection = evaluator.connection(*index)?;
+                let flushed = connection.flush();
+                ready.push(flushed.is_err() || matches!(readiness, Readiness::Read) && connection.has_unread());
+                queued.push(matches!(flushed, Ok(false)));
+            }
+            // Copied for one slice at a time: a copy keeps the port open on macOS.
+            let ports = listeners.iter().map(|listener| listener.socket()).collect::<io::Result<Vec<_>>>()?;
+            let mut waits = Vec::with_capacity(ready.capacity());
+            for ((index, readiness), queued) in connections.iter().zip(&queued) {
                 let NetSocket::TcpConnection(connection) = evaluator.socket(*index)? else {
                     return Err(ErrorKind::NotConnected.into());
                 };
-                if matches!(readiness, Readiness::Read) && connection.has_unread() {
-                    unread.push(position);
-                }
-                waits.push((connection.socket().as_fd(), *readiness));
+                let events = if *queued { readiness.flags() | Readiness::Write.flags() } else { readiness.flags() };
+                waits.push((connection.socket().as_fd(), events));
             }
-            waits.extend(listeners.iter().map(|listener| (listener.as_fd(), Readiness::Read)));
-            let limit = if unread.is_empty() { slice } else { Duration::ZERO };
-            let mut ready = net_socket::wait_any_ready(&waits, limit)?;
-            for position in unread {
-                ready[position] = true;
+            waits.extend(ports.iter().map(|port| (port.as_fd(), Readiness::Read.flags())));
+            let limit = if ready.contains(&true) { Duration::ZERO } else { slice };
+            let events = net_socket::wait_any_ready(&waits, limit)?;
+            if listeners.iter().any(|listener| !listener.is_open()) {
+                return Err(ErrorKind::NotConnected.into());
+            }
+            ready.resize(events.len(), false);
+            queued.resize(events.len(), false);
+            for ((ready, queued), mut events) in ready.iter_mut().zip(queued).zip(events) {
+                if queued {
+                    events.remove(Readiness::Write.flags());
+                }
+                *ready |= !events.is_empty();
             }
             Ok(ready.contains(&true).then_some(ready))
         })?;
         let ready = match waited {
             Waited::Ready(ready) => ready,
             Waited::TimedOut => vec![false; connections.len() + listeners.len()],
+            Waited::Failed(_) if listeners.iter().any(|listener| !listener.is_open()) => return Ok(closed(OPERATION, span)),
             Waited::Failed(error) => return Ok(failed(OPERATION, SocketFailure::Io, error, span)),
         };
         let (readable, rest) = ready.split_at(counts[0]);

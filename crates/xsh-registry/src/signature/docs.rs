@@ -647,7 +647,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "wait_ready") => Some((
             "Waits until one of several TCP sockets can be used without waiting.",
-            "readable holds connections to receive from, writable connections to send on and listeners listeners to accept on; a connection may be in both lists. Returns as soon as any is ready, with the positions of all that are in each list. When timeout passes first, or at once with a zero timeout, the lists are empty; without timeout the call waits until one is ready. A connection whose peer has closed it or that failed counts as ready, and the next call on it says so. Ready is a hint: on TLS a received record may not be complete yet, and another worker may take a listener's connection first, so use a zero timeout for the call that follows. A closed socket, or one that another worker owns, fails with NetError.Io. A signal, cancellation or an enclosing within block ends the wait. The cost grows with the number of sockets given, not with the time spent waiting.",
+            "readable holds connections to receive from, writable connections to send on and listeners listeners to accept on; a connection may be in both lists. Returns as soon as any is ready, with the positions of all that are in each list. When timeout passes first, or at once with a zero timeout, the lists are empty; without timeout the call waits until one is ready. A connection whose peer has closed it or that failed counts as ready, and the next call on it says so. Ready is a hint: on TLS a received record may not be complete yet, and another worker may take a listener's connection first, so use a zero timeout for the call that follows. The wait also sends TLS records that send_some left queued on any connection given. A closed socket, or one that another worker owns, fails with NetError.Io, as does a listener that another worker closes during the wait. A signal, cancellation or an enclosing within block ends the wait. The cost grows with the number of sockets given, not with the time spent waiting.",
             &["net", "tcp", "readiness", "multiplex", "server"],
         )),
         ("net", "open") => Some((
@@ -3148,12 +3148,12 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("TcpConnection", "send") => Some((
             "Sends all of data on the connection.",
-            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Sending on a connection the peer has closed fails with NetError.Io.",
+            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Each call goes out at once rather than waiting to be joined with the next, so put small pieces together before sending. Sending on a connection the peer has closed fails with NetError.Io.",
             &["net", "tcp", "write"],
         )),
         ("TcpConnection", "send_some") => Some((
             "Sends the start of data and returns how many bytes were taken.",
-            "Waits until the host takes at least one byte and never for more, so a caller can keep the rest and go on with other connections. A zero timeout sends only what fits now. A call that fails with NetError.Timeout has sent nothing. On a TLS connection the session has taken the bytes that count, and the host may still have to accept their last records: later calls on the connection go on with them, and shutdown waits for them, so call it before close. Empty data returns 0 at once.",
+            "Waits until the host takes at least one byte and never for more, so a caller can keep the rest and go on with other connections. A zero timeout sends only what fits now. A call that fails with NetError.Timeout has sent nothing. On a TLS connection the session has taken the bytes that count, and the host may still have to accept their last records: later calls on the connection and net.wait_ready with it in either list go on with them, and shutdown waits for them, so call it before close. Empty data returns 0 at once.",
             &["net", "tcp", "write", "nonblocking"],
         )),
         ("TcpConnection", "shutdown") => Some((
