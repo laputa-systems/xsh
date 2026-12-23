@@ -67,12 +67,14 @@ def checkTransfer (scopes : List Scope) : Transfer → List Diagnostic
 
 inductive Flow where
   | ordinary
+  | exitScript
   | transfer (kind : Transfer)
   | seq (first next : Flow)
   | branch (literal : Option Bool) (yes no : Flow)
 
 def definitelyExits (scopes : List Scope) : Flow → Bool
   | .ordinary => false
+  | .exitScript => true
   | .transfer kind => (checkTransfer scopes kind).isEmpty
   | .seq first next => definitelyExits scopes first || definitelyExits scopes next
   | .branch (some true) yes _ => definitelyExits scopes yes
@@ -163,6 +165,9 @@ theorem cleanup_adds_return_error (outer : List Scope) :
 theorem script_return_inside_cleanup_has_both_errors :
     checkTransfer [.block, .cleanup] .returnValue =
       [.returnOutsideCallable, .deferControlFlow] := rfl
+
+theorem guard_exit_statement_has_no_fallthrough (scopes : List Scope) :
+    checkFallthrough scopes .exitScript = [] := rfl
 
 theorem guard_exit_branches (scopes : List Scope) (yes no : Flow) :
     definitelyExits scopes (.branch none yes no) =
