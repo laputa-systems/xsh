@@ -218,3 +218,77 @@ test test_a_lazy_operand_is_not_taken_for_a_parameter_read { |ctx|
   let output = test.expect(ctx, source, status: 0)
   assert output.stdout == "24 403\n"
 }
+
+pure appended(xs: List[Int], n: Int) -> List[Int] {
+  var ys = xs
+  ys += [n]
+  ys
+}
+
+error Skipped = Matched(at: Int)
+
+pure when_not(n: Int, skipped: Int) -> Result[Int, Skipped] {
+  if n == skipped { Err(.Matched(n)) } else { Ok(n) }
+}
+
+pure break_in_if() -> List[Int] {
+  var xs = [1, 2]
+  for i in range(3) { xs = appended(xs, if i == 1 { break } else { i }) }
+  xs
+}
+
+pure continue_in_if() -> List[Int] {
+  var xs = [1, 2]
+  for i in range(3) { xs = appended(xs, if i == 1 { continue } else { i }) }
+  xs
+}
+
+pure break_in_match() -> List[Int] {
+  var xs = [1, 2]
+  for i in range(3) {
+    xs = appended(xs, match i {
+      1 => { break }
+      else => i
+    })
+  }
+  xs
+}
+
+pure break_in_fallback() -> List[Int] {
+  var xs = [1, 2]
+  for i in range(3) { xs = appended(xs, when_not(i, 1) ?? { |_| break }) }
+  xs
+}
+
+pure continue_in_while() -> List[Int] {
+  var xs = [1, 2]
+  var i = 0
+  while i < 3 {
+    i += 1
+    xs = appended(xs, if i == 2 { continue } else { i })
+  }
+  xs
+}
+
+pure break_with_a_record() -> Counts {
+  var state = Counts({}, [null for _ in range(10)])
+  for n in range(4) { state = count(state, f"n{n}", if n == 2 { break } else { n }) }
+  state
+}
+
+pure compared_after_break() -> Bool {
+  var xs = [1, 2]
+  for i in range(3) { xs = appended(xs, if i == 1 { break } else { i }) }
+  xs == [1, 2, 0]
+}
+
+test test_an_argument_that_leaves_the_loop_keeps_the_state {
+  assert compared_after_break()
+  assert break_in_if() == [1, 2, 0]
+  assert continue_in_if() == [1, 2, 0, 2]
+  assert break_in_match() == [1, 2, 0]
+  assert break_in_fallback() == [1, 2, 0]
+  assert continue_in_while() == [1, 2, 1, 3]
+  let state = break_with_a_record()
+  assert total(state.by_name) == 1 and state.by_name.len() == 2 and state.cells[1] == 1
+}

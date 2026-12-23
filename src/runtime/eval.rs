@@ -1040,6 +1040,14 @@ pub(super) struct TestCall {
     pub args: RecordMap,
 }
 
+/// One native test's mocks and calls, in host-call interception order.
+#[cfg(feature = "native-tests")]
+#[derive(Default)]
+struct TestHostEffects {
+    mocks: FxHashMap<String, Vec<TestMock>>,
+    calls: Vec<TestCall>,
+}
+
 macro_rules! build_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -4047,9 +4055,7 @@ pub struct Evaluator {
     // Suspended process cursors keep signal checkpoints active between pulls.
     live_process_streams: usize,
     #[cfg(feature = "native-tests")]
-    pub(super) test_mocks: FxHashMap<String, Vec<TestMock>>,
-    #[cfg(feature = "native-tests")]
-    pub(super) test_calls: Vec<TestCall>,
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
     #[cfg(feature = "native-tests")]
     pub(super) native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
@@ -4117,11 +4123,54 @@ struct CoverageSpan {
     match_keys: BTreeMap<String, u64>,
 }
 
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct CoverageTraceSite {
+    kind: u8,
+    api_id: Option<String>,
+    name: Option<String>,
+    source_span: Option<Span>,
+    definition_span: Option<Span>,
+}
+
+impl CoverageTraceSite {
+    fn of(event: &TraceEvent) -> Self {
+        Self {
+            kind: event.kind as u8,
+            api_id: event.api_id.clone(),
+            name: event.name.clone(),
+            source_span: event.source_span,
+            definition_span: event.definition_span,
+        }
+    }
+
+    fn into_event(self, event_id: u64, count: u64) -> TraceEvent {
+        let mut event = TraceEvent::new(
+            event_id,
+            TraceKind::ALL[usize::from(self.kind)],
+        )
+        .with_payload(TracePayload::Coverage { count, outcome: None });
+        if let Some(span) = self.source_span {
+            event = event.with_span(span);
+        }
+        if let Some(span) = self.definition_span {
+            event = event.with_definition_span(span);
+        }
+        if let Some(name) = self.name {
+            event = event.with_name(name);
+        }
+        if let Some(api_id) = self.api_id {
+            event = event.with_api_id(api_id);
+        }
+        event
+    }
+}
+
 struct CoverageData {
     sources: SourceMap,
     source_ids: FxHashMap<usize, SourceId>,
     source_snapshots: Vec<SourceMap>,
     hits: BTreeMap<Span, CoverageSpan>,
+    trace_sites: BTreeMap<CoverageTraceSite, u64>,
 }
 
 impl CoverageSpan {
@@ -4162,6 +4211,7 @@ struct CoverageLocal {
     index: FxHashMap<Span, u32>,
     recent: [Option<(Span, u32)>; 4],
     spans: Vec<(Span, LocalCoverageSpan)>,
+    trace_sites: FxHashMap<CoverageTraceSite, u64>,
 }
 
 /// A span's counts in one handle. Boolean and loop decisions, the counts
@@ -4216,16 +4266,22 @@ impl CoverageCounts {
     }
 
     fn flush(&self) {
-        let spans = {
+        let (spans, trace_sites) = {
             let mut local = self.local.borrow_mut();
             local.index.clear();
             local.recent = Default::default();
-            std::mem::take(&mut local.spans)
+            (
+                std::mem::take(&mut local.spans),
+                std::mem::take(&mut local.trace_sites),
+            )
         };
-        if spans.is_empty() { return; }
+        if spans.is_empty() && trace_sites.is_empty() { return; }
         let mut data = self.lock();
         for (span, counts) in spans {
             data.hits.entry(span).or_default().merge(counts.into_counts());
+        }
+        for (site, count) in trace_sites {
+            *data.trace_sites.entry(site).or_default() += count;
         }
     }
 }
@@ -4336,6 +4392,8 @@ struct LoweredSharedState {
     #[cfg(feature = "native-tests")]
     native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
+    #[cfg(feature = "native-tests")]
     test_temp_counter: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "native-tests")]
     linux_fake: Option<Arc<LinuxFake>>,
@@ -4412,6 +4470,7 @@ impl PreparedTestProgram {
                 };
                 let mut evaluator = Evaluator::new_lowered_worker(shared);
                 evaluator.test_temp_counter = Arc::default();
+                evaluator.test_host_effects = Some(Arc::default());
                 evaluator.route_witness_sink = route_witness_sink;
                 evaluator.route_witness_invocation = route_witness_invocation;
                 evaluator.force_frames |= force_frames;
@@ -4713,9 +4772,7 @@ impl Evaluator {
             route_witness_invocation: None,
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: None,
             #[cfg(feature = "native-tests")]
             native_test_host: None,
             #[cfg(feature = "native-tests")]
@@ -4935,7 +4992,7 @@ impl Evaluator {
     }
 
     pub fn with_coverage(mut self) -> Self {
-        self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() }))));
+        self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new(), trace_sites: BTreeMap::new() }))));
         self
     }
 
@@ -4984,6 +5041,10 @@ impl Evaluator {
                     .with_payload(TracePayload::Coverage { count, outcome });
                 self.trace_events.push(event);
             }
+            for (site, count) in std::mem::take(&mut coverage.trace_sites) {
+                let event_id = next_event_id(&self.trace_events);
+                self.trace_events.push(site.into_event(event_id, count));
+            }
         }
         std::mem::take(&mut self.trace_events)
     }
@@ -4994,6 +5055,11 @@ impl Evaluator {
     }
 
     fn record_trace_event(&mut self, event: TraceEvent) {
+        if let Some(coverage) = &self.coverage {
+            let site = CoverageTraceSite::of(&event);
+            *coverage.local.borrow_mut().trace_sites.entry(site).or_default() += 1;
+            return;
+        }
         if self.trace_limit.is_some_and(|limit| self.trace_events.len() >= limit) {
             self.trace_dropped_events += 1;
         } else {
@@ -5080,6 +5146,17 @@ impl Evaluator {
     }
 
     fn lowered_shared_state(&self) -> Arc<LoweredSharedState> {
+        // Prepared test and module snapshots outlive a single invocation.
+        self.snapshot_lowered_state(false)
+    }
+
+    fn lowered_worker_state(&self) -> Arc<LoweredSharedState> {
+        self.snapshot_lowered_state(true)
+    }
+
+    fn snapshot_lowered_state(&self, for_worker: bool) -> Arc<LoweredSharedState> {
+        #[cfg(not(feature = "native-tests"))]
+        let _ = for_worker;
         Arc::new(LoweredSharedState {
             par_map_depth: self.par_map_depth(),
             waits_outlive_primary: self.waits_outlive_primary(),
@@ -5112,6 +5189,8 @@ impl Evaluator {
             route_witness_invocation: self.route_witness_invocation.clone(),
             #[cfg(feature = "native-tests")]
             native_test_host: self.native_test_host.clone(),
+            #[cfg(feature = "native-tests")]
+            test_host_effects: if for_worker { self.test_host_effects.clone() } else { None },
             #[cfg(feature = "native-tests")]
             test_temp_counter: Arc::clone(&self.test_temp_counter),
             #[cfg(feature = "native-tests")]
@@ -5235,9 +5314,7 @@ impl Evaluator {
             route_witness_invocation: shared.route_witness_invocation.clone(),
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: shared.test_host_effects.clone(),
             #[cfg(feature = "native-tests")]
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
@@ -7433,6 +7510,7 @@ impl Evaluator {
         ctx: Value,
     ) -> TestEvalOutput {
         self.capture_process_output = true;
+        self.test_host_effects = Some(Arc::default());
         let symbols = program.symbol_owner().clone();
         run_eval(move || {
             symbols.with_current(|| self.eval_test_inner(program, source_id, test_name, ctx))
@@ -11460,5 +11538,83 @@ mod capture_transfer_tests {
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
         assert!(!evaluator.host_capabilities.contains_key(&0));
         assert!(!evaluator.owned_scope_counts.contains_key(&child_scope));
+    }
+}
+
+#[cfg(test)]
+mod coverage_trace_aggregation_tests {
+    use super::*;
+
+    #[test]
+    fn coverage_aggregates_call_events_by_site() {
+        run_eval(|| {
+            let source = "pure bump(value: Int) -> Int { value + 1 }\n\
+var total = 0\n\
+let data = b\"01234567\"\n\
+for i in range(300) {\n\
+  total += bytes.unpack_be(data.slice(0, 8), 4)?\n\
+  total += bump(i)\n\
+  let label = f\"{i}\"\n\
+  total += label.byte_len()\n\
+}\n\
+let paired = [1, 2, 3] |> par-map(jobs: 2) { |n| bump(n) }\n\
+assert paired == [2, 3, 4]\n\
+assert total > 0\n";
+            let mut sources = crate::source::SourceMap::new();
+            let source_id = sources.add_file("coverage-aggregation.xsh", source);
+            let parsed = crate::syntax::parser::Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let declarations = crate::sema::check::Checker::check_compact_declarations(
+                &parsed.arena,
+                &sources,
+                source_id,
+            );
+            assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+            let program = Arc::new(
+                FullBuilder::build_compact(
+                    &parsed.arena,
+                    &declarations,
+                    source,
+                    Arc::new(sources.clone()),
+                    source_id,
+                )
+                .expect("coverage fixture passes IR verification"),
+            );
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources)
+                .with_tracing()
+                .with_coverage();
+            evaluator.install_compact_runtime_declarations(&declarations);
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            for step in 0..program.driver_step_count().unwrap() {
+                evaluator
+                    .eval_indexed_driver_step(step, Span::at(source_id, 0))
+                    .expect("driver step")
+                    .expect("driver step evaluates");
+            }
+            let events = evaluator.take_trace_events();
+            let trace_sites = events
+                .iter()
+                .filter(|event| !matches!(event.payload, TracePayload::Coverage { .. }))
+                .count();
+            assert!(
+                trace_sites <= 64,
+                "coverage retained {trace_sites} trace events for 300 loop iterations"
+            );
+            assert!(events.iter().any(|event| event.kind == TraceKind::PureEnter));
+            let label_hits: u64 = events
+                .iter()
+                .filter_map(|event| {
+                    if event.kind != TraceKind::CoverageStatement {
+                        return None;
+                    }
+                    let TracePayload::Coverage { count, outcome: None } = &event.payload else {
+                        return None;
+                    };
+                    let text = evaluator.sources.span_text(event.source_span?)?;
+                    (text.trim() == "let label = f\"{i}\"").then_some(*count)
+                })
+                .sum();
+            assert_eq!(label_hits, 300);
+        });
     }
 }

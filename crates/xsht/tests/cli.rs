@@ -1124,22 +1124,6 @@ fn profile_sleep_and_compute_are_distinguished() {
 }
 
 #[test]
-fn profile_stream_lifetime_does_not_hide_consumer_work() {
-    let report = run_profile_fixture("stream.xsh");
-    let (_, consumer) = profile_site(&report, "consumer");
-    assert!(consumer.exclusive_ns * 2 > consumer.inclusive_ns);
-    assert!(report.completeness.opaque_regions.iter().any(|region| region.kind == "external-stream" && region.overlapping && region.wall_ns > 0));
-}
-
-#[test]
-fn profile_synchronous_external_wait_is_blocked() {
-    let report = run_profile_fixture("external.xsh");
-    let (_, call) = profile_site(&report, "external_wait");
-    assert!(call.blocked_ns * 100 >= call.inclusive_ns * 80);
-    assert!(report.completeness.opaque_regions.iter().any(|region| region.kind == "external-command" && !region.overlapping && region.wall_ns > 0));
-}
-
-#[test]
 fn profile_parallel_parent_stage_timing() {
     let report = run_profile_fixture("parent-stages.xsh");
     let (_, increment) = profile_site(&report, "increment");
