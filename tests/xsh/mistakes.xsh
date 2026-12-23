@@ -679,6 +679,38 @@ print ${entry.nmae}
       fix: "",
     },
     {
+      name: "destructured_field_typo",
+      source: r"""let entry = {name: "a", size: 1}
+let {nmae, size} = entry
+print ${nmae} ${size}
+""",
+      code: "check.destructure-field",
+      cause: "did you mean `name`?",
+      fix: "",
+    },
+    {
+      name: "map_entry_named_by_the_loop",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, count} in counts {
+  print ${address} ${count}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address, value: count`",
+    },
+    {
+      name: "map_entry_with_one_field_renamed",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, value} in counts {
+  print ${address} ${value}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address`",
+    },
+    {
       name: "module_function_typo",
       source: r"""let here = fs.cwdd()?
 print $here
