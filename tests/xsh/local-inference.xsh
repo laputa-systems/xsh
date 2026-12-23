@@ -1319,3 +1319,41 @@ test literal_empty_list_queries_keep_specific_errors { |ctx|
     assert !("check.local-inference" in output.stderr), output.stderr
   }
 }
+
+
+test script_loop_items_name_the_missing_empty_list_type { |ctx|
+  for source in [
+    r"""for row in [[]] { print f"{row.len()}" }
+""",
+    r"""for row in [[], []] { let alias = row; print f"{alias.is_empty()}" }
+""",
+    r"""if true { for row in [[]] { print f"{row.join(",")}" } }
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "no unique concrete type is established for this initializer" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert ! ("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
+test script_loop_items_preserve_typed_shadowed_and_inert_values { |ctx|
+  let output = test.expect(ctx, r"""let typed: List[List[Int]] = [[], [1]]
+for row in typed { print f"{row.len()}" }
+for row in [[]] { let _ = row; print "inert" }
+for row in [[]] { let row = [1, 2, 3]; print f"{row.len()}" }
+for row in [] { print "unreachable" }
+if true {
+  let inferred = [[], [1]]
+  print f"{inferred[0].len()}:{inferred[1].len()}"
+}
+""", status: 0)?
+  assert output.stdout == "0\n1\ninert\n3\n0:1\n", output.stdout
+  assert output.stderr == ""
+
+  let invalid = test.expect(ctx, r"""for row in [[]] { print f"{row.join(13)}" }
+""", status: 2)?
+  assert "check.type-mismatch" in invalid.stderr, invalid.stderr
+  assert ! ("check.local-inference" in invalid.stderr), invalid.stderr
+}
