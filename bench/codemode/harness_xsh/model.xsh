@@ -480,6 +480,7 @@ export pure muse_reply_from(stdout: Str, stderr: Str, exit: Int?, wall: Float) -
 export type MuseCaller = {muse: Str, config_home: Path}
 
 ## The run's own config directory for muse: links to the login in `user`, and none of the user's rules, skills or settings.
+## The result is absolute, because each call runs in its own room.
 export proc muse_config_home(user: Path, directory: Path) [fs, error] -> Result[Path, Error] {
   let own = fp"{directory}/muse"
   own.mkdir()
@@ -493,7 +494,7 @@ export proc muse_config_home(user: Path, directory: Path) [fs, error] -> Result[
       link.symlink(to: fp"{user}/{name}")
     }
   }
-  Ok(directory)
+  Ok(path.absolute(directory)?)
 }
 
 ## The argv of one muse-ember call: the system prompt replaces muse's base instructions, the prompt is read from a file.
