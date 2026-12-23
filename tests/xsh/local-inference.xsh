@@ -1305,6 +1305,55 @@ test nested_empty_list_does_not_supply_a_contract_for_an_unproved_field { |ctx|
   }
 }
 
+test top_level_empty_list_sibling_preserves_the_typed_list { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""let row = {inert: [[]], typed: [1]}
+print f"{row.typed.len()}"
+if true {
+  let row = {inert: [], typed: ["inner", "second"]}
+  print f"{row.typed.join(",")}"
+}
+if true { print f"{row.typed.len()}" }
+let last = {typed: ["shadowed"], ...{typed: [1, 2, 3]}, inert: []}
+print f"{last.typed.len()}"
+var changed = {inert: [], typed: [1]}
+changed = {inert: [], typed: [1, 2]}
+print f"{changed.typed.len()}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "1\ninner,second\n1\n3\n2\n", output.stdout
+  assert output.stderr == "", output.stderr
+}
+
+test top_level_empty_list_sibling_preserves_diagnostics { |ctx|
+  for item in [
+    {
+      source: r"""let row = {inert: [], typed: [1]}
+print f"{row.inert.len()}"
+""",
+      code: "check.local-inference",
+    },
+    {
+      source: r"""let row = {typed: [1], ...{typed: ["new"]}, inert: []}
+let _: List[Int] = row.typed
+""",
+      code: "check.type-mismatch",
+    },
+    {
+      source: r"""let row = {inert: [], typed: [1]}
+row = {inert: [], typed: [1, 2]}
+""",
+      code: "check.assign-let",
+    },
+  ] {
+    let output = test.expect(ctx, item.source, status: 2)?
+    assert item.code in output.stderr, output.stderr
+    assert ! ("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
 test literal_empty_list_queries_keep_specific_errors { |ctx|
   for item in [
     {source: r"""if true { [].len(); print "unused" }
