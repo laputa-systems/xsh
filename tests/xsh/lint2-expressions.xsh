@@ -237,6 +237,28 @@ test test_fmt_enum_comments_stay_with_their_variants { |ctx|
   assert declaration in text, text
 }
 
+test test_fmt_record_type_comments_stay_with_their_fields { |ctx|
+  let declaration = "export type Host = {\n  # as the resolver sees it\n  name: Str,\n  port: Int, # café\n  # last\n}"
+  let file = script(ctx, declaration + "\ntype Pair = {a: Int, b: Int} # both\n")?
+  assert_formats_stably(file)
+  let text = file.read_text()?
+  assert declaration in text, text
+  assert "type Pair = {a: Int, b: Int} # both" in text, text
+}
+
+test test_fmt_keeps_one_space_before_a_comment_after_an_authored_declaration { |ctx|
+  for declaration in [
+    "type Host = {\n  # inside\n  name: Str,\n}",
+    "enum Choice {\n  # inside\n  Empty,\n}",
+    "error Lookup =\n  # inside\n  Missing(name: Str)",
+  ] {
+    let file = script(ctx, declaration + " # after\n")?
+    assert_formats_stably(file)
+    let text = file.read_text()?
+    assert declaration + " # after\n" in text, text
+  }
+}
+
 # The tail of a function whose return type is inferred is the function's
 # value: the bare call there would return what the binding drops, so the
 # helper would stop being a `Unit` procedure, and writing `return` after the

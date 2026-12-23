@@ -1045,29 +1045,15 @@ impl<'a> Writer<'a> {
     ) {
         use xsh::frontend::syntax::arena::ArenaTypeDefBody;
         let def = self.arena.type_def(def_id).clone();
-        if matches!(def.body, ArenaTypeDefBody::TagUnion(_))
-            && self.comments[self.next_comment..]
+        if matches!(
+            def.body,
+            ArenaTypeDefBody::TagUnion(_) | ArenaTypeDefBody::RecordSchema(_)
+        ) && self.comments[self.next_comment..]
                 .iter()
                 .any(|comment| span.range().contains(&comment.span.start()))
         {
-            // Keep variant and payload comments at their authored positions.
-            let raw = self
-                .source
-                .get(span.range())
-                .unwrap_or("")
-                .trim_end_matches(['\n', '\r']);
-            output.push_str(
-                raw.strip_prefix("export")
-                    .map(str::trim_start)
-                    .unwrap_or(raw),
-            );
-            while self
-                .comments
-                .get(self.next_comment)
-                .is_some_and(|comment| comment.span.start() < span.end())
-            {
-                self.next_comment += 1;
-            }
+            // Keep variant, payload and field comments at their authored positions.
+            self.write_authored_declaration(span, output);
             return;
         }
         if def.nominal {
@@ -1171,6 +1157,24 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A declaration as written, without its `export` prefix or the layout
+    /// after it: the caller writes both.
+    fn write_authored_declaration(&mut self, span: Span, output: &mut String) {
+        let raw = self.source.get(span.range()).unwrap_or("").trim_end();
+        output.push_str(
+            raw.strip_prefix("export")
+                .map(str::trim_start)
+                .unwrap_or(raw),
+        );
+        while self
+            .comments
+            .get(self.next_comment)
+            .is_some_and(|comment| comment.span.start() < span.end())
+        {
+            self.next_comment += 1;
+        }
+    }
+
     /// An error family on one line while that fits, and otherwise with one
     /// variant per line, each but the last ending in `|`.
     fn write_error_def(
@@ -1182,11 +1186,6 @@ impl<'a> Writer<'a> {
     ) {
         let def = self.arena.error_def(def_id).clone();
         let variants = self.arena.error_variants(def.variants).to_vec();
-        let raw = self
-            .source
-            .get(span.range())
-            .unwrap_or("")
-            .trim_end_matches(['\n', '\r']);
         let body_end = variants
             .last()
             .map_or(span.start(), |variant| self.arena.span(variant.span).end());
@@ -1195,18 +1194,7 @@ impl<'a> Writer<'a> {
             .any(|comment| comment.span.start() >= span.start() && comment.span.start() < body_end)
         {
             // Keep variant comments at their authored positions.
-            output.push_str(
-                raw.strip_prefix("export")
-                    .map(str::trim_start)
-                    .unwrap_or(raw),
-            );
-            while self
-                .comments
-                .get(self.next_comment)
-                .is_some_and(|comment| comment.span.start() < span.end())
-            {
-                self.next_comment += 1;
-            }
+            self.write_authored_declaration(span, output);
             return;
         }
         let mut parts = Vec::with_capacity(variants.len());

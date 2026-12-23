@@ -591,7 +591,7 @@ impl<'a> Parser<'a> {
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<crate::syntax::arena::ArenaRange> {
         self.bump();
-        self.skip_newlines();
+        self.skip_line_breaks();
         let mut fields = Vec::new();
         while !self.at(TokenKindMatch::RBrace) && !self.at(TokenKindMatch::Eof) {
             if !fields.is_empty() && fields.len() & 255 == 0
@@ -610,11 +610,11 @@ impl<'a> Parser<'a> {
             };
             let span = self.span(start, self.previous_end());
             fields.push(arena.build_schema_field(name, ty_id, default, span));
-            self.skip_newlines();
+            self.skip_line_breaks();
             if self.consume(TokenKindMatch::Comma).is_none() {
                 break;
             }
-            self.skip_newlines();
+            self.skip_line_breaks();
         }
         self.expect(TokenKindMatch::RBrace, "expected `}` after schema");
         Some(arena.push_schema_field_range(fields))
