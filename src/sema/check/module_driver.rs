@@ -1580,11 +1580,11 @@ export pure check(payload) -> Result[Int, Failure] {
 
     #[test]
     fn one_shot_entry_checks_keep_only_imports_without_losing_published_facts() {
-        let workspace = typing_workspace_with_module(&[
-            "use shared\nreveal_type(shared.bump(1))\n",
-            "use shared\nlet _ = shared.bump(\"bad\")\n",
+        let workspace = typing_workspace(&[
+            "use shared\nlet result: Int = shared.identity(1)\nreveal_type(result)\n",
+            "use shared\nlet _ = shared.false_value(1)\n",
             "use shared\nproc main(...argv: List[Bytes]) {}\n",
-        ], "##! Shared dependency.\n## Increment a number.\nexport pure bump(n: Int) -> Int { n + 1 }\n");
+        ]);
         let _symbols = workspace.program.symbol_owner().enter();
         let options = CheckOptions::for_check_cli();
         let legacy = CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
@@ -1593,11 +1593,12 @@ export pure check(payload) -> Result[Int, Failure] {
             .collect::<Vec<_>>();
         assert!(expected[0].diagnostics.is_empty(), "{:?}", expected[0].diagnostics);
         assert!(!expected[0].reveal_types.is_empty(), "the valid control includes a reveal");
-        assert!(!expected[1].diagnostics.is_empty(), "the invalid control includes a diagnostic");
+        assert!(expected[1].diagnostics.iter().any(|diagnostic| diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckArity)), "{:?}", expected[1].diagnostics);
         assert!(expected[2].diagnostics.is_empty(), "{:?}", expected[2].diagnostics);
         ENTRY_CHECKS.with(|checks| checks.set(0));
         USER_MODULE_CHECKS.with(|checks| checks.set(0));
 
+        let mut module_checks = 0;
         for (index, (&(root, source), expected)) in workspace.roots.iter().zip(&expected).enumerate() {
             let view = session.view_for_root(root, source);
             let actual = session.check_view_once(&view, options);
@@ -1607,7 +1608,16 @@ export pure check(payload) -> Result[Int, Failure] {
                 let records = session.records.lock().unwrap();
                 assert_eq!(records.len(), if index < 2 { 1 } else { 2 });
                 assert!(records.values().all(|record| record.source_id() == workspace.module_source));
+                assert_eq!(records.values().filter(|record| record.args_domain() == ArgsDomain::Str).count(), 1);
+                assert_eq!(records.values().filter(|record| record.args_domain() == ArgsDomain::Bytes).count(), usize::from(index == 2));
             }
+            let checked = USER_MODULE_CHECKS.with(std::cell::Cell::get);
+            if index == 1 {
+                assert_eq!(checked, module_checks, "the second entry reuses the Str record");
+            } else {
+                assert!(checked > module_checks, "each argument domain checks the module on first use");
+            }
+            module_checks = checked;
             if index == 0 {
                 let lowering = crate::runtime::eval::Evaluator::compact_lowerability_diagnostics_with_view(
                     &view,
@@ -1621,7 +1631,6 @@ export pure check(payload) -> Result[Int, Failure] {
             }
         }
         assert_eq!(ENTRY_CHECKS.with(std::cell::Cell::get), 3);
-        assert_eq!(USER_MODULE_CHECKS.with(std::cell::Cell::get), 2);
 
         let (root, source) = workspace.roots[0];
         let view = session.view_for_root(root, source);
@@ -1633,7 +1642,55 @@ export pure check(payload) -> Result[Int, Failure] {
         assert!(Arc::ptr_eq(&saved, &persistent()));
         assert_same_facts(&session.check_view(&view, options), &expected[0]);
         assert_eq!(ENTRY_CHECKS.with(std::cell::Cell::get), 5, "persistent checks still reuse the root");
-        assert_eq!(USER_MODULE_CHECKS.with(std::cell::Cell::get), 2, "both argument domains still reuse imports");
+        assert_eq!(USER_MODULE_CHECKS.with(std::cell::Cell::get), module_checks, "persistent and one-shot rechecks both reuse imports");
+    }
+
+    #[test]
+    fn one_shot_entries_publish_generic_constructor_facts_in_either_order() {
+        // Reuse the imported Box fixture from sema_bundle_view, with two
+        // entry-owned instances that differ from the module's own Box[Int].
+        let module_text = "##! Generic models.\n## Generic box.\nexport type Box[T] = {value: T}\n## Build one box.\nexport pure make() -> Box[Int] { let module_values = [\"module\"]; Box(value: 7) }\n";
+        let workspace = typing_workspace_with_module(&[
+            "use shared\nconst root_text: shared.Box[Str] = {value: \"root\"}\nlet result = shared.make()\nprint f\"{root_text.value}:{result.value}\"\n",
+            "use shared\nconst root_flag: shared.Box[Bool] = {value: true}\nlet result = shared.make()\nprint f\"{root_flag.value}:{result.value}\"\n",
+        ], module_text);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let options = CheckOptions::for_check_cli();
+        let new_session = || CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
+        let expected = {
+            let legacy = new_session();
+            workspace.roots.iter().map(|&(root, source)| legacy.check(root, source, options)).collect::<Vec<_>>()
+        };
+        let has_imported_constructor = |output: &CheckOutput| {
+            output.resolved_type_expressions.instantiations.iter().any(|(span, instance)| {
+                span.source_id == workspace.module_source
+                    && module_text.get(span.start()..span.end()) == Some("Box(value: 7)")
+                    && instance.expressions.values().any(|ty| ty == &Type::Int)
+            })
+        };
+
+        for order in [[0, 1], [1, 0]] {
+            let actual = {
+                let one_shot = new_session();
+                let outputs = order.map(|index| {
+                    let (root, source) = workspace.roots[index];
+                    one_shot.check_view_once(&one_shot.view_for_root(root, source), options)
+                });
+                assert_eq!(one_shot.records.lock().unwrap().len(), 1, "only the shared Str module is cached");
+                outputs
+            };
+            for (index, actual) in order.into_iter().zip(actual) {
+                assert!(actual.diagnostics.is_empty(), "{:?}", actual.diagnostics);
+                assert_same_facts(&actual, &expected[index]);
+                assert!(has_imported_constructor(&actual), "module callable constructor facts survive entry retirement");
+                assert_eq!(actual.record_constructor_instances, expected[index].record_constructor_instances);
+                let actual_instances = actual.checked_declarations.record_constructors.instance_facts_for_test();
+                let expected_instances = expected[index].checked_declarations.record_constructors.instance_facts_for_test();
+                let root_argument = if index == 0 { Type::Str } else { Type::Bool };
+                assert!(actual_instances.iter().any(|(_, args, _)| args.as_slice() == [root_argument.clone()]), "{actual_instances:?}");
+                assert_eq!(actual_instances, expected_instances);
+            }
+        }
     }
 
     #[test]
