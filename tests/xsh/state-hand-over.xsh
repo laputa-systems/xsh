@@ -225,10 +225,10 @@ pure appended(xs: List[Int], n: Int) -> List[Int] {
   ys
 }
 
-error Skipped = Matched(message: Str)
+error Skipped = Matched(at: Int)
 
 pure when_not(n: Int, skipped: Int) -> Result[Int, Skipped] {
-  if n == skipped { Err(Skipped.Matched("skipped")) } else { Ok(n) }
+  if n == skipped { Err(.Matched(n)) } else { Ok(n) }
 }
 
 pure break_in_if() -> List[Int] {
