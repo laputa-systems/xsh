@@ -68,10 +68,11 @@ impl InlineExpr {
     }
 }
 
-/// Module calls that only turn numbers, text and bytes into each other. They
-/// call nothing back and read no binding, so they can run where a value is due.
-fn converts_bytes(op: RuntimeOp) -> bool {
-    matches!(op, RuntimeOp::BytesConcat | RuntimeOp::BytesFromInts | RuntimeOp::BytesFromText
+/// Module calls that only turn numbers, text and bytes into each other or name
+/// a failure. They call nothing back and read no binding, so they can run where
+/// a value is due.
+fn converts_values(op: RuntimeOp) -> bool {
+    matches!(op, RuntimeOp::ErrorFailure | RuntimeOp::BytesConcat | RuntimeOp::BytesFromInts | RuntimeOp::BytesFromText
         | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackFloat | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackSigned
         | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackFloat | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackSigned)
 }
@@ -91,7 +92,7 @@ impl FullExecution<'_> {
 
     #[cold]
     fn learn_inline_expr(&self, instruction: u32, site: &AtomicU8) -> InlineExpr {
-        let proof = self.prove_inline_expr(instruction, MAX_INLINE_DEPTH).unwrap_or_else(|| {
+        let proof = self.prove_inline_expr(instruction, MAX_INLINE_DEPTH, true).unwrap_or_else(|| {
             InlineExpr(match self.call_runs_on_frames(instruction) {
                 true if self.calls_leaf(instruction) => LEAF_CALL,
                 true => FRAME_CALL,
@@ -102,7 +103,17 @@ impl FullExecution<'_> {
         proof
     }
 
-    fn prove_inline_expr(&self, instruction: u32, remaining: u8) -> Option<InlineExpr> {
+    /// Whether `instruction` runs inline in any scalar context without a call
+    /// that needs a frame and without asking about the script's arguments. A
+    /// leaf body asks this of its own rows, so the answer never depends on
+    /// which other bodies are leaves.
+    pub(super) fn stands_alone(&self, instruction: u32) -> bool {
+        self.prove_inline_expr(instruction, MAX_INLINE_DEPTH, false)
+            .is_some_and(|proof| proof.0 >> SCRIPT_ARGUMENT_WORD_SHIFT == 0)
+    }
+
+    /// `leaves` admits one call to a leaf inside the tree.
+    fn prove_inline_expr(&self, instruction: u32, remaining: u8, leaves: bool) -> Option<InlineExpr> {
         let (tag, payload) = self.instruction_id(instruction).ok()?;
         let program = self.program();
         if program.has_scheme_callable_values() && program.scheme_callable_expression(instruction).ok()?.is_some() {
@@ -130,9 +141,9 @@ impl FullExecution<'_> {
         let remaining = remaining.checked_sub(1)?;
         let mut proof = InlineExpr(0);
         let mut child = |id| {
-            match self.prove_inline_expr(id, remaining) {
+            match self.prove_inline_expr(id, remaining, leaves) {
                 Some(operand) => proof.include(operand),
-                None if self.is_nested_leaf(id) => proof.include(InlineExpr(NESTED_LEAF)),
+                None if leaves && self.is_nested_leaf(id) => proof.include(InlineExpr(NESTED_LEAF)),
                 None => None,
             }
         };
@@ -176,10 +187,14 @@ impl FullExecution<'_> {
                 }
                 false
             }
-            ExprView::ModuleCall { op, args, .. } if converts_bytes(op) => {
+            ExprView::ModuleCall { op, args, .. } if converts_values(op) => {
                 for arg in args {
                     if let Some(arg) = arg.ok()? { child(arg.raw())?; }
                 }
+                false
+            }
+            ExprView::Ok(value) | ExprView::Err { value, cause: None } => {
+                child(value.raw())?;
                 false
             }
             // `?` on a call that needs a frame is a call site of its own.
@@ -250,7 +265,7 @@ impl FullExecution<'_> {
             Err(_) => return false,
         };
         self.static_call(call).is_ok_and(|site| site.arguments.iter().all(|argument| match argument {
-            StaticArgument::Expression { instruction, .. } => self.prove_inline_expr(*instruction, 1).is_some(),
+            StaticArgument::Expression { instruction, .. } => self.prove_inline_expr(*instruction, 1, true).is_some(),
             _ => true,
         }))
     }

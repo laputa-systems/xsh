@@ -126,7 +126,7 @@ impl FullExecution<'_> {
         match store.tags.get(instruction as usize) {
             Some(FullTag::ExprTry) => store.payload(store.data[instruction as usize].range()).ok()
                 .and_then(|words| words.first())
-                .is_some_and(|&operand| self.inline_expr(operand).runs_on_frames()),
+                .is_some_and(|&operand| self.call_runs_on_frames(operand)),
             Some(FullTag::ExprDirectPureCall) => self.scalar_call(instruction).is_none(),
             Some(tag) => tag.is_static_call(),
             None => false,

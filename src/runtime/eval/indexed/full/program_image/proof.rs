@@ -14,7 +14,7 @@ const PROOF_MAGIC: &[u8; 8] = b"XSHPRF01";
 
 image_unit_enums! {
     OperandMode { InPlace, Atom, Lazy }
-    CallStore { Let, Assign, AssignInt }
+    CallStore { Let, Assign, AssignInt, Return }
     crate::runtime::eval::LoweredStrPredicate { StartsWith, EndsWith }
 }
 
