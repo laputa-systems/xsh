@@ -91,34 +91,34 @@ proc assert_cancellation_stops_child(ctx: TestContext, name: Str, form: Str) [fs
 }
 
 test test_foreground_cancellation_stops_a_regrouped_child { |ctx|
-  assert_cancellation_stops_child(ctx, "foreground", r"run $xsh $producer -- $mode $behavior $ready $survived")?
+  assert_cancellation_stops_child(ctx, "foreground", r"run $xsh $producer -- $mode $behavior $ready $survived")
 }
 
 test test_pipeline_cancellation_stops_a_regrouped_first_stage { |ctx|
-  assert_cancellation_stops_child(ctx, "pipeline-first", r"run $xsh $producer -- $mode $behavior $ready $survived | run cat")?
+  assert_cancellation_stops_child(ctx, "pipeline-first", r"run $xsh $producer -- $mode $behavior $ready $survived | run cat")
 }
 
 test test_pipeline_cancellation_stops_a_regrouped_last_stage { |ctx|
-  assert_cancellation_stops_child(ctx, "pipeline-last", r"run sleep 5 | run $xsh $producer -- $mode $behavior $ready $survived")?
+  assert_cancellation_stops_child(ctx, "pipeline-last", r"run sleep 5 | run $xsh $producer -- $mode $behavior $ready $survived")
 }
 
 test test_pipeline_capture_cancellation_stops_a_regrouped_child { |ctx|
   assert_cancellation_stops_child(ctx, "pipeline-capture", r"""let output = run.text $xsh $producer -- $mode $behavior $ready $survived | run cat
-print $output""")?
+print $output""")
 }
 
 test test_stream_cancellation_stops_a_regrouped_child { |ctx|
-  assert_cancellation_stops_child(ctx, "stream", r"for row in run.stream --text $xsh $producer -- $mode $behavior $ready $survived { print $row }")?
+  assert_cancellation_stops_child(ctx, "stream", r"for row in run.stream --text $xsh $producer -- $mode $behavior $ready $survived { print $row }")
 }
 
 test test_timed_capture_cancellation_stops_a_regrouped_child { |ctx|
   assert_cancellation_stops_child(ctx, "timed-capture", r"""let output = run.text --timeout=10s $xsh $producer -- $mode $behavior $ready $survived
-print $output""")?
+print $output""")
 }
 
 test test_capture_cancellation_stops_a_regrouped_child { |ctx|
   assert_cancellation_stops_child(ctx, "capture", r"""let output = run.text $xsh $producer -- $mode $behavior $ready $survived
-print $output""")?
+print $output""")
 }
 
 test test_managed_wait_after_restoring_sigchld { |ctx|
