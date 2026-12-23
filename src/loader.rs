@@ -1917,7 +1917,8 @@ pub fn offer_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap
 }
 
 /// What `use namespace` would supply to `file`: nothing when the file already
-/// declares that name or imports that module, or when the module does not load.
+/// declares that name or imports that module, or when the module does not load
+/// or imports `file` itself.
 fn missing_import_exports(file: &SourceFile, namespace: &str, module_roots: &[PathBuf]) -> BTreeSet<String> {
     SymbolOwner::new().with_current(|| {
         let namespace = Name::intern(namespace);
@@ -1927,26 +1928,44 @@ fn missing_import_exports(file: &SourceFile, namespace: &str, module_roots: &[Pa
                 let import = program.arena.use_stmt(import);
                 import.alias == Some(namespace) || program.arena.names(import.path).last() == Some(namespace)
             }
-            ArenaStmtKind::Export(inner) => declared_name(&program, inner) == Some(namespace),
-            _ => declared_name(&program, statement) == Some(namespace),
+            ArenaStmtKind::Export(inner) => declares(&program, inner, namespace),
+            _ => declares(&program, statement, namespace),
         });
         if taken {
             return BTreeSet::new();
         }
         let importer = file.origin().map_or_else(|| entry_import_path(Path::new(file.name())), Path::to_path_buf);
-        let Ok(UserModuleResolution::Found { bytes, .. }) = resolve_user_module(&importer, &[namespace], module_roots)
+        let Ok(UserModuleResolution::Found { path, bytes }) = resolve_user_module(&importer, &[namespace], module_roots)
         else {
             return BTreeSet::new();
         };
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            return BTreeSet::new();
-        };
-        let module = Parser::parse_source_arena_only(SourceId::new(0), text);
-        if !module.diagnostics.is_empty() {
+        let mut sources = SourceMap::new();
+        let mut arena = ArenaProgramBuilder::with_token_capacity(bytes.len() / 4 + 1);
+        let mut loader = ModuleLoader::new(&mut sources, &mut arena);
+        let key = loader.load(path, bytes, module_roots.to_vec());
+        let modules = loader.finish();
+        let loads = modules.values().all(|module| {
+            module.diagnostics.is_empty()
+                && module.imports.iter().all(|import| {
+                    import.diagnostic.is_none() && !matches!(import.resolution, ImportResolution::Missing(_))
+                })
+        });
+        if !loads || modules.contains_key(&module_key(&importer)) {
             return BTreeSet::new();
         }
-        collect_exported_top_level_binding_names(&module.arena).iter().map(|name| name.as_str().to_string()).collect()
+        let module = arena.finish_with_statements(modules[&key].statements);
+        collect_exported_top_level_binding_names(&module).iter().map(|name| name.as_str().to_string()).collect()
     })
+}
+
+/// Whether a top-level statement binds `name`, also by destructuring.
+fn declares(program: &ArenaProgram, statement: StmtId, name: Name) -> bool {
+    match program.arena.stmt(statement).kind {
+        ArenaStmtKind::Let { target, .. } | ArenaStmtKind::Const { target, .. } | ArenaStmtKind::Var { target, .. } => {
+            crate::sema::check::binding_names(program, target).contains(&name)
+        }
+        _ => declared_name(program, statement) == Some(name),
+    }
 }
 
 /// Where a file's first statement starts, before its doc comment, and whether

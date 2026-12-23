@@ -446,6 +446,39 @@ test test_an_import_that_reveals_errors_keeps_the_other_repairs { |ctx|
   assert "err[check.type-mismatch]" in checked.stderr, checked.stderr
 }
 
+test test_errors_an_import_reveals_are_reported { |ctx|
+  let dir = test.temp_dir(ctx, name: "reported-reveal")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  let file = fp"{dir}/main.xsh"
+  let known = "let label: Str = 3\nprint $label\n"
+  file.write(known + "let part: Int = depot.take(\"nut\")?\nprint $part\n")
+  let fixed = lint(file, ["--fix", "--only", "exact"])?
+  assert file.read_text()?.starts_with("use depot\n\n")
+  assert fixed.status.exited_with(2), fixed.stderr
+  assert "let part: Int" in fixed.stderr, fixed.stderr
+  assert "let label: Str" not in fixed.stderr, fixed.stderr
+}
+
+test test_no_import_is_offered_that_would_not_load { |ctx|
+  let dir = test.temp_dir(ctx, name: "import-that-fails")?
+  let needs_labels = "##! Notes.\nuse labels\n\n## The note.\nexport pure text() -> Str { labels.mark(\"a\") }\n"
+  let uses_itself = labels_module + "\n## Marks a name twice.\nexport pure twice() -> Str { notes.text() }\n"
+  fp"{dir}/notes.xsh".write(needs_labels)
+  assert fixed_by(fp"{dir}/labels.xsh", "exact", uses_itself)? == uses_itself
+
+  let absent = fp"{dir}/absent"
+  absent.mkdir()
+  fp"{absent}/notes.xsh".write(needs_labels)
+  let reads_notes = "print \${notes.text()}\n"
+  assert fixed_by(fp"{absent}/main.xsh", "exact", reads_notes)? == reads_notes
+
+  let linked = fp"{dir}/linked"
+  linked.mkdir()
+  fp"{linked}/notes.xsh".symlink(to: p"real.xsh")
+  let reads_itself = "##! Notes.\n\n## The note.\nexport pure text() -> Str { \"a\" }\n\n## The note again.\nexport pure again() -> Str { notes.text() }\n"
+  assert fixed_by(fp"{linked}/real.xsh", "exact", reads_itself)? == reads_itself
+}
+
 test test_no_import_is_offered_that_would_not_supply_the_name { |ctx|
   let dir = test.temp_dir(ctx, name: "no-import")?
   fp"{dir}/depot.xsh".write(depot_module)
@@ -479,10 +512,13 @@ test test_no_import_is_offered_over_a_name_the_file_declares { |ctx|
   let dir = test.temp_dir(ctx, name: "import-over-binding")?
   fp"{dir}/depot.xsh".write(depot_module)
   let file = fp"{dir}/main.xsh"
-  let source = "let depot = 1\n\nproc show(part: depot.Part) { print \${part.name} }\n\nshow({name: \"nut\", count: depot})\n"
-  assert fixed_by(file, "exact", source)? == source
-  let checked = run.capture --text "xsht" check $file
-  assert "check.missing-import" not in checked.stderr, checked.stderr
+  let shows = "\n\nproc show(part: depot.Part) { print \${part.name} }\n\nshow({name: \"nut\", count: depot})\n"
+  for binding in ["let depot = 1", "let {depot} = {depot: 1}", "let {stock: {held: depot}} = {stock: {held: 1}}"] {
+    let source = binding + shows
+    assert fixed_by(file, "exact", source)? == source
+    let checked = run.capture --text "xsht" check $file
+    assert "check.missing-import" not in checked.stderr, checked.stderr
+  }
 }
 
 test test_the_runtime_and_the_checker_name_the_same_missing_import { |ctx|

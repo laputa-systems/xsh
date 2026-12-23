@@ -383,6 +383,7 @@ mod effect_solver_conformance;
 mod infer_param;
 #[path = "check/infer_return.rs"]
 mod infer_return;
+pub(crate) use infer_return::binding_names;
 
 pub(crate) fn join_guarded_output(left: &Type, right: &Type) -> Option<Type> {
     if left.contains_inference() || right.contains_inference() || left.contains_recovery() || right.contains_recovery() { return None; }

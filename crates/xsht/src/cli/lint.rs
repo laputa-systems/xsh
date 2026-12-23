@@ -2148,6 +2148,7 @@ fn apply_cst_fixes(
         .filter(|import| fixes.contains(import))
         .collect::<Vec<_>>();
     let mut importing = !imports.is_empty();
+    let before_import = importing.then(|| original_check_diagnostics.clone());
     let mut fixes = if importing { imports } else { fixes.to_vec() };
     let mut seen = FxHashSet::default();
     seen.insert(candidate.clone());
@@ -2226,18 +2227,17 @@ fn apply_cst_fixes(
         } else if !check_diagnostics_are_preserved(&original_check_diagnostics, &checked.diagnostics) {
             return Err(DiagnosticRenderer::new().render(&checked.diagnostics, &sources));
         }
-        // Only the selected codes are reported; the rest of the file's check
-        // diagnostics were there before and are not this run's subject.
-        let selected_checks = checked
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| lint_code_selected(only, diagnostic.code))
-            .cloned()
-            .collect::<Vec<_>>();
-        remaining_diagnostics = Some(render_diagnostics_with_keys(
-            &selected_checks,
-            &sources,
-        ));
+        // Only the selected codes are reported, and what an added import let the
+        // checker find; the rest of the file's check diagnostics were there
+        // before and are not this run's subject.
+        let mut known = before_import.as_deref().map(check_diagnostic_counts);
+        let mut selected_checks = checked.diagnostics.clone();
+        selected_checks.retain(|diagnostic| {
+            let revealed = known.as_mut().is_some_and(|known| !take_known_check_diagnostic(known, diagnostic));
+            revealed || lint_code_selected(only, diagnostic.code)
+        });
+        remaining_diagnostics = Some(render_diagnostics_with_keys(&selected_checks, &sources));
+        selected_checks.retain(|diagnostic| lint_code_selected(only, diagnostic.code));
         if migrating_syntax {
             return Ok(Some(ValidatedFixedText {
                 text: candidate,
@@ -2378,27 +2378,32 @@ fn check_diagnostic_signature(diagnostic: &Diagnostic) -> String {
 }
 
 fn check_diagnostics_are_preserved(original: &[Diagnostic], current: &[Diagnostic]) -> bool {
-    let mut remaining = FxHashMap::default();
-    for diagnostic in original {
-        *remaining
-            .entry(check_diagnostic_signature(diagnostic))
-            .or_insert(0usize) += 1;
-    }
+    let mut known = check_diagnostic_counts(original);
     // Removing a pair of parentheses lets the pairs inside it be judged on the
     // next round, so their count may grow while the fixes converge.
-    for diagnostic in current
+    current
         .iter()
         .filter(|diagnostic| diagnostic.code != Some(DiagnosticCode::CheckRedundantParens))
-    {
-        let Some(count) = remaining.get_mut(&check_diagnostic_signature(diagnostic)) else {
-            return false;
-        };
-        if *count == 0 {
-            return false;
-        }
-        *count -= 1;
+        .all(|diagnostic| take_known_check_diagnostic(&mut known, diagnostic))
+}
+
+fn check_diagnostic_counts(diagnostics: &[Diagnostic]) -> FxHashMap<String, usize> {
+    let mut counts = FxHashMap::default();
+    for diagnostic in diagnostics {
+        *counts.entry(check_diagnostic_signature(diagnostic)).or_insert(0) += 1;
     }
-    true
+    counts
+}
+
+/// Uses up one counted diagnostic like this one, if any is left.
+fn take_known_check_diagnostic(known: &mut FxHashMap<String, usize>, diagnostic: &Diagnostic) -> bool {
+    match known.get_mut(&check_diagnostic_signature(diagnostic)) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    }
 }
 
 #[allow(clippy::single_call_fn)]
