@@ -11,14 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-584 · P3 · numfmt drops raw-byte header rows and adds NUL separators
-
-- **Area:** Core applets · GNU compatibility
-- **Where:** `core/numfmt.xsh` header-copy paths
-- **Problem:** On aa98a06d, non-UTF-8 header bytes are discarded in the text path, and the zero-delimited path preserves NUL separators where GNU writes headers as C strings. Reproduced in [#1168](https://github.com/laputa-systems/xsh/issues/1168).
-- **Recommendation:** Preserve raw bytes up to the first NUL for header rows without changing converted records, option modes or argv bypass. Require exact GNU output and native normal/forced cases. Candidate: [#1169](https://github.com/laputa-systems/xsh/pull/1169).
-- **Effort:** S
-
 ### XSH-585 · P3 · tee rejects raw-byte output filenames
 
 - **Area:** Core applets · GNU compatibility
