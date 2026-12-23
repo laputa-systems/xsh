@@ -133,10 +133,14 @@ test test_gnu_stat_stat_nanoseconds_log { |ctx|
     assert stat_text(s, ["-c", item.format, "recent"], vars)? == item.output + "\n"
   }
   uu.succeeds(uu.invoke(s, "touch", ["-d", "@-0.876543211", "old"], vars:)?)
-  let seconds = stat_text(s, ["-c", "%Y", "old"], vars)?.trim() as Int
-  let tenth = stat_text(s, ["-c", "%.1Y", "old"], vars)?.trim()
-  if seconds < 1 and tenth != "0.0" {
-    for item in [{format: "%Y", output: "-1"}, {format: "%.Y", output: "-0.876543211"}, {format: "%.3Y", output: "-0.876"}, {format: "%.9Y", output: "-0.876543211"}] {
+  uu.touch(s, "negative-mtime-probe")
+  let negative_probe = uu.at(s, "negative-mtime-probe")
+  let expected_negative_mtime = -876543211
+  fs.set_times(negative_probe, mtime_ns: expected_negative_mtime)
+  let stored_negative_mtime = fs.stat(negative_probe)?.mtime_ns
+  uu.remove(s, "negative-mtime-probe")
+  if stored_negative_mtime == expected_negative_mtime {
+    for item in [{format: "%Y", output: "-1"}, {format: "%.Y", output: "-0.876543211"}, {format: "%.1Y", output: "-0.8"}, {format: "%.3Y", output: "-0.876"}, {format: "%.9Y", output: "-0.876543211"}] {
       assert stat_text(s, ["-c", item.format, "old"], vars)? == item.output + "\n"
     }
   }
