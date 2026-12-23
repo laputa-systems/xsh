@@ -553,11 +553,14 @@ proc main(...operands: List[Bytes]) {
         if too_long and cfg.exit_on_overflow { gnu.error("argument line too long"); exit 1 }
         if too_long { failure = "argument line too long"; break }
         let counted = cfg.max_args > 0 or cfg.max_lines > 0 or replace
-        let too_many = cfg.max_args > 0 and batch.len() >= cfg.max_args
         let too_many_lines = (cfg.max_lines > 0 or replace) and ! batch.is_empty() and item.line != previous_line and (replace or batch_lines >= cfg.max_lines)
         let too_large = size + length + 1 > cfg.max_chars
-        if ! batch.is_empty() and (too_many or too_many_lines or too_large) {
-          if too_large and cfg.exit_on_overflow and counted and ! too_many and ! too_many_lines { search.reject("argument list too long") }
+        # A full -n batch needs no lookahead. Its producer may be waiting
+        # for the command's output before writing another argument.
+        let full = cfg.max_args > 0 and batch.len() + 1 == cfg.max_args and ! too_large
+        if full { batch += [item] }
+        if ! batch.is_empty() and (full or too_many_lines or too_large) {
+          if too_large and cfg.exit_on_overflow and counted and ! too_many_lines { search.reject("argument list too long") }
           let argv = build_argv(batch, command, raw, replace, marker, cfg.max_chars)?
           if command.is_empty() {
             let chunks = collect {
@@ -587,6 +590,7 @@ proc main(...operands: List[Bytes]) {
             if result >= 124 { stopped = true; break }
           }
         }
+        continue when full
         if item.line != previous_line { batch_lines += 1; previous_line = item.line }
         batch += [item]; size += length + 1
       }

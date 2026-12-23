@@ -27,6 +27,7 @@ proc more_pty(
   Ok({status: result.status, stdout: result.stdout.base64_decode()?, stderr: result.stderr.base64_decode()?})
 }
 
+# origin: uutils test_more::test_basic_display
 test test_more_pty_basic_display_with_and_without_control { |ctx|
   for controlling in [false, true] {
     let result = more_pty(ctx, ["test.txt"], {"test.txt": b"line1\nline2\nline3\n"}, controlling:, delay_ms: 200)?
@@ -34,6 +35,7 @@ test test_more_pty_basic_display_with_and_without_control { |ctx|
   }
 }
 
+# origin: uutils test_more::test_file_arg
 test test_more_pty_file_errors { |ctx|
   for item in [
     {args: ["."], stderr: b"more: read error: Is a directory\n"},
@@ -46,17 +48,20 @@ test test_more_pty_file_errors { |ctx|
   }
 }
 
+# origin: uutils test_more::test_more_non_utf8_paths
 test test_more_pty_missing_raw_filename_is_not_lossy_filename { |ctx|
   let raw = b"test_\xff\xfe.txt" as Path
   let result = more_pty(ctx, [raw], {"test_��.txt": b"test content for non-UTF-8 file"})?
   assert result == {status: 1, stdout: b"", stderr: b"more: can't open 'test_\xff\xfe.txt': No such file or directory\n"}
 }
 
+# origin: uutils test_more::test_no_arg
 test test_more_pty_no_arguments_wait_for_terminal_input { |ctx|
   let result = more_pty(ctx, [], delay_ms: 100, input: b"stdin line\n")?
   assert result == {status: 0, stdout: b"stdin line\r\n", stderr: b""}
 }
 
+# origin: uutils test_more::test_invalid_arg
 test test_more_pty_invalid_arguments_fail { |ctx|
   for args in [["--invalid"], ["--lines", "-10"], ["--from-line", "-10"]] {
     let result = more_pty(ctx, [arg for arg in args])?
@@ -64,6 +69,12 @@ test test_more_pty_invalid_arguments_fail { |ctx|
   }
 }
 
+# Pinned BusyBox 1.36.1 shares -s/-u/-f/-l (getopt32 spec "deflsu").
+# This mixed origin omits unsupported -c, --clean-print, -p, --print-over,
+# --squeeze, --plain, -n 10, --lines 0, --number 0, -F 10, --from-line 0,
+# -P something, --pattern -1, --logical, and --no-pause. XSH extensions
+# remain covered by core/tests/test-more.xsh.
+# origin: uutils test_more::test_valid_arg
 test test_more_pty_documented_flags_exit_at_short_file_eof { |ctx|
   for flag in ["-s", "-u", "-f", "-l"] {
     let result = more_pty(ctx, [flag, "test_file"], {test_file: b"test content"}, delay_ms: 100)?
@@ -71,6 +82,7 @@ test test_more_pty_documented_flags_exit_at_short_file_eof { |ctx|
   }
 }
 
+# origin: uutils test_more::test_squeeze_blank_lines
 test test_more_pty_squeeze_displays_original_first_line { |ctx|
   let result = more_pty(ctx, ["-s", "test.txt"], {"test.txt": b"line1\n\n\n\nline2\n"}, delay_ms: 200)?
   assert result.status == 0 and b"line1" in result.stdout and result.stderr == b""
