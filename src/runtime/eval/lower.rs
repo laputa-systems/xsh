@@ -82,6 +82,20 @@ pub(super) struct SlotScope {
 #[cfg(test)]
 thread_local! {
     static BIND_EVERY_SCHEME_OPERAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LIST_LOWERING_POLLS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[inline]
+fn checkpoint_list_lowering(index: usize) {
+    if index != 0 && index & 255 == 0 {
+        #[cfg(test)]
+        LIST_LOWERING_POLLS.with(|polls| {
+            if let Some(count) = polls.get() {
+                polls.set(Some(count + 1));
+            }
+        });
+        crate::runtime::process::preparation_checkpoint();
+    }
 }
 
 /// While it lives, this thread lowers every generalized operand to a
@@ -9419,7 +9433,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let items = self.program.arena.list_elements(items).collect::<Vec<_>>();
                 if items.iter().any(|item| item.splice_span.is_some()) {
                     let mut lowered = Vec::with_capacity(items.len());
-                    for item in items {
+                    for (index, item) in items.into_iter().enumerate() {
+                        checkpoint_list_lowering(index);
                         let item_span = item
                             .splice_span
                             .map(|span| self.program.arena.span(span))
@@ -9437,7 +9452,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ))
                 } else {
                     let mut lowered = Vec::with_capacity(items.len());
-                    for item in items {
+                    for (index, item) in items.into_iter().enumerate() {
+                        checkpoint_list_lowering(index);
                         lowered.push(self.lower_expr(
                             item.value,
                             slots,
@@ -11021,6 +11037,35 @@ mod checked_constructor_fact_tests {
                 matches!(&result, Err(error) if error.construct == "top_level_boundary_blocker"),
                 "{result:?}"
             );
+        }
+    }
+
+    #[test]
+    fn preparation_polls_while_lowering_ground_lists() {
+        let assert_polls = |source: &str, expected: usize| {
+            let checked = CheckedSource::new("list-lowering-checkpoints.xsh", source, Vec::new());
+            assert_eq!(super::LIST_LOWERING_POLLS.with(|polls| polls.replace(Some(0))), None);
+            let lowered = checked.build(&checked.declarations);
+            assert_eq!(super::LIST_LOWERING_POLLS.with(|polls| polls.replace(None)), Some(expected));
+            assert!(lowered.is_ok(), "{lowered:?}");
+        };
+
+        for length in [3, 256, 257, 512, 513] {
+            let middle = "11, ".repeat(length - 2);
+            for first in ["7", "@[7, 8]"] {
+                let source = format!("let rows: List[Int] = [{first}, {middle}13]\nprint rows[0]\n");
+                assert_polls(&source, (length - 1) / 256);
+            }
+        }
+
+        let inner = "11, ".repeat(255);
+        let outer = "[11], ".repeat(511);
+        let nested = format!("[7, {inner}13]");
+        for first in [nested.clone(), format!("@[{nested}]")] {
+            let source = format!("let rows: List[List[Int]] = [{first}, {outer}[17]]\nprint rows[0][0]\n");
+            // Two polls from the outer 513 items and one from the inner 257.
+            // The one-item splice wrapper does not add a poll.
+            assert_polls(&source, 3);
         }
     }
 
