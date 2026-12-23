@@ -146,7 +146,20 @@ impl<'a> Parser<'a> {
             }
             (pattern, ArenaArmSpelling::Pattern)
         };
-        let guard = if self.at_keyword(Keyword::If) {
+        let foreign_guard = self.at_keyword(Keyword::When);
+        if foreign_guard {
+            let span = self.current_span();
+            self.diagnostics.push(
+                crate::diagnostic::Diagnostic::error("a match guard is written `if`, not `when`")
+                    .with_code(DiagnosticCode::ParseMatchGuard)
+                    .with_label(crate::diagnostic::Label::primary(span, "use `if` here"))
+                    .with_edit(
+                        self.source,
+                        crate::diagnostic::FixHint::replacement(span, "write `if`", "if"),
+                    ),
+            );
+        }
+        let guard = if foreign_guard || self.at_keyword(Keyword::If) {
             if spelling == ArenaArmSpelling::Else {
                 self.diagnostic_here(
                     "an `else` match arm takes no guard; write `_ if COND =>` for a guarded arm",

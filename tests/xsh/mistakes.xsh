@@ -1409,3 +1409,179 @@ test test_no_edit_where_it_would_not_check { |ctx|
     }
   }
 }
+
+# A mistake whose repair the checker cannot know exactly: a note says what to
+# write. `note: null` is a program close to one of these that must not get it.
+type Noted = {name: Str, source: Str, code: Str, note: Str?}
+
+const store_module = """##! Orders.
+## One order.
+export type Order = {id: Int}
+## What a store can report.
+export error Store = Missing(id: Int) | Closed
+"""
+
+pure noted_mistakes() -> List[Noted] {
+  [
+    {
+      name: "capture_mode_after_an_option",
+      source: "let out = run.capture --timeout 5s --text echo hi\nprint \${out.stdout}\n",
+      code: "parse.capture-mode",
+      note: "the mode comes first: write `run.capture --text` or `run.capture --bytes`",
+    },
+    {
+      name: "capture_without_a_mode",
+      source: "let out = run.capture (\"echo\") hi\nprint \${out.stdout}\n",
+      code: "parse.expected-word",
+      note: "the mode comes first: write `run.capture --text` or `run.capture --bytes`",
+    },
+    {
+      name: "escaped_quote_ends_a_raw_regex",
+      source: r"""let line = rx"a\"([^\"]*)\" b"
+print $line
+""",
+      code: "lex.unexpected-character",
+      note: "to put a quote inside it, use three quotes on each side",
+    },
+    {
+      name: "raw_regex_cut_at_its_escape",
+      source: r"""let quoted = rx"[a-z]\"
+print $quoted
+""",
+      code: "check.regex-literal",
+      note: "to put a quote inside it, use three quotes on each side",
+    },
+    {
+      name: "regex_wrong_for_another_reason",
+      source: "let open = rx\"(a\"\nprint $open\n",
+      code: "check.regex-literal",
+      note: null,
+    },
+    {
+      name: "command_in_a_pure_function",
+      source: "pure shout(n: Int) -> Int {\n  print $n\n  n\n}\nprint \${shout(1)}\n",
+      code: "check.pure-command",
+      note: "declare the function with `proc` to run commands in it",
+    },
+    {
+      name: "removed_membership_method",
+      source: "let word = \"abc\"\nif word.contains(\"b\") { print yes }\n",
+      code: "check.removed-membership",
+      note: "write `\"b\" in word`, or `\"b\" not in word` for the opposite test",
+    },
+    {
+      name: "imported_type_without_its_module",
+      source: "use store\nproc show(order: Order) { print \${order.id} }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: "write `store.Order`",
+    },
+    {
+      name: "type_that_no_module_exports",
+      source: "use store\nproc show(order: Parcel) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "type_of_a_module_not_imported",
+      source: "proc show(order: store.Order) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: "no module is loaded as `store`",
+    },
+    {
+      name: "missing_type_of_an_imported_module",
+      source: "use store\nproc show(order: store.Parcel) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "missing_type_of_a_standard_module",
+      source: "proc show(order: fs.Parcel) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "error_variant_of_a_module_not_imported",
+      source: "pure name(e: Error) -> Str {\n  match e {\n    store.Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
+      code: "check.pattern-constructor",
+      note: "no module is loaded as `store`",
+    },
+    {
+      name: "unknown_error_variant_of_an_imported_module",
+      source: "use store\npure name(e: Error) -> Str {\n  match e {\n    store.Store.Lost => \"lost\"\n    else => \"other\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
+      code: "check.pattern-constructor",
+      note: null,
+    },
+    {
+      name: "general_error_passed_as_one_family",
+      source: "use store\npure name(e: store.Store) -> Str {\n  match e {\n    store.Store.Missing {..} => \"missing\"\n    store.Store.Closed => \"closed\"\n  }\n}\nmatch json.decode(\"1\") {\n  Ok(_) => print ok\n  Err(e) => print \${name(e)}\n}\n",
+      code: "check.type-mismatch",
+      note: "take it as `Error` and end the match on it with an `else` arm",
+    },
+    {
+      name: "unhandled_results_in_a_list",
+      source: "proc parse(text: Str) -> Result[Int] { text.parse_int() }\nlet parsed = [parse(text) for text in [\"1\"]]\nlet found: List[Int] = parsed\nprint \${found.len()}\n",
+      code: "check.type-mismatch",
+      note: "each item is still a Result",
+    },
+    {
+      name: "list_of_another_item_type",
+      source: "let texts = [\"1\"]\nlet found: List[Int] = texts\nprint \${found.len()}\n",
+      code: "check.type-mismatch",
+      note: null,
+    },
+    {
+      name: "pattern_test_that_binds",
+      source: "let n = \"3\".parse_int()\nif n is Ok(value) { print $value }\n",
+      code: "check.pattern-test-binding",
+      note: "bind it with `if let PATTERN = VALUE { ... }`",
+    },
+    {
+      name: "match_on_an_error_without_else",
+      source: "use store\npure name(e: Error) -> Str {\n  match e {\n    store.Store.Closed => \"closed\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
+      code: "check.match-value-exhaustive",
+      note: "an `Error` can hold an error of any family; end the match with `else => VALUE`",
+    },
+    {
+      name: "match_on_text_without_else",
+      source: "let word = \"a\"\nlet n = match word {\n  \"a\" => 1\n}\nprint $n\n",
+      code: "check.match-value-exhaustive",
+      note: "end the match with `else => VALUE` for the values its arms leave out",
+    },
+    {
+      name: "else_after_a_whole_family",
+      source: "error Store = Missing(id: Int) | Closed\npure name(e: Store) -> Str {\n  match e {\n    Store.Missing {..} => \"missing\"\n    Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(Store.Closed)}\n",
+      code: "check.unreachable-match-arm",
+      note: "or take the value as `Error` if it can hold any other error",
+    },
+    {
+      name: "else_after_every_bool",
+      source: "let n = match 1 < 2 {\n  true => 1\n  false => 2\n  else => 3\n}\nprint $n\n",
+      code: "check.unreachable-match-arm",
+      note: "the arms before it cover every value; delete this arm",
+    },
+    {
+      name: "arm_after_its_values_are_covered",
+      source: "let n: Int? = 3\nmatch n {\n  any => print $any\n  null => print none\n}\n",
+      code: "check.unreachable-match-arm",
+      note: "move it before the arm that covers its values",
+    },
+  ]
+}
+
+test test_a_note_says_what_to_write { |ctx|
+  let root = test.temp_dir(ctx, name: "noted-mistakes")?
+  fp"{root}/store.xsh".write_atomic(store_module)
+  for mistake in noted_mistakes() {
+    let file = fp"{root}/{mistake.name}.xsh"
+    file.write_atomic(mistake.source)
+    let checked = run.capture --text "xsht" check --format json $file
+    let report = mistake.name + ": " + checked.stdout
+    let found: List[Shown] = [json.decode(line)?.require(Shown)? for line in checked.stdout.lines()]
+    let targeted = [diagnostic for diagnostic in found if diagnostic.code == mistake.code]
+    assert targeted != [], report
+    match mistake.note {
+      null => assert [diagnostic for diagnostic in targeted if diagnostic.notes != []] == [], report
+      else => assert [diagnostic for diagnostic in targeted if [note for note in diagnostic.notes if (mistake.note ?? "") in note] != []] != [], report
+    }
+  }
+}

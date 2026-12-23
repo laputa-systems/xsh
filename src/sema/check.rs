@@ -9,6 +9,7 @@ pub(crate) use crate::sema::types::{CallableParamType, CallableType, ModuleExpor
 pub(crate) use crate::source::Span;
 use crate::source::{SourceId, SourceMap};
 pub(crate) use crate::symbol::{Name, QualifiedName};
+use crate::syntax::lexer::{RAW_QUOTE_NOTE, ends_in_open_escape};
 use crate::syntax::arena::{ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaRange, ArenaStmtKind, ArenaUserModule, ExprId, StmtId, TypeExprId};
 pub(crate) use crate::syntax::node::{BinaryOp, CoreCommand, Effect, RunKind, UnaryOp};
 
@@ -2231,9 +2232,14 @@ impl Checker {
                     .as_ref()
                     .err()
                     .map(|message| {
-                        Diagnostic::error(format!("invalid regex literal: {message}"))
+                        let diagnostic = Diagnostic::error(format!("invalid regex literal: {message}"))
                             .with_code(DiagnosticCode::CheckRegexLiteral)
-                            .with_label(Label::primary(literal.span, "invalid regular expression"))
+                            .with_label(Label::primary(literal.span, "invalid regular expression"));
+                        if ends_in_open_escape(&literal.pattern) {
+                            diagnostic.with_note(RAW_QUOTE_NOTE)
+                        } else {
+                            diagnostic
+                        }
                     })
             })
             .collect()
@@ -3169,6 +3175,21 @@ impl Checker {
                 .with_code(code)
                 .with_label(Label::primary(span, message)),
         );
+    }
+
+    /// `error` with a note that says what to write instead.
+    pub(crate) fn error_with_note(
+        &mut self,
+        span: Span,
+        message: &str,
+        code: DiagnosticCode,
+        note: impl Into<String>,
+    ) {
+        let reported = self.diagnostics.len();
+        self.error(span, message, code);
+        if let Some(diagnostic) = self.diagnostics.get_mut(reported) {
+            diagnostic.notes.push(note.into());
+        }
     }
 
     /// Reports the value of a managed `with` binding whose type is not a

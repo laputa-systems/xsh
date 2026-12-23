@@ -238,6 +238,7 @@ diagnostic_codes! {
         ParseListPatternRest = "parse.list-pattern-rest", error, "Reject a list pattern whose rest element is repeated or not last";
         ParseMapComprehensionEntries = "parse.map-comprehension-entries", error, "Reject entries written before a map comprehension in the same braces";
         ParseMatchElseArm = "parse.match-else-arm", error, "Reject an `else` match arm that has a guard or is not the last arm";
+        ParseMatchGuard = "parse.match-guard", error, fixable, "Reject `when` before a match guard; write `if`";
         ParseMatchWildcardArm = "parse.match-wildcard-arm", error, "Reject an unguarded `_` match arm; write the catch-all `else =>`";
         ParseMixedComparison = "parse.mixed-comparison", error, "Reject ordering mixed with equality, membership, or pattern tests without parentheses";
         ParseModuleCycle = "parse.module-cycle", error, "Reject a module import that forms a cycle";

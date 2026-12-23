@@ -14,6 +14,8 @@ use crate::syntax::arena::{
     ArenaExprKind, ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, BlockId, ContextScopeKind, ExprId,
     TypeExprId,
 };
+use std::collections::BTreeSet;
+use crate::modules::api_spec;
 use xsh_registry::types::BuiltinTypeName;
 
 // The generic producer requires the entire payload to fit one error domain.
@@ -624,6 +626,14 @@ impl Checker {
                 }
                 _ => None,
             };
+            let unhandled_items = matches!(
+                (expected, actual),
+                (Type::List(expected), Type::List(actual))
+                    if !expected.is_result()
+                        && matches!(actual.as_ref(), Type::Result(ok, _) if ok.matches_expected(expected))
+            );
+            let general_error =
+                matches!((expected, actual), (Type::ErrorFamily(_), Type::Error));
             let (expected, actual) = self.mismatch_labels(expected, actual);
             let mut unmet_exports = unmet_exports.into_iter();
             // A branching expression takes the type of a branch, and each
@@ -661,6 +671,16 @@ impl Checker {
             }
             if let Some(help) = unwrap_help {
                 diagnostic = diagnostic.with_fix_hint(FixHint::new(help));
+            }
+            if general_error {
+                diagnostic = diagnostic.with_note(
+                    "the `e` of an `Err(e)` arm is a general `Error`; take it as `Error` and end the match on it with an `else` arm",
+                );
+            }
+            if unhandled_items {
+                diagnostic = diagnostic.with_note(
+                    "each item is still a Result: handle it where the list is built, with `?` or a `match` on the item",
+                );
             }
             if member_collection {
                 diagnostic = diagnostic.with_note(
@@ -1172,10 +1192,45 @@ impl Checker {
             return Type::ErrorFacet(name);
         }
         let Some(body) = self.type_defs.get(&name).cloned() else {
-            self.error(span, "unknown type", DiagnosticCode::CheckUnknownType);
+            self.report_unknown_type(name, span);
             return Type::Invalid;
         };
         self.type_from_body(name, body, span)
+    }
+
+    /// Reports a name qualified by `module`, and says so when no module has
+    /// that name in this file.
+    pub(super) fn report_in_module(&mut self, module: &str, span: Span, message: &str, code: DiagnosticCode) {
+        if self.type_namespaces.contains_key(&Name::from(module)) || api_spec().is_standard_module(module) {
+            self.error(span, message, code);
+            return;
+        }
+        self.error_with_note(
+            span,
+            message,
+            code,
+            format!("no module is loaded as `{module}`; a file loads one with `use {module}` at its top"),
+        );
+    }
+
+    fn report_unknown_type(&mut self, name: Name, span: Span) {
+        let exporters = self
+            .type_namespaces
+            .iter()
+            .filter(|(_, types)| types.contains_key(&name))
+            .map(|(namespace, _)| format!("`{namespace}.{name}`"))
+            .collect::<BTreeSet<_>>();
+        if exporters.is_empty() {
+            self.error(span, "unknown type", DiagnosticCode::CheckUnknownType);
+            return;
+        }
+        let exporters = exporters.into_iter().collect::<Vec<_>>().join(" or ");
+        self.error_with_note(
+            span,
+            "unknown type",
+            DiagnosticCode::CheckUnknownType,
+            format!("an imported type keeps its module name; write {exporters}"),
+        );
     }
 
     pub(super) fn type_from_qualified_name(
@@ -1195,11 +1250,7 @@ impl Checker {
             return Type::ErrorFacet(qualified);
         }
         let Some(types) = self.type_namespaces.get(&namespace) else {
-            self.error(
-                span,
-                "unknown type namespace",
-                DiagnosticCode::CheckUnknownType,
-            );
+            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", DiagnosticCode::CheckUnknownType);
             return Type::Invalid;
         };
         let Some(ty) = types.get(&name).cloned() else {

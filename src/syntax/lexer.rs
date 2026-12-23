@@ -30,6 +30,13 @@ pub struct Lexer<'a> {
     token_ends: Vec<u32>,
 }
 
+pub(crate) const RAW_QUOTE_NOTE: &str = "a raw literal has no escapes, so it ends at its first `\"`; to put a quote inside it, use three quotes on each side, as in `rx\"\"\"a\"b\"\"\"`";
+
+/// Whether `text` ends in a backslash that no other backslash escapes.
+pub(crate) fn ends_in_open_escape(text: &str) -> bool {
+    text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1
+}
+
 /// How the tokens after an f-string `{` end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InterpolationEnd {
@@ -358,14 +365,16 @@ impl<'a> Lexer<'a> {
                                     .get(start..)
                                     .and_then(|rest| rest.chars().next())
                                     .map_or(1, char::len_utf8);
-                            self.diagnostics.push(
-                                Diagnostic::error("unexpected character")
-                                    .with_code(DiagnosticCode::LexUnexpectedCharacter)
-                                    .with_label(Label::primary(
-                                        self.span(start, self.offset),
-                                        "not valid in source",
-                                    )),
-                            );
+                            let mut diagnostic = Diagnostic::error("unexpected character")
+                                .with_code(DiagnosticCode::LexUnexpectedCharacter)
+                                .with_label(Label::primary(
+                                    self.span(start, self.offset),
+                                    "not valid in source",
+                                ));
+                            if self.follows_escaped_raw_quote(start) {
+                                diagnostic = diagnostic.with_note(RAW_QUOTE_NOTE);
+                            }
+                            self.diagnostics.push(diagnostic);
                         }
                     }
                 }
@@ -663,6 +672,21 @@ impl<'a> Lexer<'a> {
         }
         self.diagnostics.push(diagnostic);
         true
+    }
+
+    /// Whether an earlier raw literal on this line stopped at a `\"` that
+    /// its author meant as a quote inside the literal.
+    fn follows_escaped_raw_quote(&self, start: usize) -> bool {
+        let line = self.source[..start].rfind('\n').map_or(0, |newline| newline + 1);
+        self.quoted
+            .iter()
+            .rev()
+            .take_while(|(literal_start, _)| *literal_start >= line)
+            .any(|(_, literal)| {
+                literal.raw
+                    && literal.delimiter_len == 1
+                    && ends_in_open_escape(&self.source[literal.content_start..literal.content_end])
+            })
     }
 
     /// Shell habit: `$(command)`. XSH runs commands with `run`, so the whole

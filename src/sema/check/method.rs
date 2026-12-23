@@ -127,10 +127,22 @@ impl Checker {
                 })
         {
             self.membership_migration_spans.insert(span);
-            self.error(
+            let text = |span: Span| source.get(span.range()).filter(|text| !text.contains('\n'));
+            let item = args.first().and_then(|arg| match arg.kind {
+                ArenaCallArgKind::Positional(value) => Some(arena.arena.expr_span(value)),
+                _ => None,
+            });
+            let note = match (item.and_then(text), text(arena.arena.expr_span(base))) {
+                (Some(item), Some(container)) => {
+                    format!("write `{item} in {container}`, or `{item} not in {container}` for the opposite test")
+                }
+                _ => "write `ITEM in CONTAINER`, or `ITEM not in CONTAINER` for the opposite test".to_string(),
+            };
+            self.error_with_note(
                 span,
                 "standard membership method was removed; use `in` or `not in`",
                 DiagnosticCode::CheckRemovedMembership,
+                note,
             );
             let key_ty = match &base_ty {
                 Type::Map(key, _) => Some(key.as_ref()),

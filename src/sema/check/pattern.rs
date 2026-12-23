@@ -174,10 +174,11 @@ impl Checker {
             | ArenaPatternKind::Type {
                 binding: Some(_), ..
             } => {
-                self.error(
+                self.error_with_note(
                     span,
                     "pattern tests cannot bind names; use `_` or a non-binding pattern",
                     DiagnosticCode::CheckPatternTestBinding,
+                    "to use the value, bind it with `if let PATTERN = VALUE { ... }`",
                 );
                 return;
             }
@@ -1091,11 +1092,12 @@ impl Checker {
                         }
                         return;
                     }
-                    self.error(
-                        span,
-                        "unknown error variant pattern",
-                        DiagnosticCode::CheckPatternConstructor,
-                    );
+                    let message = "unknown error variant pattern";
+                    let code = DiagnosticCode::CheckPatternConstructor;
+                    match family.as_str().split_once('.') {
+                        Some((module, _)) => self.report_in_module(module, span, message, code),
+                        None => self.error(span, message, code),
+                    }
                     return;
                 };
                 let type_matches = match value_ty {
@@ -1178,6 +1180,13 @@ impl Checker {
                 patterns.iter().copied(),
                 &self.exhaustiveness_facts(),
             ) {
+                let note = match (value_ty, &arena.arena.pattern(pattern).kind) {
+                    (Type::ErrorFamily(_), ArenaPatternKind::Wildcard) => {
+                        "the arms before it cover every error of this family; delete this arm, or take the value as `Error` if it can hold any other error"
+                    }
+                    (_, ArenaPatternKind::Wildcard) => "the arms before it cover every value; delete this arm",
+                    _ => "delete this arm, or move it before the arm that covers its values",
+                };
                 self.diagnostics.push(
                     Diagnostic::new(
                         crate::diagnostic::Severity::Warning,
@@ -1187,7 +1196,8 @@ impl Checker {
                     .with_label(crate::diagnostic::Label::secondary(
                         arm_span,
                         "earlier unguarded patterns cover every subject",
-                    )),
+                    ))
+                    .with_note(note),
                 );
             }
             if !guarded {
@@ -1402,7 +1412,19 @@ impl Checker {
                         "value-producing match must be exhaustive: missing variant(s) `{missing}`"
                     )
                 }
-                None => "value-producing match must be exhaustive".to_string(),
+                None => {
+                    self.error_with_note(
+                        span,
+                        "value-producing match must be exhaustive",
+                        DiagnosticCode::CheckMatchValueExhaustive,
+                        if matches!(value_ty, Type::Error) {
+                            "an `Error` can hold an error of any family; end the match with `else => VALUE`"
+                        } else {
+                            "end the match with `else => VALUE` for the values its arms leave out"
+                        },
+                    );
+                    return;
+                }
             }
         };
         self.error(span, &message, DiagnosticCode::CheckMatchValueExhaustive);

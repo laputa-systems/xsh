@@ -204,6 +204,20 @@ if a or (b) and a { print wide }
   assert "if a or (b and a) {" in repaired, repaired
 }
 
+test test_fix_writes_a_foreign_match_guard_as_if { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-guard")?
+  let file = fp"{dir}/size.xsh"
+  let source = r"""let n: Int = 12
+match n {
+  big when big > 10 => { print large }
+  else => { print small }
+}
+"""
+  assert fixed_by(file, "parse.match-guard", source)? == source.replace("when", with: "if")
+  let ran = run.capture --text "xsh" $file
+  assert ran.stdout == "large\n", ran.stderr
+}
+
 test test_fix_groups_the_fallback_a_comparison_reads { |ctx|
   let dir = test.temp_dir(ctx, name: "rejected-fallback")?
   let file = fp"{dir}/count.xsh"
