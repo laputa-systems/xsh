@@ -3260,3 +3260,118 @@ print ${identity(value)}
   )?
   assert output.stdout == "2\n"
 }
+
+test test_full_inference_bodies_whose_every_branch_returns { |ctx|
+  let cases = [
+    {source: r"""pure pick(result) -> Int { if let Ok(n) = result { return n } else { return 0 } }
+let good: Result[Int] = Ok(4)
+let bad: Result[Int] = Err(error.failure("x"))
+print ${pick(good)} ${pick(bad)}
+""", expect: "4 0\n"},
+    {source: r"""pure same(value) { if value == value { return value } else { return value } }
+print ${same(1)} ${same("a")}
+""", expect: "1 a\n"},
+    {source: r"""pure grade(n) -> Int { if n == 1 { if n == 2 { return 1 } else { return 5 } } else { 3 } }
+print ${grade(1)} ${grade(2)}
+""", expect: "5 3\n"},
+    {source: r"""pure grade(n) -> Int { match n { 1 => { if n == 1 { return 4 } else { return 5 } } else => 9 } }
+print ${grade(1)} ${grade(2)}
+""", expect: "4 9\n"},
+    {source: r"""pure grade(n) -> Result[Int] { if n == 1 { return Err(error.failure("one")) } else { return 2 } }
+print ${grade(1) ?? 9} ${grade(2) ?? 9}
+""", expect: "9 2\n"},
+    {source: r"""pure spin(n) -> Int { if n == 1 { loop { return 4 } } else { 2 } }
+print ${spin(1)} ${spin(2)}
+""", expect: "4 2\n"},
+    {source: r"""proc spin(n) [io] -> Int { if n == 1 { while true { return 4 } } else { 2 } }
+print ${spin(1)} ${spin(2)}
+""", expect: "4 2\n"},
+    {source: r"""pure check(text) -> Result[Unit] { return Err(error.failure("empty")) when text == "" }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+    {source: r"""pure check(text) -> Result[Unit] { if text == "" { return Err(error.failure("empty")) } }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+    {source: r"""pure check(text) -> Result[Unit] { while text == "" { return Err(error.failure("empty")) } }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+  ]
+  for {source, expect} in cases {
+    let output = test.run_xsh(ctx, source)?
+    assert output.success, f"{source}: {output.stderr}"
+    assert output.stdout == expect, source
+  }
+  let no_value = test.run_xsh(ctx, r"""pure grade(n) -> Int { if n == 1 { return 1 } }
+print ${grade(1)}
+""")?
+  assert no_value.success == false
+  assert "function can fall through without returning its declared type" in no_value.stderr, no_value.stderr
+  let falls_through = test.run_xsh(ctx, r"""pure grade(n) -> Int { loop { if n == 1 { return 1 }; break } }
+print ${grade(1)}
+""")?
+  assert falls_through.success == false
+  assert "function can fall through without returning its declared type" in falls_through.stderr, falls_through.stderr
+}
+
+test test_full_inference_body_changes_the_environment_path { |ctx|
+  let output = test.run_xsh(ctx, r"""proc view(tag) [io] { print $tag; env.PATH }
+proc change(tag) [env, io, error] {
+  let _ = tag
+  env.PATH.append(p"/zz/last")
+  env.PATH.prepend("/zz/first")
+  let popped = env.PATH.pop()?
+  print ${popped}
+  let paths = env.PATH
+  paths.append(p"/zz/held")
+  view("view").append(p"/zz/viewed")
+  print ${env.PATH.pop()?} ${env.PATH.pop()?}
+}
+change(1)
+print ${(env("PATH") ?? "").starts_with("/zz/first:")}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "/zz/last\nview\n/zz/viewed /zz/held\ntrue\n", output.stdout
+}
+
+test test_full_inference_literal_splice_fills_fixed_parameters { |ctx|
+  let cases = [
+    {source: r"""pure accepts(value) { let _ = value; 0 }
+pure forward(value) { accepts(@[value]) }
+print ${accepts(@[1])} ${forward("a")}
+""", expect: "0 0\n"},
+    {source: r"""pure second(a, b = 5) { let _ = a; b }
+pure forward(value) { second(@[value, value]) }
+pure short(value) { second(@[value]) }
+print ${forward(3)} ${short(3)}
+""", expect: "3 5\n"},
+    {source: r"""pure count(a, ...rest) { let _ = a; rest.len() }
+pure forward(value) { count(@[value, value], value, @[value, value]) }
+print ${forward(3)}
+""", expect: "4\n"},
+    {source: r"""proc say(n: Int) [io] -> Int { print ${n}; n }
+pure second(a, b) { let _ = a; b }
+proc forward(tag) [io] -> Int { let _ = tag; second(@[say(1), say(2)]) }
+print ${forward(0)}
+""", expect: "1\n2\n2\n"},
+  ]
+  for {source, expect} in cases {
+    let output = test.run_xsh(ctx, source)?
+    assert output.success, f"{source}: {output.stderr}"
+    assert output.stdout == expect, source
+  }
+  let refusals = [
+    {source: r"""pure pair(a, b) { let _ = a; b }
+let items = [1, 2]
+print ${pair(@items)}
+""", expect: "a positional splice of unknown length fills only the final rest parameter"},
+    {source: r"""pure pair(a, b) { let _ = a; b }
+pure forward(value) { pair(@[value, value, value]) }
+print ${forward(1)}
+""", expect: "incorrect function arity"},
+  ]
+  for {source, expect} in refusals {
+    let output = test.run_xsh(ctx, source)?
+    assert output.success == false, source
+    assert expect in output.stderr, output.stderr
+  }
+}
