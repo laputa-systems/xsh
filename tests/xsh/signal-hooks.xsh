@@ -506,3 +506,39 @@ print "decided"
     }
   }
 }
+
+test test_failure_cleanup_waits_for_one_signal_but_not_two { |ctx|
+  for signal in ["INT", "TERM"] {
+    for in_main in [false, true] {
+      for failure in [false, true] {
+        let trigger = if failure { "errdefer" } else { "defer" }
+        let ending = if failure { "run false\n" } else { "print \"decided\"\n" }
+        for count in [1, 2] {
+          # The foreground command delivers the signals while its parent is
+          # waiting for it. With one signal it must be allowed to finish.
+          let wait_source = r"""run sh -c r"kill -$1 $PPID; sleep 0.3; if [ $2 = 2 ]; then kill -$1 $PPID; fi; sleep 0.3" sh SIGNAL COUNT
+"""
+          let body = trigger + " {\n" + wait_source.replace("SIGNAL", with: signal).replace("COUNT", with: f"{count}")
+            + "print \"wait-complete\"\n}\n" + ending
+          let source = if in_main { "proc main() [process, error] {\n" + body + "}\n" } else { body }
+          let label = f"signal={signal} main={in_main} failure={failure} count={count}"
+          let ran = test.run_xsh(ctx, source:)?
+          let expected = (if failure { "" } else { "decided\n" })
+            + (if count == 1 { "wait-complete\n" } else { "" })
+          assert ran.stdout == expected, f"{label}: stdout={ran.stdout} stderr={ran.stderr}"
+          assert ran.status == (if failure or count == 2 { 3 } else { 0 }), label
+          if failure {
+            assert "`false` exited 1" in ran.stderr, f"{label}: {ran.stderr}"
+          }
+          if count == 1 {
+            if failure {
+              assert ! ("cleanup error" in ran.stderr), f"{label}: {ran.stderr}"
+            } else {
+              assert ran.stderr == "", f"{label}: {ran.stderr}"
+            }
+          }
+        }
+      }
+    }
+  }
+}

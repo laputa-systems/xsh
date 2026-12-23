@@ -133,7 +133,7 @@ inductive Input where
   | arm (signal : HookName)
   /-- The host delivers a handled signal. -/
   | arrive (signal : HookName)
-  /-- The script's outcome is decided as this success. -/
+  /-- The script's outcome is decided as this ending. -/
   | decide (ending : Ending)
   /-- XSH code reaches a checkpoint. -/
   | checkpoint
@@ -256,6 +256,18 @@ def run (state : State) : List Input → State × List Event
 then any cleanup failure on top (`Xsh.Host.ExitStatus.settle`). -/
 def finalEnding (state : State) (scriptEnding : Ending) (cleanupFailed : Bool) : Ending :=
   settle (state.verdict.getD scriptEnding) (if cleanupFailed then .runtimeFailure else .success)
+
+/-- For cleanup after an already-decided ending, a primary signal alone
+does not interrupt the cleanup wait; a recorded escalation does. -/
+def decidedCleanupWaitEnds (state : State) : Bool :=
+  state.recorded.escalation.isSome ||
+    (state.recorded.primary.isSome && state.decided.isNone)
+
+example : decidedCleanupWaitEnds (run {} [.decide .runtimeFailure, .arrive .int]).1 = false := by decide
+example : decidedCleanupWaitEnds (run {} [.decide .runtimeFailure, .arrive .term]).1 = false := by decide
+example : decidedCleanupWaitEnds (run {} [.decide .runtimeFailure, .arrive .int, .arrive .term]).1 = true := by decide
+example : decidedCleanupWaitEnds (run {} [.decide .success, .arrive .term]).1 = false := by decide
+example : decidedCleanupWaitEnds (run {} [.arrive .int]).1 = true := by decide
 
 /-- Whether remaining cleanup follows the error path and runs `errdefer` actions.
 A hook can require error cleanup while still explicitly choosing the exit status. -/
