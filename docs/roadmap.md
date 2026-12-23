@@ -620,6 +620,26 @@ integration evidence pass, leave default behavior and the allocator work
 alone. No new release gate. Expand next into the biggest remaining Rust
 policy or black-box test family, based on what the first integration shows.
 
+## Campaign: Git from XSH
+
+**Goal (owner, 2026-12-23).** One typed Git library for XSH programs, run on the
+git executable, in place of the wrappers that Stuff and usr each keep.
+
+**G0, approved.** `stdlib/git.xsh`, shipped in the binary and imported with
+`use stdlib.git`. It uses plumbing commands and stable machine formats only and
+holds only operations with a caller that moved to it. Done when an XSH release
+contains it, Stuff and usr have moved their pins, and their wrappers are deleted.
+usr's reads of untrusted repositories (`host_git.xsh`) wait for XSH-619.
+
+**G1, an experiment.** Read-only objects and refs in XSH itself. It starts only
+after G0's consumers have moved. It continues only if it removes a measured cost
+or a subprocess a program must avoid, and it needs a differential test against
+the fleet's own Git build.
+
+**G2 to G6 are not approved work.** Index parsing, transport, commit creation,
+porcelain commands, a `gh` replacement and a Git engine in Rust are all out of
+scope until the owner says otherwise.
+
 ## Campaign: Python to XSH
 
 ### Goal and state

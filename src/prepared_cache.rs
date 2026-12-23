@@ -386,6 +386,9 @@ fn manifest_bytes(
             crate::stdlib::find_by_namespace(source.name())?;
             bytes.push(b's');
             put_path(&mut bytes, Path::new(source.name()));
+        } else if let Some(library) = crate::stdlib::library_by_key(source.name()) {
+            bytes.push(b'l');
+            put_path(&mut bytes, Path::new(library.key));
         } else {
             let winner = files.remove(source.name())?;
             if winner.canonical.to_string_lossy() != module.key {
@@ -474,6 +477,10 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
             b's' => {
                 let module = crate::stdlib::find_by_namespace(path.to_str()?)?;
                 sources.add_file(module.label, module.source);
+            }
+            b'l' => {
+                let library = crate::stdlib::library_by_key(path.to_str()?)?;
+                sources.add_file(library.key, library.source);
             }
             _ => return None,
         }
@@ -962,6 +969,40 @@ mod tests {
         assert!(locator.prepare_store(&sources, &parsed.arena, &probes, scope, None).is_none()
             || sources.files().iter().any(|source| source.name() == first_helper.to_str().unwrap()),
             "the locator for A accepted a closure resolved beside B");
+    }
+
+    #[test]
+    fn a_changed_shipped_library_selects_another_prepared_program() {
+        use crate::loader::{EntryProbes, EntryScope, entry_source_from_bytes, load_entry_for_run};
+        let tempdir = tempfile::tempdir().unwrap();
+        let root = tempdir.path().canonicalize().unwrap();
+        let path = root.join("entry.xsh");
+        let entry = "use stdlib.git\nprint (git.tree(p\".\", \"x\") is Err(_))\n";
+        std::fs::write(&path, entry).unwrap();
+        let opened = std::fs::File::open(&path).unwrap();
+        let operand = super::EntryOperand::from_file(&path, &opened);
+        let source = entry_source_from_bytes(path.to_str().unwrap(), entry.into());
+        let entry_only = source.sources.clone();
+        let cache = super::PreparedCache::in_directory(root.join("cache"));
+        let locator = cache.manifest(&operand, &[], EntryScope::Complete, &entry_only).unwrap();
+        let mut probes = EntryProbes::default();
+        let (sources, parsed, scope) = load_entry_for_run(&operand, source, Vec::new(), EntryScope::Complete, Some(&mut probes));
+        assert!(parsed.diagnostics.is_empty());
+        let manifest = super::entry_manifest(&sources, &parsed.arena, &probes, scope).expect("an import of a library is cacheable");
+
+        let (replayed, _) = super::replay_manifest(entry_only.clone(), &manifest, EntryScope::Complete).expect("replay");
+        let library = crate::stdlib::library_by_key("<xsh-library:git>").unwrap();
+        assert!(replayed.files().iter().any(|file| file.name() == library.key && file.text() == library.source));
+        let current = locator.closure_entry(&replayed, &manifest);
+        assert_eq!(current.key, locator.closure_entry(&sources, &manifest).key);
+
+        let mut older = entry_only;
+        older.add_file(library.key, "##! An older build's library.\n");
+        assert_ne!(current.key, locator.closure_entry(&older, &manifest).key);
+
+        std::fs::create_dir(root.join("stdlib")).unwrap();
+        std::fs::write(root.join("stdlib/git.xsh"), "##! Another module.\n").unwrap();
+        assert!(super::replay_manifest(sources, &manifest, EntryScope::Complete).is_none(), "a clash that appeared later went unnoticed");
     }
 
     fn mach_o(commands: &[(u32, Vec<u8>)]) -> Vec<u8> {

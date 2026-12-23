@@ -1,0 +1,217 @@
+# case, checker errors, expression, checked type, exit status, stderr substring
+
+pure-null	-	f()	Null	0	-
+pure f() { null }
+let observed = f()
+assert observed==null
+
+proc-null	-	f()	Result[Null, Error]	0	-
+proc f() { null }
+let observed = f()
+assert observed==Ok(null)
+
+pure-empty-record	-	f()	Record	0	-
+pure f() { {} }
+let observed = f()
+assert observed=={}
+
+proc-empty-record	-	f()	Result[Record, Error]	0	-
+proc f() { {} }
+let observed = f()
+assert observed==Ok({})
+
+pure-nested-empty-record	-	f()	Record	0	-
+pure f() { {child:{}} }
+let observed = f()
+assert observed=={child:{}}
+
+proc-nested-empty-record	-	f()	Result[Record, Error]	0	-
+proc f() { {child:{}} }
+let observed = f()
+assert observed==Ok({child:{}})
+
+pure-list-null	-	f()	List[Null]	0	-
+pure f() { [null] }
+let observed = f()
+assert observed==[null]
+
+proc-list-null	-	f()	Result[List[Null], Error]	0	-
+proc f() { [null] }
+let observed = f()
+assert observed==Ok([null])
+
+pure-typed-empty-list	-	f()	List[Int]	0	-
+pure known()->List[Int] { [] }
+pure f() { known() }
+let observed = f()
+assert observed==[]
+
+proc-typed-empty-list	-	f()	Result[List[Int], Error]	0	-
+pure known()->List[Int] { [] }
+proc f() { known() }
+let observed = f()
+assert observed==Ok([])
+
+pure-typed-empty-map	-	f()	Map[Int]	0	-
+pure known()->Map[Str,Int] { map.empty() }
+pure f(){ known() }
+let observed=f()
+assert observed.len()==0
+
+proc-typed-empty-map	-	f()	Result[Map[Int], Error]	0	-
+pure known()->Map[Str,Int] { map.empty() }
+proc f(){ known() }
+let observed=f()
+assert observed?.len()==0
+
+pure-typed-empty-set	-	f()	Set[Int]	0	-
+pure known()->Set[Int] { set.from([]) }
+pure f() { known() }
+let observed = f()
+assert observed==set.from([])
+
+proc-typed-empty-set	-	f()	Result[Set[Int], Error]	0	-
+pure known()->Set[Int] { set.from([]) }
+proc f() { known() }
+let observed = f()
+assert observed==Ok(set.from([]))
+
+pure-typed-optional-null	-	f()	Int?	0	-
+pure known()->Int? { null }
+pure f() { known() }
+let observed = f()
+assert observed==null
+
+proc-typed-optional-null	-	f()	Result[Int?, Error]	0	-
+pure known()->Int? { null }
+proc f() { known() }
+let observed = f()
+assert observed==Ok(null)
+
+pure-empty-list	check.infer-return	-	-	2	-
+pure f() { [] }
+
+proc-empty-list	check.infer-return	-	-	2	-
+proc f() { [] }
+
+pure-any	check.infer-return	-	-	2	-
+pure value()->Any { 1 }
+pure f() { value() }
+
+proc-any	check.infer-return	-	-	2	-
+pure value()->Any { 1 }
+proc f() { value() }
+
+pure-nested-any	check.infer-return	-	-	2	-
+pure value()->Any { 1 }
+pure f() { {x:value()} }
+
+proc-nested-any	check.infer-return	-	-	2	-
+pure value()->Any { 1 }
+proc f() { {x:value()} }
+
+pure-list-any	check.infer-return	-	-	2	-
+pure value()->List[Any] { [1] }
+pure f() { value() }
+
+proc-list-any	check.infer-return	-	-	2	-
+pure value()->List[Any] { [1] }
+proc f() { value() }
+
+pure-explicit-record	-	f()	Record	0	-
+pure known()->Record { {x:1} }
+pure f(){ known() }
+let observed=f()
+let _=observed
+
+proc-explicit-record	-	f()	Result[Record, Error]	0	-
+pure known()->Record { {x:1} }
+proc f(){ known() }
+let observed=f()
+let _=observed
+
+pure-unit	-	f()	Unit	0	-
+pure f(){ }
+let observed=f()
+let _=observed
+
+proc-unit	-	f()	Result[Unit, Error]	0	-
+proc f(){ }
+let observed=f()
+assert observed==Ok()
+
+pure-authored-any	-	f()	Any	0	-
+pure f()->Any { 1 }
+let observed=f()
+let _=observed
+
+proc-authored-any	-	f()	Any	0	-
+proc f()->Any { 1 }
+let observed=f()
+let _=observed
+
+proc-inferred-result-data	-	f()	Result[Int, Error]	0	-
+pure known()->Result[Int] { Ok(7) }
+proc f(){ known() }
+let observed=f()
+assert observed==Ok(7)
+
+proc-nominal-failure-only	-	f()	Result[Unit, TailError.Bad]	0	-
+error TailError=Bad(message:Str)
+proc f(){ Err(TailError.Bad("bad")) }
+let observed=f()
+assert observed is Err(TailError.Bad)
+
+proc-nominal-mixed	-	f(false)	Result[Int, TailError.Bad]	0	-
+error TailError=Bad(message:Str)
+proc f(flag:Bool){ if flag { return Err(TailError.Bad("bad")) }; 7 }
+let observed=f(false)
+assert observed==Ok(7)
+assert f(true) is Err(TailError.Bad)
+
+proc-authored-optional-result-data	-	f(true)	Result[Int, TailError]?	0	-
+error TailError=Bad(message:Str)
+proc f(flag:Bool)->Result[Int,TailError]? { if flag { Err(TailError.Bad("bad")) } else { null } }
+let observed=f(true)
+if let received=observed { assert received is Err(TailError.Bad) } else { assert false }
+assert f(false)==null
+
+pure-conflicting	check.infer-return	-	-	2	-
+pure f(flag:Bool){ if flag { return 1 }; "str" }
+
+proc-conflicting	check.type-mismatch	-	-	2	-
+proc f(flag:Bool){ if flag { return 1 }; "str" }
+
+proc-valued-and-unit-conflict	check.type-mismatch	-	-	2	-
+proc f(flag:Bool){ if flag { return 1 } }
+
+main-value	check.required-return	-	-	2	-
+proc main(){ 1 }
+
+main-null	check.required-return	-	-	2	-
+proc main(){ null }
+
+main-unresolved-value	check.required-return	-	-	2	-
+proc main(){ [] }
+
+main-tail-branches	check.required-return	-	-	2	-
+proc main(){ if true { 1 } else { 2 } }
+
+main-statement	-	-	-	0	-
+proc main(){ let x=1 }
+
+main-bare-return	-	-	-	0	-
+proc main(){ return }
+
+main-if-no-else	-	-	-	0	-
+proc main(){ if true { let x=1 } }
+
+main-failure-only	-	-	-	3	TailError.Bad: bad
+error TailError=Bad(message:Str)
+proc main(){ Err(TailError.Bad("bad")) }
+
+main-authored-value	-	-	-	7	-
+proc main()->Int { 7 }
+
+main-authored-list	-	-	-	0	-
+proc main()->Result[List[Int]] { [] }

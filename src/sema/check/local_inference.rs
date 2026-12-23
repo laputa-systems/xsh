@@ -355,6 +355,20 @@ impl Checker {
         }
     }
 
+    /// Material updates to an untyped nested script receiver still need an
+    /// annotation on that receiver, even when the argument fixes the result.
+    /// Do not apply the nested policy to working root or callable locals.
+    pub(super) fn note_nested_empty_list_update(
+        &mut self,
+        program: &ArenaProgram,
+        receiver: ExprId,
+        call: Span,
+    ) {
+        if self.in_nested_entry_script_block() {
+            self.note_script_empty_list_method(program, receiver, call, false);
+        }
+    }
+
     pub(super) fn report_script_empty_list_uses(&mut self) {
         if self.local_inference.script_empty_list_uses.is_empty()
             || self.diagnostics.iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)

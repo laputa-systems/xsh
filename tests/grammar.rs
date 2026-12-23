@@ -578,6 +578,36 @@ fn record_types_accept_comments_between_fields() {
     }
 }
 
+const PARAMETER_COMMENTS_ACCEPTED: &[&str] = &[
+    "proc add(\n  # left operand\n  a: Int,\n  b: Int,\n) -> Int { a + b }\n",
+    "pure add(a: Int # before comma\n, b: Int) -> Int { a + b }\n",
+    "pure inferred(a, # after comma\n  b) { a }\n",
+    "pure empty( # nothing\n) -> Int { 0 }\n",
+    "pure defaulted(a = 1 # last\n) { a }\n",
+    "pure rest(\n  # values\n  ... values: Int,\n) { values }\n",
+    "stream items(\n  # count\n  value: Int,\n) -> Stream[Int] { yield value }\n",
+    "cli main(\n  # label\n  value: Str,\n) { print value }\n",
+    "type Render = pure(\n  # label\n  value: Str,\n) -> Str\n",
+    "type Plugin = module { export pure render(\n  # label\n  value: Str,\n) -> Str }\n",
+    "pure invoke(f: pure(\n  # label\n  value: Int,\n) -> Int) -> Int { f(1) }\n",
+];
+
+const PARAMETER_COMMENTS_REJECTED: &[&str] = &[
+    "pure identity(value # still needs an immediate delimiter\n) { value }\n",
+    "pure rest(... values # likewise\n, last: Int) { last }\n",
+    "pure missing(a: Int # a comma is required\n  b: Int) { a }\n",
+    "type Render = pure(\n  # annotation is required\n  value,\n) -> Str\n",
+];
+
+#[test]
+fn parameter_lists_accept_comments_at_line_breaks() {
+    for (sources, accepted) in [(PARAMETER_COMMENTS_ACCEPTED, true), (PARAMETER_COMMENTS_REJECTED, false)] {
+        for source in sources {
+            assert_parser_and_grammar_agree(source, accepted);
+        }
+    }
+}
+
 #[test]
 fn callable_parameters_allow_inferred_annotations() {
     for source in [
@@ -1767,6 +1797,13 @@ fn write_lean_grammar_corpus() {
         assert_parser_and_grammar_agree(source, true);
         let tokens = lex_grammar_tokens(source).expect("bare command word lexes");
         lines.push(lean_corpus_line(&format!("octal-path:{index}"), &tokens, true));
+    }
+    for (sources, accepted) in [(PARAMETER_COMMENTS_ACCEPTED, true), (PARAMETER_COMMENTS_REJECTED, false)] {
+        for (index, source) in sources.iter().enumerate() {
+            assert_parser_and_grammar_agree(source, accepted);
+            let tokens = lex_grammar_tokens(source).expect("parameter comment case lexes");
+            lines.push(lean_corpus_line(&format!("parameter-comments:{accepted}:{index}"), &tokens, accepted));
+        }
     }
     let out = root.join(".work/grammar-corpus.jsonl");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
