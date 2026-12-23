@@ -15,6 +15,7 @@ export type Reply = {
   t1: Int?,
   t2: Int?,
   mask: Str,
+  mtu: Int?,
   routers: List[Str],
   classless: List[Str],
   dns: List[Str],

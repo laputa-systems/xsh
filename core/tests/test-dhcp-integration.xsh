@@ -8,7 +8,7 @@ const CLIENT_MAC = b"\x02\x00\x00\x00\x00\x01"
 const SERVER = 3232248321
 const OFFERED = 3232248420
 
-type LinkRow = {name: Str?, ifindex: Int, flags: Int}
+type LinkRow = {name: Str?, ifindex: Int, flags: Int, mtu: Int?}
 
 type AddressRow = {ifindex: Int, address: Str, prefix: Int, label: Str?}
 
@@ -417,6 +417,44 @@ test test_classless_static_routes_replace_the_router_are_owned_and_follow_the_re
   assert "10.88.0.0/16 via 192.168.50.1" in later and "10.77.0.0/16 via 192.168.50.1" not in later
   assert "198.51.100.0/24 via 192.0.2.9" not in later, "a route the server stopped advertising is withdrawn"
   assert [route for route in renewed.routes if route.destination == "10.98.0.0"].len() == 1, "the foreign route survives"
+}
+
+pure client_link(snapshot: Snapshot) -> LinkRow {
+  [link for link in snapshot.links if link.name == "eth0"][0]
+}
+
+test test_the_kernel_takes_an_offered_mtu_follows_the_renewal_and_gets_its_own_back { |ctx|
+  let rules = [
+    script.always("discover", [{...script.reply("offer"), lease: 20}]),
+    script.only("request", 1, [{...script.reply("ack"), lease: 20, mtu: 1460}]),
+    script.from("request", 2, [{...script.reply("ack"), lease: 20, mtu: 1400}]),
+  ]
+  let file = write_rules(ctx, rules)?
+  guard let dir = scenario.execute(
+    ctx,
+    "mtu",
+    [
+      scenario.server_xsh(file),
+      scenario.wait_for("server.requests", "", 5000),
+      scenario.write("interfaces", "auto eth0\niface eth0 inet dhcp\n"),
+      scenario.write("etc/resolv.static", ""),
+      scenario.snapshot("before"),
+      scenario.client("client", client_args([])),
+      scenario.wait_for("run/eth0.status", "\"state\":\"bound\"", 20000),
+      scenario.snapshot("bound"),
+      scenario.wait_for("server.requests", "\"occurrence\":2", 25000),
+      scenario.sleep(1500),
+      scenario.snapshot("renewed"),
+      scenario.run_applet("ifup", "ifup", ["eth0", "--wait", "15"]),
+      scenario.run_applet("ifdown", "ifdown", ["eth0", "--wait", "15"]),
+      scenario.snapshot("released"),
+      scenario.kill("client", "TERM"),
+      scenario.sleep(500),
+    ],
+  )? else { return }
+  let sizes = [client_link(json.read(fp"{dir}/{name}.json")?.require()?).mtu for name in ["before", "bound", "renewed", "released"]]
+  let expected: List[Int?] = [1500, 1460, 1400, 1500]
+  assert sizes == expected
 }
 
 test test_ifup_without_a_client_acquires_once_and_offline_ifdown_releases_and_takes_the_link_down { |ctx|

@@ -12,6 +12,7 @@ const NEW_ADDRESS = 3232235877
 const NEW_ROUTER = 3232235778
 const FOREIGN = 167903489
 const METRIC = 100
+const LINK_MTU = 1500
 
 pure lease(address: Int, router: Int) -> machine.Lease {
   machine.Lease(
@@ -20,6 +21,7 @@ pure lease(address: Int, router: Int) -> machine.Lease {
     broadcast: BROADCAST,
     routers: [router],
     classless: [],
+    mtu: null,
     dns: [ROUTER],
     domain: null,
     server: ROUTER,
@@ -45,7 +47,7 @@ pure connected(address: Int) -> network.Route {
 }
 
 pure link(addresses: List[network.Address], routes: List[network.Route], up: Bool) -> network.Observation {
-  {ifindex: IFINDEX, name: "eth0", mac: MAC, up: up, carrier: true, addresses: addresses, routes: routes}
+  {ifindex: IFINDEX, name: "eth0", mac: MAC, up: up, carrier: true, mtu: LINK_MTU, addresses: addresses, routes: routes}
 }
 
 pure static_route() -> network.Route {
@@ -53,7 +55,7 @@ pure static_route() -> network.Route {
 }
 
 pure owned_of(addresses: List[network.Address], routes: List[network.Route]) -> network.Owned {
-  {ifindex: IFINDEX, addresses: addresses, routes: routes}
+  {ifindex: IFINDEX, addresses: addresses, routes: routes, mtu: null}
 }
 
 pure op_names(operations: List[network.Operation]) -> List[Str] {
@@ -115,7 +117,7 @@ test test_foreign_state_in_the_way_is_reported_and_never_claimed_or_replaced {
 }
 
 test test_a_name_is_not_ownership_after_the_interface_is_recreated {
-  let stale = {ifindex: 9, addresses: [host(ADDRESS)], routes: [default_via(ROUTER)]}
+  let stale = {ifindex: 9, addresses: [host(ADDRESS)], routes: [default_via(ROUTER)], mtu: null}
   let observed = link([host(ADDRESS)], [connected(ADDRESS), default_via(ROUTER)], true)
   let planned = network.plan(lease(ADDRESS, ROUTER), METRIC, stale, observed)
   assert planned.operations.is_empty()
@@ -223,7 +225,7 @@ test test_observation_projects_one_link_and_refuses_untrustworthy_dumps {
   ]
   let dump = issue_free(links, addresses, routes, "complete")
   let observed = network.observe_link(dump, "eth0")?
-  assert observed.ifindex == IFINDEX and observed.up and observed.carrier and observed.mac == MAC
+  assert observed.ifindex == IFINDEX and observed.up and observed.carrier and observed.mac == MAC and observed.mtu == LINK_MTU
   assert observed.addresses == [host(ADDRESS)]
   assert observed.routes.len() == 3
   assert observed.routes[0] == default_via(ROUTER)
@@ -235,6 +237,8 @@ test test_observation_projects_one_link_and_refuses_untrustworthy_dumps {
   assert network.observe_link(dump, "eth9") is Err(_)
   let twice = issue_free([kernel_link(2, "eth0", 1), kernel_link(5, "eth0", 1)], [], [], "complete")
   assert network.observe_link(twice, "eth0") is Err(_)
+  let unsized = issue_free([{...kernel_link(IFINDEX, "eth0", 65537), mtu: null}], [], [], "complete")
+  assert network.observe_link(unsized, "eth0") is Err(_)
   let broken = issue_free(links, [kernel_address(IFINDEX, "not-an-address", 24)], [], "complete")
   assert network.observe_link(broken, "eth0") is Err(_)
 }
@@ -246,6 +250,10 @@ test test_netlink_requests_encode_the_exact_kernel_messages {
   let remove = network.address_request(host(ADDRESS), IFINDEX, false)?
   assert remove.message_type == 21 and remove.flags == 1 + 4
   assert remove.payload == b"\x02\x18\x00\x00\x03\x00\x00\x00\x08\x00\x02\x00\xc0\xa8\x01\x64\x08\x00\x01\x00\xc0\xa8\x01\x64"
+
+  let resize = network.mtu_request(IFINDEX, 1460)?
+  assert resize.message_type == 16 and resize.flags == 1 + 4
+  assert resize.payload == b"\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\x00\x04\x00\xb4\x05\x00\x00"
 
   let route_add = network.route_request(default_via(ROUTER), IFINDEX, true)?
   assert route_add.message_type == 24 and route_add.flags == 1 + 4 + 1024 + 512
@@ -389,4 +397,81 @@ test test_an_on_link_route_is_requested_with_link_scope_and_no_gateway {
   assert add.payload == b"\x02\x20\x00\x00\xfe\x10\xfd\x01\x00\x00\x00\x00\x08\x00\x01\x00\xc0\x00\x02\x09\x08\x00\x04\x00\x03\x00\x00\x00\x08\x00\x06\x00\x64\x00\x00\x00"
   let remove = network.route_request(item, IFINDEX, false)?
   assert remove.payload == b"\x02\x20\x00\x00\xfe\x10\xff\x00\x00\x00\x00\x00\x08\x00\x01\x00\xc0\x00\x02\x09\x08\x00\x04\x00\x03\x00\x00\x00\x08\x00\x06\x00\x64\x00\x00\x00"
+}
+
+pure sized(mtu: Int?) -> machine.Lease {
+  {...lease(ADDRESS, ROUTER), mtu: mtu}
+}
+
+pure configured_link(mtu: Int) -> network.Observation {
+  {...link([host(ADDRESS)], [connected(ADDRESS), default_via(ROUTER)], true), mtu: mtu}
+}
+
+pure claiming(original: Int, applied: List[Int]) -> network.Owned {
+  {...owned_of([host(ADDRESS)], [default_via(ROUTER)]), mtu: network.MtuClaim(original:, applied:)}
+}
+
+test test_a_lease_mtu_is_set_before_the_address_and_claimed_with_the_value_to_restore {
+  let planned = network.plan(sized(1460), METRIC, network.empty_owned(IFINDEX), link([], [], false))
+  assert op_names(planned.operations) == ["up", "mtu 1460", "+addr 192.168.1.100", "+route 192.168.1.1"]
+  assert planned.owned_after.mtu == network.MtuClaim(LINK_MTU, [1460])
+  let already = network.plan(sized(LINK_MTU), METRIC, network.empty_owned(IFINDEX), link([], [], true))
+  assert op_names(already.operations) == ["+addr 192.168.1.100", "+route 192.168.1.1"]
+  assert already.owned_after.mtu == null, "an MTU the link already had is not claimed"
+}
+
+test test_a_renewal_changes_or_restores_a_claimed_mtu_and_remembers_the_first_value {
+  let owned = claiming(LINK_MTU, [1460])
+  let same = network.plan(sized(1460), METRIC, owned, configured_link(1460))
+  assert same.operations.is_empty() and same.owned_after == owned
+  let changed = network.plan(sized(1400), METRIC, owned, configured_link(1460))
+  assert op_names(changed.operations) == ["mtu 1400"] and changed.owned_after == claiming(LINK_MTU, [1400])
+  let omitted = network.plan(sized(null), METRIC, owned, configured_link(1460))
+  assert op_names(omitted.operations) == ["mtu 1500"] and omitted.owned_after.mtu == null
+  let released = network.plan(null, METRIC, owned, configured_link(1460))
+  assert op_names(released.operations) == ["mtu 1500", "-route 192.168.1.1", "-addr 192.168.1.100"]
+  assert released.owned_after == network.empty_owned(IFINDEX)
+}
+
+test test_an_mtu_someone_else_set_is_never_restored_over {
+  let owned = claiming(LINK_MTU, [1460])
+  let released = network.plan(null, METRIC, owned, configured_link(9000))
+  assert op_names(released.operations) == ["-route 192.168.1.1", "-addr 192.168.1.100"]
+  let recreated = network.plan(null, METRIC, {...owned, ifindex: 9}, configured_link(1460))
+  assert recreated.operations.is_empty(), "a claim on another interface index is no claim on this one"
+}
+
+test test_a_crash_around_an_mtu_change_still_restores_the_first_value {
+  let kernel = kernel_model.Kernel(observed: configured_link(1460), fail_at: -1, calls: 0)
+  let journal = kernel_model.play(sized(1400), METRIC, claiming(LINK_MTU, [1460]), kernel, false)
+  let intent = journal.ledgers[0].owned
+  assert intent.mtu == network.MtuClaim(LINK_MTU, [1460, 1400])
+  for reached in [1460, 1400] {
+    let resumed = network.plan(null, METRIC, intent, configured_link(reached))
+    assert op_names(resumed.operations)[0] == "mtu 1500"
+  }
+  assert journal.outcome?.owned?.mtu == network.MtuClaim(LINK_MTU, [1400])
+}
+
+test test_a_refused_mtu_is_reported_and_the_lease_still_applies {
+  let start = kernel_model.Kernel(observed: link([], [], true), fail_at: 0, calls: 0)
+  let journal = kernel_model.play(sized(9000), METRIC, network.empty_owned(IFINDEX), start, false)
+  guard let outcome = journal.outcome else {
+    assert false, "the reconciliation did not finish"
+    return
+  }
+  assert journal.mutations == ["+addr 192.168.1.100", "+route 192.168.1.1"]
+  assert outcome.settled == .Converged
+  assert [conflict.kind for conflict in outcome.conflicts] == ["mtu_refused"]
+  assert outcome.owned.mtu == null and outcome.owned.addresses == [host(ADDRESS)]
+
+  let held = kernel_model.Kernel(observed: configured_link(1460), fail_at: 0, calls: 0)
+  let kept = kernel_model.play(sized(9000), METRIC, claiming(LINK_MTU, [1460]), held, false)
+  assert kept.outcome?.owned?.mtu == network.MtuClaim(LINK_MTU, [1460]), "the value still in place stays claimed"
+}
+
+test test_verification_notices_an_mtu_that_did_not_take {
+  let planned = network.plan(sized(1460), METRIC, claiming(LINK_MTU, [LINK_MTU]), configured_link(LINK_MTU))
+  assert network.verify(planned, configured_link(1460)).is_empty()
+  assert network.verify(planned, configured_link(LINK_MTU)) == ["wrong_mtu 1500 not 1460"]
 }

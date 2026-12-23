@@ -9,7 +9,7 @@ use lib.dhcp_net as network
 use lib.dhcp_wire as wire
 
 ## The modelled link, how many operations it has performed and which operation
-## index fails (-1 for none).
+## index fails (-1 for none). A failed operation counts as performed.
 export type Kernel = {observed: network.Observation, fail_at: Int, calls: Int}
 
 ## What a reconciliation did to the model.
@@ -24,6 +24,7 @@ export type Played = {
 export pure operation_name(operation: network.Operation) -> Str {
   match operation {
     network.BringUp => "up"
+    network.SetMtu(mtu) => f"mtu {mtu}"
     network.AddAddress(item) => f"+addr {wire.ip_text(item.address)}"
     network.RemoveAddress(item) => f"-addr {wire.ip_text(item.address)}"
     network.AddRoute(item) => f"+route {wire.ip_text(item.gateway)}"
@@ -49,6 +50,7 @@ export pure simulate(kernel: Kernel, operation: network.Operation) -> Kernel {
   let state = kernel.observed
   let next = match operation {
     network.BringUp => {...state, up: true, carrier: true}
+    network.SetMtu(mtu) => {...state, mtu: mtu}
     network.AddAddress(item) => {...state, addresses: state.addresses.push(item), routes: state.routes.push(connected(item))}
     network.RemoveAddress(item) => {...state, addresses: [held for held in state.addresses if held != item], routes: drop_connected(state.routes, item)}
     network.AddRoute(item) => {...state, routes: state.routes.push(item)}
@@ -84,6 +86,7 @@ export pure play(desired: machine.Lease?, metric: Int, owned: network.Owned, ker
       }
       network.DoMutate(operation) => {
         if state.fail_at == state.calls {
+          state = {...state, calls: state.calls + 1}
           move = network.advance(move.walk, .MutationFailed(f"injected failure at {operation_name(operation)}"))
         } else {
           mutations += [operation_name(operation)]

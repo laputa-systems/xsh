@@ -23,8 +23,10 @@ pure notify_descriptor(raw: Result[Str, Error]) -> Int? {
 ##
 ## Run one client per interface under a supervisor such as xinit, not as PID 1;
 ## a second client for the same interface refuses to start. The client changes
-## only the addresses and routes it configured, recorded in a versioned lease
-## file under --lease-dir, and withdraws them route by route. Its resolver
+## only the addresses and routes it configured and the interface MTU the server
+## offered, recorded in a versioned lease file under --lease-dir. It withdraws
+## them route by route, and restores the earlier MTU unless something else has
+## changed it since. Its resolver
 ## contribution under --run-dir is merged with --static-file into
 ## --resolv-dir/--resolv-name; a file there that it did not write, or a
 ## symlink, is reported and never replaced. It publishes its state as JSON in

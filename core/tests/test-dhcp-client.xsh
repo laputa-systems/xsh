@@ -201,6 +201,44 @@ test test_an_acknowledged_renewal_with_new_options_reconfigures_routes_and_dns {
   assert result.world.kernel.addresses.len() == 1
 }
 
+pure ack_sized(lease: Int, mtu: Int?) -> types.Reply {
+  {...ack_with(lease), mtu: mtu}
+}
+
+test test_an_offered_mtu_follows_renewals_and_an_omitted_one_restores_the_link { |ctx|
+  let rules = [
+    script.always("discover", [offer_with(20)]),
+    script.only("request", 1, [ack_sized(20, 1460)]),
+    script.only("request", 2, [ack_sized(20, 1400)]),
+    script.from("request", 3, [ack_sized(20, null)]),
+  ]
+  for stage in [{name: "first", stop: 6000, mtu: 1460}, {name: "changed", stop: 14000, mtu: 1400}, {name: "omitted", stop: 25000, mtu: 1500}] {
+    let h = harness(ctx, f"mtu-{stage.name}")?
+    let result = play(h, rules, [after(stage.stop, "ask", "stop")])?
+    assert result.world.kernel.mtu == stage.mtu, f"{stage.name}: {result.world.kernel.mtu}"
+    assert result.world.kernel.addresses.len() == 1
+  }
+}
+
+test test_releasing_the_lease_restores_the_mtu_the_link_had { |ctx|
+  let h = harness(ctx, "mtu-release")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 1460)])]
+  let result = play(h, rules, [after(5000, "ask", "down"), after(8000, "ask", "stop")])?
+  assert result.world.kernel.addresses.is_empty() and result.world.kernel.mtu == 1500
+}
+
+test test_an_unusable_mtu_never_costs_the_lease { |ctx|
+  let small = harness(ctx, "mtu-small")?
+  let low = play(small, [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 576)])], [after(5000, "ask", "stop")])?
+  assert low.world.kernel.mtu == 1500 and low.world.kernel.addresses.len() == 1
+
+  let refused = harness(ctx, "mtu-refused")?
+  let high = play(refused, [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 9000)])], [after(1001, "fail_next", ""), after(5000, "ask", "stop")])?
+  assert high.world.kernel.mtu == 1500 and high.world.kernel.addresses.len() == 1
+  assert counted(high.session, "configure_failed") == 0
+  assert "mtu_refused" in fp"{refused.root}/run/eth0.status".read_text()?
+}
+
 test test_a_slow_host_after_a_nak_never_asks_for_a_negative_wait { |ctx|
   let h = harness(ctx, "slow-nak")?
   let rules = [
