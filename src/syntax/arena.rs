@@ -7377,7 +7377,7 @@ pub enum ArenaSugarOperand {
 
 /// The syntax families reached through immediate child enumeration. Literal
 /// pools, names, spans, effects, and other metadata are not syntax children.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ArenaChild {
     Stmt(StmtId),
     Expr(ExprId),
