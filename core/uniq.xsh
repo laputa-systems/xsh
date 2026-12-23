@@ -68,21 +68,31 @@ pure match_method(value: Str, names: List[Str]) -> List[Str] {
   [name for name in names if name.starts_with(value)]
 }
 
-proc method_or_die(option: Str, value: Str, names: List[Str]) [process, env] -> Str {
+proc method_or_die(option: Str, value: Str, names: List[Str], raw: List[gnu.RawArgument]) [process, env] -> Str {
   let found = match_method(value, names)
 
   if found.len() != 1 {
-    let list = [f"  - {gnu.quote(name)}" for name in names].join("\n")
+    let argument = gnu.argument_bytes(value, raw)
+    let raw_bad = argument.utf8() is Err(_)
+    let list = [f"  - {if raw_bad { gnu.quote_value(name) } else { gnu.quote(name) }}" for name in names].join("\n")
     let word = if found.is_empty() { "invalid" } else { "ambiguous" }
+    let quoted_value = if raw_bad { gnu.quote_value_bytes(argument) } else { gnu.quote(value) }
+    let quoted_option = if raw_bad { gnu.quote_value(option) } else { gnu.quote(option) }
 
-    gnu.usage_error(f"{word} argument {gnu.quote(value)} for {gnu.quote(option)}\nValid arguments are:\n{list}")
+    gnu.usage_error(f"{word} argument {quoted_value} for {quoted_option}\nValid arguments are:\n{list}")
   }
 
   found[0]
 }
 
 # A count for -f, -s or -w: digits only; a huge value clamps.
-proc size_or_die(text: Str, what: Str) [process, env] -> Int {
+proc size_or_die(text: Str, what: Str, raw: List[gnu.RawArgument]) [process, env, io, error] -> Int {
+  let value = gnu.argument_bytes(text, raw)
+  if value.utf8() is Err(_) {
+    io.write_stderr_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: "), value, bytes.from_text(f": {what}\n")]))
+    io.flush_stderr()
+    exit 1
+  }
   let digits = if text.starts_with("+") { text.byte_slice(1) } else { text }
 
   if digits == "" or ! rx"^[0-9]+$".matches(digits) {
@@ -125,7 +135,7 @@ proc modernize(argv: List[Str]) [env] -> List[Str] {
 
 # Report an unknown flag after the obsolete `-NUM` spelling with GNU's
 # invalid-option wording.
-pure invalid_obsolete_short(argv: List[Str]) -> Str? {
+pure invalid_obsolete_short(argv: List[Str], raw: List[gnu.RawArgument]) -> Bytes? {
   var options = true
   var value = false
 
@@ -143,12 +153,10 @@ pure invalid_obsolete_short(argv: List[Str]) -> Str? {
     let legacy = rx"^-[0-9]+([^0-9].*)$".captures(item)
 
     if ! legacy.is_empty() {
-      let tail = legacy[1]
-
-      for at in range(tail.byte_len()) {
-        let option = tail.byte_slice(at, length: 1)
-
-        return "-" + option when option not in ["c", "d", "D", "f", "i", "s", "u", "w", "z"]
+      let tail = gnu.argument_bytes(legacy[1], raw)
+      for at in range(tail.len()) {
+        let option = tail[at..at + 1]
+        return option when option not in [b"c", b"d", b"D", b"f", b"i", b"s", b"u", b"w", b"z"]
       }
     }
 
@@ -287,8 +295,13 @@ proc name_error(name: Bytes, failure: Error) {
 proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
   let prepared = gnu.prepare_arguments(raw_argv)
   let argv = prepared.text
-  if let option = invalid_obsolete_short(argv) {
-    gnu.error(f"invalid option -- '{option.byte_slice(1)}'")
+  if let option = invalid_obsolete_short(argv, prepared.raw) {
+    if let Ok(text) = option.utf8() {
+      gnu.error(f"invalid option -- '{text}'")
+    } else {
+      io.write_stderr_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: invalid option -- '"), option, b"'\n"]))
+      io.flush_stderr()
+    }
     gnu.try_help()
     exit 1
   }
@@ -332,12 +345,12 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
   let dups = opts.all_dups or opts.all_repeated != ""
   let grouping = opts.group != ""
   let group_method = if grouping {
-    method_or_die("--group", opts.group, ["prepend", "append", "separate", "both"])
+    method_or_die("--group", opts.group, ["prepend", "append", "separate", "both"], prepared.raw)
   } else {
     ""
   }
   let dup_method = if opts.all_repeated != "" {
-    method_or_die("--all-repeated", opts.all_repeated, ["none", "prepend", "separate"])
+    method_or_die("--all-repeated", opts.all_repeated, ["none", "prepend", "separate"], prepared.raw)
   } else {
     "none"
   }
@@ -354,17 +367,17 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
     fields: if opts.skip_fields == null {
       0
     } else {
-      size_or_die(opts.skip_fields, "invalid number of fields to skip")
+      size_or_die(opts.skip_fields, "invalid number of fields to skip", prepared.raw)
     },
     skip: if opts.skip_chars == null {
       0
     } else {
-      size_or_die(opts.skip_chars, "invalid number of bytes to skip")
+      size_or_die(opts.skip_chars, "invalid number of bytes to skip", prepared.raw)
     },
     width: if opts.check_chars == null {
       -1
     } else {
-      size_or_die(opts.check_chars, "invalid number of bytes to compare")
+      size_or_die(opts.check_chars, "invalid number of bytes to compare", prepared.raw)
     },
     fold: opts.ignore_case,
     utf8: utf8_locale(),

@@ -213,3 +213,26 @@ test test_uniq_raw_operand_names { |ctx|
   assert process.run(extra_plan)?.exited_with(1)
   assert err.read_bytes()? == b"uniq: extra operand 'extra\\376'\nTry 'uniq --help' for more information.\n"
 }
+
+type RawOptionCase = {args: List[Union[Str, Path]], stderr: Bytes}
+
+test test_uniq_raw_option_diagnostics_restore_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "uniq-raw-options")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/uniq.xsh", "--"]
+  let cases: List[RawOptionCase] = [
+    {args: ["-f", b"\xff" as Path], stderr: b"uniq: \xff: invalid number of fields to skip\n"},
+    {args: [b"-s2\xff" as Path], stderr: b"uniq: 2\xff: invalid number of bytes to skip\n"},
+    {args: [b"--check-chars=\xff" as Path], stderr: b"uniq: \xff: invalid number of bytes to compare\n"},
+    {args: [b"--group=pr\xff" as Path], stderr: b"uniq: invalid argument 'pr\\377' for '--group'\nValid arguments are:\n  - 'prepend'\n  - 'append'\n  - 'separate'\n  - 'both'\nTry 'uniq --help' for more information.\n"},
+    {args: [b"--all-repeated=\xff" as Path], stderr: b"uniq: invalid argument '\\377' for '--all-repeated'\nValid arguments are:\n  - 'none'\n  - 'prepend'\n  - 'separate'\nTry 'uniq --help' for more information.\n"},
+    {args: [b"-2\xff" as Path], stderr: b"uniq: invalid option -- '\xff'\nTry 'uniq --help' for more information.\n"},
+  ]
+  for item in cases {
+    let plan = process.command_argv(ctx.xsh_bin, prefix.extend(item.args), root, {LC_ALL: "C", XSH_EXECUTION_PHRASE: ""}, b"", out, err)
+    assert process.run(plan)?.exited_with(1)
+    assert out.read_bytes()? == b""
+    assert err.read_bytes()? == item.stderr
+  }
+}

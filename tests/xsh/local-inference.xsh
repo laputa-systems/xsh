@@ -1215,6 +1215,62 @@ test nested_empty_list_provenance_preserves_inferred_and_inert_shapes { |ctx|
   assert output.stdout == "0:0:0:1:7:true\none\n", output.stdout
 }
 
+test nested_empty_list_preserves_the_proven_typed_sibling { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""if true {
+  let row = {inert: [], typed: [1]}
+  print f"{row.typed.len()}"
+  print f"{({inert: [], typed: [1, 2]}).typed.len()}"
+  if true {
+    let row = {inert: [], typed: [1, 2, 3]}
+    print f"{row.typed.len()}"
+  }
+  print f"{row.typed.len()}"
+  let first = {...{typed: ["shadowed"]}, inert: [], typed: [1, 2]}
+  let last = {typed: ["shadowed"], ...{typed: [1, 2, 3]}, inert: []}
+  print f"{first.typed.len()}:{last.typed.len()}"
+  let empty: List[Str] = []
+  let typed = {inert: empty, typed: [1]}
+  let inert = {unqueried: [], scalar: 7}
+  print f"{typed.inert.is_empty()}:{typed.typed.len()}:{inert.scalar}"
+}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "1\n2\n3\n1\n2:3\ntrue:1:7\n", output.stdout
+  assert output.stderr == "", output.stderr
+}
+
+test nested_empty_list_does_not_supply_a_contract_for_an_unproved_field { |ctx|
+  for item in [
+    {
+      source: r"""if true { let row = {inert: [], typed: [1]}; print f"{row.inert.len()}" }
+""",
+      code: "check.local-inference",
+    },
+    {
+      source: r"""if true { let row = {inert: [], typed: [1]}; let _: List[Str] = row.typed; print "unreachable" }
+""",
+      code: "check.type-mismatch",
+    },
+    {
+      source: r"""if true { let row = {typed: [1], ...{typed: ["new"]}, inert: []}; let _: List[Int] = row.typed; print "unreachable" }
+""",
+      code: "check.type-mismatch",
+    },
+    {
+      source: r"""if true { let row = {typed: [1], ...{other: 2}, inert: []}; print f"{row.typed.len()}" }
+""",
+      code: "check.spread-hides-field",
+    },
+  ] {
+    let output = test.expect(ctx, item.source, status: 2)?
+    assert item.code in output.stderr, output.stderr
+    assert ! ("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
 test literal_empty_list_queries_keep_specific_errors { |ctx|
   for item in [
     {source: r"""if true { [].len(); print "unused" }
