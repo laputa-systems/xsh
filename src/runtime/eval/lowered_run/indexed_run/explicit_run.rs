@@ -2274,10 +2274,6 @@ pub(super) struct CallFrame<'p> {
     pub(super) block_scopes: Vec<u64>,
     block_defer_offsets: Vec<usize>,
     return_to: Option<Box<FrameContinuation>>,
-    /// The bound slots of the caller while this frame has put its own in place.
-    /// A frame without its own neither writes a script variable nor calls code
-    /// that does.
-    caller_bindings: Option<Option<Box<crate::runtime::eval::IndexedRootSlots>>>,
 }
 
 struct FrameNamespaceGuards {
@@ -2587,7 +2583,6 @@ impl Evaluator {
             block_scopes: Vec::new(),
             block_defer_offsets: Vec::new(),
             return_to: None,
-            caller_bindings: None,
         });
         let result = frames.run();
         let flow = frames.block_flow.take();
@@ -3180,7 +3175,7 @@ impl<'p> CallFrame<'p> {
     /// read from the binding store.
     pub(super) fn resume_context(&mut self, evaluator: &mut Evaluator, header: &FunctionHeader) {
         ScopeRestores::outermost(&mut self.work).swap(evaluator);
-        self.caller_bindings = Some(evaluator.bind_captured_variables(&header.captures, &mut self.slots));
+        evaluator.bind_captured_variables(&header.captures, &mut self.slots);
     }
 
     fn owns_scope(&self) -> bool {
@@ -3284,7 +3279,6 @@ impl<'p> CallFrame<'p> {
             block_scopes: state.block_scopes,
             block_defer_offsets: state.block_defer_offsets,
             return_to: None,
-            caller_bindings: None,
         }))
     }
 }
@@ -3395,7 +3389,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let Some(suspension) = self.suspended.take() {
             let mut call = self.calls.pop().expect("suspended producer frame");
             self.evaluator.lend_root_slots(&mut call.slots);
-            self.unbind_frame(&mut call);
+            self.evaluator.unbind_root_slots(&call.slots);
             let state = call.into_state();
             return match suspension {
                 ProducerSuspension::Yielded(value) => ProducerStep::Yielded { value, state },
@@ -4017,7 +4011,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn discard_calls(&mut self) {
         while let Some(mut call) = self.calls.pop() {
-            self.unbind_frame(&mut call);
+            if matches!(call.owner, FrameOwner::Function(..)) { self.evaluator.unbind_root_slots(&call.slots); }
             // Forced discard skips user defers but still closes inner owned
             // scopes before restoring each evaluator context in lexical order.
             for work in call.work.drain(..).rev() {
@@ -4415,7 +4409,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             block_scopes: Vec::new(),
             block_defer_offsets: Vec::new(),
             return_to: None,
-            caller_bindings: None,
         });
         self.leaf = Some(None);
         let run = self.run_immediate_rows::<false>(index, row, HandOffEntry::Record);
@@ -5575,7 +5568,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         } else {
             self.evaluator.retain_call_binding_namespace(namespace)
         };
-        let caller_bindings = self.evaluator.bind_captured_variables(&header.captures, &mut slots);
+        self.evaluator.bind_captured_variables(&header.captures, &mut slots);
         self.calls.push(CallFrame {
             owner: FrameOwner::Function(function, kind),
             producer: false,
@@ -5602,7 +5595,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             block_scopes: Vec::new(),
             block_defer_offsets: Vec::new(),
             return_to: return_to.map(|next| self.evaluator.frame_scratch.take_continuation(next)),
-            caller_bindings: Some(caller_bindings),
         });
         Ok(())
     }
@@ -8320,7 +8312,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     block_scopes: Vec::new(),
                     block_defer_offsets: Vec::new(),
                     return_to: Some(self.evaluator.frame_scratch.take_continuation(next)),
-                    caller_bindings: None,
                 });
                 self.begin_error_unwind_traced(error, &trace_unwind);
                 return Ok(None);
@@ -13123,7 +13114,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let mut call = self.calls.pop().expect("active indexed frame");
         let is_function = matches!(call.owner, FrameOwner::Function(..));
-        self.unbind_frame(&mut call);
+        if is_function { self.evaluator.unbind_root_slots(&call.slots); }
         if let Some(error) = self.pending_error.as_ref()
             && error.abort.is_none()
             && error.propagated
@@ -13330,7 +13321,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             Err(error)
         });
-        self.unbind_frame(&mut call);
+        self.evaluator.unbind_root_slots(&call.slots);
         if let Err(error) = &value
             && error.abort.is_none()
             && error.propagated
@@ -13408,13 +13399,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if self.evaluator.trace_enabled {
             let name = function.display_name();
             self.evaluator.trace_exit(exit_kind, Some(span), Some(&name), TracePayload::None);
-        }
-    }
-
-    /// Puts the caller's bound slots back once `call` has left the frame stack.
-    fn unbind_frame(&mut self, call: &mut CallFrame<'p>) {
-        if let Some(bindings) = call.caller_bindings.take() {
-            self.evaluator.restore_root_slots(bindings);
         }
     }
 
@@ -16683,6 +16667,8 @@ proc parent() {
                     .expect("child captures checks")
                     .slot;
                 frames.calls[1].slots[child_capture] = LoweredValue::Int(1);
+                frames.evaluator.publish_indexed_root_assignment(&mut frames.calls[1].slots, child_capture, span)
+                    .expect("child assignment reaches its binding");
 
                 frames
                     .evaluator

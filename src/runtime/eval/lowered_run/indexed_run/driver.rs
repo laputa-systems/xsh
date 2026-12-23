@@ -143,7 +143,7 @@ impl Evaluator {
                 crate::runtime::eval::RootBinding::track(&mut bindings, slot, identity, &self.binding_values, self.binding_keys_revision);
             }
         }
-        let previous_root_slots = self.bind_root_slots(&slots, bindings);
+        self.bind_root_slots(&slots, bindings);
         let result = (|| {
             let row = view
                 .decode_payload(&execution, payload)
@@ -529,8 +529,8 @@ impl Evaluator {
             Ok(Some(flow))
         })();
         let publication = self.sync_indexed_root_slots(&mut slots, call_span);
-        self.settle_root_bindings();
-        self.restore_root_slots(previous_root_slots);
+        self.settle_root_bindings(&slots);
+        self.unbind_root_slots(&slots);
         match (result, publication) {
             (Err(error), _) => Err(error),
             (Ok(_), Err(error)) => Err(error),
@@ -761,27 +761,31 @@ impl Evaluator {
 
     pub(in crate::runtime::eval) fn bind_root_slots(
         &mut self, slots: &[LoweredValue], bindings: Vec<Option<crate::runtime::eval::RootBinding>>,
-    ) -> Option<Box<crate::runtime::eval::IndexedRootSlots>> {
+    ) {
         self.root_refresh_pending = false;
-        let bound = (!bindings.is_empty()).then(|| Box::new(crate::runtime::eval::IndexedRootSlots {
+        if bindings.is_empty() { return; }
+        let caller = self.indexed_root_slots.take();
+        self.indexed_root_slots = Some(Box::new(crate::runtime::eval::IndexedRootSlots {
             faults: Vec::new(),
             address: slots.as_ptr() as usize,
             scope_revision: self.scope_write_revision,
             bindings,
+            caller,
         }));
-        std::mem::replace(&mut self.indexed_root_slots, bound)
     }
 
-    pub(in crate::runtime::eval) fn restore_root_slots(&mut self, previous: Option<Box<crate::runtime::eval::IndexedRootSlots>>) {
-        self.indexed_root_slots = previous;
+    /// Ends the binding of `slots`, if they have one, once their frame is done.
+    pub(super) fn unbind_root_slots(&mut self, slots: &[LoweredValue]) {
+        if let Some(root) = &mut self.indexed_root_slots
+            && root.address == slots.as_ptr() as usize
+        {
+            self.indexed_root_slots = root.caller.take();
+        }
         self.update_root_refresh_pending();
     }
 
-    /// Binds the slots of a function frame that hold captured variables and
-    /// returns the table of its caller, for `restore_root_slots`.
-    pub(super) fn bind_captured_variables(
-        &mut self, captures: &[LoweredTopLevelSlot], slots: &mut [LoweredValue],
-    ) -> Option<Box<crate::runtime::eval::IndexedRootSlots>> {
+    /// Binds the slots of a function frame that hold captured variables.
+    pub(super) fn bind_captured_variables(&mut self, captures: &[LoweredTopLevelSlot], slots: &mut [LoweredValue]) {
         let mut bindings = Vec::new();
         for capture in captures.iter().filter(|capture| capture.mutable) {
             let identity = capture.runtime_identity.as_ref().expect("a hydrated capture has a binding identity");
@@ -789,7 +793,7 @@ impl Evaluator {
             let value = std::mem::replace(&mut slots[capture.slot], LoweredValue::Unit);
             slots[capture.slot] = Self::share_indexed_root_value(value);
         }
-        self.bind_root_slots(slots, bindings)
+        self.bind_root_slots(slots, bindings);
     }
 
     /// Takes a value whose only later use is the assignment that replaces it out
@@ -809,8 +813,9 @@ impl Evaluator {
 
     /// Puts the values this script step threaded through calls in stored form.
     /// Doing so after every call would walk the whole value each time.
-    fn settle_root_bindings(&mut self) {
+    fn settle_root_bindings(&mut self, slots: &[LoweredValue]) {
         let Some(root) = &mut self.indexed_root_slots else { return };
+        if root.address != slots.as_ptr() as usize { return }
         for binding in root.bindings.iter_mut().flatten().filter(|binding| binding.unsettled) {
             let Some(handle) = binding.store_index(&self.binding_values, self.binding_keys_revision) else { continue };
             let Some((_, stored)) = Arc::make_mut(&mut self.binding_values).get_index_mut(handle) else { continue };

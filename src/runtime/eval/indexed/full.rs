@@ -58763,6 +58763,7 @@ pure apply() -> Int {
                     address: 123,
                     scope_revision: 456,
                     bindings: Vec::new(),
+                    caller: None,
                 }));
                 let error = evaluator.execute_signal_hook(&hook).unwrap_err();
                 if invalid_view {

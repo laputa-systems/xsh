@@ -1974,12 +1974,13 @@ impl RootBinding {
 /// The binding store owns their values and each slot shares one: a write goes to
 /// the store with the slot, and a slot is reloaded once the store has moved on.
 /// The frame is a script step, a signal hook, or a function that captures a
-/// `var`. A call puts its own table in place of its caller's.
+/// `var`. Calls nest, and only the table of the running frame's slots applies.
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
     bindings: Vec<Option<RootBinding>>,
     faults: Vec<(usize, RootRefreshFault)>,
+    caller: Option<Box<IndexedRootSlots>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -5881,7 +5882,8 @@ impl Evaluator {
         self.binding_values = saved_binding_values;
         self.binding_graph_edges = saved_binding_graph_edges;
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-        self.restore_root_slots(saved_root_slots);
+        self.indexed_root_slots = saved_root_slots;
+        self.update_root_refresh_pending();
         self.scopes = saved_scopes;
         result
     }
