@@ -64,6 +64,11 @@ impl Read for Entry<'_> {
 
 pub trait Cursor: Send {
     fn next_entry(&mut self) -> Result<Option<Entry<'_>>>;
+
+    fn next_meta(&mut self) -> Result<Option<EntryMeta>> {
+        Ok(self.next_entry()?.map(|entry| entry.meta))
+    }
+
     fn finish(&mut self) -> Result<Finish>;
 }
 
