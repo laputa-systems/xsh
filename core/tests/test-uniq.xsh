@@ -7,18 +7,19 @@ proc uniq_run(
   args: List[Str],
   input = b"",
   posix = "",
+  locale = "C",
 ) [fs, process, error] -> Result[Ran] {
   let out = fp"{root}/.out"
   let err = fp"{root}/.err"
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/uniq.xsh".display()].extend(args)
   let plan = if posix == "" {
-    process.command_argv(ctx.xsh_bin, argv, root, {XSH_EXECUTION_PHRASE: "", LC_ALL: "C"}, input, out, err)
+    process.command_argv(ctx.xsh_bin, argv, root, {XSH_EXECUTION_PHRASE: "", LC_ALL: locale}, input, out, err)
   } else {
     process.command_argv(
       ctx.xsh_bin,
       argv,
       root,
-      {XSH_EXECUTION_PHRASE: "", LC_ALL: "C", _POSIX2_VERSION: posix},
+      {XSH_EXECUTION_PHRASE: "", LC_ALL: locale, _POSIX2_VERSION: posix},
       input,
       out,
       err,
@@ -35,6 +36,26 @@ test test_uniq_merges_adjacent_lines_and_counts { |ctx|
   assert uniq_run(ctx, root, ["-c"], b"a\na\nb\n")?.stdout == b"      2 a\n      1 b\n"
   assert uniq_run(ctx, root, [], b"x\nx")?.stdout == b"x\n", "an unterminated last line still gets a newline"
   assert uniq_run(ctx, root, [], b"")?.stdout == b""
+}
+
+test test_uniq_ignore_case_folds_bytes_without_merging_accented_keys { |ctx|
+  let root = test.temp_dir(ctx, name: "uniq-byte-fold")?
+  for locale in ["C", "C.UTF-8"] {
+    let counted = uniq_run(ctx, root, ["-ic"], b"\xc3\x89clair\n\xc3\xa9clair\nALPHA\nalpha\n", locale:)?
+    assert counted.status == 0 and counted.stderr == ""
+    assert counted.stdout == b"      1 \xc3\x89clair\n      1 \xc3\xa9clair\n      2 ALPHA\n"
+
+    let grouped = uniq_run(ctx, root, ["-i", "--group=both"], b"\xc3\x89\n\xc3\xa9\nA\na\n", locale:)?
+    assert grouped.status == 0 and grouped.stderr == ""
+    assert grouped.stdout == b"\n\xc3\x89\n\n\xc3\xa9\n\nA\na\n\n"
+
+    let nul = uniq_run(ctx, root, ["-izc"], b"Z\xff\0z\xff\0Z\xfe\0z\xfe\0\xc3\x89\0\xc3\xa9\0", locale:)?
+    assert nul.status == 0 and nul.stderr == ""
+    assert nul.stdout == b"      2 Z\xff\0      2 Z\xfe\0      1 \xc3\x89\0      1 \xc3\xa9\0"
+  }
+  let selected = uniq_run(ctx, root, ["-i", "-f1", "-s1", "-w1"], b"p \xc3\x89x\nq \xc3\xa9x\np Alpha\nq alpha\n", locale: "C.UTF-8")?
+  assert selected.status == 0 and selected.stderr == ""
+  assert selected.stdout == b"p \xc3\x89x\nq \xc3\xa9x\np Alpha\n"
 }
 
 test test_uniq_count_spans_stdin_chunks { |ctx|
