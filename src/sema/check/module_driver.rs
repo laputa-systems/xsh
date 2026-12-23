@@ -31,7 +31,7 @@ pub struct CheckSession {
     program: Arc<ArenaProgram>,
     type_program: Arc<ArenaProgram>,
     sources: Arc<SourceMap>,
-    records: Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>,
+    pub(super) records: Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>,
     cache_trace: Option<CacheTrace>,
     view_context: Arc<()>,
     fact_slots: Arc<std::sync::OnceLock<Arc<super::fact_slots::FactSlots>>>,
@@ -69,6 +69,14 @@ impl CheckSession {
     ) -> CheckOutput {
         let view = self.view_for_root(root_statements, entry_source_id);
         self.check_view(&view, options)
+    }
+
+    /// Drop the checked record of one entry root once its diagnostics are published.
+    pub fn release_root_record(&self, entry_source_id: SourceId) {
+        self.records
+            .lock()
+            .expect("module record cache poisoned")
+            .retain(|key, _| !key.is_entry_of(entry_source_id));
     }
 
     /// Borrow the exact resolved entry scope used by checking and compact preparation.
@@ -245,9 +253,7 @@ impl Checker {
                 }
             });
             let mut output = checked_entry.output.clone();
-            let has_constant_declarations = active_records
-                .root()
-                .prepared_facts()
+            let has_constant_declarations = output
                 .resolved_bindings
                 .declarations
                 .values()
@@ -439,6 +445,7 @@ impl Checker {
                 .text()
         });
         let byte_script_arguments = record.args_domain() == ArgsDomain::Bytes;
+        let visible_bindings = record.prepared_facts().visible_bindings();
         let effect_probe = Self::solve_file_effect_probes(
             |provisional, origin_probe| {
                 let mut probe = Self::session_effect_checker(
@@ -454,7 +461,7 @@ impl Checker {
                 let slots = module_view.fact_slots();
                 probe.expr_types.attach(Arc::clone(&slots));
                 probe.propagating_error_spans.attach(slots);
-                record.prepared_facts().install(&mut probe, program);
+                record.prepared_facts().install_with_bindings(&mut probe, program, Arc::clone(&visible_bindings));
                 probe.record_constructors.replace_instance_facts(
                     &bundle_record.prepared_facts().record_constructors,
                 );
@@ -500,7 +507,24 @@ impl Checker {
         checker.finalize_user_module_values(program, module, &mut signature);
         checker.publish_command_binding_sites();
         checker.record_constructors = record.prepared_facts().record_constructors.clone();
-        let output = checker.into_output();
+        let mut output = checker.into_output();
+        let owner_bindings = Arc::clone(&record.prepared_facts().resolved_bindings);
+        let command_sites = output
+            .prepared_bindings
+            .take()
+            .expect("module checkers install prepared bindings")
+            .command_sites;
+        output.resolved_bindings = if command_sites.is_empty() {
+            Arc::clone(&owner_bindings)
+        } else {
+            let mut bindings = (*owner_bindings).clone();
+            bindings.merge_command_sites(&command_sites);
+            Arc::new(bindings)
+        };
+        output.prepared_bindings = Some(super::PreparedBindings {
+            base: Arc::downgrade(&owner_bindings),
+            command_sites,
+        });
         signature.scheme_callables = Some(Arc::clone(&output.scheme_callables));
         CheckedModuleFacts {
             signature: Some(signature),

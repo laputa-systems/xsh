@@ -5,6 +5,7 @@ use crate::xsht::cli::{
     highlight_script, lint_files_timed, refactor_scripts, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
+use crate::xsht::guide;
 use crate::xsht::help::{command_help as generated_command_help, root_help, topic_help};
 use crate::xsht::test::{TestOptions, test_scripts};
 #[cfg(feature = "native-tests")]
@@ -209,6 +210,7 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
         "--version" | "-V" => Ok(Command::Text(format!("{}\n", xsh::version::version_line("xsht", env!("CARGO_PKG_VERSION"))))),
         "--startup" => Ok(Command::Text(String::new())),
         "help" => parse_help(&args[1..]),
+        "guide" => parse_guide(&args[1..]),
         "check" => parse_check(&args[1..]),
         "fmt" => parse_fmt(&args[1..]),
         "lint" => parse_lint(&args[1..]),
@@ -528,6 +530,18 @@ fn parse_highlight(args: &[String]) -> Result<Command, String> {
             }),
             _ => Err("`xsht highlight` accepts exactly one SCRIPT".to_string()),
         }
+    })
+}
+
+fn parse_guide(args: &[String]) -> Result<Command, String> {
+    parse_command("guide", args, |parsed| {
+        if !parsed.flag("--list") {
+            return guide::guide(&parsed.positionals).map(Command::Text);
+        }
+        if !parsed.positionals.is_empty() {
+            return Err("`xsht guide --list` takes no arguments".to_string());
+        }
+        Ok(Command::Text(guide::list()))
     })
 }
 
@@ -983,8 +997,8 @@ mod tests {
             .copied()
             .filter(|code| code.family() != DiagnosticFamily::Lint && code.fixable())
             .collect::<Vec<_>>();
-        assert_eq!(lint_codes.len(), 146);
-        assert_eq!(aliases.len(), 9);
+        assert_eq!(lint_codes.len(), 147);
+        assert_eq!(aliases.len(), 12);
         assert!(aliases.iter().all(|code| code.lint_selectable()));
 
         let expected = lint_codes

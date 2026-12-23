@@ -253,7 +253,15 @@ pure depth(cur: Step) -> Int {
 }
 print f"{depth(Next(start))}"
 """
-  for row in [[recursive, "0\n"], [looping, "1\n"], [chain, "3\n"]] {
+  let declared = enum_source + """pure depth(cur: Step) -> Int {
+  match cur {
+    Next(f) => 1 + depth(f(1))
+    Done => 0
+  }
+}
+print f"{depth(Done)}"
+"""
+  for row in [[recursive, "0\n"], [looping, "1\n"], [chain, "3\n"], [declared, "0\n"]] {
     let output = test.expect(ctx, row[0], status: 0)?
     assert output.stdout == row[1], output.stdout
     assert output.stderr == "", output.stderr

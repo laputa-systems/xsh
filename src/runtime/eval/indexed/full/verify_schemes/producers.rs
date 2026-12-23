@@ -4932,7 +4932,7 @@ impl<'a> ProducerProof<'a> {
                         receiver => return Ok(crate::sema::check::Checker::fixed_field_type(receiver, field).flatten().map(Arc::new)),
                     }
                 }
-                None
+                return self.closed_literal_record_list_field_type(decoder, receiver_instruction, name);
             }
             _ => None,
         };
@@ -5325,11 +5325,11 @@ impl<'a> ProducerProof<'a> {
                 projection.clone(), &mut stream_summaries, None,
                 Some(CallableSummaryWalk { summaries: &mut summaries, parent: None }))?.complete()?;
             if summaries.pending.is_empty() {
-                // Every cyclic callee must have a concrete target derived from
-                // a physical producer, not just a compatible type on the cycle.
+                // Summaries start empty, so a cycle cannot supply its own
+                // target or contract source.
                 self.budget.charge(summaries.values.len())?;
-                if root.functions.is_empty() || summaries.values.is_empty()
-                    || summaries.values.values().any(|targets| targets.functions.is_empty()) {
+                if std::iter::once(&root).chain(summaries.values.values())
+                    .any(|targets| targets.functions.is_empty() && !targets.opaque) {
                     return Err(IrVerifyError::new("recursive callable result has no concrete producer"));
                 }
                 return Ok(root);
@@ -7021,8 +7021,17 @@ impl<'a> ProducerProof<'a> {
                     }
                     return Ok(());
                 }
-                let (ty, fact) = self.operand_context(&decoder, base.raw() as usize)?.into_parts();
-                let ty = ty.ok_or_else(|| IrVerifyError::new("ground field producer has no receiver contract"))?;
+                let receiver = base.raw() as usize;
+                let (ty, fact) = self.operand_context(&decoder, receiver)?.into_parts();
+                let Some(ty) = ty else {
+                    if let Some(actual) = self.closed_literal_record_list_field_type(&decoder, receiver, name)? {
+                        if !decoder.checked_type_fits(&actual, &expected) {
+                            return Err(IrVerifyError::new("literal record field producer disagrees with its expected contract"));
+                        }
+                        return Ok(());
+                    }
+                    return Err(IrVerifyError::new("ground field producer has no receiver contract"));
+                };
                 if actual.is_none() {
                     let imported = match ty.unvalidated() {
                         Type::Module(module) if module.exact => match module.get(&name) {
@@ -8467,6 +8476,56 @@ impl<'a> ProducerProof<'a> {
             },
         }
         Ok(true)
+    }
+
+    // An inert, untyped sibling can prevent a whole-record contract even
+    // though the final writer of this list field has a closed producer type.
+    // Prove that one field from the record's physical writers, not from the
+    // consumer's checked type or a guessed type for an unrelated field.
+    fn closed_literal_record_list_field_type(&mut self, decoder: &FullDecoder<'a>, receiver: usize, name: Name) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        self.budget.charge(1)?;
+        let source = match decoder.expression_view(receiver)? {
+            schema::ExprView::Record(_) => receiver,
+            schema::ExprView::Param(slot) => {
+                let binding = self.binding(decoder.owner, receiver, slot)?;
+                let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding else { return Ok(None) };
+                let owner = &self.index.owners[&decoder.owner];
+                if declared_slot != slot || !owner.statement_positions.contains_key(&declaration)
+                    || owner.storage_bindings.contains_key(&binding)
+                    || !owner.writers.get(&binding).is_some_and(|writers| writers.as_slice() == [declaration])
+                    || !decoder.is_temporary_slot(slot, &mut |amount| self.budget.charge(amount))?
+                { return Ok(None); }
+                let schema::StmtView::Let { slot: initialized, value, annotation: None } = decoder.statement_view(declaration)? else { return Ok(None) };
+                if initialized != slot { return Ok(None); }
+                value.raw() as usize
+            }
+            _ => return Ok(None),
+        };
+        let schema::ExprView::Record(mut entries) = decoder.expression_view(source)? else { return Ok(None) };
+        self.budget.charge(entries.len())?;
+        let writers = decoder.checked_record_field_writers(&mut entries, |spread| self.need_context(decoder, spread)
+            .and_then(|ty| ty.ok_or_else(|| IrVerifyError::new("record field spread has no producer contract"))))?;
+        let (writer, writer_type, actual) = match writers.get(&name) {
+            Some(super::super::CheckedRecordFieldWriter::Value(writer)) => {
+                let Some(actual) = self.declared_type(decoder, *writer)? else { return Ok(None) };
+                (*writer, Arc::clone(&actual), actual)
+            }
+            Some(super::super::CheckedRecordFieldWriter::Spread { instruction, fields }) => {
+                let Type::Record(fields_by_name) = fields.unvalidated() else { unreachable!("checked record writer has a record spread") };
+                let actual = &fields_by_name[&name];
+                self.budget.charge_clone(actual)?;
+                (*instruction, Arc::clone(fields), Arc::new(actual.clone()))
+            }
+            None => return Ok(None),
+        };
+        if !matches!(actual.as_ref(), Type::List(_))
+            || super::closed_type_contains_any(&actual, &mut |amount| self.budget.charge(amount))?
+        { return Ok(None); }
+        self.expression(decoder.owner, writer, writer_type, false);
+        // Even an unread sibling still executes. Require the existing erased
+        // record proof to validate every entry and its effects.
+        self.expression(decoder.owner, source, Arc::new(Type::ErasedRecord), false);
+        Ok(Some(actual))
     }
 
     fn record_field_writers(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<RecordProducerWriters, IrVerifyError> {
