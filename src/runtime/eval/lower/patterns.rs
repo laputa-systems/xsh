@@ -937,27 +937,33 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .then_some(facet)
     }
 
-    pub(super) fn compact_tag_type_name(&self, name: Name) -> Option<Name> {
+    /// The variant `name` reads in the namespace being lowered. A bare name in
+    /// a module never reaches the entry file's variants.
+    fn compact_tag_variant(&self, name: Name) -> Option<&crate::sema::check::TagVariantInfo> {
         if let Some((namespace, member)) = name.as_str().rsplit_once('.') {
-            return self
+            return self.compact_qualified_tag_variant(Name::intern(namespace), Name::intern(member));
+        }
+        match self.current_namespace {
+            Some(namespace) => self
                 .declarations
                 .qualified_tag_variants
-                .get(
-                    &self.compact_qualified_function_key(
-                        Name::intern(namespace),
-                        Name::intern(member),
-                    ),
-                )
-                .map(|variant| variant.type_name);
+                .get(&QualifiedName::new(namespace, name)),
+            None => self.declarations.tag_variants_by_name.get(&name),
         }
-        self.current_namespace
-            .and_then(|namespace| {
-                self.declarations
-                    .qualified_tag_variants
-                    .get(&QualifiedName::new(namespace, name))
-            })
-            .or_else(|| self.declarations.tag_variants_by_name.get(&name))
-            .map(|variant| variant.type_name)
+    }
+
+    fn compact_qualified_tag_variant(
+        &self,
+        module: Name,
+        name: Name,
+    ) -> Option<&crate::sema::check::TagVariantInfo> {
+        self.declarations
+            .qualified_tag_variants
+            .get(&self.compact_qualified_function_key(module, name))
+    }
+
+    pub(super) fn compact_tag_type_name(&self, name: Name) -> Option<Name> {
+        self.compact_tag_variant(name).map(|variant| variant.type_name)
     }
 
     pub(super) fn compact_tag_wire(
@@ -972,25 +978,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     pub(super) fn compact_tag_variant_field_types(&self, name: Name) -> Option<Vec<Type>> {
-        if let Some((namespace, member)) = name.as_str().rsplit_once('.') {
-            return self
-                .declarations
-                .qualified_tag_variants
-                .get(
-                    &self.compact_qualified_function_key(
-                        Name::intern(namespace),
-                        Name::intern(member),
-                    ),
-                )
-                .map(|variant| variant.field_types.clone());
-        }
-        self.current_namespace
-            .and_then(|namespace| {
-                self.declarations
-                    .qualified_tag_variants
-                    .get(&QualifiedName::new(namespace, name))
-            })
-            .or_else(|| self.declarations.tag_variants_by_name.get(&name))
+        self.compact_tag_variant(name)
             .map(|variant| variant.field_types.clone())
     }
 
@@ -1050,30 +1038,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     pub(super) fn compact_tag_variant_arity(&self, name: Name) -> Option<usize> {
-        if let Some((namespace, member)) = name.as_str().rsplit_once('.') {
-            return self.compact_qualified_tag_variant_arity(
-                Name::intern(namespace),
-                Name::intern(member),
-            );
-        }
-        if let Some(namespace) = self.current_namespace
-            && let Some(variant) = self
-                .declarations
-                .qualified_tag_variants
-                .get(&QualifiedName::new(namespace, name))
-        {
-            return Some(variant.field_count);
-        }
-        self.declarations
-            .tag_variants_by_name
-            .get(&name)
-            .map(|variant| variant.field_count)
+        self.compact_tag_variant(name).map(|variant| variant.field_count)
     }
 
     pub(super) fn compact_qualified_tag_variant_arity(&self, module: Name, name: Name) -> Option<usize> {
-        self.declarations
-            .qualified_tag_variants
-            .get(&self.compact_qualified_function_key(module, name))
+        self.compact_qualified_tag_variant(module, name)
             .map(|variant| variant.field_count)
     }
 }
