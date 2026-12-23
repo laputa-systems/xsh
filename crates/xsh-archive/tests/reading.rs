@@ -183,30 +183,45 @@ fn tar_inventory_lists_sparse_sizes_without_expanding_holes_or_hiding_following_
     }
 }
 
+fn sparse_cases() -> [(Vec<u8>, Vec<u8>); 2] {
+    let mut old = vec![0; SPARSE_LOGICAL as usize];
+    let mut pax = old.clone();
+    for &offset in &SPARSE_OFFSETS[..SPARSE_OFFSETS.len() - 1] {
+        old[offset as usize..offset as usize + 512].fill(b'x');
+    }
+    for index in 0..64 {
+        pax[index * 1024..index * 1024 + 512].fill(b'x');
+    }
+    [(old_gnu_sparse_with_a_following_member(), old), (pax_sparse_v1_with_a_following_member(), pax)]
+}
+
 #[test]
-fn tar_sparse_payload_is_refused_only_when_selected_or_read() {
-    for (variant, offset, bytes) in [
-        ("old GNU sparse", 0, old_gnu_sparse_with_a_following_member()),
-        ("GNU sparse PAX 1.0", 1024, pax_sparse_v1_with_a_following_member()),
-    ] {
-        // Stored bytes fit, but materializing the logical sparse file would
-        // exceed this entry limit. Skipping it must not consume its holes.
-        let limits = Limits { entry_output: bytes.len() as u64, ..Limits::default() };
-        assert!(limits.entry_output < SPARSE_LOGICAL);
-
-        let budget = Budget::uncancelable(limits);
-        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget).unwrap();
+fn tar_sparse_payload_reads_expanded_bytes_and_only_debits_holes_actually_read() {
+    for (bytes, expected) in sparse_cases() {
+        let holes = expected.iter().filter(|&&byte| byte == 0).count() as u64;
+        let budget = Budget::uncancelable(Limits { total_output: bytes.len() as u64 + holes, ..Limits::default() });
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget.clone()).unwrap();
         let mut sparse = archive.next_entry().unwrap().unwrap();
-        let mut buffer = [0xa5; 16];
-        let error = ErrorKind::Unsupported;
-        let refusal = xsh_archive::Error::from_read(&sparse.read(&mut buffer).unwrap_err());
-        assert_eq!(refusal.kind(), error);
-        assert!(refusal.message().contains(variant), "{refusal}");
-        assert_eq!(refusal.entry(), Some(b"disk.img".as_slice()));
-        assert_eq!(refusal.offset(), Some(offset));
-        assert_eq!(buffer, [0xa5; 16], "stored data must not escape the refused reader");
+        let mut actual = Vec::new();
+        sparse.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, expected);
         drop(sparse);
+        assert_eq!(archive.next_meta().unwrap().unwrap().name, b"after.txt");
+        assert!(archive.next_meta().unwrap().is_none());
+        assert_eq!(budget.total_output(), bytes.len() as u64 + holes);
 
+        // The prefix crosses both a hole and stored data. Dropping the
+        // reader must skip the unread physical suffix, not its logical holes.
+        let mut prefix = [0xa5; 1100];
+        let expected_prefix = &expected[..prefix.len()];
+        let read_holes = expected_prefix.iter().filter(|&&byte| byte == 0).count() as u64;
+        assert!(read_holes > 0 && read_holes < prefix.len() as u64);
+        let budget = Budget::uncancelable(Limits { total_output: bytes.len() as u64 + read_holes, ..Limits::default() });
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        let mut sparse = archive.next_entry().unwrap().unwrap();
+        sparse.read_exact(&mut prefix).unwrap();
+        assert_eq!(prefix, expected_prefix);
+        drop(sparse);
         let mut after = archive.next_entry().unwrap().unwrap();
         assert_eq!(after.meta().name, b"after.txt");
         let mut tail = Vec::new();
@@ -214,28 +229,79 @@ fn tar_sparse_payload_is_refused_only_when_selected_or_read() {
         assert_eq!(tail, b"tail");
         drop(after);
         assert!(archive.next_entry().unwrap().is_none());
+        assert_eq!(budget.total_output(), bytes.len() as u64 + read_holes);
+    }
+}
 
+#[test]
+fn tar_sparse_extraction_obeys_cursor_logical_and_physical_limits() {
+    // The stage's budget may be distinct from the archive's: it must not
+    // replace the cursor budget for logical sizing or output accounting.
+    let stage = Budget::uncancelable(Limits { entry_output: 1, total_output: 1, ..Limits::default() });
+    for (bytes, expected) in sparse_cases() {
         let temp = tempfile::tempdir().unwrap();
+        let logical = expected.len() as u64;
+        let raw = bytes.len() as u64;
+        let holes = expected.iter().filter(|&&byte| byte == 0).count() as u64;
+        let limits = Limits { total_output: raw + holes, entry_output: logical, ..Limits::default() };
         let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        let target = temp.path().join("selected");
+        let report = xsh_archive::extract(&mut archive, &target, &xsh_archive::Policy::default(), &stage).unwrap();
+        assert_eq!((report.entries, report.files, report.bytes), (2, 2, logical + 4));
+        assert_eq!(std::fs::read(target.join("disk.img")).unwrap(), expected);
+        assert_eq!(std::fs::read(target.join("after.txt")).unwrap(), b"tail");
+        assert_eq!(budget.total_output(), raw + holes);
+        assert_eq!(stage.total_output(), 0);
+
+        let stored_limits = Limits { entry_output: raw, total_output: raw, ..limits };
+        assert!(stored_limits.entry_output < logical);
+        let budget = Budget::uncancelable(stored_limits);
         let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget.clone()).unwrap();
         let target = temp.path().join("following");
         let policy = xsh_archive::Policy { members: vec![b"after.txt".to_vec()], ..xsh_archive::Policy::default() };
-        let report = xsh_archive::extract(&mut archive, &target, &policy, &budget).unwrap();
+        let report = xsh_archive::extract(&mut archive, &target, &policy, &stage).unwrap();
         assert_eq!((report.entries, report.files, report.bytes), (1, 1, 4));
         assert_eq!(std::fs::read(target.join("after.txt")).unwrap(), b"tail");
         assert!(!target.join("disk.img").exists());
+        assert_eq!(budget.total_output(), raw);
 
-        let budget = Budget::uncancelable(limits);
-        let mut archive = Archive::open(Source::from_bytes(bytes), Format::Tar, Compression::Plain, budget.clone()).unwrap();
-        let target = temp.path().join("selected");
-        let policy = xsh_archive::Policy { members: vec![b"disk.img".to_vec()], ..xsh_archive::Policy::default() };
-        let refusal = xsh_archive::extract(&mut archive, &target, &policy, &budget).err().unwrap();
-        assert_eq!(refusal.kind(), error);
-        assert!(refusal.message().contains(variant), "{refusal}");
-        assert_eq!(refusal.entry(), Some(b"disk.img".as_slice()));
-        assert_eq!(refusal.offset(), Some(offset));
-        assert!(!target.exists(), "an unsupported sparse member must not publish an extraction");
+        let selected = xsh_archive::Policy { members: vec![b"disk.img".to_vec()], ..xsh_archive::Policy::default() };
+        for (name, cap) in [
+            ("entry-cap", Limits { entry_output: logical - 1, ..limits }),
+            ("total-cap", Limits { total_output: raw + holes - 1, ..limits }),
+        ] {
+            let budget = Budget::uncancelable(cap);
+            let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget).unwrap();
+            let target = temp.path().join(name);
+            let error = xsh_archive::extract(&mut archive, &target, &selected, &stage).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Limit);
+            assert!(!target.exists(), "over-budget extraction must not publish");
+        }
     }
+}
+
+#[test]
+fn tar_sparse_extent_workspace_is_released_on_drop_or_admission_failure() {
+    // One stored extension block, up to eight retained extents, and the
+    // durable per-member metadata charge. The next member fits only once
+    // the extent allocation has been released.
+    let bytes = old_gnu_sparse_with_a_following_member();
+    let limits = Limits { index_bytes: 512 + 128 + 104, ..Limits::default() };
+    let budget = Budget::uncancelable(limits);
+    let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget).unwrap();
+    drop(archive.next_entry().unwrap().unwrap());
+    assert_eq!(archive.next_meta().unwrap().unwrap().name, b"after.txt");
+
+    // The 128-byte replacement is refused while the initial 64 bytes and
+    // wire header are charged. Its rejected debit remains accounted, but
+    // dropping the map repays only the acquired 64-byte reservation.
+    let limits = Limits { index_bytes: 700, ..limits };
+    let budget = Budget::uncancelable(limits);
+    let mut archive = Archive::open(Source::from_bytes(bytes), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+    assert_eq!(archive.next_entry().err().unwrap().kind(), ErrorKind::Limit);
+    budget.charge_index(60).unwrap();
+    assert_eq!(budget.charge_index(1).unwrap_err().kind(), ErrorKind::Limit);
 }
 
 #[test]

@@ -1,6 +1,8 @@
 use crate::budget::Budget;
 use crate::entry::EntryMeta;
 use crate::error::{Error, Result};
+use crate::sparse::SparseBody;
+use std::fs::File;
 use std::io::{self, Read};
 use std::sync::Arc;
 
@@ -34,20 +36,9 @@ pub struct Finish {
     pub checksum_verified: bool,
 }
 
-pub(crate) struct UnsupportedPayload {
-    pub(crate) message: &'static str,
-    pub(crate) offset: u64,
-}
-
-impl UnsupportedPayload {
-    fn error(&self, name: &[u8]) -> Error {
-        Error::unsupported(self.message).with_offset(self.offset).with_entry(name)
-    }
-}
-
 enum EntryBody<'a> {
     Reader(Box<dyn Read + 'a>),
-    Unsupported(UnsupportedPayload),
+    Sparse(Box<SparseBody<'a>>),
 }
 
 pub struct Entry<'a> {
@@ -63,14 +54,19 @@ impl<'a> Entry<'a> {
         }
     }
 
-    pub(crate) fn unsupported(meta: EntryMeta, reason: UnsupportedPayload) -> Self {
-        Self { meta, body: EntryBody::Unsupported(reason) }
+    pub(crate) fn sparse(meta: EntryMeta, body: SparseBody<'a>) -> Self {
+        Self { meta, body: EntryBody::Sparse(Box::new(body)) }
     }
 
-    pub(crate) fn require_payload(&self) -> Result<()> {
-        match &self.body {
-            EntryBody::Reader(_) => Ok(()),
-            EntryBody::Unsupported(reason) => Err(reason.error(&self.meta.name)),
+    pub(crate) fn write_sparse_to(
+        &mut self,
+        file: &mut File,
+        buffer: &mut [u8],
+        stage_budget: &Budget,
+    ) -> Result<Option<u64>> {
+        match &mut self.body {
+            EntryBody::Reader(_) => Ok(None),
+            EntryBody::Sparse(body) => body.write_to(file, buffer, stage_budget).map(Some),
         }
     }
 
@@ -87,7 +83,12 @@ impl Read for Entry<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match &mut self.body {
             EntryBody::Reader(reader) => reader.read(buffer),
-            EntryBody::Unsupported(reason) => Err(reason.error(&self.meta.name).into()),
+            EntryBody::Sparse(body) => match body.read(buffer) {
+                Err(error) if error.kind() != io::ErrorKind::Interrupted => {
+                    Err(Error::from_read(&error).with_entry(&self.meta.name).into())
+                }
+                result => result,
+            },
         }
     }
 }
