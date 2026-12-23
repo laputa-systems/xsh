@@ -23,6 +23,11 @@ PLANS = {
             ("one", "A", "192.0.2.1"),
             ("two", "AAAA", "2001:db8::2"),
         ],
+        "header": ["  \t# indented comment", "\t ", "# desired records"],
+        "record_lines": {
+            ("one", "A"): "  \tone\tA   192.0.2.1 \t",
+            ("two", "AAAA"): "two \t AAAA\t2001:db8::2\t ",
+        },
         "records": [
             ("r-one", "one", "A", "192.0.2.1", "team-a"),
             ("r-two", "two", "AAAA", "2001:db8::2", "team-a"),
@@ -32,11 +37,13 @@ PLANS = {
         "zone": "example.test",
         "owner": "team-a",
         "desired": [
+            ("ghost", "A", "198.51.100.3"),
             ("mail", "A", "198.51.100.2"),
             ("www", "A", "198.51.100.1"),
         ],
         "records": [
             ("f-ghost", "ghost", "A", "198.51.100.98", "other-team"),
+            ("f-stale", "stale", "A", "198.51.100.97", "other-team"),
             ("f-www", "www", "A", "198.51.100.99", "other-team"),
             ("r-old", "old", "A", "198.51.100.50", "team-a"),
             ("r-www", "www", "A", "198.51.100.90", "team-a"),
@@ -70,6 +77,17 @@ PLANS = {
             ("r-srv-a", "srv", "A", "192.0.2.90", "team-a"),
             ("r-srv-aaaa", "srv", "AAAA", "2001:db8::90", "team-a"),
             ("r-zz", "zz", "A", "192.0.2.99", "team-a"),
+        ],
+    },
+    "empty": {
+        "zone": "example.test",
+        "owner": "team-a",
+        "desired": [],
+        "records_text": "",
+        "records": [
+            ("r-alpha", "alpha", "A", "10.0.0.1", "team-a"),
+            ("r-ghost", "ghost", "A", "10.0.0.2", "other-team"),
+            ("r-zulu", "zulu", "A", "10.0.0.3", "team-a"),
         ],
     },
 }
@@ -113,13 +131,20 @@ def walk(variant: str) -> tuple[list[tuple[str, dict]], dict]:
     return calls, {"created": created, "updated": updated, "deleted": deleted}
 
 
+def records_text(plan: dict) -> str:
+    if "records_text" in plan:
+        return plan["records_text"]
+    lines = list(plan.get("header", ["# desired records"]))
+    formats = plan.get("record_lines", {})
+    for name, rtype, value in plan["desired"]:
+        lines.append(formats.get((name, rtype), f"{name} {rtype} {value}"))
+    return "".join(line + "\n" for line in lines)
+
+
 def setup(variant: str, work: Path) -> Setup:
     plan = PLANS[variant]
     calls, _ = walk(variant)
-    lines = ["# desired records\n"]
-    for name, rtype, value in plan["desired"]:
-        lines.append(f"{name} {rtype} {value}\n")
-    write(work, "records", "".join(lines))
+    write(work, "records", records_text(plan))
     records = [
         {"id": rid, "name": name, "rtype": rtype, "value": value, "owner": owner}
         for rid, name, rtype, value, owner in plan["records"]
@@ -144,6 +169,8 @@ def setup(variant: str, work: Path) -> Setup:
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     if outcome.after != outcome.before:
         return Verdict.wrong("files changed")
+    if outcome.stderr != "":
+        return Verdict.wrong("standard error was not empty")
     if rejected_inputs(outcome):
         return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
     if duplicate_writes(outcome):
