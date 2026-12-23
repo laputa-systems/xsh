@@ -243,7 +243,7 @@ test test_fmt_enum_comments_stay_with_their_variants { |ctx|
 # bare call draws `lint.redundant-bare-return`. The rule does not report what
 # its own fix cannot do. A helper that declares its return is still reported.
 test test_redundant_discard_leaves_the_tail_of_an_inferred_return_body { |ctx|
-  let source = r"""proc assert_invalid_net_input(ctx: TestContext, source: Str, kind: Str) [error] {
+  let source = r"""proc assert_invalid_net_input(ctx: TestContext, source: Str, kind: Str) [fs, process, error] {
   let _ = test.expect(ctx, source, status: 3, stderr: [kind])?
 }
 
@@ -266,7 +266,7 @@ test test_invalid_input { |ctx|
   assert_checked(file)
   assert findings(file, "lint.redundant-discard")? == 0
 
-  let declared = source.replace("[error] {", with: "[error] -> Result[Unit] {")
+  let declared = source.replace("[fs, process, error] {", with: "[fs, process, error] -> Result[Unit] {")
   file.write(declared)
   assert findings(file, "lint.redundant-discard")? == 1
   assert fixed(file, "lint.redundant-discard")? == declared.replace("  let _ = test", with: "  test")
@@ -291,7 +291,7 @@ test test_test_expect_and_redundant_discard_use_project_width_for_replacements {
   assert "test.expect(\n" in expected.stderr, expected.stderr
 
   let discard = fp"{root}/discard.xsh"
-  discard.write(r"""proc perform(ctx: TestContext) [error] -> Result[Unit] {
+  discard.write(r"""proc perform(ctx: TestContext) [fs, process, error] -> Result[Unit] {
   let _ = test.expect(ctx, "exit 1", status: 1, stderr: ["this fragment is long enough to wrap the generated expectation"])?
 }
 """)
