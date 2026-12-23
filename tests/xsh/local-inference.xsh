@@ -1154,3 +1154,78 @@ shadow:one,two
 global:1
 """
 }
+
+test empty_list_literal_queries_name_the_missing_type { |ctx|
+  for source in [
+    r"""if true { print f"{[].len()}" }
+""",
+    r"""print f"{[].is_empty()}"
+""",
+    r"""pure render() -> Str { [].join(",") }
+print (render())
+""",
+    r"""if true { let _ = [].len(); print "unreachable" }
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert "give the empty list the intended element type" in output.stderr, output.stderr
+    assert !("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
+test nested_empty_list_queries_follow_exact_branches_and_projections { |ctx|
+  for source in [
+    r"""if true { let v = if true { [] } else { [] }; print f"{v.len()}" }
+""",
+    r"""if true { let v = []; let r = {v: v}; print f"{r.v.is_empty()}" }
+""",
+    r"""if true { let r = {v: []}; print f"{r.v.join(",")}" }
+""",
+    r"""if true { let v = []; let r = [v]; print f"{r[0].len()}" }
+""",
+    r"""if true { let r = [[]]; print f"{r[0].len()}" }
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert !("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
+test nested_empty_list_provenance_preserves_inferred_and_inert_shapes { |ctx|
+  let output = test.expect(ctx, r"""if true {
+  let mixed = if true { [] } else { [1] }
+  let typed: List[Int] = if true { [] } else { [] }
+  let dynam: List[Any] = []
+  let row = {v: typed, scalar: 5}
+  let inferred = [[], [1]]
+  let unqueried = {v: [], scalar: 7}
+  let unused = [[]]
+  let _ = []
+  print f"{mixed.len()}:{row.v.len()}:{inferred[0].len()}:{inferred[1].len()}:{unqueried.scalar}:{dynam.is_empty()}"
+  if true {
+    let row = {v: ["one"]}
+    print f"{row.v.join(",")}"
+  }
+}
+""", status: 0)?
+  assert output.stdout == "0:0:0:1:7:true\none\n", output.stdout
+}
+
+test literal_empty_list_queries_keep_specific_errors { |ctx|
+  for item in [
+    {source: r"""if true { [].len(); print "unused" }
+""", code: "check.ignored-result"},
+    {source: r"""if true { [].is_empty(); print "unused" }
+""", code: "check.bool-statement"},
+    {source: r"""if true { print f"{[].len(1)}" }
+""", code: "check.arity"},
+  ] {
+    let output = test.expect(ctx, item.source, status: 2)?
+    assert item.code in output.stderr, output.stderr
+    assert !("check.local-inference" in output.stderr), output.stderr
+  }
+}
