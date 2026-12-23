@@ -53,3 +53,13 @@ test test_diagnostic_keeps_an_end_of_line_marker_visible { |ctx|
   assert markers.count_chars() <= 160, markers
   assert markers.ends_with("^"), markers
 }
+
+test test_diagnostic_aligns_tabs_wide_and_combining_characters { |ctx|
+  let source = "\tlet label = \"界🦀é\"; let value: Int = false\n"
+  let output = test.expect(ctx, source, status: 2)?
+  assert "check.type-mismatch" in output.stderr, output.stderr
+  let lines = output.stderr.lines()
+  assert lines[1].ends_with(":1:39"), output.stderr
+  assert lines[2] == "          let label = \"界🦀é\"; let value: Int = false", output.stderr
+  assert lines[3] == "                                                ^^^^^ expected Int, found Bool", output.stderr
+}
