@@ -1024,6 +1024,8 @@ struct BodyCompiler<'a> {
     scalar_bool_coverage: bool,
     has_short_circuit: bool,
     has_value_block: bool,
+    has_uncovered_value_block: bool,
+    has_if_expr: bool,
     is_scheme: bool,
     depth: usize,
 }
@@ -1059,6 +1061,8 @@ impl<'a> BodyCompiler<'a> {
             scalar_bool_coverage,
             has_short_circuit: false,
             has_value_block: false,
+            has_uncovered_value_block: false,
+            has_if_expr: false,
             is_scheme,
             depth: 0,
         }
@@ -1147,6 +1151,17 @@ impl<'a> BodyCompiler<'a> {
         instruction: u32,
         ops: &mut Vec<IntBoolOp>,
         remaining: &mut usize,
+    ) -> Option<ExprKind> {
+        self.compile_expr_inner(execution, instruction, ops, remaining, false)
+    }
+
+    fn compile_expr_inner(
+        &mut self,
+        execution: &FullExecution<'_>,
+        instruction: u32,
+        ops: &mut Vec<IntBoolOp>,
+        remaining: &mut usize,
+        observe_direct_arm_block: bool,
     ) -> Option<ExprKind> {
         *remaining = remaining.checked_sub(1)?;
         let (tag, payload) = execution.instruction_id(instruction).ok()?;
@@ -1279,20 +1294,53 @@ impl<'a> BodyCompiler<'a> {
                 let StmtView::Value { value } = StmtView::decode(execution, stag, spayload).ok()? else {
                     return None;
                 };
+                if observe_direct_arm_block {
+                    if let Some(span) = execution.statement_span(stmt) {
+                        ops.push(IntBoolOp::HitStatement(span));
+                    }
+                } else {
+                    self.has_uncovered_value_block = true;
+                }
                 self.compile_expr(execution, value.raw(), ops, remaining)
             }
-            ExprView::IfExpr { branches, else_value, .. } => {
-                self.needs_frame_for_observation = true;
+            ExprView::IfExpr { branches, else_value, span } => {
+                self.has_if_expr = true;
+                // Frame coverage identifies the chosen expression by its raw
+                // instruction ID, rather than its ordinal. Only distinct arms
+                // can use the ordinal observer; the ordinary plan is unchanged.
+                let branch_count = u8::try_from(branches.len()).ok();
+                let observe = self.scalar_bool_coverage && branch_count.is_some() && {
+                    let mut arms = SmallVec::<[u32; 4]>::new();
+                    arms.push(else_value.raw());
+                    let mut distinct = true;
+                    for branch in branches.clone() {
+                        let (_, value) = branch.ok()?;
+                        if arms.contains(&value.raw()) {
+                            distinct = false;
+                            break;
+                        }
+                        arms.push(value.raw());
+                    }
+                    distinct
+                };
+                self.needs_frame_for_observation |= !observe;
                 let mut end_jumps = SmallVec::<[usize; 4]>::new();
                 let mut expected_kind = None;
-                for branch in branches {
+                for (ordinal, branch) in branches.enumerate() {
                     let (cond, then_val) = branch.ok()?;
                     if self.compile_expr(execution, cond.raw(), ops, remaining)? != ExprKind::Bool {
                         return None;
                     }
                     let jf = ops.len();
                     ops.push(IntBoolOp::JumpIfFalse(0));
-                    let kind = self.compile_expr(execution, then_val.raw(), ops, remaining)?;
+                    if observe {
+                        ops.push(IntBoolOp::SelectIf {
+                            span,
+                            branches: branch_count.expect("bounded expression coverage"),
+                            selected: u8::try_from(ordinal).ok()?,
+                        });
+                    }
+                    let kind = self.compile_expr_inner(execution, then_val.raw(), ops, remaining, observe)?;
                     if let Some(prev) = expected_kind && prev != kind {
                         return None;
                     }
@@ -1302,7 +1350,11 @@ impl<'a> BodyCompiler<'a> {
                     let next_pc = u16::try_from(ops.len()).ok()?;
                     ops[jf] = IntBoolOp::JumpIfFalse(next_pc);
                 }
-                let else_kind = self.compile_expr(execution, else_value.raw(), ops, remaining)?;
+                if observe {
+                    let branches = branch_count.expect("bounded expression coverage");
+                    ops.push(IntBoolOp::SelectIf { span, branches, selected: branches });
+                }
+                let else_kind = self.compile_expr_inner(execution, else_value.raw(), ops, remaining, observe)?;
                 if let Some(prev) = expected_kind && prev != else_kind {
                     return None;
                 }
@@ -1628,7 +1680,7 @@ fn compile_body(
             prefix_ops[j] = IntBoolOp::Jump(end_pc);
         }
         let needs_frame_for_observation = !terminal_coverage || compiler.needs_frame_for_observation
-            || compiler.has_value_block || !compiler.call_sites.is_empty();
+            || compiler.has_value_block || compiler.has_if_expr || !compiler.call_sites.is_empty();
         return Some(CompiledBody {
             record_fields: compiler.record_fields,
             statement_spans,
@@ -1780,17 +1832,21 @@ fn compile_body(
     if (result_kind == ExprKind::Bool) != expected_return_bool {
         return None;
     }
-    // Only speculative straight-line bodies with Int/Bool operands and
-    // short-circuit decisions are covered here. Nested callable/method sites,
-    // other branches, and value-block statement spans remain frame-only.
+    // Only already-admitted ground Int/Bool expression plans can observe
+    // selection and short circuits. Other value blocks, nested calls and
+    // methods still need frames. Preserve the short-circuit-only admission.
     let needs_frame_for_observation = compiler.needs_frame_for_observation
-        || compiler.has_short_circuit && (compiler.has_value_block || !compiler.call_sites.is_empty());
+        || if compiler.has_if_expr {
+            !scalar_bool_coverage || compiler.has_uncovered_value_block || !compiler.call_sites.is_empty()
+        } else {
+            compiler.has_short_circuit && (compiler.has_value_block || !compiler.call_sites.is_empty())
+        };
     Some(CompiledBody {
         record_fields: compiler.record_fields,
         statement_spans,
         needs_frame_for_observation,
         kind: ScalarBodyKind::IntBool {
-            ops: if needs_frame_for_observation && scalar_bool_coverage && compiler.has_short_circuit {
+            ops: if needs_frame_for_observation && prefix_ops.iter().copied().any(is_coverage_marker) {
                 without_observation_markers(&prefix_ops, false)
             } else { prefix_ops.into_boxed_slice() },
             local_count: compiler.next_local,
@@ -3028,9 +3084,14 @@ assert outer(2)
                 assert_eq!(route(&plain.1, name), (calls, scalar));
                 assert_eq!(route(&frames.1, name), (calls, 0));
             }
-            // The general expression lowering for ! on a Bool local
-            // produces an IfExpr. That other decision stays on frames.
-            for (name, calls) in [("prefix_nested", 3), ("int_local", 3), ("outer", 2)] {
+            // Negating a Bool local lowers to an ordinary IfExpr. Its raw
+            // arms now retain their selection coverage on the scalar plan.
+            for (name, calls) in [("prefix_nested", 3), ("int_local", 3)] {
+                assert_eq!(route(&covered.1, name), (calls, calls), "{name}");
+                assert_eq!(route(&frames.1, name), (calls, 0));
+                assert_eq!(route(&plain.1, name), (calls, calls));
+            }
+            for (name, calls) in [("outer", 2)] {
                 assert_eq!(route(&covered.1, name), (calls, 0), "unsupported route {name} admitted prematurely");
                 assert_eq!(route(&frames.1, name), (calls, 0));
                 assert_eq!(route(&plain.1, name), (calls, calls), "ordinary plan {name} lost its route");
@@ -3178,9 +3239,10 @@ assert never_later(1) == 11
                 assert_eq!(route(&covered.1, name), (4, 0));
                 assert_eq!(route(&frames.1, name), (4, 0));
             }
-            // A generic IfExpr with value-block arms is a different route.
+            // The separate generic IfExpr also retains the observed plan.
             assert_eq!(route(&plain.1, "expression_if"), (4, 4));
-            assert_eq!(route(&covered.1, "expression_if"), (4, 0));
+            assert_eq!(route(&covered.1, "expression_if"), (4, 4));
+            assert_eq!(route(&frames.1, "expression_if"), (4, 0));
             let hits = covered.0.iter().filter_map(|event| {
                 let crate::trace::TracePayload::Coverage { count, outcome } = &event.payload else { return None; };
                 Some((program.sources.span_text(event.source_span?)?, outcome.as_deref(), *count))
@@ -3314,6 +3376,244 @@ assert never_later(1) == 11
                     assert!(choices.is_empty());
                 }
                 assert!(!hits.iter().any(|(text, _, _)| matches!(*text, "return 5" | "return 7" | "return 8") || text.contains("print \"unreached\"")));
+            }
+        });
+    }
+
+    #[test]
+    fn covered_if_expression_records_selected_value_statements() {
+        use crate::runtime::eval::SiteKind;
+        run_with_large_stack(|| {
+            let source = r#"pure multi(x: Int) -> Int {
+  let y = if x > 0 { x + 1 } else if x == 0 { 5 } else { x - 1 }
+  y + 7
+}
+pure bool_value(x: Int) -> Bool {
+  let y = if x > 0 { x == 2 } else { x == 0 }
+  y
+}
+pure skip_later(x: Int) -> Int {
+  let y = if x > 0 { 11 } else if x != 0 and 100 / x > 3 { 29 } else { 22 }
+  y + 7
+}
+pure masked_arm(x: Int) -> Int {
+  let y = if x == 0 { 31 } else { 100 / x }
+  y + 1
+}
+pure nested(x: Int) -> Int {
+  let y = if x > 0 { if x > 3 { 17 } else { 18 } } else { 19 }
+  y + 1
+}
+pure inner(x: Int) -> Int { x + 3 }
+pure nested_call(x: Int) -> Int {
+  let y = if x > 0 { inner(x) } else { 8 }
+  y + 1
+}
+pure method_call(x: Int) -> Int {
+  let y = if x > 0 { x.bit_or(4) } else { 8 }
+  y + 1
+}
+pure terminal_mix(x: Int) -> Int {
+  let chosen = x > 0
+  let negated = !chosen
+  if negated { return 11 } else { return 12 }
+}
+pure extra_value_block(x: Int) -> Int {
+  let y = if x > 0 { let a = x + 1; a } else { 5 }
+  y + 7
+}
+for x in [-1, 0, 2, 50] {
+  print multi(x)
+  print bool_value(x)
+  print nested(x)
+  print nested_call(x)
+  print method_call(x)
+  print terminal_mix(x)
+  print extra_value_block(x)
+}
+print skip_later(1)
+print masked_arm(0)
+"#;
+            let program = Arc::new(checked_program("covered-if-expression.xsh", source));
+            let run = |force_frames, coverage| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                    .with_tracing().with_profiling();
+                if coverage { evaluator = evaluator.with_coverage(); }
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step").expect("covered if expression result");
+                }
+                let mut profile = *evaluator.profile.take().expect("profile state");
+                profile.finish();
+                let sites = profile.sites.iter().filter(|site| site.key.kind == SiteKind::Pure)
+                    .filter_map(|site| {
+                        let definition = evaluator.sources.span_text(site.key.definition?)?;
+                        Some((definition.to_owned(), site.calls, site.scalar_plan_calls))
+                    }).collect::<Vec<_>>();
+                let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>();
+                (trace, sites, evaluator.stdout.clone(), evaluator.stderr.clone())
+            };
+            let frames = run(true, true);
+            let covered = run(false, true);
+            let plain = run(false, false);
+            assert_eq!(covered.0, frames.0);
+            let stdout = b"5\nfalse\n20\n9\n9\n11\n12\n12\ntrue\n20\n9\n9\n11\n12\n10\ntrue\n19\n6\n7\n12\n10\n58\nfalse\n18\n54\n55\n12\n58\n18\n32\n";
+            for run in [&plain, &covered, &frames] {
+                assert_eq!(run.2.as_slice(), stdout);
+                assert!(run.3.is_empty());
+            }
+            assert!(plain.0.iter().all(|event| !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })));
+            let route = |sites: &[(String, u64, u64)], name: &str| sites.iter()
+                .filter(|(definition, _, _)| definition.starts_with(&format!("pure {name}(")))
+                .fold((0, 0), |(calls, scalar), (_, c, s)| (calls + c, scalar + s));
+            for (name, calls) in [("multi", 4), ("bool_value", 4), ("nested", 4), ("skip_later", 1), ("masked_arm", 1)] {
+                assert_eq!(route(&plain.1, name), (calls, calls));
+                assert_eq!(route(&covered.1, name), (calls, calls), "{name}");
+                assert_eq!(route(&frames.1, name), (calls, 0));
+            }
+            for name in ["nested_call", "method_call", "terminal_mix"] {
+                assert_eq!(route(&plain.1, name), (4, 4), "{name}");
+                assert_eq!(route(&covered.1, name), (4, 0), "{name}");
+                assert_eq!(route(&frames.1, name), (4, 0));
+            }
+            for sites in [&plain.1, &covered.1, &frames.1] {
+                assert_eq!(route(sites, "extra_value_block"), (4, 0));
+            }
+            let hits = covered.0.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome } = &event.payload else { return None; };
+                let span = event.source_span?;
+                Some((program.sources.span_text(span)?, outcome.as_deref(), *count))
+            }).collect::<Vec<_>>();
+            let multi = "if x > 0 { x + 1 } else if x == 0 { 5 } else { x - 1 }";
+            let bool_value = "if x > 0 { x == 2 } else { x == 0 }";
+            let nested = "if x > 0 { if x > 3 { 17 } else { 18 } } else { 19 }";
+            let inner = "if x > 3 { 17 } else { 18 }";
+            let never = "if x > 0 { 11 } else if x != 0 and 100 / x > 3 { 29 } else { 22 }";
+            let masked = "if x == 0 { 31 } else { 100 / x }";
+            for (text, arm, count) in [(multi, "if:arm:0", 2), (multi, "if:arm:1", 1), (multi, "if:else", 1),
+                (bool_value, "if:arm:0", 2), (bool_value, "if:else", 2), (nested, "if:arm:0", 2), (nested, "if:else", 2),
+                (inner, "if:arm:0", 1), (inner, "if:else", 1), (never, "if:arm:0", 1), (never, "if:arm:1", 0), (never, "if:else", 0), (masked, "if:arm:0", 1), (masked, "if:else", 0)] {
+                assert!(hits.contains(&(text, Some(arm), count)), "{text}: {arm} {count}");
+            }
+            for (statement, count) in [("x + 1", 2), ("5", 1), ("x - 1", 1), ("x == 2", 2), ("x == 0", 2),
+                (inner, 2), ("17", 1), ("18", 1), ("19", 2), ("11", 1), ("31", 1)] {
+                assert!(hits.contains(&(statement, None, count)), "{statement}: {count}");
+            }
+            assert!(!hits.iter().any(|(text, _, _)| matches!(*text, "29" | "22" | "100 / x > 3" | "100 / x")));
+            let condition = "x != 0 and 100 / x > 3";
+            let start = source.find(condition).expect("unentered condition source");
+            let end = start + condition.len();
+            assert!(!covered.0.iter().any(|event| {
+                matches!(&event.payload, crate::trace::TracePayload::Coverage { outcome: Some(_), .. })
+                    && event.source_span.is_some_and(|span| span.start() >= start && span.end() <= end)
+            }));
+        });
+    }
+
+    #[test]
+    fn covered_if_expression_discards_speculative_selection_on_error() {
+        run_with_large_stack(|| {
+            let cases = [
+                ("pure fault(x: Int) -> Int {\n  let y = x + 1\n  let chosen = if y > 1 { 5 } else if 100 / x > 1 { 7 } else { 8 }\n  chosen + 1\n}\nprint fault(0)\nprint \"unreached\"\n", None),
+                ("pure fault(x: Int) -> Int {\n  let y = x + 1\n  let chosen = if y > 0 { 100 / x } else { 8 }\n  chosen + 1\n}\nprint fault(0)\nprint \"unreached\"\n", Some("if:arm:0")),
+                ("pure fault(x: Int) -> Int {\n  let y = x + 1\n  let chosen = if y > 1 { 5 } else { 100 / x }\n  chosen + 1\n}\nprint fault(0)\nprint \"unreached\"\n", Some("if:else")),
+            ];
+            for (source, selected) in cases {
+                let program = Arc::new(checked_program("covered-if-expression-error.xsh", source));
+                let _symbols = program.symbol_owner().enter();
+                // Prove this checked source really admits the failing
+                // speculative plan, and exercise the actual observer
+                // transaction before the end-to-end frame-retry comparison.
+                let mut attempted = 0;
+                for step in 0..program.driver_step_count().unwrap() {
+                    let caller = program.driver_step_view(step).unwrap().execution().unwrap();
+                    for instruction in caller.instruction_range.clone() {
+                        let Some(plan) = caller.scalar_call(instruction as u32) else { continue; };
+                        let definition = program.sources.span_text(plan.definition_span).unwrap();
+                        if !definition.starts_with("pure fault(") { continue; }
+                        assert!(!plan.needs_frame_for_observation, "the failing plan must actually be eligible");
+                        let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                            .with_tracing().with_coverage();
+                        // The real scalar entry permits an immutable, checked
+                        // script-argument capture. The source's empty argument
+                        // list must satisfy that same word check; this proof
+                        // admits no other capture.
+                        assert!(plan.header.captures.is_empty()
+                            || plan.header.script_argument_word.is_some_and(|word| evaluator.script_arguments.matches_word(word)),
+                            "the actual scalar capture precondition must hold");
+                        let site = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: plan.call_span };
+                        let result = evaluator.observe_scalar_plan(
+                            caller.sources(), site, (&plan.statement_spans, plan.needs_frame_for_observation), |recorder| {
+                                attempted += 1;
+                                let result = plan.evaluate_direct_observed(caller.program(), &[], recorder);
+                                assert_eq!(result.as_ref().expect_err("the speculative plan divides by zero").kind, "division-by-zero");
+                                let events = recorder.coverage_events();
+                                if let Some(selected) = selected {
+                                    let ordinal = if selected == "if:arm:0" { 0 } else { 1 };
+                                    let selections = events.iter().filter_map(|event| match event {
+                                        crate::runtime::eval::profile::ScalarCoverageEvent::IfSelection { span, branches, selected } =>
+                                            Some((program.sources.span_text(*span).unwrap(), *branches, *selected)),
+                                        _ => None,
+                                    }).collect::<Vec<_>>();
+                                    assert_eq!(selections.len(), 1);
+                                    assert!(selections[0].0.starts_with("if y"));
+                                    assert_eq!((selections[0].1, selections[0].2), (1, ordinal));
+                                    assert!(events.iter().any(|event| matches!(event,
+                                        crate::runtime::eval::profile::ScalarCoverageEvent::Statement(span)
+                                            if program.sources.span_text(*span) == Some("100 / x"))));
+                                } else {
+                                    assert!(events.is_empty(), "the condition failed before selection");
+                                }
+                                result
+                            },
+                        );
+                        assert_eq!(result.expect_err("observer returns the speculative error").kind, "division-by-zero");
+                        assert!(evaluator.take_trace_events().iter().all(|event|
+                            !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })
+                                && !matches!(event.kind, crate::trace::TraceKind::PureEnter | crate::trace::TraceKind::PureExit)),
+                            "failed speculation must not publish any of its events");
+                    }
+                }
+                assert_eq!(attempted, 1, "exercise exactly the failing source call");
+                let run = |force_frames| {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone()).with_tracing().with_coverage();
+                    evaluator.force_frames = force_frames;
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    let evaluated = (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                        evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                            .expect("indexed driver step").map(|_| ())
+                    });
+                    let error = evaluated.expect_err("conditional division fails");
+                    assert_eq!(error.kind, "division-by-zero");
+                    let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                        event.timing = Default::default();
+                        event
+                    }).collect::<Vec<_>>();
+                    ((error.kind.clone(), error.message.clone(), error.span), evaluator.pending_traceback.clone(), trace)
+                };
+                let frames = run(true);
+                assert_eq!(run(false), frames, "{source}");
+                let hits = frames.2.iter().filter_map(|event| {
+                    let crate::trace::TracePayload::Coverage { count, outcome } = &event.payload else { return None; };
+                    Some((program.sources.span_text(event.source_span?)?, outcome.as_deref(), *count))
+                }).collect::<Vec<_>>();
+                let choices = hits.iter().filter_map(|(text, arm, count)| {
+                    arm.filter(|arm| text.starts_with("if y") && arm.starts_with("if:")).map(|arm| (arm, *count))
+                }).collect::<Vec<_>>();
+                if let Some(selected) = selected {
+                    assert_eq!(choices.len(), 2);
+                    assert!(choices.contains(&(selected, 1)));
+                    assert!(choices.iter().any(|(arm, count)| *arm != selected && *count == 0));
+                    assert!(hits.contains(&("100 / x", None, 1)));
+                } else {
+                    assert!(choices.is_empty());
+                }
+                assert!(!hits.iter().any(|(text, _, _)| matches!(*text, "5" | "7" | "8" | "chosen + 1\n") || text.contains("print \"unreached\"")));
             }
         });
     }
