@@ -711,3 +711,122 @@ proc go(first: Registry) [error] -> Result[Int, Error] {
     assert ":12:3" in output.stderr
   }
 }
+
+test test_top_level_optional_proc_field_uses_its_proved_read_view { |ctx|
+  let prelude = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+let enabled: Registry = Registry(watch: tick, offered: {a: 1})
+let disabled = Registry(watch: null, offered: {a: 1})
+"""
+  let read = """print f"{enabled.watch("now")?}"
+"""
+  let bodies = [
+    """if enabled.watch != null { print f"{enabled.watch("now")?}" }
+if disabled.watch != null { print f"{disabled.watch("now")?}" }
+""",
+    "guard enabled.watch != null else { exit 9 }\n" + read,
+    "assert enabled.watch != null\n" + read,
+    "if enabled.watch == null { exit 9 }\n" + read,
+  ]
+  for body in bodies {
+    assert test.expect(ctx, prelude + body, status: 0)?.stdout == "7\n"
+  }
+
+  let overwritten = r"""var current = enabled
+if current.watch != null {
+  current.watch = null
+  print f"{current.watch("now")?}"
+}
+"""
+  assert "err[check.unknown-method]" in test.expect(ctx, prelude + overwritten, status: 2)?.stderr
+}
+
+test test_optional_record_parameter_keeps_its_signature_under_proc_field_narrowing { |ctx|
+  let source = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+
+proc nested(r: Registry?) [error] -> Result[Int] {
+  if r != null {
+    if r.watch != null { return Ok(offers(r)) }
+  }
+  Ok(0)
+}
+
+proc early(r: Registry?) [error] -> Result[Int] {
+  if r == null { return Ok(0) }
+  if r.watch == null { return Ok(0) }
+  Ok(r.watch("now")? + offers(r))
+}
+
+let enabled = Registry(watch: tick, offered: {a: 1})
+let disabled = Registry(watch: null, offered: {a: 1})
+print f"{nested(enabled)?} {nested(disabled)?} {nested(null)?}"
+print f"{early(enabled)?} {early(disabled)?} {early(null)?}"
+"""
+  assert test.expect(ctx, source, status: 0)?.stdout == "1 0 0\n8 0 0\n"
+
+  let defaulted = source.replace("proc early(r: Registry?)", with: "proc early(r: Registry? = null)") + r"""print f"{early()?}"
+"""
+  assert test.expect(ctx, defaulted, status: 0)?.stdout == "1 0 0\n8 0 0\n0\n"
+}
+
+test test_scheme_record_field_still_requires_its_own_guard { |ctx|
+  let shared = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+let enabled = Registry(watch: tick, offered: {a: 1})
+"""
+  let compatible = r"""pure offers(registry: Registry) -> Int { registry.offered.len() }
+pure choose(registry: Registry?, value) {
+  if let present = registry {
+    if present.watch != null {
+      if offers(present) > 0 { return value }
+    }
+  }
+  null
+}
+let disabled = Registry(watch: null, offered: {a: 1})
+let count: Int? = choose(enabled, 12)
+let word: Str? = choose(enabled, "sky")
+assert choose(disabled, 12) == null
+assert choose(null, "sky") == null
+print f"{count ?? 0} {word ?? "none"}"
+"""
+  assert test.expect(ctx, shared + compatible, status: 0)?.stdout == "12 sky\n"
+
+  let missing_guard = r"""proc missing_guard(registry: Registry?, value) {
+  if let present = registry {
+    let _ = present.watch("now")?
+  }
+  value
+}
+print f"{missing_guard(enabled, 12)?}"
+"""
+  let rejected = test.expect(ctx, shared + missing_guard, status: 2)?
+  assert "err[check.unknown-method]" in rejected.stderr
+}
+
+test test_guarded_proc_field_calls_load_when_every_producer_is_null { |ctx|
+  let prelude = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+let disabled = Registry(watch: null, offered: {a: 1})
+let missing: Registry? = null
+"""
+  for body in [
+    """if disabled.watch != null { print f"{disabled.watch("now")?}" }
+""",
+    """if missing != null { if missing.watch != null { print f"{missing.watch("now")?}" } }
+""",
+    """proc call(r: Registry) [error] -> Result[Int] {
+  if r.watch == null { return Ok(0) }
+  Ok(r.watch("now")?)
+}
+let _ = call(disabled)?
+""",
+  ] {
+    assert test.expect(ctx, prelude + body + "print \"done\"\n", status: 0)?.stdout == "done\n"
+  }
+}

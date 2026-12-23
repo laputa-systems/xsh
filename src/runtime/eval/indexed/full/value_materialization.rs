@@ -20,6 +20,7 @@ pub(super) enum FullMaterializationKind {
     MapValues,
     Optional,
     Result,
+    Module,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,13 +80,13 @@ impl super::FullBuilder {
                 self.store.materialization_leaves.push(FullMaterializationLeaf { relationship, instance });
                 FullMaterializationKind::Callable
             }
-            M::Record(fields) => {
+            M::Record(fields) | M::Module(fields) => {
                 for (name, child) in fields {
                     let name = self.intern_string(name.as_str().as_str())?.raw();
                     let node = self.encode_materialization_node(child, depth + 1)?;
                     children.push(FullMaterializationEdge { name, node });
                 }
-                FullMaterializationKind::Record
+                if matches!(&plan.shape, M::Module(_)) { FullMaterializationKind::Module } else { FullMaterializationKind::Record }
             }
             M::List(child) | M::MapValues(child) | M::Optional(child) => {
                 children.push(FullMaterializationEdge { name: super::IR_NONE, node: self.encode_materialization_node(child, depth + 1)? });
@@ -103,6 +104,10 @@ impl super::FullBuilder {
         let id = materialization_index(self.store.materialization_nodes.len())?;
         self.store.materialization_nodes.push(FullMaterializationNode { kind, reserved: [0; 3], children, leaf });
         Ok(id)
+    }
+
+    pub(super) fn has_unattached_value_materialization(&self) -> bool {
+        self.store.value_materializations.last().is_some_and(|plan| plan.instruction == super::IR_NONE)
     }
 
     pub(super) fn attach_value_materialization(&mut self, instruction: usize, scope: Option<crate::sema::guarded_requirements::GuardScopeId>) -> Result<(), super::IrBuildError> {
@@ -136,19 +141,42 @@ fn materialization_index(index: usize) -> Result<u32, super::IrBuildError> {
 }
 
 impl super::FullProgram {
+    pub(in crate::runtime::eval) fn has_static_module_materialization(&self, id: u32) -> bool {
+        self.store.value_materializations.get(id as usize)
+            .and_then(|plan| self.store.materialization_nodes.get(plan.root as usize))
+            .is_some_and(|root| root.kind == FullMaterializationKind::Module)
+    }
+
     pub(in crate::runtime::eval) fn materialize_checked_value(
         &self,
         id: u32,
         instruction: u32,
         caller: &super::PreparedInvocationBindings,
         mut value: super::LoweredValue,
+        static_owner: Option<&std::sync::Arc<Self>>,
     ) -> Result<(super::LoweredValue, super::Type), super::IrVerifyError> {
         let caller = self.invocation_at_source(instruction, caller)?;
         let plan = self.store.value_materializations.get(id as usize).ok_or_else(materialization_verify_error)?;
         if plan.instruction != instruction { return Err(materialization_verify_error()); }
         let mut budget = super::verify_schemes::SchemeInstantiationBudget::new(&self.store);
         let destination = super::verify_schemes::instantiate_bound_type(&self.store, plan.destination, &caller.substitution, &mut budget, 0)?;
-        self.materialize_value_node(plan.root, &mut value, caller, 0, instruction)?;
+        if self.has_static_module_materialization(id) {
+            let program = static_owner.filter(|owner| std::ptr::eq(owner.as_ref(), self)).ok_or_else(materialization_verify_error)?;
+            let super::LoweredValue::Module(fields) = &mut value else { return Err(materialization_verify_error()); };
+            let root = self.store.materialization_nodes.get(plan.root as usize).ok_or_else(materialization_verify_error)?;
+            let children = root.children.bounds(self.store.materialization_edges.len()).ok_or_else(materialization_verify_error)?;
+            let fields = std::sync::Arc::make_mut(fields);
+            for child in &self.store.materialization_edges[children] {
+                let name = self.store.string(child.name)?;
+                let field = fields.get_mut(name).ok_or_else(materialization_verify_error)?;
+                let node = self.store.materialization_nodes.get(child.node as usize).ok_or_else(materialization_verify_error)?;
+                let leaf = self.store.materialization_leaves.get(node.leaf as usize).ok_or_else(materialization_verify_error)?;
+                self.materialize_static_module_callable(program, leaf, field, caller,
+                    super::PreparedCallSource::Materialization { instruction, leaf: node.leaf })?;
+            }
+        } else {
+            self.materialize_value_node(plan.root, &mut value, caller, 0, instruction)?;
+        }
         Ok((value, destination))
     }
 
@@ -223,6 +251,35 @@ impl super::FullProgram {
             }
             _ => return Err(materialization_verify_error()),
         }
+        Ok(())
+    }
+
+    fn materialize_static_module_callable(
+        &self,
+        program: &std::sync::Arc<Self>,
+        leaf: &FullMaterializationLeaf,
+        value: &mut super::LoweredValue,
+        caller: &super::PreparedInvocationBindings,
+        call_source: super::PreparedCallSource,
+    ) -> Result<(), super::IrVerifyError> {
+        use crate::runtime::eval::{LoweredFunctionKey, PreparedCallable, PreparedCallableState};
+        use crate::sema::types::CallableKind;
+        let super::LoweredValue::Callable(callable) = value else { return Err(materialization_verify_error()); };
+        let kind = callable.kind();
+        if kind != CallableKind::Pure || callable.instance().is_some() || callable.module_generation().is_some() {
+            return Err(materialization_verify_error());
+        }
+        let identity = callable.dispatch_identity().as_qualified().ok_or_else(materialization_verify_error)?;
+        let function = LoweredFunctionKey::Qualified(identity);
+        let target = program.function_view(function, kind)?.ok_or_else(materialization_verify_error)?.index();
+        let relationship = leaf.relationship;
+        program.validate_scheme_callable_target(relationship, target, kind)?;
+        let bindings = program.invocation_payload(&leaf.instance, Some(relationship), target, caller, None, call_source)?;
+        *value = super::LoweredValue::Callable(callable.reprepare(std::sync::Arc::new(PreparedCallable {
+            program: std::sync::Arc::clone(program), function, kind,
+            state: PreparedCallableState::Instance(bindings),
+            binding_lease: None, declaration: None,
+        })));
         Ok(())
     }
 

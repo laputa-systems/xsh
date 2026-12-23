@@ -82,6 +82,20 @@ pub(super) struct SlotScope {
 #[cfg(test)]
 thread_local! {
     static BIND_EVERY_SCHEME_OPERAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LIST_LOWERING_POLLS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[inline]
+fn checkpoint_list_lowering(index: usize) {
+    if index != 0 && index & 255 == 0 {
+        #[cfg(test)]
+        LIST_LOWERING_POLLS.with(|polls| {
+            if let Some(count) = polls.get() {
+                polls.set(Some(count + 1));
+            }
+        });
+        crate::runtime::process::preparation_checkpoint();
+    }
 }
 
 /// While it lives, this thread lowers every generalized operand to a
@@ -8958,15 +8972,22 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if wraps_plain_subject { return Some(lowered); }
         self.record_lowered_producer_inputs(id, lowered, slots)?;
         if let Some(crate::sema::value_materialization::InstantiationEvidence::Value(plan)) = self.bodies.call_instantiations.get(&crate::sema::schemes::InstantiationSite::value(id)) {
-            let plan = plan.clone();
-            let source = self.canonicalize_checked_type(plan.source.closed_ground_type()?);
-            let destination = self.canonicalize_checked_type(plan.destination.closed_ground_type()?);
-            let check = LoweredValueCheck::Materialization(Arc::from(plan));
+            let row_types = if matches!(&plan.shape, crate::sema::value_materialization::Materialization::Module(_)) {
+                // The module plan proves both endpoints from its immutable import
+                // and its owning annotated initializer, not callable fact rows.
+                None
+            } else {
+                Some((self.canonicalize_checked_type(plan.source.closed_ground_type()?),
+                    self.canonicalize_checked_type(plan.destination.closed_ground_type()?)))
+            };
+            let check = LoweredValueCheck::Materialization(Arc::from(plan.clone()));
             let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check, span: self.program.arena.expr_span(id) });
-            let mut scratch = self.scratch.borrow_mut();
-            if !scratch.record_checked_expr_type(lowered, source)
-                || !scratch.record_checked_expr_type(checked, destination)
-            { return None; }
+            if let Some((source, destination)) = row_types {
+                let mut scratch = self.scratch.borrow_mut();
+                if !scratch.record_checked_expr_type(lowered, source)
+                    || !scratch.record_checked_expr_type(checked, destination)
+                { return None; }
+            }
             return Some(checked);
         }
         if let Some(&relationship) = self.bodies.scheme_callable_calls.get(&crate::sema::schemes::InstantiationSite::value(id)) {
@@ -9419,7 +9440,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let items = self.program.arena.list_elements(items).collect::<Vec<_>>();
                 if items.iter().any(|item| item.splice_span.is_some()) {
                     let mut lowered = Vec::with_capacity(items.len());
-                    for item in items {
+                    for (index, item) in items.into_iter().enumerate() {
+                        checkpoint_list_lowering(index);
                         let item_span = item
                             .splice_span
                             .map(|span| self.program.arena.span(span))
@@ -9437,7 +9459,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ))
                 } else {
                     let mut lowered = Vec::with_capacity(items.len());
-                    for item in items {
+                    for (index, item) in items.into_iter().enumerate() {
+                        checkpoint_list_lowering(index);
                         lowered.push(self.lower_expr(
                             item.value,
                             slots,
@@ -11021,6 +11044,35 @@ mod checked_constructor_fact_tests {
                 matches!(&result, Err(error) if error.construct == "top_level_boundary_blocker"),
                 "{result:?}"
             );
+        }
+    }
+
+    #[test]
+    fn preparation_polls_while_lowering_ground_lists() {
+        let assert_polls = |source: &str, expected: usize| {
+            let checked = CheckedSource::new("list-lowering-checkpoints.xsh", source, Vec::new());
+            assert_eq!(super::LIST_LOWERING_POLLS.with(|polls| polls.replace(Some(0))), None);
+            let lowered = checked.build(&checked.declarations);
+            assert_eq!(super::LIST_LOWERING_POLLS.with(|polls| polls.replace(None)), Some(expected));
+            assert!(lowered.is_ok(), "{lowered:?}");
+        };
+
+        for length in [3, 256, 257, 512, 513] {
+            let middle = "11, ".repeat(length - 2);
+            for first in ["7", "@[7, 8]"] {
+                let source = format!("let rows: List[Int] = [{first}, {middle}13]\nprint rows[0]\n");
+                assert_polls(&source, (length - 1) / 256);
+            }
+        }
+
+        let inner = "11, ".repeat(255);
+        let outer = "[11], ".repeat(511);
+        let nested = format!("[7, {inner}13]");
+        for first in [nested.clone(), format!("@[{nested}]")] {
+            let source = format!("let rows: List[List[Int]] = [{first}, {outer}[17]]\nprint rows[0][0]\n");
+            // Two polls from the outer 513 items and one from the inner 257.
+            // The one-item splice wrapper does not add a poll.
+            assert_polls(&source, 3);
         }
     }
 

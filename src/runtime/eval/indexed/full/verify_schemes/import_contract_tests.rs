@@ -258,3 +258,42 @@ fn union_member_schema_children_need_a_union_parent() {
     orphan.store.scheme_schema_children[item].name = 0;
     assert_eq!(FullVerifier::verify(&orphan).unwrap_err().message, "scheme schema union member has no union parent");
 }
+
+const STATIC_CONTRACT_MODULE: &str = "##! Generic export.\n## Returns the number.\nexport pure value(payload, number: Int) -> Int { let _ = payload; number }\n";
+
+fn static_contract_fixture() -> FullProgram {
+    let mut program = module_graph_fixture(
+        "use plugin\nuse other\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\nlet m: C = plugin\nassert m.value(\"note\", 41) == 41\nif true {\n  let n: C = other\n  assert n.value(\"note\", 41) == 41\n}\n",
+        &[("plugin", STATIC_CONTRACT_MODULE), ("other", STATIC_CONTRACT_MODULE)],
+    );
+    program.store.in_place.take();
+    program
+}
+
+#[test]
+fn static_module_materialization_rejects_forged_evidence() {
+    let program = static_contract_fixture();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    assert_eq!(program.store.value_materializations.len(), 2);
+    assert_eq!(program.store.materialization_leaves.len(), 2);
+    let forge = |change: &dyn Fn(&mut FullProgram)| {
+        let mut forged = program.clone();
+        forged.store.in_place.take();
+        change(&mut forged);
+        FullVerifier::verify(&forged).unwrap_err().message.clone()
+    };
+    let evidence = "value materialization has incomplete or inconsistent owned evidence";
+    assert_eq!(forge(&|forged| {
+        let [first, second] = forged.store.materialization_leaves.as_mut_slice() else { unreachable!() };
+        std::mem::swap(&mut first.relationship, &mut second.relationship);
+    }), evidence);
+    assert_eq!(forge(&|forged| {
+        let plan = &mut forged.store.value_materializations[0];
+        std::mem::swap(&mut plan.source, &mut plan.destination);
+    }), evidence);
+    assert_eq!(forge(&|forged| {
+        let root = forged.store.value_materializations[0].root as usize;
+        forged.store.materialization_nodes[root].kind = super::super::value_materialization::FullMaterializationKind::Record;
+    }), evidence);
+}

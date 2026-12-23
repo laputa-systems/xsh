@@ -1000,8 +1000,7 @@ mod tests {
     }
 
     fn typing_workspace(root_sources: &[&str]) -> TypingWorkspace {
-        assert!(!root_sources.is_empty());
-        let module_text = concat!(
+        typing_workspace_with_module(root_sources, concat!(
             "##! Shared generic functions.\n",
             "## Returns its supplied value.\n",
             "export pure identity(value) { value }\n",
@@ -1011,7 +1010,11 @@ mod tests {
             "export pure false_value() { false }\n",
             "## Return an explicit dynamic value.\n",
             "export pure explicit_any(value: Any) -> Any { value }\n",
-        );
+        ))
+    }
+
+    fn typing_workspace_with_module(root_sources: &[&str], module_text: &str) -> TypingWorkspace {
+        assert!(!root_sources.is_empty());
         let mut sources = SourceMap::new();
         let mut builder = ArenaProgramBuilder::with_token_capacity(256);
         let mut roots = Vec::with_capacity(root_sources.len());
@@ -1045,6 +1048,45 @@ mod tests {
             roots,
             module_source,
         }
+    }
+
+    #[test]
+    fn static_contract_call_keeps_widened_result_on_the_module_route() {
+        let text = r#"use shared
+type Exact = module { export pure check(payload: Str) -> Result[Int, shared.Failure] }
+type Wide = module { export pure check(payload: Str) -> Result[Int, Error] }
+let exact: Exact = shared
+let wide: Wide = shared
+let _ = exact.check("exact")
+let _ = wide.check("widened")
+"#;
+        let module = r#"##! A generic export with a nominal error return.
+## Failure reported by this export.
+export error Failure = Bad(message: Str)
+## Return the module's own error independently of the generic argument.
+export pure check(payload) -> Result[Int, Failure] {
+    let _ = payload
+    Err(Failure.Bad(message: "from module"))
+}
+"#;
+        let workspace = typing_workspace_with_module(&[text], module);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let session = CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
+        let (root, source) = workspace.roots[0];
+        let output = session.check(root, source, CheckOptions::for_execution());
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let span = |call: &str| {
+            let start = text.find(call).unwrap();
+            Span::new(source, start, start + call.len())
+        };
+        let exact = span(r#"exact.check("exact")"#);
+        let widened = span(r#"wide.check("widened")"#);
+        let site = crate::sema::schemes::InstantiationSite::call;
+        assert!(output.selected_function_calls.contains_key(&exact));
+        assert!(output.call_instantiations.contains_key(&site(exact)));
+        assert!(!output.selected_function_calls.contains_key(&widened));
+        assert!(!output.call_instantiations.contains_key(&site(widened)));
+        assert_eq!(output.expr_types.get(&widened), Some(&Type::Result(Box::new(Type::Int), Box::new(Type::Error))));
     }
 
     fn checked_module_facts(
