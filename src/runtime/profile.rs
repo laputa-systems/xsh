@@ -131,6 +131,8 @@ struct ScalarCallEvent {
 #[derive(Clone, Debug, Default)]
 pub(in crate::runtime::eval) struct ScalarCallRecorder {
     events: Vec<ScalarCallEvent>,
+    bool_coverage: Vec<(Span, Option<bool>)>,
+    record_bool_coverage: bool,
     open: usize,
 }
 
@@ -146,7 +148,8 @@ impl ScalarCallRecorder {
         }
     }
 
-    pub(in crate::runtime::eval) fn observe_call<T, E>(&mut self, site: ScalarCallSite, evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
+    pub(in crate::runtime::eval) fn observe_call<T, E>(&mut self, site: ScalarCallSite, coverage: bool, evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
+        self.record_bool_coverage = coverage;
         self.events.reserve(16);
         self.enter(ScalarSite::Call(site));
         let result = evaluate(self);
@@ -154,6 +157,9 @@ impl ScalarCallRecorder {
             self.exit();
         } else {
             self.events.clear();
+            // An unsuccessful speculative plan hands the call to frames.
+            // Neither its decisions nor its zero-count registrations survived.
+            self.bool_coverage.clear();
         }
         result
     }
@@ -170,8 +176,14 @@ impl ScalarCallRecorder {
         self.events.iter().map(|event| (event.site, event.at))
     }
 
+    pub(in crate::runtime::eval) fn bool_coverage_events(&self) -> &[(Span, Option<bool>)] {
+        &self.bool_coverage
+    }
+
     pub(in crate::runtime::eval) fn reset(&mut self) {
         self.events.clear();
+        self.bool_coverage.clear();
+        self.record_bool_coverage = false;
         self.open = 0;
     }
 }
@@ -187,6 +199,10 @@ impl ScalarCallObserver for ScalarCallRecorder {
     fn exit(&mut self) {
         self.open -= 1;
         self.record(None);
+    }
+
+    fn bool_coverage(&mut self, span: Span, value: Option<bool>) {
+        if self.record_bool_coverage { self.bool_coverage.push((span, value)); }
     }
 }
 

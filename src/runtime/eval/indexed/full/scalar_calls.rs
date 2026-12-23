@@ -63,6 +63,7 @@ pub(in crate::runtime::eval) trait ScalarCallObserver {
     const OBSERVING: bool;
     fn enter(&mut self, site: ScalarSite);
     fn exit(&mut self);
+    fn bool_coverage(&mut self, _span: Span, _value: Option<bool>) {}
 }
 
 pub(in crate::runtime::eval) struct Unobserved;
@@ -103,7 +104,7 @@ struct ObservedBody {
 
 impl ObservedBody {
     fn split(body: ScalarBodyKind, sites: Vec<ScalarSite>, forward_call: Option<Span>) -> (ScalarBodyKind, Option<Box<Self>>) {
-        if sites.is_empty() && forward_call.is_none() {
+        if sites.is_empty() && forward_call.is_none() && !body.has_bool_coverage() {
             return (body, None);
         }
         let primary = body.without_call_markers();
@@ -348,21 +349,31 @@ enum IntBoolOp {
     Jump(u16),
     Enter(u8),
     Exit,
+    RegisterBool(Span),
+    ObserveBool(Span),
 }
 
 fn without_call_markers(ops: &[IntBoolOp]) -> Box<[IntBoolOp]> {
+    without_observation_markers(ops, true)
+}
+
+// Coverage-only markers never enter the ordinary execution plan. Keep call
+// markers when an otherwise covered body has an unsupported observation.
+fn without_observation_markers(ops: &[IntBoolOp], strip_calls: bool) -> Box<[IntBoolOp]> {
+    let removed = |op: IntBoolOp| matches!(op, IntBoolOp::RegisterBool(_) | IntBoolOp::ObserveBool(_))
+        || strip_calls && matches!(op, IntBoolOp::Enter(_) | IntBoolOp::Exit);
     let mut positions = Vec::with_capacity(ops.len() + 1);
     let mut position = 0u16;
     for op in ops {
         positions.push(position);
-        if !matches!(op, IntBoolOp::Enter(_) | IntBoolOp::Exit) {
+        if !removed(*op) {
             position += 1;
         }
     }
     positions.push(position);
     ops.iter()
         .filter_map(|op| match *op {
-            IntBoolOp::Enter(_) | IntBoolOp::Exit => None,
+            op if removed(op) => None,
             IntBoolOp::JumpIfFalse(target) => Some(IntBoolOp::JumpIfFalse(positions[target as usize])),
             IntBoolOp::Jump(target) => Some(IntBoolOp::Jump(positions[target as usize])),
             op => Some(op),
@@ -411,6 +422,10 @@ enum ScalarBodyKind {
 }
 
 impl ScalarBodyKind {
+    fn has_bool_coverage(&self) -> bool {
+        matches!(self, Self::IntBool { ops, .. } if ops.iter().any(|op| matches!(op, IntBoolOp::RegisterBool(_) | IntBoolOp::ObserveBool(_))))
+    }
+
     fn without_call_markers(&self) -> Self {
         match self {
             ScalarBodyKind::IntBool { ops, local_count, return_bool } => ScalarBodyKind::IntBool {
@@ -931,6 +946,12 @@ fn eval_observed_ops<O: ScalarCallObserver>(
                     observer.exit();
                 }
             }
+            IntBoolOp::RegisterBool(span) => {
+                if O::OBSERVING { observer.bool_coverage(span, None); }
+            }
+            IntBoolOp::ObserveBool(span) => {
+                if O::OBSERVING { observer.bool_coverage(span, Some(stack[sp - 1] != 0)); }
+            }
         }
         pc += 1;
     }
@@ -985,6 +1006,9 @@ struct BodyCompiler<'a> {
     next_local: u8,
     needs_frame_for_observation: bool,
     call_sites: Vec<ScalarSite>,
+    scalar_bool_coverage: bool,
+    has_short_circuit: bool,
+    has_value_block: bool,
     is_scheme: bool,
     depth: usize,
 }
@@ -995,6 +1019,7 @@ impl<'a> BodyCompiler<'a> {
         param_layouts: &'a [ScalarParamLayout],
         scheme_param_types: Option<&'a [Type]>,
         is_scheme: bool,
+        scalar_bool_coverage: bool,
     ) -> Self {
         let mut slot_map = Vec::with_capacity(param_layouts.len());
         let mut record_aliases = Vec::new();
@@ -1016,6 +1041,9 @@ impl<'a> BodyCompiler<'a> {
             next_local: param_layouts.len() as u8,
             needs_frame_for_observation: false,
             call_sites: Vec::new(),
+            scalar_bool_coverage,
+            has_short_circuit: false,
+            has_value_block: false,
             is_scheme,
             depth: 0,
         }
@@ -1059,6 +1087,43 @@ impl<'a> BodyCompiler<'a> {
             local_slot,
         });
         Some(local_slot)
+    }
+
+    fn compile_short_circuit(
+        &mut self,
+        execution: &FullExecution<'_>,
+        left: u32,
+        right: u32,
+        and: bool,
+        ops: &mut Vec<IntBoolOp>,
+        remaining: &mut usize,
+    ) -> Option<ExprKind> {
+        self.has_short_circuit = true;
+        self.needs_frame_for_observation |= !self.scalar_bool_coverage;
+        let left_span = self.scalar_bool_coverage.then(|| execution.statement_span(left)).flatten();
+        let right_span = self.scalar_bool_coverage.then(|| execution.statement_span(right)).flatten();
+        // The frame route declares both operand outcomes, even for an operand
+        // that is never reached. Record the same registrations transactionally.
+        for span in [left_span, right_span].into_iter().flatten() {
+            ops.push(IntBoolOp::RegisterBool(span));
+        }
+        if self.compile_expr(execution, left, ops, remaining)? != ExprKind::Bool { return None; }
+        if let Some(span) = left_span { ops.push(IntBoolOp::ObserveBool(span)); }
+        // OR uses a negated condition for the jump; coverage must see the
+        // original left value, not its negation.
+        if !and { ops.push(IntBoolOp::BoolNot); }
+        let jf = ops.len();
+        ops.push(IntBoolOp::JumpIfFalse(0));
+        if self.compile_expr(execution, right, ops, remaining)? != ExprKind::Bool { return None; }
+        if let Some(span) = right_span { ops.push(IntBoolOp::ObserveBool(span)); }
+        let j_end = ops.len();
+        ops.push(IntBoolOp::Jump(0));
+        let else_pc = u16::try_from(ops.len()).ok()?;
+        ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
+        ops.push(IntBoolOp::Const(i64::from(!and)));
+        let end_pc = u16::try_from(ops.len()).ok()?;
+        ops[j_end] = IntBoolOp::Jump(end_pc);
+        Some(ExprKind::Bool)
     }
 
     fn compile_expr(
@@ -1120,37 +1185,8 @@ impl<'a> BodyCompiler<'a> {
                         ops.push(IntBoolOp::Compare(op));
                         return Some(ExprKind::Bool);
                     }
-                    BoolView::And(left, right) => {
-                        self.needs_frame_for_observation = true;
-                        if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                        let jf = ops.len();
-                        ops.push(IntBoolOp::JumpIfFalse(0));
-                        if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                        let j_end = ops.len();
-                        ops.push(IntBoolOp::Jump(0));
-                        let else_pc = u16::try_from(ops.len()).ok()?;
-                        ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
-                        ops.push(IntBoolOp::Const(0));
-                        let end_pc = u16::try_from(ops.len()).ok()?;
-                        ops[j_end] = IntBoolOp::Jump(end_pc);
-                        return Some(ExprKind::Bool);
-                    }
-                    BoolView::Or(left, right) => {
-                        self.needs_frame_for_observation = true;
-                        if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                        ops.push(IntBoolOp::BoolNot);
-                        let jf = ops.len();
-                        ops.push(IntBoolOp::JumpIfFalse(0));
-                        if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                        let j_end = ops.len();
-                        ops.push(IntBoolOp::Jump(0));
-                        let else_pc = u16::try_from(ops.len()).ok()?;
-                        ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
-                        ops.push(IntBoolOp::Const(1));
-                        let end_pc = u16::try_from(ops.len()).ok()?;
-                        ops[j_end] = IntBoolOp::Jump(end_pc);
-                        return Some(ExprKind::Bool);
-                    }
+                    BoolView::And(left, right) => return self.compile_short_circuit(execution, left.raw(), right.raw(), true, ops, remaining),
+                    BoolView::Or(left, right) => return self.compile_short_circuit(execution, left.raw(), right.raw(), false, ops, remaining),
                     _ => return None,
                 }
             }
@@ -1185,37 +1221,8 @@ impl<'a> BodyCompiler<'a> {
                 ops.push(IntBoolOp::Compare(op));
                 Some(ExprKind::Bool)
             }
-            ExprView::Binary { op: BinaryOp::And, left, right, .. } => {
-                self.needs_frame_for_observation = true;
-                if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                let jf = ops.len();
-                ops.push(IntBoolOp::JumpIfFalse(0));
-                if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                let j_end = ops.len();
-                ops.push(IntBoolOp::Jump(0));
-                let else_pc = u16::try_from(ops.len()).ok()?;
-                ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
-                ops.push(IntBoolOp::Const(0));
-                let end_pc = u16::try_from(ops.len()).ok()?;
-                ops[j_end] = IntBoolOp::Jump(end_pc);
-                Some(ExprKind::Bool)
-            }
-            ExprView::Binary { op: BinaryOp::Or, left, right, .. } => {
-                self.needs_frame_for_observation = true;
-                if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                ops.push(IntBoolOp::BoolNot);
-                let jf = ops.len();
-                ops.push(IntBoolOp::JumpIfFalse(0));
-                if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Bool { return None; }
-                let j_end = ops.len();
-                ops.push(IntBoolOp::Jump(0));
-                let else_pc = u16::try_from(ops.len()).ok()?;
-                ops[jf] = IntBoolOp::JumpIfFalse(else_pc);
-                ops.push(IntBoolOp::Const(1));
-                let end_pc = u16::try_from(ops.len()).ok()?;
-                ops[j_end] = IntBoolOp::Jump(end_pc);
-                Some(ExprKind::Bool)
-            }
+            ExprView::Binary { op: BinaryOp::And, left, right, .. } => self.compile_short_circuit(execution, left.raw(), right.raw(), true, ops, remaining),
+            ExprView::Binary { op: BinaryOp::Or, left, right, .. } => self.compile_short_circuit(execution, left.raw(), right.raw(), false, ops, remaining),
             ExprView::Field { base, name, .. } => {
                 let (base_tag, base_payload) = execution.instruction_id(base.raw()).ok()?;
                 let ExprView::Param(slot) = ExprView::decode(execution, base_tag, base_payload).ok()? else {
@@ -1245,6 +1252,7 @@ impl<'a> BodyCompiler<'a> {
                 Some(ExprKind::Int)
             }
             ExprView::ValueBlock { mut body, .. } => {
+                self.has_value_block = true;
                 if body.len() != 1 {
                     return None;
                 }
@@ -1439,7 +1447,10 @@ fn compile_body(
         .ok()?;
     let (&last, prefix) = statements.split_last()?;
     let mut statement_spans = Vec::with_capacity(statements.len());
-    let mut compiler = BodyCompiler::new(program, param_layouts, scheme_param_types, is_scheme);
+    let scalar_bool_coverage = !is_scheme
+        && matches!(return_kind, LoweredReturnKind::Plain(LoweredType::Int | LoweredType::Bool))
+        && param_layouts.iter().all(|kind| matches!(kind, ScalarParamLayout::Int | ScalarParamLayout::Bool));
+    let mut compiler = BodyCompiler::new(program, param_layouts, scheme_param_types, is_scheme, scalar_bool_coverage);
     let mut prefix_ops = Vec::new();
     let mut remaining = MAX_STEPS;
     for &stmt in prefix {
@@ -1574,7 +1585,9 @@ fn compile_body(
             statement_spans,
             needs_frame_for_observation: true,
             kind: ScalarBodyKind::IntBool {
-                ops: prefix_ops.into_boxed_slice(),
+                ops: if scalar_bool_coverage && compiler.has_short_circuit {
+                    without_observation_markers(&prefix_ops, false)
+                } else { prefix_ops.into_boxed_slice() },
                 local_count: compiler.next_local,
                 return_bool: expected_return_bool,
             },
@@ -1718,12 +1731,19 @@ fn compile_body(
     if (result_kind == ExprKind::Bool) != expected_return_bool {
         return None;
     }
+    // Only speculative straight-line bodies with Int/Bool operands and
+    // short-circuit decisions are covered here. Nested callable/method sites,
+    // other branches, and value-block statement spans remain frame-only.
+    let needs_frame_for_observation = compiler.needs_frame_for_observation
+        || compiler.has_short_circuit && (compiler.has_value_block || !compiler.call_sites.is_empty());
     Some(CompiledBody {
         record_fields: compiler.record_fields,
         statement_spans,
-        needs_frame_for_observation: compiler.needs_frame_for_observation,
+        needs_frame_for_observation,
         kind: ScalarBodyKind::IntBool {
-            ops: prefix_ops.into_boxed_slice(),
+            ops: if needs_frame_for_observation && scalar_bool_coverage && compiler.has_short_circuit {
+                without_observation_markers(&prefix_ops, false)
+            } else { prefix_ops.into_boxed_slice() },
             local_count: compiler.next_local,
             return_bool: expected_return_bool,
         },
@@ -2860,6 +2880,216 @@ assert bits_and(5, 3) == 1", None),
                 assert_eq!(normal, run(true), "{statement}");
                 assert!(normal.2.iter().any(|event| event.kind == crate::trace::TraceKind::PureEnter));
                 assert!(normal.2.iter().any(|event| event.kind == crate::trace::TraceKind::CoverageStatement));
+            }
+        });
+    }
+
+    #[test]
+    fn covered_speculative_short_circuits_keep_the_scalar_route() {
+        use crate::runtime::eval::SiteKind;
+        run_with_large_stack(|| {
+            let helpers = r#"pure both(x: Int) -> Bool { x != 0 and 100 / x > 3 }
+pure either(x: Int) -> Bool { x == 0 or 100 / x > 3 }
+pure skipped(x: Int) -> Bool { x != 0 and 200 / x > 7 }
+pure call_value(f: pure(x: Int) -> Bool, x: Int) -> Bool { f(x) }
+pure pick(x: Int) -> Int { if x > 0 { x + 1 } else { x - 1 } }
+pure prefix_nested(x: Int) -> Bool {
+  let chosen = x != 0 and (x > 10 or 90 / x > 10)
+  !chosen
+}
+pure int_local(x: Int) -> Int {
+  let checked = x != 0 and (x > 11 or 90 / x > 10)
+  let negated = !checked
+  x + 7
+}
+pure nested_local(x: Int) -> Bool {
+  let chosen = x != 0 and (x > 10 or 90 / x > 10)
+  chosen
+}
+pure nested_int_local(x: Int) -> Int {
+  let checked = x != 0 and (x > 11 or 90 / x > 10)
+  x + 7
+}
+pure skip_nested(x: Int) -> Bool { x != 0 and (x > 99 or 300 / x > 55) }
+pure terminal(x: Int) -> Int { if x != 0 and x > 3 { x + 1 } else { x - 1 } }
+pure terminal_local(x: Int) -> Int {
+  let gate = x != 0 and x > 3
+  if gate { return x + 1 } else { return x - 1 }
+}
+pure inner(x: Int) -> Bool { x != 0 and 500 / x > 9 }
+pure outer(x: Int) -> Bool { inner(x) }
+"#;
+            let source = format!("{helpers}{}", r#"
+for x in [0, 2, 50] {
+  assert both(x) == (x == 2)
+  assert either(x) == (x != 50)
+  assert prefix_nested(x) == (x == 0)
+  assert int_local(x) == x + 7
+  assert nested_local(x) == (x != 0)
+  assert nested_int_local(x) == x + 7
+}
+assert call_value(both, 2)
+assert !skipped(0)
+assert !skip_nested(0)
+assert pick(2) == 3
+assert terminal(0) == -1
+assert terminal(50) == 51
+assert terminal_local(0) == -1
+assert terminal_local(50) == 51
+assert !outer(0)
+assert outer(2)
+"#);
+            let program = Arc::new(checked_program("covered-short-circuit.xsh", &source));
+            let run = |force_frames, coverage| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                    .with_tracing().with_profiling();
+                if coverage { evaluator = evaluator.with_coverage(); }
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step").expect("covered scalar result");
+                }
+                let mut profile = *evaluator.profile.take().expect("profile state");
+                profile.finish();
+                let sites = profile.sites.iter().filter(|site| site.key.kind == SiteKind::Pure)
+                    .filter_map(|site| {
+                        let definition = evaluator.sources.span_text(site.key.definition?)?;
+                        Some((definition.to_owned(), site.calls, site.scalar_plan_calls))
+                    }).collect::<Vec<_>>();
+                let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>();
+                (trace, sites)
+            };
+            let frames = run(true, true);
+            let covered = run(false, true);
+            let plain = run(false, false);
+            assert_eq!(covered.0, frames.0);
+            // Profile-only still receives ordinary call attribution but no
+            // coverage records from the retained observed micro-ops.
+            assert!(plain.0.iter().all(|event| !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })));
+            let route = |sites: &[(String, u64, u64)], name: &str| sites.iter()
+                .filter(|(definition, _, _)| definition.starts_with(&format!("pure {name}(")))
+                .fold((0, 0), |(calls, scalar), (_, c, s)| (calls + c, scalar + s));
+            for (name, minimum) in [("both", 3), ("either", 3), ("skipped", 1), ("nested_local", 3), ("nested_int_local", 3), ("skip_nested", 1), ("inner", 2)] {
+                let (calls, scalar) = route(&covered.1, name);
+                assert!(calls >= minimum && scalar == calls, "{name}: {calls}/{scalar}");
+                assert_eq!(route(&plain.1, name), (calls, scalar));
+                assert_eq!(route(&frames.1, name), (calls, 0));
+            }
+            // The general expression lowering for ! on a Bool local
+            // produces an IfExpr. That other decision stays on frames.
+            for (name, calls) in [("prefix_nested", 3), ("int_local", 3), ("pick", 1), ("terminal", 2), ("terminal_local", 2), ("outer", 2)] {
+                assert_eq!(route(&covered.1, name), (calls, 0), "unsupported route {name} admitted prematurely");
+                assert_eq!(route(&frames.1, name), (calls, 0));
+                assert_eq!(route(&plain.1, name), (calls, calls), "ordinary plan {name} lost its route");
+            }
+            let decisions = covered.0.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome: Some(outcome) } = &event.payload else { return None; };
+                let text = program.sources.span_text(event.source_span?)?;
+                (text == "200 / x > 7").then_some((outcome.clone(), *count))
+            }).collect::<Vec<_>>();
+            assert_eq!(decisions.len(), 2, "skipped right operand must still declare both outcomes");
+            assert!(decisions.iter().all(|(_, count)| *count == 0));
+            let nested_decisions = covered.0.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome: Some(_) } = &event.payload else { return None; };
+                let text = program.sources.span_text(event.source_span?)?;
+                Some((text, *count))
+            }).collect::<Vec<_>>();
+            let nested_right = nested_decisions.iter().filter(|(text, _)| *text == "x > 99 or 300 / x > 55").collect::<Vec<_>>();
+            assert_eq!(nested_right.len(), 2, "outer right operand declares its own outcomes");
+            assert!(nested_right.iter().all(|(_, count)| *count == 0));
+            assert!(!nested_decisions.iter().any(|(text, _)| matches!(*text, "x > 99" | "300 / x > 55")),
+                "an unentered nested branch must not even register its operands");
+        });
+    }
+
+    #[test]
+    fn failed_speculative_short_circuit_discards_coverage_before_frames() {
+        run_with_large_stack(|| {
+            let source = r#"pure fails(x: Int) -> Bool {
+  let copied = x + 1
+  let check = copied >= 1 and 100 / x > 3
+  let never = check or false
+  never
+}
+let _ = fails(0)
+print "unreached"
+"#;
+            let program = Arc::new(checked_program("failed-covered-scalar.xsh", source));
+            let run = |force_frames| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone()).with_tracing().with_coverage();
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let evaluated = (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step").map(|_| ())
+                });
+                let error = evaluated.expect_err("right operand divides by zero");
+                assert_eq!(error.kind, "division-by-zero");
+                let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>();
+                ((error.kind.clone(), error.message.clone(), error.span), evaluator.pending_traceback.clone(), trace)
+            };
+            let frames = run(true);
+            assert_eq!(run(false), frames);
+            let hits = frames.2.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome } = &event.payload else { return None; };
+                Some((program.sources.span_text(event.source_span?)?, outcome.as_deref(), *count))
+            }).collect::<Vec<_>>();
+            assert!(hits.iter().any(|(text, outcome, count)| *text == "copied >= 1" && *outcome == Some("bool:true") && *count == 1));
+            assert!(hits.iter().any(|(text, outcome, count)| *text == "100 / x > 3" && *outcome == Some("bool:true") && *count == 0));
+            assert!(!hits.iter().any(|(text, _, count)| text.contains("let never") && *count > 0));
+        });
+    }
+
+    #[test]
+    fn speculative_short_circuit_left_overflow_and_negative_right_errors_are_once_only() {
+        run_with_large_stack(|| {
+            let cases = [
+                ("pure left_overflow(x: Int) -> Bool { x - 1 < 0 and 17 / x > 0 }\nlet _ = left_overflow(-9223372036854775807 - 1)\nprint \"unreached\"\n",
+                    "integer-overflow", "x - 1 < 0", (0, 0), "17 / x > 0"),
+                ("pure negative(x: Int) -> Bool { x >= 0 or 77 / (x + 1) > 2 }\nlet _ = negative(-1)\nprint \"unreached\"\n",
+                    "division-by-zero", "x >= 0", (1, 0), "77 / (x + 1) > 2"),
+            ];
+            for (source, kind, left, expected_left, right) in cases {
+                let program = Arc::new(checked_program("scalar-covered-operand-error.xsh", source));
+                let run = |force_frames| {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone()).with_tracing().with_coverage();
+                    evaluator.force_frames = force_frames;
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    let evaluated = (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                        evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                            .expect("indexed driver step").map(|_| ())
+                    });
+                    let error = evaluated.expect_err("operand failure");
+                    assert_eq!(error.kind, kind);
+                    let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                        event.timing = Default::default();
+                        event
+                    }).collect::<Vec<_>>();
+                    ((error.kind.clone(), error.message.clone(), error.span), evaluator.pending_traceback.clone(), trace)
+                };
+                let frames = run(true);
+                assert_eq!(run(false), frames, "{source}");
+                let counts = |operand: &str, want: &str| {
+                    let hits = frames.2.iter().filter_map(|event| {
+                        let crate::trace::TracePayload::Coverage { count, outcome: Some(outcome) } = &event.payload else { return None; };
+                        (program.sources.span_text(event.source_span?)? == operand && outcome == want).then_some(*count)
+                    }).collect::<Vec<_>>();
+                    assert_eq!(hits.len(), 1, "one registration for {operand}/{want}");
+                    hits[0]
+                };
+                assert_eq!((counts(left, "bool:false"), counts(left, "bool:true")), expected_left);
+                assert_eq!((counts(right, "bool:false"), counts(right, "bool:true")), (0, 0));
+                assert!(!frames.2.iter().any(|event| {
+                    matches!(&event.payload, crate::trace::TracePayload::Coverage { count, .. } if *count > 0)
+                        && event.source_span.and_then(|span| program.sources.span_text(span)).is_some_and(|text| text.contains("print \"unreached\""))
+                }));
             }
         });
     }
