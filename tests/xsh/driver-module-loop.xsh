@@ -145,3 +145,28 @@ test test_driver_rejects_cyclic_and_incompatible_named_module_splices { |ctx|
   test.expect(ctx, DRIVER_MODULES + wrong_schema, status: 2, stderr: ["check.type-mismatch", "mismatched export"], env:)?
   Ok()
 }
+
+test test_driver_proves_module_loops_at_any_statement_depth { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let modules = "let modules = [first_bound, second]\n"
+  let each = "for donor in modules { print level(donor) }"
+  let inputs = [
+    {body: f"if true {{\n  print \"a\"\n  {each}\n  print \"b\"\n}}\n", output: "a\n1\n2\nb\n"},
+    {body: f"if args.len() == 1 {{ print \"x\" }} else {{ {each} }}\n", output: "1\n2\n"},
+    {body: f"if args.len() == 1 {{ {each} }} else if args.len() == 0 {{ {each} }} else {{ print \"c\" }}\n", output: "1\n2\n"},
+    {body: f"if true {{\n  {each}\n  {each}\n}}\n", output: "1\n2\n1\n2\n"},
+    {body: f"for _ in range(2) {{ {each} }}\n", output: "1\n2\n1\n2\n"},
+    {body: f"var turn = 0\nwhile turn < 2 {{\n  turn += 1\n  {each}\n}}\n", output: "1\n2\n1\n2\n"},
+    {body: f"match 1 {{ 1 => {{ {each} }}, else => {{}} }}\n", output: "1\n2\n"},
+    {body: f"match \"a\" {{ \"a\" => {{ {each} }}, else => {{}} }}\n", output: "1\n2\n"},
+    {body: "for left in modules { for right in modules { print (level(left) * 10 + level(right)) } }\n", output: "11\n12\n21\n22\n"},
+    {body: "if true {\n  let local = [first_bound, second]\n  for donor in local { print level(donor) }\n}\n", output: "1\n2\n"},
+  ]
+  for fixture in inputs {
+    let result = test.expect(ctx, DRIVER_MODULES + modules + fixture.body, status: 0, env:)?
+    assert result.stdout == fixture.output, fixture.body + result.stdout
+    assert result.stderr == "", result.stderr
+  }
+  Ok()
+}

@@ -166,15 +166,6 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-580 · P2 · A loop over modules fails to load inside a top-level block
-
-- **Area:** Lowering
-- **Where:** `verify_driver_module_for_writer` in `src/runtime/eval/indexed/full.rs`
-- **Problem:** `for donor in modules { print level(donor) }` runs as a top-level statement since #1055. Inside `if true { ... }` the same loop fails with `temporary module slot has no unique local initializer`, because only the root statement is accepted as the writer. Found by reading in the review of #1055.
-- **Recommendation:** Coordinate the existing root-loop proof with [#344](https://github.com/laputa-systems/xsh/issues/344) and [#1177](https://github.com/laputa-systems/xsh/pull/1177) rather than duplicating it. Accept the loop binder at additional depths only with verified scope and unique-writer guards. Add forged-IR tests for those guards (a list element pointing at the binder's own slot, a source slot with another item type) and for the ones in `captured_pipeline_errors`, which only source programs cover today.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-566 · P3 · A byte conversion call costs about five times a `byte_at`
 
 - **Area:** Runtime, performance

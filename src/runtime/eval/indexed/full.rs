@@ -508,10 +508,12 @@ pub(in crate::runtime::eval) enum PipelineStageSlotRole {
     ReducedItem { value: usize, flatten: bool },
 }
 
-/// An enclosing driver condition evaluated before the loop binder is available.
-enum DriverModuleForGuard {
+/// A part of a driver statement that runs without the loop binder.
+#[derive(Clone, Copy)]
+enum DriverModuleForInput {
     Expr(u32),
     Bool(u32),
+    Stmt(u32),
 }
 
 /// The writers of one statement-local callable slot of a driver step.
@@ -12163,7 +12165,6 @@ impl<'a> FullDecoder<'a> {
         let writers = self.temporary_slot_writers(&temporaries)?;
         let mut module_field_budget = None;
         let mut pattern_bound = BTreeMap::new();
-        let mut module_for_scope = None;
         for slot in self.store.driver_slots[slots]
             .iter()
             .filter(|slot| slot.flags & DRIVER_SLOT_TEMPORARY != 0)
@@ -12212,12 +12213,8 @@ impl<'a> FullDecoder<'a> {
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
                     if let Some(writer) = writes.and_then(|writes| writes.for_writer) {
-                        if module_for_scope.is_none() {
-                            module_for_scope = Some(self.driver_module_for_scope(owner)?);
-                        }
-                        if let Some((loop_root, guards)) = module_for_scope.as_ref().and_then(Option::as_ref)
-                            && *loop_root == writer
-                            && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, guards)?
+                        if let Some(inputs) = self.driver_module_for_scope(owner, writer)?
+                            && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, &inputs)?
                         {
                             continue;
                         }
@@ -12290,41 +12287,144 @@ impl<'a> FullDecoder<'a> {
         Ok(())
     }
 
-    /// Find the sole loop below the root statement and any one-statement
-    /// conditional wrappers. The checked block ownership leaves only the
-    /// enclosing conditions and iterable outside the loop binder's scope.
+    /// Collect every part of the root statement that runs outside the body of
+    /// the loop `writer`. A loop inside an expression is not located.
     fn driver_module_for_scope(
         &self,
         owner: usize,
-    ) -> Result<Option<(usize, Vec<DriverModuleForGuard>)>, IrVerifyError> {
+        writer: usize,
+    ) -> Result<Option<Vec<DriverModuleForInput>>, IrVerifyError> {
         let step = self.store.driver_steps[owner];
         if step.tag != FullDriverTag::Stmt {
             return Ok(None);
         }
         let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
-        let mut statement = payload.raw()? as usize;
+        let statement = payload.raw()? as usize;
         payload.finish()?;
-        let mut guards = Vec::new();
-        loop {
-            use schema::StmtView;
-            let (guard, mut body) = match self.statement_view(statement)? {
-                StmtView::For { .. } => return Ok(Some((statement, guards))),
-                StmtView::If { mut branches, else_body: None } if branches.len() == 1 => {
-                    let (condition, body) = branches.next().expect("single branch")?;
-                    (DriverModuleForGuard::Expr(condition.raw()), body)
-                }
-                StmtView::IfBool { mut branches, else_body: None } if branches.len() == 1 => {
-                    let (condition, body) = branches.next().expect("single branch")?;
-                    (DriverModuleForGuard::Bool(condition.raw()), body)
-                }
-                _ => return Ok(None),
-            };
-            if body.len() != 1 {
-                return Ok(None);
-            }
-            guards.push(guard);
-            statement = body.next().expect("single statement")?.raw() as usize;
+        let mut inputs = Vec::new();
+        Ok(self.collect_driver_module_for_inputs(statement, writer, &mut inputs)?.then_some(inputs))
+    }
+
+    /// Whether `statement` holds the loop `writer`. The parts collected before
+    /// a negative answer are the caller's to replace with the whole statement.
+    fn collect_driver_module_for_inputs(
+        &self,
+        statement: usize,
+        writer: usize,
+        inputs: &mut Vec<DriverModuleForInput>,
+    ) -> Result<bool, IrVerifyError> {
+        use DriverModuleForInput as Input;
+        use schema::StmtView;
+        if statement == writer {
+            return Ok(true);
         }
+        let mut found = false;
+        match self.statement_view(statement)? {
+            StmtView::For { iter: input, body, .. }
+            | StmtView::ForRecord { iter: input, body, .. }
+            | StmtView::ForStrLines { text: input, body, .. }
+            | StmtView::While { condition: input, body }
+            | StmtView::PatternWhile { condition: input, body, .. } => {
+                inputs.push(Input::Expr(input.raw()));
+                found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+            }
+            StmtView::WhileBool { condition, body } => {
+                inputs.push(Input::Bool(condition.raw()));
+                found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+            }
+            StmtView::Loop { body } => found |= self.collect_driver_module_for_block(body, writer, inputs)?,
+            StmtView::If { branches, else_body } => {
+                for branch in branches {
+                    let (condition, body) = branch?;
+                    inputs.push(Input::Expr(condition.raw()));
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+                if let Some(body) = else_body {
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+            }
+            StmtView::IfBool { branches, else_body } => {
+                for branch in branches {
+                    let (condition, body) = branch?;
+                    inputs.push(Input::Bool(condition.raw()));
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+                if let Some(body) = else_body {
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+            }
+            StmtView::PatternIf { branches, else_body, .. } => {
+                for branch in branches {
+                    let (condition, body, _) = branch?;
+                    inputs.push(Input::Expr(condition.raw()));
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+                if let Some(body) = else_body {
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+            }
+            StmtView::Match { value, arms, .. } => {
+                inputs.push(Input::Expr(value.raw()));
+                for arm in arms {
+                    let (_, guard, body) = arm?;
+                    if let Some(guard) = guard {
+                        inputs.push(Input::Expr(guard.raw()));
+                    }
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+            }
+            StmtView::StrMatch { value, arms, fallback, .. } | StmtView::TagMatch { value, arms, fallback, .. } => {
+                inputs.push(Input::Expr(value.raw()));
+                for arm in arms {
+                    found |= self.collect_driver_module_for_block(arm?.1, writer, inputs)?;
+                }
+                if let Some(body) = fallback {
+                    found |= self.collect_driver_module_for_block(body, writer, inputs)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(found)
+    }
+
+    fn collect_driver_module_for_block(
+        &self,
+        body: decode::ListView<'_, BuildStmtId>,
+        writer: usize,
+        inputs: &mut Vec<DriverModuleForInput>,
+    ) -> Result<bool, IrVerifyError> {
+        let mut found = false;
+        for statement in body {
+            let statement = statement?.raw();
+            let mark = inputs.len();
+            if self.collect_driver_module_for_inputs(statement as usize, writer, inputs)? {
+                found = true;
+            } else {
+                inputs.truncate(mark);
+                inputs.push(DriverModuleForInput::Stmt(statement));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The list type a module loop iterates, proved from its physical source.
+    /// A block-local list counts through its only writer, not its slot fact.
+    fn driver_module_iterable_type(&self, mut iterable: usize) -> Result<Option<Type>, IrVerifyError> {
+        for _ in 0..Self::BINDING_PATH_STEP_LIMIT {
+            match self.expression_view(iterable)? {
+                schema::ExprView::Param(source) => {
+                    if let Some(id) = self.checked_slot_type(source)? {
+                        return self.semantic_type(id).map(Some);
+                    }
+                    let Some(initializer) = self.local_immutable_let_initializer(source)?.1 else { return Ok(None) };
+                    iterable = initializer;
+                }
+                schema::ExprView::List(_) => return self.derive_checked_expression_type(iterable),
+                schema::ExprView::ListBuild(_) => return self.derive_driver_module_list_build_type(iterable),
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     fn verify_driver_module_for_writer(
@@ -12333,7 +12433,7 @@ impl<'a> FullDecoder<'a> {
         writer: usize,
         slot: usize,
         expected: &Type,
-        guards: &[DriverModuleForGuard],
+        inputs: &[DriverModuleForInput],
     ) -> Result<bool, IrVerifyError> {
         let schema::StmtView::For { slot: bound, iter, .. } = self.statement_view(writer)? else {
             return Err(IrVerifyError::new("temporary module loop writer is not a for statement"));
@@ -12345,40 +12445,27 @@ impl<'a> FullDecoder<'a> {
         // Direct module contracts are not the typed-callable storage class.
         // Prove the exact list item from its physical source instead of a
         // typed-callable writer marker or a contextual expression fact.
-        let iterable = match self.expression_view(iter as usize)? {
-            schema::ExprView::Param(source) => self.checked_slot_type(source)?
-                .map(|id| self.semantic_type(id)).transpose()?,
-            schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
-            schema::ExprView::ListBuild(_) => self.derive_driver_module_list_build_type(iter as usize)?,
-            _ => return Ok(false),
-        };
+        let iterable = self.driver_module_iterable_type(iter as usize)?;
         if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
             return Ok(false);
         }
         // Reverify every out-of-scope input with the binder unavailable. Only
-        // the exact loop body may read it; the enclosing conditions and the
-        // iterable execute before any item is assigned.
+        // the exact loop body may read it; everything else in the root
+        // statement runs without a bound item.
         let mut input = verify_schemes::decoder_for_driver_step(self.store, owner)?;
         input.unavailable_slot = Some(slot);
         input.instruction_states = Some(RefCell::new(vec![0; input.instruction_range.len()]));
-        for guard in guards {
-            let (condition, boolean) = match *guard {
-                DriverModuleForGuard::Expr(condition) => (condition, false),
-                DriverModuleForGuard::Bool(condition) => (condition, true),
-            };
-            let words = [condition];
+        for part in inputs.iter().copied().chain([DriverModuleForInput::Expr(iter)]) {
+            let (DriverModuleForInput::Expr(word) | DriverModuleForInput::Bool(word) | DriverModuleForInput::Stmt(word)) = part;
+            let words = [word];
             let mut cursor = FullCursor::new(&words);
-            if boolean {
-                BuildBoolId::verify(&input, &mut cursor)?;
-            } else {
-                BuildExprId::verify(&input, &mut cursor)?;
+            match part {
+                DriverModuleForInput::Expr(_) => BuildExprId::verify(&input, &mut cursor)?,
+                DriverModuleForInput::Bool(_) => BuildBoolId::verify(&input, &mut cursor)?,
+                DriverModuleForInput::Stmt(_) => BuildStmtId::verify(&input, &mut cursor)?,
             }
             cursor.finish()?;
         }
-        let words = [iter];
-        let mut cursor = FullCursor::new(&words);
-        BuildExprId::verify(&input, &mut cursor)?;
-        cursor.finish()?;
         Ok(true)
     }
 
@@ -40197,6 +40284,40 @@ let disabled = Registry(watch: null, offered: 1)
             let target = payload_start(&program, write);
             assert_eq!(program.store.extra[target], other);
             rejects(&|forged| forged.store.extra[target] = current);
+        }
+    }
+
+    #[test]
+    fn nested_module_loop_binder_is_unavailable_outside_its_body() {
+        let program = fixture("nested-module-loop-scope.xsh", r#"type Reader = module { export pure read() -> Int }
+let first = module.load(p"/first.xsh")?.require(Reader)?
+let words: List[Str] = ["a"]
+if true {
+  for reader in [first] { print (reader.read()) }
+  let after = first
+  print (after.read()) (words.len())
+}
+"#);
+        FullVerifier::verify(&program).unwrap();
+        let driver = (0..program.store.driver_steps.len())
+            .filter_map(|step| program.store.driver_instruction_range(step).ok())
+            .find(|range| program.store.tags[range.clone()].contains(&FullTag::StmtFor)).unwrap();
+        let words = |tag| driver.clone().filter(|instruction| program.store.tags[*instruction] == tag)
+            .map(|instruction| payload_start(&program, instruction)).collect::<Vec<_>>();
+        let each = words(FullTag::StmtFor)[0];
+        let binder = program.store.extra[each];
+        assert_eq!(program.store.tags[program.store.extra[each + 1] as usize], FullTag::ExprList);
+        let after = program.store.extra[words(FullTag::StmtLet)[0] + 1] as usize;
+        let reads = words(FullTag::ExprParam);
+        let first = program.store.extra[payload_start(&program, after)];
+        let sources = reads.iter().copied().filter(|word| program.store.extra[*word] == first).collect::<Vec<_>>();
+        assert_eq!(sources.len(), 2, "the list element and the later binding read the module");
+        for source in sources {
+            let mut forged = program.clone();
+            forged.store.in_place.take();
+            forged.store.extra[source] = binder;
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert_eq!(error.message, "unavailable root slot");
         }
     }
 
