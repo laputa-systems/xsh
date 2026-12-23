@@ -182,6 +182,22 @@ test test_fix_keeps_spelling_repairs_beside_other_errors { |ctx|
   }
 }
 
+test test_fix_repairs_no_file_under_an_invalid_config { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-config")?
+  let nested = fp"{dir}/nested"
+  nested.mkdir()?
+  fp"{nested}/xsht-config.ini".write("[format]\nline-width = wide\n")
+  let refused = fp"{nested}/label.xsh"
+  let accepted = fp"{dir}/label.xsh"
+  refused.write(rejected_spellings)
+  accepted.write(rejected_spellings)
+  let fixed = run.capture --text "xsht" lint --fix $refused $accepted
+  assert fixed.status.exited_with(2), fixed.stderr
+  assert "invalid xsht-config.ini format.line-width" in fixed.stderr, fixed.stderr
+  assert refused.read_text()? == rejected_spellings
+  assert accepted.read_text()? != rejected_spellings
+}
+
 test test_fix_leaves_a_detached_else_whose_comment_it_would_drop { |ctx|
   let dir = test.temp_dir(ctx, name: "rejected-comment")?
   let file = fp"{dir}/label.xsh"

@@ -93,8 +93,11 @@ pub fn lint_files_timed(
     };
 
     discovered.only = only;
+    let config_cache = ConfigCache::default();
     if fix
-        && let Err(message) = timings.time(Stage::Fix, || repair_rejected_files(&discovered))
+        && let Err(message) = timings.time(Stage::Fix, || {
+            repair_rejected_files(&discovered, runless, &config_cache)
+        })
     {
         return CliOutput {
             status: 4,
@@ -107,7 +110,6 @@ pub fn lint_files_timed(
     if let Some(output) = cancellation_output() {
         return output;
     }
-    let config_cache = ConfigCache::default();
     let mut results = lint_workspace(&discovered, fix, runless, &config_cache, timings);
     if let Some(output) = cancellation_output() {
         return output;
@@ -194,9 +196,17 @@ pub fn lint_files_timed(
 
 /// Repairs rejected spellings on disk before the workspace is loaded. A file
 /// with other errors keeps its repairs, and the run then reports the rest.
-fn repair_rejected_files(discovered: &LintDiscovery) -> Result<(), String> {
+fn repair_rejected_files(
+    discovered: &LintDiscovery,
+    runless: bool,
+    config_cache: &ConfigCache,
+) -> Result<(), String> {
     for file in &discovered.files {
-        // An unreadable file is reported when the workspace loads it.
+        // An invalid config or an unreadable file is reported when the
+        // workspace loads the file, which then stays as it was.
+        if lint_config_for_file(file, runless, config_cache).is_err() {
+            continue;
+        }
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
