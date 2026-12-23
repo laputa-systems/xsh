@@ -1570,7 +1570,9 @@ ground signature. Anything else is a miss.
 Decoding an image costs no more than a fresh build of a source of the same
 size. Work a fresh build does on the same descriptor, such as normalizing a
 stored CLI plan or compiling a stored regex once under regex-lite's default
-size limit, is not an image defect. Payload scans charge a word budget and
+size limit, is not an image defect. A decode bound linear in image bytes was
+rejected: its shared regex budget refused honest images with several large
+patterns. Payload scans charge a word budget and
 refuse named shapes nested deeper than twice the parser's nesting limit, and
 decoders that recurse do so through a depth-limited reader or a loop.
 
@@ -1801,6 +1803,11 @@ exit. Normal completion transfers release into the scope's capture, where the
 first failed release determines its Result. Ordinary user defers retain their
 existing failure priority. The defer purpose shares the packed registration
 word with its bounded instruction index.
+
+A fast route decides whether it can finish before it evaluates any child.
+Abandoning it after a child ran and restarting on frames would repeat that
+child's effects. The answer is stored once per verified instruction, because
+walking the expression on every execution cost the JSON workloads 8 to 10%.
 
 Network workers receive plain Rust requests. They do not own evaluator values,
 source spans, or trace buffers. The evaluator owns job lifetimes and trace
