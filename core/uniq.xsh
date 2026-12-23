@@ -236,15 +236,9 @@ proc key_of(line: Bytes, key: Key) [error] -> Bytes {
     }
   }
 
-  return rest when ! key.fold
-
-  if key.utf8 {
-    if let Ok(text) = rest.utf8() {
-      return bytes.from_text(text.lower())
-    }
-  }
-
-  rest.lower()
+  # GNU memcasecmp compares byte keys, not Unicode case equivalents.
+  # Keep high bytes unchanged under C/POSIX and ordinary UTF-8 comparisons.
+  if key.fold { rest.lower() } else { rest }
 }
 
 pure number_prefix(count: Int) -> Str {
