@@ -3925,6 +3925,78 @@
   ],
   "fragment_roots": [
     {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.first_parameter_before_later_fault",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.first_parameter_before_later_fault",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The first invalid parameter receives the missing-type diagnostic before a later rest fault.",
+      "boundary": "Finite two-parameter example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.rest_before_other_faults",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.rest_before_other_faults",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A rest parameter takes diagnostic precedence over missing type, default and duplicate name.",
+      "boundary": "Finite conflicting-fault example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.default_before_duplicate",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.default_before_duplicate",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A default in an authored callable type takes diagnostic precedence over duplicate name.",
+      "boundary": "Finite conflicting-fault example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.dynamic_cannot_fit",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.dynamic_cannot_fit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A dynamic callable handle cannot fit any checked authored signature.",
+      "boundary": "The finite Source classification is supplied; dynamic runtime casts are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.authored_single_default_is_required",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.authored_single_default_is_required",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored callable's single required slot rejects an empty argument list regardless of source default.",
+      "boundary": "A fixed one-slot authored invocation, not arbitrary inferred signatures."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.list_splice_not_fixed_arity",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.list_splice_not_fixed_arity",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored fixed-slot callable rejects a list splice for every parameter list.",
+      "boundary": "An already classified single written list-splice argument; expression classification is excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_by_empty_clause",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_by_empty_clause",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An omitted authored procedure bound is not permitted by an empty effect clause.",
+      "boundary": "The model's zero-variable effect bound and empty regional path, not inference."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_under_without",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_under_without",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An omitted authored procedure bound is rejected within a region masking filesystem effects.",
+      "boundary": "The model's zero-variable effect bound and singleton filesystem masking path, not inferred effects."
+    },
+    {
       "id": "fragment.Xsh.Results.Diagnostics.result_context_preserves_success",
       "module": "Xsh.Results.Diagnostics",
       "declaration": "Xsh.Results.Diagnostics.result_context_preserves_success",
