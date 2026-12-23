@@ -34,9 +34,9 @@ PLANS = {
         "src_dirs": [],
         "src_links": {},
         "dest_files": {"blocker": "i am a file\n"},
-        "dest_dirs": [],
-        "dest_links": {},
-        "manifest": "dir base 0755\ndir base/child 0755\nfile base/child/ok.txt src.txt 0644\nfile missing/child.txt src.txt 0644\nfile blocker/child.txt src.txt 0644\nfile ../outside.txt src.txt 0644\nfile /abs.txt src.txt 0644\ndir a//b 0755\n",
+        "dest_dirs": ["realdir"],
+        "dest_links": {"alias": "realdir"},
+        "manifest": "dir base 0755\ndir base/child 0755\nfile base/child/ok.txt src.txt 0644\nfile missing/child.txt src.txt 0644\nfile blocker/child.txt src.txt 0644\nfile ../outside.txt src.txt 0644\nfile /abs.txt src.txt 0644\nfile alias/child.txt src.txt 0644\ndir alias/sub 0755\ndir a//b 0755",
     },
     "sources": {
         "src_files": {"real.txt": "real source\n"},
@@ -45,7 +45,7 @@ PLANS = {
         "dest_files": {},
         "dest_dirs": [],
         "dest_links": {},
-        "manifest": "file a.txt real.txt 0644\nfile missing.txt absent.txt 0644\nfile dir.txt folder 0644\nfile link.txt link.txt 0644\nfile unsafe.txt ../outside.txt 0644\nfile after.txt real.txt 0644\n",
+        "manifest": "file a.txt real.txt 0644\nfile missing.txt absent.txt 0644\nfile dir.txt folder 0644\nfile link.txt link.txt 0644\nfile unsafe.txt ../outside.txt 0644\nfile after.txt real.txt 0644",
     },
     "perms": {
         "src_files": {"data.bin": BINARY},
@@ -54,7 +54,16 @@ PLANS = {
         "dest_files": {},
         "dest_dirs": [],
         "dest_links": {},
-        "manifest": "dir locked 0700\ndir group 0750\nfile locked/secret.txt data.bin 0600\nfile group/read.txt data.bin 0444\nfile run.sh data.bin 0750\nlink bin /absolute/../weird/target\n",
+        "manifest": "dir locked 0700\ndir group 0750\nfile locked/secret.txt data.bin 0600\nfile group/read.txt data.bin 0444\nfile run.sh data.bin 0750\ndir compact 755\nfile compact/entry.txt data.bin 640\nlink bin /absolute/../weird/target\n",
+    },
+    "empty": {
+        "src_files": {},
+        "src_dirs": [],
+        "src_links": {},
+        "dest_files": {},
+        "dest_dirs": [],
+        "dest_links": {},
+        "manifest": "# nothing to install\n\n# still nothing\n",
     },
 }
 
