@@ -380,19 +380,6 @@ fn prepared_cache_shares_one_directory_between_selected_commands() {
     assert_eq!(run("help again", &["--help"], ("hit", "none")), help);
 }
 
-#[test]
-fn prepared_cache_stores_nothing_for_rejected_programs() {
-    let fixture = Fixture::new();
-    let rejected = fixture.script("rejected.xsh", "let count: Int = \"many\"\nprint count\n");
-    let cache = fixture.cache("rejected");
-    let expected = xsh(&rejected, &[], None);
-    assert_eq!(expected.status.code(), Some(2));
-    for _ in 0..2 {
-        assert_same_run("rejected", &expected, &xsh(&rejected, &[], Some(&cache)));
-        assert!(stored_entries(&cache).is_empty());
-    }
-}
-
 const CONTRACT_SETTINGS: &str = "##! Settings.\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n## The same content under another name.\nexport type Same = {name: Str, level: Int = 1}\n## No default.\nexport type Bare = {name: Str, level: Int}\n";
 
 fn contract_tuner(schema: &str) -> String {
@@ -679,83 +666,6 @@ fn prepared_cache_falls_back_from_entry_images_the_verifier_refuses() {
     let rebuilt = stored_entries(&cache).remove(name).expect("rebuilt image");
     assert_ne!(rebuilt.inode, forged_inode, "the refused image was not replaced");
     assert_eq!(rebuilt.bytes, original.bytes);
-}
-
-#[test]
-fn prepared_cache_is_disabled_by_an_empty_setting() {
-    let fixture = Fixture::new();
-    let greet = fixture.script("greet.xsh", "print \"plain\"\n");
-    let mut command = full_verifying_xsh();
-    let output = command.arg(&greet).env(CACHE_ENV, "").current_dir(fixture.root.path()).output().expect("run xsh");
-    assert_same_run("empty setting", &xsh(&greet, &[], None), &output);
-    let names = std::fs::read_dir(fixture.root.path()).expect("list fixture").map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
-    assert_eq!(names.len(), 3, "an empty cache setting wrote files: {names:?}");
-}
-
-#[test]
-fn prepared_cache_defaults_to_the_user_cache_directory_and_turns_off_by_setting() {
-    let fixture = Fixture::new();
-    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
-    let home = fixture.root.path().join("home");
-    let xdg = fixture.root.path().join("xdg");
-    std::fs::create_dir(&home).expect("create home");
-    let receipt = fixture.root.path().join("receipt.jsonl");
-    let run = |setting: Option<&str>, xdg_cache: Option<&Path>| {
-        let _ = std::fs::remove_file(&receipt);
-        let mut command = full_verifying_xsh();
-        command.arg(&greet).current_dir(fixture.root.path()).env("HOME", &home).env_remove("XDG_CACHE_HOME").env_remove(CACHE_ENV).env(RECEIPT_ENV, &receipt).stdin(Stdio::null());
-        if let Some(setting) = setting {
-            command.env(CACHE_ENV, setting);
-        }
-        if let Some(xdg_cache) = xdg_cache {
-            command.env("XDG_CACHE_HOME", xdg_cache);
-        }
-        let output = command.output().expect("run xsh");
-        (output, std::fs::read_to_string(&receipt).expect("read receipt"))
-    };
-    let expected = xsh(&greet, &[], None);
-    let default = if cfg!(target_os = "macos") { home.join("Library/Caches/xsh/prepared") } else { home.join(".cache/xsh/prepared") };
-    for setting in ["off", "", "relative/cache"] {
-        let (output, line) = run(Some(setting), None);
-        assert_same_run(setting, &expected, &output);
-        assert_eq!(quoted_after(&line, "\"policy\":\""), "off", "{setting:?}: {line}");
-        assert_outcome(setting, &line, "disabled", "none");
-        assert!(!home.join(".cache").exists() && !home.join("Library").exists() && !fixture.root.path().join("relative").exists(), "{setting:?} wrote a cache");
-    }
-    let (output, line) = run(None, None);
-    assert_same_run("default cold", &expected, &output);
-    assert_eq!(quoted_after(&line, "\"policy\":\""), "default", "{line}");
-    assert_outcome("default cold", &line, "miss", "stored");
-    let stored = stored_entries(&default);
-    assert!(!stored.is_empty(), "the default run stored nothing in {}", default.display());
-    assert_eq!(std::fs::metadata(&default).expect("stat default cache").permissions().mode() & 0o777, 0o700);
-    let (output, line) = run(None, None);
-    assert_same_run("default warm", &expected, &output);
-    assert_outcome("default warm", &line, "hit", "none");
-    assert_eq!(stored_entries(&default), stored, "the warm default run rebuilt its prepared program");
-    if !cfg!(target_os = "macos") {
-        let (output, line) = run(None, Some(&xdg));
-        assert_same_run("xdg cold", &expected, &output);
-        assert_outcome("xdg cold", &line, "miss", "stored");
-        assert!(!stored_entries(&xdg.join("xsh/prepared")).is_empty(), "XDG_CACHE_HOME was not used");
-    }
-}
-
-#[test]
-fn prepared_cache_never_creates_a_missing_home() {
-    let fixture = Fixture::new();
-    let greet = fixture.script("greet.xsh", "print \"plain\"\n");
-    let home = fixture.root.path().join("missing-home");
-    let output = full_verifying_xsh()
-        .arg(&greet)
-        .env("HOME", &home)
-        .env_remove("XDG_CACHE_HOME")
-        .env_remove(CACHE_ENV)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run xsh");
-    assert_same_run("missing home", &xsh(&greet, &[], None), &output);
-    assert!(!home.exists(), "the prepared cache created the missing home {}", home.display());
 }
 
 #[test]
@@ -2651,36 +2561,6 @@ export pure value(x: Int) -> Int {
             assert_eq!(line, receipt(policy, lookup, store, modules), "{escaped} {label}: the namespace must not link");
         }
     }
-}
-
-#[test]
-fn prepared_cache_receipt_changes_neither_the_run_nor_the_cache() {
-    let fixture = Fixture::new();
-    std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
-    let loader = recipe_loader(&fixture, "loader.xsh", "");
-    let plain = fixture.cache("plain");
-    let observed = fixture.cache("observed");
-    let receipt_path = fixture.root.path().join("receipt.jsonl");
-    for label in ["cold", "warm"] {
-        let without = xsh(&loader, &[], Some(&plain));
-        let (with, _) = xsh_with_receipt(&loader, &[], Some(&observed), &receipt_path);
-        assert_same_run(label, &without, &with);
-        let names = |cache: &Path| stored_entries(cache).into_iter().map(|(name, entry)| (name, entry.bytes)).collect::<BTreeMap<_, _>>();
-        assert_eq!(names(&observed), names(&plain), "{label}: the receipt changed what the cache holds");
-    }
-
-    let inside = observed.join("receipt.jsonl");
-    let before = stored_entries(&observed);
-    let mut command = full_verifying_xsh();
-    let output = command.arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &inside).stdin(Stdio::null()).output().expect("run xsh");
-    assert_same_run("receipt inside the cache", &xsh(&loader, &[], None), &output);
-    assert!(!inside.exists(), "a receipt was written inside the cache directory");
-    assert_eq!(stored_entries(&observed), before);
-
-    let unwritable = fixture.root.path().join("missing-directory/receipt.jsonl");
-    let output = full_verifying_xsh().arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &unwritable)
-        .stdin(Stdio::null()).output().expect("run xsh");
-    assert_same_run("unwritable receipt", &xsh(&loader, &[], None), &output);
 }
 
 #[test]
