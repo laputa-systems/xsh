@@ -309,7 +309,8 @@ pure usable_classless(routes: List[wire.ClasslessRoute], address: Int, mask: Int
 ## it answers was first sent, which is when the lease starts. A lease of zero
 ## or under `min_lease_secs` seconds, or an address the mask makes a network or
 ## broadcast address, is rejected. A missing mask falls back to the classful
-## one, and only routers on the leased subnet are kept.
+## one, and only routers on the leased subnet are kept, except that a prefix of
+## 32 has no subnet to be on, so its routers are kept and reached over the link.
 ## An interface MTU below `MIN_LINK_MTU` is ignored and the lease is still used.
 ## Classless static routes
 ## (RFC 3442) replace the routers entirely when the message carries any, and
@@ -328,7 +329,7 @@ export pure lease_from_ack(message: wire.Message, anchor: Int, timing: Timing) -
   fail .BadAddress() when prefix < 31 and (host == 0 or host == host_bits)
   fail .BadAddress() when prefix == 0
   let classless = usable_classless(message.classless_routes, message.yiaddr, mask)
-  let routers = if message.classless_routes.is_empty() { [router for router in message.routers if router != message.yiaddr and on_subnet(router, message.yiaddr, mask)] } else { [] }
+  let routers = if message.classless_routes.is_empty() { [router for router in message.routers if router != message.yiaddr and (prefix == 32 or on_subnet(router, message.yiaddr, mask))] } else { [] }
   let mtu = if let offered = message.interface_mtu { if offered < MIN_LINK_MTU { null } else { offered } } else { null }
   let broadcast = message.yiaddr - host + host_bits
   if infinite {

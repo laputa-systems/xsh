@@ -475,3 +475,15 @@ test test_verification_notices_an_mtu_that_did_not_take {
   assert network.verify(planned, configured_link(1460)).is_empty()
   assert network.verify(planned, configured_link(LINK_MTU)) == ["wrong_mtu 1500 not 1460"]
 }
+
+test test_a_host_prefix_reaches_its_router_through_an_on_link_route {
+  let host_only = {...lease(ADDRESS, FOREIGN), prefix: 32, broadcast: ADDRESS}
+  let expected = [routed(FOREIGN, 32, 0), routed(0, 0, FOREIGN)]
+  assert network.desired_routes(host_only, METRIC) == expected
+  assert network.desired_routes({...host_only, routers: []}, METRIC).is_empty()
+  let kernel = kernel_model.Kernel(observed: link([], [], true), fail_at: -1, calls: 0)
+  let journal = kernel_model.play(host_only, METRIC, network.empty_owned(IFINDEX), kernel, false)
+  assert journal.outcome?.settled == .Converged and journal.kernel.observed.routes == expected
+  let gone = kernel_model.play(null, METRIC, journal.outcome?.owned ?? network.empty_owned(IFINDEX), journal.kernel, false)
+  assert gone.kernel.observed.routes.is_empty() and gone.kernel.observed.addresses.is_empty()
+}

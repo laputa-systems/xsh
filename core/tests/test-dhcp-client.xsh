@@ -239,6 +239,22 @@ test test_an_unusable_mtu_never_costs_the_lease { |ctx|
   assert "mtu_refused" in fp"{refused.root}/run/eth0.status".read_text()?
 }
 
+test test_a_host_prefix_lease_reaches_a_router_outside_it { |ctx|
+  let gateway = 3232248321
+  let host_only = {...ack_with(600), mask: "255.255.255.255"}
+  let cases = [
+    {name: "option-3", reply: host_only},
+    {name: "option-121", reply: {...host_only, classless: ["192.168.50.1/32 0.0.0.0", "0.0.0.0/0 192.168.50.1"]}},
+  ]
+  for case in cases {
+    let h = harness(ctx, f"host-prefix-{case.name}")?
+    let result = play(h, [script.always("discover", [offer_with(600)]), script.always("request", [case.reply])], [after(5000, "ask", "stop")])?
+    let routes = [f"{route.destination}/{route.prefix} {route.gateway}" for route in result.world.kernel.routes]
+    assert routes == [f"{gateway}/32 0", f"0/0 {gateway}"], f"{case.name}: {routes.join(",")}"
+    assert result.world.kernel.addresses[0].prefix == 32
+  }
+}
+
 test test_a_slow_host_after_a_nak_never_asks_for_a_negative_wait { |ctx|
   let h = harness(ctx, "slow-nak")?
   let rules = [

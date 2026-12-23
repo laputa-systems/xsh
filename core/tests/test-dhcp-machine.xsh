@@ -472,6 +472,14 @@ test test_a_missing_mask_falls_back_to_the_classful_mask_and_foreign_routers_are
   assert lease.routers == [ROUTER]
 }
 
+test test_a_host_prefix_keeps_routers_that_no_subnet_could_hold {
+  var ses = begin(fast())
+  let xid = sends(ses.effects)[0].xid
+  let host_only = {...reply(5, xid), mask: 4294967295, routers: [ADDRESS, 167772161]}
+  let lease = machine.lease_from_ack(message(host_only)?, 0, fast())?
+  assert lease.prefix == 32 and lease.routers == [167772161], "only the leased address itself is no router"
+}
+
 test test_a_lease_carries_an_mtu_only_when_the_link_can_keep_ipv6 {
   var ses = begin(fast())
   let xid = sends(ses.effects)[0].xid

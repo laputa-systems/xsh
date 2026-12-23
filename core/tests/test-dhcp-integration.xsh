@@ -457,6 +457,48 @@ test test_the_kernel_takes_an_offered_mtu_follows_the_renewal_and_gets_its_own_b
   assert sizes == expected
 }
 
+test test_a_host_prefix_lease_routes_through_a_gateway_outside_it { |ctx|
+  let host_only = {...script.reply("ack"), lease: 20, mask: "255.255.255.255"}
+  let cases = [
+    {name: "option-3", ack: host_only},
+    {name: "option-121", ack: {...host_only, classless: ["192.168.50.1/32 0.0.0.0", "0.0.0.0/0 192.168.50.1"]}},
+  ]
+  for case in cases {
+    let file = write_rules(ctx, [script.always("discover", [{...script.reply("offer"), lease: 20}]), script.always("request", [case.ack])])?
+    guard let dir = scenario.execute(
+      ctx,
+      case.name,
+      [
+        scenario.write("interfaces", "auto eth0\niface eth0 inet dhcp\n"),
+        scenario.write("etc/resolv.static", ""),
+        scenario.capture("client", "client.pcap"),
+        scenario.server_xsh(file),
+        scenario.wait_for("client.pcap", "", 5000),
+        scenario.wait_for("server.requests", "", 5000),
+        scenario.client("client", client_args([])),
+        scenario.wait_for("run/eth0.status", "\"state\":\"bound\"", 20000),
+        scenario.snapshot("bound"),
+        scenario.wait_for("server.requests", "\"occurrence\":2", 25000),
+        scenario.sleep(1000),
+        scenario.run_applet("ifup", "ifup", ["eth0", "--wait", "15"]),
+        scenario.run_applet("ifdown", "ifdown", ["eth0", "--wait", "15"]),
+        scenario.snapshot("released"),
+        scenario.kill("client", "TERM"),
+        scenario.sleep(500),
+      ],
+    )? else { return }
+    let bound = json.read(fp"{dir}/bound.json")?.require(Snapshot)?
+    assert [item.prefix for item in bound.addresses if item.address == "192.168.50.100"] == [32], case.name
+    let shapes = [f"{route.destination ?? "default"}/{route.prefix} via {route.gateway ?? "link"}" for route in owned_by_client(bound)]
+    assert shapes.len() == 2 and "192.168.50.1/32 via link" in shapes and "default/0 via 192.168.50.1" in shapes, f"{case.name}: {shapes.join(",")}"
+    let released = json.read(fp"{dir}/released.json")?.require(Snapshot)?
+    assert owned_by_client(released).is_empty() and "192.168.50.100" not in [item.address for item in released.addresses], case.name
+    let captured = pcap.dhcp_messages(pcap.parse(fp"{dir}/client.pcap".read_bytes()?)?)
+    let renewals = [item for item in captured if item.message.kind == 3 and item.message.ciaddr == OFFERED]
+    assert ! renewals.is_empty() and renewals[0].frame.destination_mac == SERVER_MAC, f"{case.name}: the renewal is unicast through the on-link route"
+  }
+}
+
 test test_ifup_without_a_client_acquires_once_and_offline_ifdown_releases_and_takes_the_link_down { |ctx|
   let file = write_rules(ctx, bound_rules())?
   guard let dir = scenario.execute(

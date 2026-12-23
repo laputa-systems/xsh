@@ -213,7 +213,8 @@ pure dhcp_route(destination: Int, prefix: Int, gateway: Int, metric: Int) -> Rou
 ## asks for exactly those, on-link routes first because a gateway may only be
 ## reachable through one of them. Otherwise it asks for a default route through
 ## its first router, ignoring further routers, and a lease without a router
-## asks for none.
+## asks for none. A prefix of 32 connects no subnet, so the default route is
+## preceded by an on-link route to the router.
 export pure desired_routes(lease: machine.Lease, metric: Int) -> List[Route] {
   guard lease.classless.is_empty() else {
     let on_link = [dhcp_route(item.destination, item.prefix, 0, metric) for item in lease.classless if item.gateway == 0]
@@ -221,7 +222,9 @@ export pure desired_routes(lease: machine.Lease, metric: Int) -> List[Route] {
     return on_link.extend(routed)
   }
   guard ! lease.routers.is_empty() else { return [] }
-  [dhcp_route(0, 0, lease.routers[0], metric)]
+  let router = lease.routers[0]
+  let default_route = dhcp_route(0, 0, router, metric)
+  if lease.prefix == 32 { [dhcp_route(router, 32, 0, metric), default_route] } else { [default_route] }
 }
 
 pure without_address(items: List[Address], gone: Address) -> List[Address] {
