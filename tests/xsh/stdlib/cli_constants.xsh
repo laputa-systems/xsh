@@ -84,6 +84,9 @@ test cli_literal_schemas_accept_positionals_in_binding_order {
   let mixed = cli.parse(["one", "--jobs", "2"], {source: {form: "SRC"}, jobs: {form: "--jobs N", default: 1}})?
   assert mixed.source == "one"
   assert mixed.jobs == 2
+  let form_over_use = cli.parse(["one"], {source: {form: "--source S", use: "SRC", default: "none"}, dest: {form: "DST"}})?
+  assert form_over_use.source == "none"
+  assert form_over_use.dest == "one"
 }
 
 test cli_constants_import_projection_and_composition_keep_types { |ctx|

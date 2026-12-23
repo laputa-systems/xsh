@@ -2917,18 +2917,16 @@ impl PreparedConstants {
         let ArenaExprKind::Record(fields) = arena.expr_kind(descriptor) else {
             return false;
         };
-        arena.record_fields(fields).iter().any(|field| {
-            let ArenaRecordFieldKind::Named { name, value, .. } = field.kind else {
-                return false;
-            };
-            match (&*name.as_str(), self.analyze_expression(arena, value)) {
-                ("positional", Some(LiteralConstant::Bool(positional))) => positional,
-                ("form" | "use", Some(LiteralConstant::Str(form))) => {
-                    crate::modules::cli::form_is_positional(&form)
-                }
-                _ => false,
-            }
-        })
+        let written = |wanted: &str| {
+            arena.record_fields(fields).iter().find_map(|field| match field.kind {
+                ArenaRecordFieldKind::Named { name, value, .. } if name.as_str() == wanted => Some(value),
+                _ => None,
+            })
+        };
+        let known = |value| self.analyze_expression(arena, value);
+        let form = written("form").or_else(|| written("use")).and_then(known);
+        matches!(written("positional").and_then(known), Some(LiteralConstant::Bool(true)))
+            || matches!(form, Some(LiteralConstant::Str(form)) if crate::modules::cli::form_is_positional(&form))
     }
 
     pub(crate) fn cli_descriptor_plan(
