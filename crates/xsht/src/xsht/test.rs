@@ -2499,6 +2499,11 @@ extern "C" fn handle_test_cancellation_signal(signal: i32) {
 /// Installs native-test cancellation handlers. The first signal requests
 /// cleanup; a subsequent signal aborts without completing the event stream.
 pub(crate) fn install_test_cancellation_signal_handlers() -> std::io::Result<()> {
+    // A shell ignores SIGQUIT in the jobs it starts with `&`, and exec would
+    // pass that on to every script under test.
+    if unsafe { libc::signal(libc::SIGQUIT, libc::SIG_DFL) } == libc::SIG_ERR {
+        return Err(std::io::Error::last_os_error());
+    }
     for signal in [libc::SIGINT, libc::SIGTERM] {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = handle_test_cancellation_signal as *const () as usize;
