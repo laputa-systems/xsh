@@ -2539,15 +2539,15 @@ impl FullProgram {
         })
     }
 
-    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+    /// The checked declaration contract of a function this program owns,
+    /// built from the verified signature and schema expectations of its
+    /// ground function.
+    pub(in crate::runtime::eval) fn owned_schema_contract(
         &self, target: usize, invocation: &PreparedInvocationBindings,
-        expected: &crate::sema::types::TypedCallable,
-        requirement: &crate::sema::check::CheckedCallableContract,
-    ) -> Result<bool, IrVerifyError> {
+    ) -> Result<Option<crate::sema::check::CheckedCallableContract>, IrVerifyError> {
         self.symbols.with_current(|| {
             use crate::sema::constants::{SchemaComponent, SchemaExpectation};
             let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
-            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
             let parameters = verify_schemes::invocation_parameter_schemas(&self.store, target, &invocation.substitution)?;
             if parameters.len() != signature.ty.sig.params.len() { return Err(IrVerifyError::new("owned callable parameter schema count differs")); }
             let mut context = SchemaExpectation::default();
@@ -2557,9 +2557,21 @@ impl FullProgram {
             if let Some(schema) = verify_schemes::invocation_return_schema(&self.store, target, &invocation.substitution)? {
                 context.insert_child(SchemaComponent::CallableReturn, schema);
             }
-            let Some(actual) = crate::sema::check::CheckedCallableContract::module_requirement(
+            Ok(crate::sema::check::CheckedCallableContract::module_requirement(
                 &signature.ty, &context, Arc::new(self.store.schema_identities.clone()), self.symbols.clone(),
-            ) else { return Ok(false); };
+            ))
+        })
+    }
+
+    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+        expected: &crate::sema::types::TypedCallable,
+        requirement: &crate::sema::check::CheckedCallableContract,
+    ) -> Result<bool, IrVerifyError> {
+        self.symbols.with_current(|| {
+            let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
+            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
+            let Some(actual) = self.owned_schema_contract(target, invocation)? else { return Ok(false); };
             Ok(requirement.module_generalized_by(&actual).unwrap_or(false))
         })
     }
@@ -8456,7 +8468,7 @@ impl<'p> FullExecution<'p> {
         for argument in encoded_arguments {
             arguments.push(verify_schemes::instantiate_bound_type(self.store(), *argument, &invocation.substitution, &mut budget, 0)?);
         }
-        match crate::modules::api_spec().select_method_requirement(method.kind, &receiver, slots, &arguments) {
+        match crate::sema::constraints::select_method_family(method.kind, &receiver, slots, &arguments) {
             crate::modules::signature::MethodFamilySelection::Selected(method) => Ok(Some(method)),
             crate::modules::signature::MethodFamilySelection::Unsupported => Err(IrVerifyError::new("verified method family has no canonical runtime member")),
             crate::modules::signature::MethodFamilySelection::Ambiguous => Err(IrVerifyError::new("verified method family has ambiguous runtime members")),
@@ -17819,7 +17831,10 @@ impl<'a> FullDecoder<'a> {
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
         self.checked_declared_type_matches_narrowed_fact_with_optional_proof(binding, declared, checked,
-            &mut |binding, payload, charge| self.checked_binding_path_is_narrowed(instruction, binding, payload, charge), charge)
+            &mut |binding, payload, charge| match &self.producer_prefix {
+                Some(prefix) => prefix.optional_path_is_narrowed(self, instruction, binding, payload, charge),
+                None => self.checked_binding_path_is_narrowed(instruction, binding, payload, charge),
+            }, charge)
     }
 
     fn checked_declared_type_matches_narrowed_fact_with_optional_proof(
@@ -18247,7 +18262,8 @@ impl<'a> FullDecoder<'a> {
         match &mut view {
             schema::ExprView::ListPipeline { input, .. } => {
                 operand!(*input);
-                return Err(IrVerifyError::new("checked guard path crosses an unproved pipeline stage prefix"));
+                // Stages interleave per item, so a write in any stage can run before the read in this one.
+                return self.checked_expression_preserves_binding_path(parent, target, charge);
             }
             schema::ExprView::IfExpr { branches, .. } => {
                 for branch in branches {

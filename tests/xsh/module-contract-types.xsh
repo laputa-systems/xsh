@@ -454,6 +454,30 @@ test test_static_contract_compares_retained_schemas_as_require_does { |ctx|
   assert loaded.stdout == "refused\n", loaded.stdout
 }
 
+test test_erased_static_module_require_compares_owned_schemas { |ctx|
+  let root = test.temp_dir(ctx, name: "module-erased-static-schemas")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  fp"{root}/tuner.xsh".write(SCHEMA_TUNER)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  for schema in ["Same", "Bare"] {
+    let contract = f"use settings\nuse tuner\ntype C = module {{ export pure tune(s: settings.{schema}) -> settings.{schema} }}\n"
+    let compare = "match raw.require(C) { Ok(_) => print \"accepted\"; Err(error) => { assert error is MismatchedExport; print \"refused\" } }\n"
+    let erased = test.expect(ctx, contract + "let raw: Any = tuner\n" + compare, status: 0, env: vars)?
+    let loaded = test.expect(ctx, contract + "let raw = module.load(Path(args[0]))?\n" + compare, status: 0, args: [f"{root}/tuner.xsh"], env: vars)?
+    let expected = if schema == "Same" { "accepted\n" } else { "refused\n" }
+    assert erased.stdout == expected, f"{schema}: {erased.stdout}"
+    assert loaded.stdout == expected, f"{schema}: {loaded.stdout}"
+  }
+  let direct = test.expect(ctx, """use settings
+use tuner
+type C = module { export pure tune(s: settings.Same) -> settings.Same }
+let raw: Any = tuner
+let m = raw.require(C)?
+print m.tune(settings.Same(name: "a")).level
+""", status: 0, env: vars)?
+  assert direct.stdout == "1\n", direct.stdout
+}
+
 const SCHEMA_FORWARD = """##! Forwards.
 use tuner
 ## The tuner.

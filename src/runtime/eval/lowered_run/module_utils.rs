@@ -193,6 +193,38 @@ struct ActualCallableTarget<'a> {
     invocation: Option<&'a PreparedInvocationBindings>,
 }
 
+fn owned_ground_declaration(
+    target: &ActualCallableTarget<'_>, callable: &crate::runtime::value::CallableValue,
+) -> Option<crate::sema::check::CheckedCallableContract> {
+    use crate::sema::constants::{SchemaComponent, SchemaExpectation};
+    let program = target.program;
+    program.symbol_owner().with_current(|| {
+        let identity = callable.dispatch_identity();
+        let key = identity.as_name().map(LoweredFunctionKey::Name)
+            .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))?;
+        let kind = callable.kind();
+        let sig = program.verified_callable_type(key, kind)?;
+        let (parameters, result) = program.verified_ground_schemas(key, kind)?;
+        if parameters.len() != sig.params.len() { return None; }
+        let mut context = SchemaExpectation::default();
+        for (parameter, schema) in sig.params.iter().zip(parameters) {
+            if let Some(schema) = schema { context.insert_child(SchemaComponent::CallableParameter(parameter.name), schema); }
+        }
+        if let Some(schema) = result { context.insert_child(SchemaComponent::CallableReturn, schema); }
+        let mut identities = std::collections::BTreeMap::new();
+        let mut pending = vec![&context];
+        while let Some(schema) = pending.pop() {
+            for instance in &schema.instances {
+                identities.insert(instance.definition, program.owned_schema_identity(instance.definition)?.clone());
+            }
+            pending.extend(schema.children.values());
+        }
+        crate::sema::check::CheckedCallableContract::module_requirement(
+            &crate::sema::types::TypedCallable { kind, sig }, &context, Arc::new(identities), program.symbol_owner().clone(),
+        )
+    })
+}
+
 impl Evaluator {
     pub(super) fn retain_runtime_error_callable_owners(&self, owner: &Arc<FullProgram>, error: &mut RuntimeError, span: Span) -> Result<(), RuntimeError> {
         if !error_has_unowned_callable(error) { return Ok(()); }
@@ -449,6 +481,18 @@ impl Evaluator {
     ) -> Result<Option<&'r crate::sema::check::CheckedCallableContract>, RuntimeError> {
         if let Some(requirement) = self.module_export_schema_requirement(context, value, requirement, span)? { return Ok(Some(requirement)); }
         let declaration = match value {
+            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))
+                if callable.module_generation().is_none() => {
+                    let Some(requirement) = requirement else { return Ok(None); };
+                    if requirement.keeps_schemas_of(None) { return Ok(Some(requirement)); }
+                    let Some(target) = self.actual_callable_target(context, value, span)? else { return Ok(None); };
+                    if !target.program.function_is_ground(target.function) { return Ok(None); }
+                    // Absence from the dynamic module ledger tells us nothing
+                    // about an owned declaration's schemas. Decode its existing
+                    // verified ground signature with the actual owning program.
+                    let declaration = owned_ground_declaration(&target, callable);
+                    return Ok((declaration.is_none() || requirement.keeps_schemas_of(declaration.as_ref())).then_some(requirement));
+                }
             ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable)) => callable.identity().as_qualified()
                 .and_then(|name| self.indexed_dynamic_functions.get(&name))
                 .and_then(|dynamic| dynamic.checked_contract.as_ref()),
