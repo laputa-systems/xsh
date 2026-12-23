@@ -3133,8 +3133,15 @@ impl<'a> Parser<'a> {
             || self.current_keyword() == Some(Keyword::With);
         let first = self.index;
         let operand = self.parse_precedence_arena_only(0, arena)?;
-        let propagates = (first..self.index)
-            .any(|index| self.token_table.tag_at(index) == Some(TokenTag::Question));
+        let propagates = (first..self.index).any(|index| {
+            self.token_table.tag_at(index) == Some(TokenTag::Question)
+                && !matches!(
+                    self.token_table.tag_at(index + 1),
+                    Some(TokenTag::Dot | TokenTag::LBracket)
+                )
+        });
+        let operand_kind = arena.expr_kind(operand.id);
+        let ends_propagated = matches!(operand_kind, ArenaExprKind::Try(_));
         let written = self.source[operand.span.range()].trim();
         let first_line = written.lines().next().unwrap_or(written);
         let shown = if first_line.len() == written.len() {
@@ -3156,10 +3163,10 @@ impl<'a> Parser<'a> {
             },
         ));
         let single_line = first_line.len() == written.len();
-        let block = if written.ends_with('?') {
-            format!("try {{ {shown} }}")
-        } else {
+        let block = if matches!(operand_kind, ArenaExprKind::Call { .. }) {
             format!("try {{ {shown}? }}")
+        } else {
+            format!("try {{ {shown} }}")
         };
         diagnostic = if is_scope {
             diagnostic.with_fix_hint(FixHint::deletion(
@@ -3172,7 +3179,7 @@ impl<'a> Parser<'a> {
                     format!(
                         "`?` passes a failure on, so capture it inside a block: write `{block}`"
                     ),
-                    written.ends_with('?').then_some(block),
+                    ends_propagated.then_some(block),
                 )
             } else {
                 (

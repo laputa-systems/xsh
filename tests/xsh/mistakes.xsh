@@ -197,6 +197,15 @@ print (n ?? "")
       cause: "`try` takes a block or a run form, not the expression `\"12\".repeat(\"2\".parse_int()?)`",
       fix: "write `try { \"12\".repeat(\"2\".parse_int()?)? }`",
     },
+    {
+      name: "try_before_arithmetic_on_a_propagated_call",
+      source: r"""let n = try "2".parse_int()? + 1
+print (n ?? 0)
+""",
+      code: "parse.try-expression",
+      cause: "`try` takes a block or a run form, not the expression `\"2\".parse_int()? + 1`",
+      fix: "write `try { \"2\".parse_int()? + 1 }`",
+    },
   ] {
     assert_one_diagnostic(ctx, mistake)
   }
