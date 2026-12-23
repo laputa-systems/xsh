@@ -852,7 +852,7 @@ image_unit_enums! {
     }
     crate::runtime::eval::indexed::full::schema::FullSchemeValidationTag { NonEmpty, RelPath, Nominal, Range }
     crate::runtime::eval::indexed::full::schema::FullSchemeSchemaComponentTag { Field, Item, Value, Key, Optional, Success, Error, CallableParameter, CallableReturn, UnionMember }
-    value_materialization::FullMaterializationKind { Keep, Callable, Record, List, MapValues, Optional, Result }
+    value_materialization::FullMaterializationKind { Keep, Callable, Record, List, MapValues, Optional, Result, Module }
     CallableKind { Pure, Proc, Stream }
     crate::sema::callable_application::CallableKindRequirement { Pure, Effectful }
     crate::sema::schemes::IterationSourceKind { Direct, DirectOrResult }
@@ -2201,8 +2201,8 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
     })
 }
 
-pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG06";
-const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD05";
+pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG07";
+const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD06";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
 pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
