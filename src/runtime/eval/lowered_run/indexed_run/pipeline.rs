@@ -411,6 +411,7 @@ impl Evaluator {
         let mut worker_profiles = Vec::new();
         let mut worker_timings = if profiling { vec![crate::runtime::eval::profile::WorkerTiming::default(); worker_count] } else { Vec::new() };
         let tracing = self.trace_enabled;
+        let coverage_tracing = self.coverage_trace.is_some();
         let trace_limit = self.trace_limit;
         let mut worker_traces: Vec<(Vec<TraceEvent>, u64)> = (0..worker_count).map(|_| (Vec::new(), 0)).collect();
         // Set once any item fails or leaves a control flow, so no worker
@@ -451,6 +452,7 @@ impl Evaluator {
                     // functions that are running the stage.
                     worker.call_stack = call_stack.clone();
                     worker.trace_enabled = tracing;
+                    worker.coverage_trace = coverage_tracing.then(Box::default);
                     worker.trace_limit = trace_limit;
                     (worker, base_slots.to_vec())
                 };
@@ -523,6 +525,7 @@ impl Evaluator {
                             worker_slots = next_slots;
                             worker.profile = ended.profile.take();
                             worker.trace_events = std::mem::take(&mut ended.trace_events);
+                            worker.coverage_trace = ended.coverage_trace.take();
                             worker.trace_dropped_events = ended.trace_dropped_events;
                         }
                         results.push((
@@ -547,7 +550,7 @@ impl Evaluator {
                 (
                     results,
                     output,
-                    (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
+                    (worker.take_observation_events(), worker.trace_dropped_events),
                     worker.profile.take(),
                     timing,
                     ownerships,

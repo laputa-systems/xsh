@@ -30,6 +30,10 @@ fn report_text(text: &str) -> Value {
     Value::Str(text.into())
 }
 
+fn add_proc_hits(hits: &mut u64, count: u64) {
+    *hits = hits.saturating_add(count);
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CoverageCollector {
     include_api: bool,
@@ -206,7 +210,18 @@ impl CoverageCollector {
                 self.ingest_branch(id, &value);
                 continue;
             }
-            if kind == "coverage.statement" && value.get("count").and_then(|value| value.as_u64()) == Some(0) {
+            // Old child trace writers omit count for one observation.
+            let count = match value.get("count") {
+                None => 1,
+                Some(count) => match count.as_u64() {
+                    Some(count) => count,
+                    None => {
+                        error.get_or_insert_with(|| format!("trace JSONL line {} has an invalid event count", index + 1));
+                        continue;
+                    }
+                },
+            };
+            if count == 0 {
                 continue;
             }
             if self.include_api
@@ -218,7 +233,7 @@ impl CoverageCollector {
             {
                 let hits = self.api_hits.entry(api_id.to_string()).or_default();
                 hits.tests.insert(id.to_string());
-                hits.events += 1;
+                hits.events = hits.events.saturating_add(count);
             }
             if let Some(span) = value.get("source_span") {
                 if !has_statements || kind == "coverage.statement" {
@@ -228,9 +243,10 @@ impl CoverageCollector {
                         value.get("name").and_then(|value| value.as_str()),
                         span,
                         value.get("definition_span").is_none(),
+                        count,
                     );
                 } else if (kind == "proc.enter" || kind == "pure.enter") && value.get("definition_span").is_none() {
-                    self.ingest_proc_definition(value.get("name").and_then(|value| value.as_str()), span);
+                    self.ingest_proc_definition(value.get("name").and_then(|value| value.as_str()), span, count);
                 }
             }
             if (kind == "proc.enter" || kind == "pure.enter")
@@ -239,6 +255,7 @@ impl CoverageCollector {
                 self.ingest_proc_definition(
                     value.get("name").and_then(|value| value.as_str()),
                     span,
+                    count,
                 );
             }
         }
@@ -423,6 +440,7 @@ impl CoverageCollector {
         name: Option<&str>,
         span: &JsonValue,
         count_proc: bool,
+        count: u64,
     ) {
         let Some(file) = (span).get("file").and_then(|value| value.as_str()) else {
             return;
@@ -450,19 +468,19 @@ impl CoverageCollector {
             entry.line_tests.entry(line).or_default().insert(id.to_string());
         }
         if count_proc && (kind == "proc.enter" || kind == "pure.enter") {
-            *entry.proc_hits.entry(start_line).or_default() += 1;
+            add_proc_hits(entry.proc_hits.entry(start_line).or_default(), count);
             if let Some(name) = name {
-                *entry.proc_name_hits.entry(name.to_string()).or_default() += 1;
+                add_proc_hits(entry.proc_name_hits.entry(name.to_string()).or_default(), count);
                 if let Some(tail) = name.rsplit('.').next()
                     && tail != name
                 {
-                    *entry.proc_name_hits.entry(tail.to_string()).or_default() += 1;
+                    add_proc_hits(entry.proc_name_hits.entry(tail.to_string()).or_default(), count);
                 }
             }
         }
     }
 
-    fn ingest_proc_definition(&mut self, name: Option<&str>, span: &JsonValue) {
+    fn ingest_proc_definition(&mut self, name: Option<&str>, span: &JsonValue, count: u64) {
         let Some(file) = (span).get("file").and_then(|value| value.as_str()) else {
             return;
         };
@@ -479,13 +497,13 @@ impl CoverageCollector {
             .source_hits
             .entry(self.display_source_file(file))
             .or_default();
-        *entry.proc_hits.entry(start_line).or_default() += 1;
+        add_proc_hits(entry.proc_hits.entry(start_line).or_default(), count);
         if let Some(name) = name {
-            *entry.proc_name_hits.entry(name.to_string()).or_default() += 1;
+            add_proc_hits(entry.proc_name_hits.entry(name.to_string()).or_default(), count);
             if let Some(tail) = name.rsplit('.').next()
                 && tail != name
             {
-                *entry.proc_name_hits.entry(tail.to_string()).or_default() += 1;
+                add_proc_hits(entry.proc_name_hits.entry(tail.to_string()).or_default(), count);
             }
         }
     }
@@ -1160,6 +1178,53 @@ const COVERAGE_STREAM_STAGES: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counted_trace_rows_write_the_same_report_as_repeated_observations() {
+        let root = tempfile::tempdir().expect("coverage project");
+        let module = root.path().join("lib.xsh");
+        let case = root.path().join("case.xsh");
+        fs::write(&module, "pure build() -> Int { 1 }\n").expect("write definition");
+        fs::write(&case, "print 1\n").expect("write call site");
+        let span = |path: &Path| format!("{{\"file\":{},\"start_line\":1,\"end_line\":1}}",
+            xsh::host::json::encode(&JsonValue::from(path.to_str().unwrap())).expect("JSON path"));
+        let calls = [
+            format!("{{\"kind\":\"pure.enter\",\"name\":\"lib.build\",\"source_span\":{},\"definition_span\":{}}}", span(&case), span(&module)),
+            format!("{{\"kind\":\"core.call\",\"api_id\":\"core.print\",\"source_span\":{}}}", span(&case)),
+        ];
+        let statements = format!("{{\"kind\":\"coverage.statement\",\"count\":3,\"source_span\":{}}}\n", span(&case));
+        for aggregated in [false, true] {
+            let mut coverage = CoverageCollector {
+                root: Some(root.path().to_path_buf()),
+                ..CoverageCollector::with_api(true)
+            };
+            coverage.register_source_files(&[module.clone(), case.clone()]);
+            // Each payload includes one row from a pre-aggregation child.
+            let mut trace = statements.clone();
+            for call in &calls {
+                trace.push_str(call);
+                trace.push('\n');
+                if aggregated {
+                    trace.push_str(call.strip_suffix('}').expect("object row"));
+                    trace.push_str(",\"count\":2}\n");
+                } else {
+                    trace.push_str(call);
+                    trace.push('\n');
+                    trace.push_str(call);
+                    trace.push('\n');
+                }
+            }
+            coverage.ingest_test_jsonl("case", &trace).expect("observations");
+            assert_eq!(coverage.api_hits["core.print"].events, 3);
+            assert_eq!(coverage.source_hits["lib.xsh"].proc_hits[&1], 3);
+            let report = root.path().join(if aggregated { "counted.json" } else { "repeated.json" });
+            coverage.write_json(report.to_str().unwrap()).expect("coverage report");
+        }
+        assert_eq!(
+            fs::read(root.path().join("counted.json")).unwrap(),
+            fs::read(root.path().join("repeated.json")).unwrap(),
+        );
+    }
 
     #[test]
     fn source_coverage_reports_line_and_proc_percentages() {

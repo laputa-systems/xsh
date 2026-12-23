@@ -3981,6 +3981,7 @@ pub struct Evaluator {
     pending_stream_item_error_unwind: bool,
     cleanup_error_contexts: Vec<ErrorContext>,
     trace_events: Vec<TraceEvent>,
+    coverage_trace: Option<Box<CoverageTrace>>,
     trace_limit: Option<usize>,
     trace_dropped_events: u64,
     event_stack: Vec<TraceFrame>,
@@ -4115,6 +4116,58 @@ struct CoverageSpan {
     statement: Option<u64>,
     outcomes: BTreeMap<CoverageOutcome<'static>, u64>,
     match_keys: BTreeMap<String, u64>,
+}
+
+// Coverage only observes source sites and their multiplicity. In particular,
+// runtime command names, arguments, results and timestamps are not site keys.
+#[derive(Default)]
+struct CoverageTrace {
+    sites: FxHashMap<CoverageTraceSite, u64>,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct CoverageTraceSite {
+    kind: TraceKind,
+    span: Option<Span>,
+    definition_span: Option<Span>,
+    proc_name: Option<String>,
+    api_id: Option<String>,
+}
+
+impl CoverageTrace {
+    fn add(&mut self, event: TraceEvent) {
+        let TraceEvent { kind, source_span, definition_span, name, api_id, payload, .. } = event;
+        let count = match payload {
+            TracePayload::Coverage { count, outcome: None } => count,
+            _ => 1,
+        };
+        let site = CoverageTraceSite {
+            kind,
+            span: source_span,
+            definition_span,
+            proc_name: if matches!(kind, TraceKind::ProcEnter | TraceKind::PureEnter) { name } else { None },
+            api_id,
+        };
+        let hits = self.sites.entry(site).or_default();
+        *hits = hits.saturating_add(count);
+    }
+
+    fn append_events(&mut self, events: &mut Vec<TraceEvent>) {
+        let mut sites = std::mem::take(&mut self.sites).into_iter().collect::<Vec<_>>();
+        sites.sort_unstable_by(|(left, _), (right, _)| {
+            (left.kind.as_str(), left.span, left.definition_span, &left.proc_name, &left.api_id)
+                .cmp(&(right.kind.as_str(), right.span, right.definition_span, &right.proc_name, &right.api_id))
+        });
+        for (site, count) in sites {
+            let mut event = TraceEvent::new(next_event_id(events), site.kind)
+                .with_payload(TracePayload::Coverage { count, outcome: None });
+            event.source_span = site.span;
+            event.definition_span = site.definition_span;
+            event.name = site.proc_name;
+            event.api_id = site.api_id;
+            events.push(event);
+        }
+    }
 }
 
 struct CoverageData {
@@ -4344,12 +4397,47 @@ struct LoweredSharedState {
 }
 
 #[cfg(feature = "native-tests")]
+#[derive(Clone, Copy)]
+pub(crate) enum TestObservation {
+    None,
+    Trace,
+    Coverage,
+}
+
+#[cfg(feature = "native-tests")]
 impl PreparedTestProgram {
     pub fn eval_test(
         &self,
         test_name: &str,
         ctx: Value,
         trace_enabled: bool,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
+        let observation = if trace_enabled { TestObservation::Trace } else { TestObservation::None };
+        self.eval_test_observed(test_name, ctx, observation, force_frames, env_overlay, cancellation)
+    }
+
+    /// Evaluate a native XSHT coverage case. A nested coverage environment
+    /// alone never changes the format of a public full trace.
+    #[doc(hidden)]
+    pub fn eval_test_for_coverage(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
+        self.eval_test_observed(test_name, ctx, TestObservation::Coverage, force_frames, env_overlay, cancellation)
+    }
+
+    fn eval_test_observed(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        observation: TestObservation,
         force_frames: bool,
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
@@ -4362,7 +4450,7 @@ impl PreparedTestProgram {
         self.eval_test_with_route_witness_sink(
             test_name,
             ctx,
-            trace_enabled,
+            observation,
             force_frames,
             env_overlay,
             cancellation,
@@ -4392,7 +4480,7 @@ impl PreparedTestProgram {
         &self,
         test_name: &str,
         ctx: Value,
-        trace_enabled: bool,
+        observation: TestObservation,
         force_frames: bool,
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
@@ -4402,6 +4490,7 @@ impl PreparedTestProgram {
         let symbols = self.symbols.clone();
         run_eval(move || {
             symbols.with_current(|| {
+                let trace_enabled = !matches!(observation, TestObservation::None);
                 if !trace_enabled && let Some(failure) = &self.setup_failure {
                     return failure.clone();
                 }
@@ -4417,8 +4506,9 @@ impl PreparedTestProgram {
                 evaluator.force_frames |= force_frames;
                 evaluator.capture_process_output = true;
                 evaluator.test_cancellation = Some(cancellation);
-                let coverage_enabled = env_overlay.iter().any(|(name, _)|
-                    name == crate::execution::script::XSH_COVERAGE_TRACE_DIR.as_bytes());
+                let coverage_enabled = matches!(observation, TestObservation::Coverage)
+                    || env_overlay.iter().any(|(name, _)|
+                        name == crate::execution::script::XSH_COVERAGE_TRACE_DIR.as_bytes());
                 for (name, value) in env_overlay {
                     evaluator = evaluator.with_env_var(name, value);
                 }
@@ -4427,7 +4517,11 @@ impl PreparedTestProgram {
                     evaluator = evaluator.with_coverage();
                 }
                 if trace_enabled {
-                    evaluator = evaluator.with_tracing();
+                    evaluator = if matches!(observation, TestObservation::Coverage) {
+                        evaluator.with_coverage_tracing()
+                    } else {
+                        evaluator.with_tracing()
+                    };
                     evaluator.eval_installed_indexed_test_inner(
                         &self.plan,
                         self.script_span,
@@ -4663,6 +4757,7 @@ impl Evaluator {
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),
             trace_events: Vec::new(),
+            coverage_trace: None,
             trace_limit: None,
             trace_dropped_events: 0,
             event_stack: Vec::new(),
@@ -4934,6 +5029,15 @@ impl Evaluator {
         self
     }
 
+    /// Use the existing trace-observed routes, but retain only coverage facts.
+    /// Event IDs and parent links are presentation metadata and are not used by
+    /// the evaluator or by the coverage transport.
+    pub(crate) fn with_coverage_tracing(mut self) -> Self {
+        self.trace_enabled = true;
+        self.coverage_trace = Some(Box::default());
+        self
+    }
+
     pub fn with_coverage(mut self) -> Self {
         self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() }))));
         self
@@ -4965,7 +5069,16 @@ impl Evaluator {
         }
     }
 
+    fn take_observation_events(&mut self) -> Vec<TraceEvent> {
+        let mut events = std::mem::take(&mut self.trace_events);
+        if let Some(coverage_trace) = &mut self.coverage_trace {
+            coverage_trace.append_events(&mut events);
+        }
+        events
+    }
+
     fn take_trace_events(&mut self) -> Vec<TraceEvent> {
+        let mut events = self.take_observation_events();
         if let Some(coverage) = self.coverage.take() {
             coverage.flush();
             let mut coverage = coverage.lock();
@@ -4979,13 +5092,13 @@ impl Evaluator {
             hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             for ((span, outcome), count) in hits {
                 let kind = if outcome.is_some() { TraceKind::CoverageBranch } else { TraceKind::CoverageStatement };
-                let event = TraceEvent::new(next_event_id(&self.trace_events), kind)
+                let event = TraceEvent::new(next_event_id(&events), kind)
                     .with_span(span)
                     .with_payload(TracePayload::Coverage { count, outcome });
-                self.trace_events.push(event);
+                events.push(event);
             }
         }
-        std::mem::take(&mut self.trace_events)
+        events
     }
 
     pub fn with_trace_limit(mut self, limit: usize) -> Self {
@@ -4994,7 +5107,9 @@ impl Evaluator {
     }
 
     fn record_trace_event(&mut self, event: TraceEvent) {
-        if self.trace_limit.is_some_and(|limit| self.trace_events.len() >= limit) {
+        if let Some(coverage_trace) = &mut self.coverage_trace {
+            coverage_trace.add(event);
+        } else if self.trace_limit.is_some_and(|limit| self.trace_events.len() >= limit) {
             self.trace_dropped_events += 1;
         } else {
             self.trace_events.push(event);
@@ -5177,6 +5292,7 @@ impl Evaluator {
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),
             trace_events: Vec::new(),
+            coverage_trace: None,
             trace_limit: None,
             trace_dropped_events: 0,
             event_stack: Vec::new(),
@@ -8085,6 +8201,12 @@ impl Evaluator {
 
     pub(super) fn adopt_worker_trace(&mut self, events: Vec<TraceEvent>, dropped: u64) {
         self.trace_dropped_events += dropped;
+        if let Some(coverage_trace) = &mut self.coverage_trace {
+            for event in events {
+                coverage_trace.add(event);
+            }
+            return;
+        }
         let offset = next_event_id(&self.trace_events) - 1;
         let parent = self.event_stack.last().map(|frame| frame.event_id);
         let depth = self.event_stack.len() as u32;
