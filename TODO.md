@@ -535,15 +535,6 @@ if true {
 - **Fix with:** XSH-320
 - **Effort:** M
 
-### XSH-360 · P3 · Cleanup after a failure cancels its waits on the first signal; cleanup after a decided success does not
-
-- **Area:** signals, cleanup
-- **Where:** src/runtime/eval.rs waits_outlive_primary, service_pending_signal; SPEC 12.1
-- **Problem:** Review program c3: an ordinary error starts cleanup, an errdefer runs `run sleep 1003`, a first INT kills the sleep and the errdefer fails (exit 3). After a decided success, or after a handled signal, the same wait runs to completion and only a second signal ends it. The wait rule covers a decided success and a handled signal but not a decided failure, because outcome_decided is recorded only for success and shutdown_complete is still false when the signal arrives in failure cleanup, so the first signal is handled as an ordinary cancellation of the running wait. Left as is in lane 93: the SPEC sentence covers cleanup after a handled signal or a decided outcome, a failure's outcome is already failure so status does not change (3 either way), and extending the rule needs a failure decision recorded at the same checkpoint, which the ruling did not ask for.
-- **Recommendation:** Decide whether the wait rule covers all cleanup: if yes, record the outcome decision for failure as well at the scope's cleanup checkpoint and let waits_outlive_primary read it; state it in 12.1 and test with c3 for INT and TERM.
-- **Fix with:** XSH-254
-- **Effort:** S
-
 ### XSH-365 · P3 · Lowering one large module is quadratic in its statement count
 
 - **Area:** lowering, performance
