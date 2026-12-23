@@ -2730,7 +2730,27 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     let value = match positional.as_slice() {
                         [] => push_build_row!(self, expr, BuildExprRow::Unit),
-                        [value] => self.lower_call_argument(value, slots, current_function, item_slot)?,
+                        [argument] => {
+                            let value = self.lower_call_argument(
+                                argument, slots, current_function, item_slot,
+                            )?;
+                            // The checker gives an authored list its contextual
+                            // element type; retain that fact on the physical
+                            // payload rather than inferring it from a consumer.
+                            if let crate::sema::arguments::ArgumentValueSource::Expression(expression) = argument.source
+                                && matches!(self.program.arena.expr_kind(expression), ArenaExprKind::List(_))
+                                && let Some(ty @ Type::List(item)) = self.bodies.expr_types.get(&expression)
+                                && item.as_ref() == &Type::Any
+                            {
+                                let mut scratch = self.scratch.borrow_mut();
+                                if matches!(scratch.expressions[value.index()], BuildExprRow::List(_))
+                                    && !scratch.record_producer_context(value, ty.clone())
+                                {
+                                    return None;
+                                }
+                            }
+                            value
+                        }
                         _ => return None,
                     };
                     return Some(push_build_row!(self, expr, BuildExprRow::Ok(value)));
