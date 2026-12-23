@@ -1618,6 +1618,16 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::NetTcpSend,
                 ),
                 method(
+                    "send_some",
+                    vec![
+                        param("data", Type::Bytes),
+                        default_param("timeout", Type::Duration),
+                    ],
+                    net_result(Type::Int),
+                    Effectful,
+                    RuntimeOp::NetTcpSendSome,
+                ),
+                method(
                     "shutdown",
                     vec![default_param("how", Type::Enum(crate::enums::NET_SHUTDOWN))],
                     net_result(Type::Unit),
@@ -1635,6 +1645,17 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     net_result(Type::Unit),
                     Effectful,
                     RuntimeOp::NetTcpTlsAccept,
+                ),
+                method(
+                    "tls_connect",
+                    vec![
+                        param("server_name", Type::Str),
+                        default_param("ca_certificate", Type::Path),
+                        default_param("timeout", Type::Duration),
+                    ],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetTcpTlsConnect,
                 ),
                 method(
                     "close",
