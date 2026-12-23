@@ -186,6 +186,53 @@ test test_exact_inventory_keeps_colon_and_newline_paths_opaque { |ctx|
   ], 0)?
 }
 
+test test_selection_refuses_duplicate_discovered_ids_before_listing_or_execution { |ctx|
+  let root = project(ctx, {"good.xsh": "test good { |_| }\n"})?
+  let first = b"tests/a\x80.xsh" as Path
+  let second = b"tests/a\x81.xsh" as Path
+  if let Err(failure) = fp"{root}/{first}".write("test chosen { |_| }\n") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  let id = f"{first}::chosen"
+  assert first != second and first.display() == second.display()
+  let single = invoke(ctx, root, ["--list-json", "--exact-id", id])?
+  assert single.status.exited_with(0), single.stderr
+  assert json.decode(single.stdout)?.require(List[Str])? == [id]
+  assert invoke(ctx, root, ["--exact-id", id])?.status.exited_with(0)
+
+  fp"{root}/{second}".write("test chosen { |_| }\n")
+  fp"{root}/ids.json".write(json.encode([id])?)
+  let expected = f"xsht: duplicate discovered test ID: {id}\n"
+  for mode in [[], ["--list"], ["--list-json"]] {
+    for selector in [[], ["chosen"], ["--exact", id], ["--exact-id", id], ["--exact-ids-file", "ids.json"]] {
+      let output = invoke(ctx, root, [@mode, @selector])?
+      assert output.status.exited_with(2), output.stdout
+      assert output.stdout.is_empty(), output.stdout
+      assert output.stderr == expected, output.stderr
+    }
+    let missing = invoke(ctx, root, [@mode, "--exact-id", id, "--exact-id", "tests/good.xsh::missing"])?
+    assert missing.status.exited_with(2), missing.stdout
+    assert missing.stderr == "xsht: missing exact test ID: tests/good.xsh::missing\n", missing.stderr
+    let legacy = invoke(ctx, root, [@mode, "--exact", id, "tests/good.xsh::missing"])?
+    assert legacy.status.exited_with(2), legacy.stdout
+    assert legacy.stderr == "xsht: no native tests matched exact filter: tests/good.xsh::missing\n", legacy.stderr
+  }
+  let fuzzy = invoke(ctx, root, ["chosen", "absent-selector"])?
+  assert fuzzy.status.exited_with(2), fuzzy.stdout
+  assert fuzzy.stderr == "xsht: no native tests matched filter: absent-selector\n", fuzzy.stderr
+
+  fp"{root}/tests/bad.xsh".write("test bad { |_| let value: Int = \"wrong\" }\n")
+  for mode in [[], ["--list"], ["--list-json"]] {
+    let invalid = invoke(ctx, root, [@mode, "--exact-id", id, "--exact-id", "tests/bad.xsh::bad"])?
+    assert invalid.status.exited_with(2), invalid.stdout
+    assert invalid.stdout.is_empty(), invalid.stdout
+    assert invalid.stderr.starts_with("xsht: invalid selected native test module tests/bad.xsh:\n"), invalid.stderr
+    assert "wrong" in invalid.stderr, invalid.stderr
+  }
+}
+
 type Header = {event: Str, schema: Int, run_id: Str}
 type Started = {selected: List[Str], workers: Int}
 type CaseStart = {case_id: Str, worker: Int, start_offset_ns: Int}

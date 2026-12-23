@@ -975,6 +975,7 @@ xsht fmt --check               # exit 1 if anything would change (CI)
 xsht lint                      # report warnings and errors
 xsht lint --fix                # apply the safe autofixes
 xsht lint --only lint.prefer-named-argument-pun --fix bin/
+xsht lint --fix --only exact   # apply only the repairs with one meaning
 ```
 
 `xsht fmt` uses one style; the nearest `[format] line-width` sets its target

@@ -216,7 +216,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &mut SlotScope, current_function: Option<Name>, item_slot: Option<usize>,
         closed_argument_type: impl Fn(&T) -> Option<Type>,
     ) -> Option<Vec<LoweredCallArg>> {
-        let span = self.program.arena.expr_span(id);
         let params = self
             .compact_function_sig_for_key(function)
             .map(|signature| signature.params.clone());
@@ -232,18 +231,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if args.iter().any(|argument| argument.splice)
             && (scheme.as_ref().is_some_and(|scheme| !scheme.type_parameters().is_empty() || !scheme.row_parameters().is_empty()) || self.bodies.call_instantiations.contains_key(&crate::sema::schemes::InstantiationSite::call(id)))
         {
-            let Some(rest_slot) = rest_slot else {
-                let splice_span = args
-                    .iter()
-                    .find(|argument| argument.splice)
-                    .map_or(span, |argument| argument.span);
-                self.last_blocker_detail = Some((
-                    splice_span,
-                    "generic positional splice must target the final rest parameter".to_string(),
-                ));
-                return None;
-            };
-            self.validate_generic_rest_splices(id, args, rest_slot)?;
+            let parameter_count = scheme.as_ref().map(|scheme| scheme.params().len()).or_else(|| params.as_ref().map(Vec::len));
+            self.validate_generic_rest_splices(id, args, rest_slot.or(parameter_count)?)?;
         }
         let fixed_slots = rest_slot.or_else(|| scheme.as_ref().map(|scheme| scheme.params().len()))
             .or_else(|| params.as_ref().map(Vec::len));
@@ -253,6 +242,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             _ => args.to_vec(),
         };
+        if rest_slot.is_none() && scheme.as_ref().is_some_and(|scheme| scheme.callable().is_quantified())
+            && let Some(argument) = expanded_args.iter().find(|argument| argument.splice)
+        {
+            self.last_blocker_detail = Some((
+                argument.span,
+                "generic positional splice must target the final rest parameter".to_string(),
+            ));
+            return None;
+        }
         if let Some(scheme) = &scheme {
             expanded_args = self.lower_function_call_argument_elaborations(id, expanded_args, scheme.params(), slots, current_function, item_slot, closed_argument_type)?;
         }

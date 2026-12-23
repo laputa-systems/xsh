@@ -22,6 +22,25 @@ proc assert_one_diagnostic(ctx: TestContext, mistake: Mistake) [fs, process, err
 test test_known_diagnostic_gaps_report_one_precise_cause { |ctx|
   for mistake in [
     {
+      name: "uncalled_error_variant",
+      source: r"""error Load = Missing | Broken(path: Str)
+let failure = Load.Missing
+print ${failure.message}
+""",
+      code: "check.error-constructor",
+      cause: "error variant `Load.Missing` must be called",
+      fix: "call the variant -> Load.Missing()",
+    },
+    {
+      name: "uncalled_error_variant_in_err",
+      source: r"""error Load = Missing | Broken(path: Str)
+proc load() [error] -> Result[Int, Load] { return Err(Load.Broken) }
+""",
+      code: "check.error-constructor",
+      cause: "write `Load.Broken(path: …)`",
+      fix: "",
+    },
+    {
       name: "detached_else",
       source: r"""let x = 1
 if x > 0 {
@@ -1587,7 +1606,6 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "comparison_before_fallback_name", source: "let ports = {web: 80}\nlet n = 3\nlet other = 2\nlet ok = n == ports.get(\"web\") ?? other\nprint $ok\n"},
     {name: "membership_before_fallback", source: "let groups = {web: [80]}\nlet n = 80\nlet ok = n in groups.get(\"web\") ?? []\nprint $ok\n"},
     {name: "dollar_name_assignment", source: "var count = 1\n$count = 2\nprint $count\n"},
-    {name: "bool_fallback_and", source: "let flag: Bool? = null\nlet n = 1\nlet ok = flag ?? n > 2 and n < 4\nprint $ok\n"},
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
     {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
     {name: "not_prefix_membership", source: "let ok = not 2 in [1]\nprint $ok\n"},
@@ -1816,6 +1834,12 @@ print $quoted
       note: "no module is loaded as `store`",
     },
     {
+      name: "uncalled_error_variant_of_an_imported_module",
+      source: "use store\nlet failure = store.Store.Missing\nprint \${failure.message}\n",
+      code: "check.error-constructor",
+      note: "write `store.Store.Missing(id: …)`",
+    },
+    {
       name: "missing_type_of_an_imported_module",
       source: "use store\nproc show(order: store.Parcel) { print a }\nshow({id: 1})\n",
       code: "check.unknown-type",
@@ -1877,7 +1901,7 @@ print $quoted
     },
     {
       name: "else_after_a_whole_family",
-      source: "error Store = Missing(id: Int) | Closed\npure name(e: Store) -> Str {\n  match e {\n    Store.Missing {..} => \"missing\"\n    Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(Store.Closed)}\n",
+      source: "error Store = Missing(id: Int) | Closed\npure name(e: Store) -> Str {\n  match e {\n    Store.Missing {..} => \"missing\"\n    Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(Store.Closed())}\n",
       code: "check.unreachable-match-arm",
       note: "or take the value as `Error` if it can hold any other error",
     },

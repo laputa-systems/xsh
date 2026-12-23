@@ -1415,6 +1415,8 @@ pub fn grouping_diagnostics_in_range(
     let mut parents: FxHashMap<ExprId, ExprId> = FxHashMap::default();
     let mut arm_bodies = Vec::new();
     let mut diagnostics = Vec::new();
+    let mut mixed_fallbacks: Vec<Span> = Vec::new();
+    let mut mixed_operands: Vec<Span> = Vec::new();
     let source_rows = arena.source_rows();
     for parent in source_rows.expr_ids(source_id) {
         use crate::syntax::arena::ArenaExprTag as Tag;
@@ -1491,21 +1493,37 @@ pub fn grouping_diagnostics_in_range(
                 && [left, right].iter().any(|operand| {
                     !grouped.contains_key(operand) && mixes_logical(op, &arena.expr(*operand).kind)
                 })
-                && let Some(value) = compared_fallback(arena, source_id, parent, &grouped)
             {
-                let diagnostic = mixed_logical(value, source);
-                if !diagnostics.contains(&diagnostic) {
-                    diagnostics.push(diagnostic);
+                mixed_fallbacks.push(expr.span);
+                if let Some(value) = intended_fallback(arena, source_id, parent, &grouped) {
+                    let diagnostic = mixed_logical(value, source);
+                    if !diagnostics.contains(&diagnostic) {
+                        diagnostics.push(diagnostic);
+                    }
+                } else {
+                    diagnostics.push(unclear_fallback(expr.span));
                 }
                 continue;
             }
             for operand in [left, right] {
                 if !grouped.contains_key(&operand) && mixes_logical(op, &arena.expr(operand).kind) {
-                    diagnostics.push(mixed_logical(arena.expr(operand).span, source));
+                    mixed_operands.push(arena.expr(operand).span);
                 }
             }
         }
     }
+    // Grouping an `and` or `or` inside an ungrouped `??` would settle which
+    // operand the fallback belongs to.
+    diagnostics.extend(
+        mixed_operands
+            .into_iter()
+            .filter(|operand| {
+                !mixed_fallbacks
+                    .iter()
+                    .any(|fallback| fallback.start() <= operand.start() && operand.end() <= fallback.end())
+            })
+            .map(|operand| mixed_logical(operand, source)),
+    );
     let mut redundant: Vec<Span> = Vec::new();
     if !grouped.is_empty() {
         let mut groups = Groups {
@@ -1865,9 +1883,12 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
 }
 
 /// The `n ?? 0` of `ready and n ?? 0 > 2 and open` or of `ready and 2 < n ?? 0`,
-/// whole when it ends a longer chain of fallbacks. A literal beside `??` that
-/// is not a `Bool` is the fallback value, since a comparison gives a `Bool`.
-fn compared_fallback(
+/// or the `flag ?? false` of `flag ?? false and ready`, whole when it ends a
+/// longer chain of fallbacks. A literal beside `??` that is not a `Bool` is
+/// the fallback of a compared value, since a comparison gives a `Bool`. A
+/// `Bool` literal beside `and` or `or` is the fallback, since the two would
+/// otherwise reduce to one operand. Any other fallback leaves two readings.
+fn intended_fallback(
     arena: &AstArena,
     source_id: SourceId,
     fallback: ExprId,
@@ -1901,6 +1922,9 @@ fn compared_fallback(
         }
         _ => false,
     };
+    if matches!(arena.expr(start).kind, ArenaExprKind::Unary { op: UnaryOp::Not, .. }) && !grouped.contains_key(&start) {
+        return None;
+    }
     let mut end = fallback;
     while let ArenaExprKind::Binary {
         op: BinaryOp::ResultFallback,
@@ -1918,6 +1942,7 @@ fn compared_fallback(
         innermost = Some(op);
         end = left;
     }
+    let plain = !tested && innermost.is_none_or(is_logical);
     let compared = match innermost {
         Some(op) if is_comparison(op) => !tested,
         Some(op) if !is_logical(op) => false,
@@ -1942,12 +1967,28 @@ fn compared_fallback(
                 | ArenaExprKind::PathFmtString(_)
                 | ArenaExprKind::Bytes(_)
         );
+    let flag = matches!(arena.expr(value).kind, ArenaExprKind::Bool(_)) && !grouped.contains_key(&value);
     let start = grouped
         .get(&start)
         .and_then(|groups| groups.iter().map(|group| group.start()).min())
         .unwrap_or(arena.expr(start).span.start());
     let end = arena.expr(end).span;
-    (compared && literal).then(|| Span::new(end.source_id, start, end.end()))
+    let intended = (compared && literal) || (plain && flag);
+    intended.then(|| Span::new(end.source_id, start, end.end()))
+}
+
+/// A `??` mixed with `and` or `or` whose fallback could be either the value
+/// beside it or the whole test. Neither is offered as an edit.
+fn unclear_fallback(span: Span) -> Diagnostic {
+    Diagnostic::error("group `and`, `or`, and `??` explicitly when mixing them")
+        .with_code(DiagnosticCode::CheckMixedLogical)
+        .with_label(Label::primary(
+            span,
+            "add parentheses around the intended operand",
+        ))
+        .with_note(
+            "`(flag ?? other) and ready` always tests `ready`; `flag ?? (other and ready)` tests it only when `flag` is missing",
+        )
 }
 
 fn mixed_logical(span: Span, source: &str) -> Diagnostic {

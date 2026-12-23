@@ -1499,7 +1499,8 @@ use checks.disk as usage  # the same module, bound as usage.*</code></pre></figu
 <span class="hl-function">xsht</span> fmt <span class="hl-property">--check</span>               <span class="hl-comment"># exit 1 if anything would change (CI)</span>
 <span class="hl-function">xsht</span> lint                      <span class="hl-comment"># report warnings and errors</span>
 <span class="hl-function">xsht</span> lint <span class="hl-property">--fix</span>                <span class="hl-comment"># apply the safe autofixes</span>
-<span class="hl-function">xsht</span> lint <span class="hl-property">--only</span> lint.prefer-named-argument-pun <span class="hl-property">--fix</span> bin/</code></pre></figure>
+<span class="hl-function">xsht</span> lint <span class="hl-property">--only</span> lint.prefer-named-argument-pun <span class="hl-property">--fix</span> bin/
+<span class="hl-function">xsht</span> lint <span class="hl-property">--fix</span> <span class="hl-property">--only</span> exact   <span class="hl-comment"># apply only the repairs with one meaning</span></code></pre></figure>
 <p><code>xsht fmt</code> uses one style; the nearest <code>[format] line-width</code> sets its target (default 120). <code>--check</code> reports files that would change without writing them. <code>xsht lint --fix</code> applies safe edits only when the rewritten file still parses and checks without adding check diagnostics. See <code>xsht help fmt</code>, <code>xsht help lint</code> and the <a href="XSHT-FMT.md">formatter policy</a> for the details.</p>
 </section>
 <section class="chapter">

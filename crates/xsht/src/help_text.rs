@@ -170,6 +170,11 @@ turns it on even when its `[lint]` switch is off, but `[lint.RULE] exclude`
 still applies. Inferred-return rules stay off when `[check] annotate` writes
 returns.
 
+`--only exact` selects the repairs of rejected source that can mean only one
+program, such as a detached `else` or `&&` for `and`. It leaves out fixes that
+choose for the author, such as discarding an ignored result. `xsht lint --fix
+--only exact FILE` is therefore safe to run before reading the errors.
+
 A fix scoped by `--only` edits only the selected spans and formats no other
 bytes; an unscoped fix formats each rewritten file. Every fix candidate is
 reparsed and rechecked, and a fix is declined when it adds checker diagnostics
