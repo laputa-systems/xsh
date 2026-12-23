@@ -96,7 +96,7 @@ pub fn lint_files_timed(
     let config_cache = ConfigCache::default();
     if fix
         && let Err(message) = timings.time(Stage::Fix, || {
-            repair_rejected_files(&discovered, runless, &config_cache)
+            repair_rejected_files(&discovered, &config_cache)
         })
     {
         return CliOutput {
@@ -198,13 +198,13 @@ pub fn lint_files_timed(
 /// with other errors keeps its repairs, and the run then reports the rest.
 fn repair_rejected_files(
     discovered: &LintDiscovery,
-    runless: bool,
     config_cache: &ConfigCache,
 ) -> Result<(), String> {
     for file in &discovered.files {
         // An invalid config or an unreadable file is reported when the
-        // workspace loads the file, which then stays as it was.
-        if lint_config_for_file(file, runless, config_cache).is_err() {
+        // workspace loads the file, which then stays as it was. An applet a
+        // command signature names is source, which this run may repair.
+        if config_cache.nearest_config_for_file(Path::new(file)).is_err() {
             continue;
         }
         let Ok(text) = fs::read_to_string(file) else {

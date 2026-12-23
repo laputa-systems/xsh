@@ -185,7 +185,7 @@ test test_fix_keeps_spelling_repairs_beside_other_errors { |ctx|
 test test_fix_repairs_no_file_under_an_invalid_config { |ctx|
   let dir = test.temp_dir(ctx, name: "rejected-config")?
   let nested = fp"{dir}/nested"
-  nested.mkdir()?
+  nested.mkdir()
   fp"{nested}/xsht-config.ini".write("[format]\nline-width = wide\n")
   let refused = fp"{nested}/label.xsh"
   let accepted = fp"{dir}/label.xsh"
@@ -196,6 +196,19 @@ test test_fix_repairs_no_file_under_an_invalid_config { |ctx|
   assert "invalid xsht-config.ini format.line-width" in fixed.stderr, fixed.stderr
   assert refused.read_text()? == rejected_spellings
   assert accepted.read_text()? != rejected_spellings
+}
+
+test test_fix_repairs_the_applet_a_command_signature_names { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-applet")?
+  fp"{dir}/xsht-config.ini".write(
+    "[command-signature.tool]\nreviewed-version = 1\npinned-version = 1\ncomplete = true\napplet = tool.xsh\n",
+  )
+  let applet = fp"{dir}/tool.xsh"
+  applet.write("cli main(force: Bool = false) {\n  if not force { print waiting }\n}\n")
+  let fixed = lint(applet, ["--fix"])?
+  assert "err[" not in fixed.stderr, fixed.stderr
+  assert "does not check cleanly" not in fixed.stderr, fixed.stderr
+  assert "not force" not in applet.read_text()?
 }
 
 test test_fix_leaves_a_detached_else_whose_comment_it_would_drop { |ctx|
