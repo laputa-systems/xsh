@@ -1211,6 +1211,14 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   }
 }
 
+test test_a_repeated_unknown_field_is_not_paired_with_the_map_entry_fields { |ctx|
+  let source = "let counts: Map[Int] = {a: 1}\nfor {address, address} in counts { print seen }\n"
+  let found = check_json(ctx, "repeated_unknown_field.xsh", bytes.from_text(source))?
+  let unknown = [diagnostic for diagnostic in found if diagnostic.message == "unknown destructured field `address`"]
+  assert unknown.len() == 1, json.encode(found)?
+  assert unknown[0].helps == [], json.encode(found)?
+}
+
 # Where an edit would not check, or the type came from an earlier error, the
 # diagnostic offers no edit and never shows the type left by that error.
 type Unedited = {name: Str, source: Str, code: Str, help: Str?}

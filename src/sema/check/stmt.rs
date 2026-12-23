@@ -26,6 +26,14 @@ use std::sync::Arc;
 
 pub(super) use super::proof::{ConditionNarrowings, Narrowing};
 
+/// A field a record pattern names and the record does not have. `shorthand` is
+/// a field written without a binding of its own, `{name}`.
+struct UnknownDestructuredField {
+    name: Name,
+    span: Span,
+    shorthand: bool,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TailCheckingPurpose { Value, ProcCompletion }
 
@@ -2758,7 +2766,8 @@ impl Checker {
                 let mut unknown = Vec::new();
                 for field in arena.arena.destructure_fields(*fields) {
                     let field_span = arena.arena.span(field.span);
-                    if !names.insert(field.name) {
+                    let repeated = !names.insert(field.name);
+                    if repeated {
                         self.error(
                             field_span,
                             "duplicate destructured field",
@@ -2777,6 +2786,7 @@ impl Checker {
                         record_fields.and_then(|fields| fields.get(&field.name)).cloned().unwrap_or(Type::Unknown)
                     };
                     if !inferred_record
+                        && !repeated
                         && let Some(record_fields) = record_fields
                         && !record_fields.is_empty()
                         && !record_fields.contains_key(&field.name)
@@ -2785,7 +2795,7 @@ impl Checker {
                             &arena.arena.binding_target(field.target).kind,
                             ArenaBindingTargetKind::Name(name) if *name == field.name
                         );
-                        unknown.push((field.name, field_span, shorthand));
+                        unknown.push(UnknownDestructuredField { name: field.name, span: field_span, shorthand });
                     }
                     let field_origin = self.project_stream_origin(origin, &[super::stream_origins::StreamProjection::Field(field.name)], field_span);
                     self.define_binding_target_arena(
@@ -2811,7 +2821,7 @@ impl Checker {
     /// their order, so the help carries no replacement to apply.
     fn report_unknown_destructured_fields(
         &mut self,
-        unknown: &[(Name, Span, bool)],
+        unknown: &[UnknownDestructuredField],
         selected: &FxHashSet<Name>,
         fields: &BTreeMap<Name, Type>,
     ) {
@@ -2820,7 +2830,7 @@ impl Checker {
         let renames = fields.len() == entry.len()
             && entry.iter().all(|name| fields.contains_key(name))
             && unbound.len() == unknown.len()
-            && unknown.iter().all(|(_, _, shorthand)| *shorthand);
+            && unknown.iter().all(|field| field.shorthand);
         let mut known: Vec<String> = fields.keys().map(|name| format!("`{name}`")).collect();
         known.sort();
         let note = format!("the fields are {}", known.join(", "));
@@ -2830,16 +2840,16 @@ impl Checker {
                 .with_label(Label::primary(span, "the record has no field of this name"))
                 .with_note(note.clone())
         };
-        if renames && let Some((name, span, _)) = unknown.first() {
+        if renames && let Some(first) = unknown.first() {
             let pairs: Vec<String> =
-                unbound.iter().zip(unknown).map(|(field, (name, _, _))| format!("{field}: {name}")).collect();
-            self.diagnostics.push(report(*name, *span).with_fix_hint(FixHint::new(format!(
+                unbound.iter().zip(unknown).map(|(field, binding)| format!("{field}: {}", binding.name)).collect();
+            self.diagnostics.push(report(first.name, first.span).with_fix_hint(FixHint::new(format!(
                 "name the field before the binding: `{}`",
                 pairs.join(", ")
             ))));
             return;
         }
-        for (name, span, _) in unknown {
+        for UnknownDestructuredField { name, span, .. } in unknown {
             let mut diagnostic = report(*name, *span);
             let candidates = fields.keys().map(|field| field.as_str().to_string());
             if let Some(nearby) = super::method::nearest_name(name.as_str().as_ref(), candidates) {
