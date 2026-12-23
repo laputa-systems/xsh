@@ -5928,7 +5928,12 @@ mod tests {
         let mut regrouping = sleep_invocation();
         regrouping.target = b"/bin/sh".to_vec();
         regrouping.argv0 = regrouping.target.clone();
-        regrouping.argv = vec![b"-c".to_vec(), b"command -v setsid >/dev/null && exec setsid sleep 5; exec perl -e 'setpgrp; sleep 5'".to_vec()];
+        let script: &[u8] = if cfg!(target_os = "macos") {
+            b"exec perl -e 'setpgrp; sleep 5'"
+        } else {
+            b"exec setsid sleep 5"
+        };
+        regrouping.argv = vec![b"-c".to_vec(), script.to_vec()];
         let job = PipelineJob::spawn(&[sleep_invocation(), regrouping]).unwrap();
         let stage = rprocess::Pid::from_raw(job.pids()[1] as i32).unwrap();
         let limit = Instant::now() + Duration::from_secs(3);
