@@ -1709,7 +1709,16 @@ impl Checker {
                 },
             );
         }
-        for stmt_id in stmt_ids {
+        self.collect_function_signatures(program, source, &stmt_ids);
+    }
+
+    fn collect_function_signatures(
+        &mut self,
+        program: &ArenaProgram,
+        source: &str,
+        stmt_ids: &[StmtId],
+    ) {
+        for &stmt_id in stmt_ids {
             let (kind, _) = exported_stmt_kind_arena(program, stmt_id);
             match kind {
                 ArenaStmtKind::ProcDef(def_id) => {
@@ -1747,7 +1756,6 @@ impl Checker {
                     );
                     self.streams.insert(def.name, sig);
                 }
-                ArenaStmtKind::ErrorDef(_) => {}
                 _ => {}
             }
         }
@@ -1847,6 +1855,13 @@ impl Checker {
                 }
                 ArenaStmtKind::ErrorDef(def_id) => {
                     let def = program.arena.error_def(def_id);
+                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
+                        self.report_builtin_type_name(
+                            span,
+                            def.name,
+                            "error family name conflicts with a built-in type",
+                        );
+                    }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
                     if !names.insert(def.name) {
                         self.error(
@@ -1867,16 +1882,6 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(
-                        program,
-                        source,
-                        def_id,
-                        CheckedFunctionKind::Proc,
-                        statement_is_exported_arena(program, stmt_id),
-                    );
-                    if !def.test_declaration {
-                        self.procs.insert(def.name, sig);
-                    }
                 }
                 ArenaStmtKind::PureDef(def_id) => {
                     let def = program.arena.function_def(def_id);
@@ -1888,14 +1893,6 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(
-                        program,
-                        source,
-                        def_id,
-                        CheckedFunctionKind::Pure,
-                        statement_is_exported_arena(program, stmt_id),
-                    );
-                    self.pures.insert(def.name, sig);
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
                     let def = program.arena.function_def(def_id);
@@ -1907,18 +1904,11 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(
-                        program,
-                        source,
-                        def_id,
-                        CheckedFunctionKind::Stream,
-                        statement_is_exported_arena(program, stmt_id),
-                    );
-                    self.streams.insert(def.name, sig);
                 }
                 _ => {}
             }
         }
+        self.collect_function_signatures(program, source, stmt_ids);
 
         // Inferred bodies need constructor signatures before any statement
         // bodies are checked, just as root declarations do.
