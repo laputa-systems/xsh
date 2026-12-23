@@ -357,6 +357,33 @@ test test_an_operator_admin_down_link_is_never_brought_up { |ctx|
   assert counted(session, "observe_failed") >= 1
   assert ! end.kernel.up, "an operator AdminDown keeps the re-enumerated link down"
   assert end.kernel.addresses.is_empty()
+  assert session.machine.state == .AdminDown and ! session.machine.carrier
+}
+
+proc play_admin_down(h: Harness, rules: List[types.Rule], carrier: Bool, happenings: List[fake.Happening]) [fs, process, net, time, error] -> Result[Outcome, Error] {
+  let initial = fake.world_of(h.link, 1000, rules, happenings)
+  let world = {...initial, kernel.carrier: carrier}
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: null, observed: fake.observed_in(world), admin_down: true)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  {session: session, world: fake.load(h.settings)?}
+}
+
+test test_a_carrier_restored_during_admin_down_is_used_on_admin_up { |ctx|
+  let h = harness(ctx, "admin-down-carrier-return")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let result = play_admin_down(h, rules, false, [after(2000, "carrier", "up"), after(3000, "ask", "up"), after(9000, "ask", "stop")])?
+  assert result.session.machine.state == .Bound
+  assert sent_kinds(result.world)[..2] == [1, 3]
+  assert [item for item in result.world.sent if item.at < 3000].is_empty()
+}
+
+test test_a_carrier_lost_during_admin_down_is_not_used_on_admin_up { |ctx|
+  let h = harness(ctx, "admin-down-carrier-loss")?
+  let result = play_admin_down(h, [], true, [after(2000, "carrier", "down"), after(3000, "ask", "up"), after(9000, "ask", "stop")])?
+  assert result.session.machine.state == .NoLink
+  assert ! result.session.machine.carrier
+  assert [item for item in result.world.sent if item.at >= 2000].is_empty()
 }
 
 test test_a_failed_send_is_counted_and_the_client_acquires_once_sending_works { |ctx|
