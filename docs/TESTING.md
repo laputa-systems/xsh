@@ -832,8 +832,9 @@ one-time ordered cleanup, pipeline output, and an untouched bystander process.
 Each seeded script records when its cleanup is registered. Death by an uncaught
 signal before that point is non-cooperative, and a script cancelled before it may
 lack its `errdefer`. After it, a single signal must run every registered cleanup.
-A companion case SIGKILLs the runner after its children start and requires that no cleanup ran and that the owned process groups are still
-running, as the SPEC states. Terminal-mode restoration is covered separately, on Linux
+A companion case SIGKILLs the runner after its children start and requires that
+no cleanup ran and that the owned process groups are still running, as the SPEC
+states. Terminal-mode restoration is covered separately, on Linux
 and macOS, by the interactive storm in `crates/xshi/tests/cli.rs`
 (`terminal_storm::`): it starts the real `xshi` on a PTY that is the child's
 controlling terminal, waits for the shell's raw mode, and delivers a seeded
