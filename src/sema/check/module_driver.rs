@@ -24,9 +24,18 @@ impl From<EffectScopeFailure> for FileInferenceFailure {
 }
 
 /// Adds the `use` a file may be missing to its first diagnostic about each
-/// unknown name written as a namespace, `name.member`.
+/// unknown name written as a namespace, `name.member`. A name whose own `use`
+/// found no module is left to that diagnostic.
 fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
-    let mut noted = FxHashSet::default();
+    let mut noted: FxHashSet<(SourceId, &str)> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckUnknownModule))
+        .filter_map(|diagnostic| {
+            let span = diagnostic.labels.first()?.span;
+            let name = sources.span_text(span)?.trim_end().rsplit([' ', '.']).next()?;
+            Some((span.source_id, name))
+        })
+        .collect();
     for diagnostic in diagnostics {
         if !diagnostic.notes.is_empty() || !diagnostic.fix_hints.is_empty() {
             continue;

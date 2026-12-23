@@ -1246,6 +1246,12 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   }
 }
 
+test test_an_import_that_found_no_module_is_not_asked_for_again { |ctx|
+  let found = check_json(ctx, "module_not_found.xsh", b"use stock\nlet price = stock.lookup(\"bolt\")?\nprint $price\n")?
+  assert [diagnostic.code for diagnostic in found] == ["check.unknown-module", "check.unresolved-name"], json.encode(found)?
+  assert found[1].notes == [], json.encode(found)?
+}
+
 test test_a_repeated_unknown_field_is_not_paired_with_the_map_entry_fields { |ctx|
   let source = "let counts: Map[Int] = {a: 1}\nfor {address, address} in counts { print seen }\n"
   let found = check_json(ctx, "repeated_unknown_field.xsh", bytes.from_text(source))?
