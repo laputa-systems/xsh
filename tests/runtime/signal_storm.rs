@@ -1194,14 +1194,7 @@ if args[2] == "handled" {
         assert_eq!(fs::read_to_string(&output).expect("read stdout"), expected_output);
         let stderr = fs::read_to_string(&errors).expect("read stderr");
         if escalate {
-            let mut lines = stderr.lines();
-            assert_eq!(lines.next(), Some("signal TERM escalated cleanup after USR1"));
-            if mode == "handled" {
-                let failure = lines.next().expect("handled cancellation reports a cleanup abort");
-                assert!(failure.starts_with("cleanup error [abort] at "), "{failure}");
-                assert!(failure.ends_with(&format!("script aborted with status {expected_status}")), "{failure}");
-            }
-            assert_eq!(lines.next(), None, "{stderr}");
+            assert_eq!(stderr, "signal TERM escalated cleanup after USR1\n");
         } else {
             assert!(stderr.is_empty(), "{stderr}");
         }

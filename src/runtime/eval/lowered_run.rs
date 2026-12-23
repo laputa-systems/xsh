@@ -5387,6 +5387,18 @@ impl Evaluator {
         Ok(self.push_lowered_fs_root(FsRootHandle::Dir(root)))
     }
 
+    fn eval_lowered_process_kill_values(
+        &mut self,
+        mut values: NativeArgumentValues,
+        span: Span,
+    ) -> Result<(LoweredValue, bool), RuntimeError> {
+        let signal = lowered_str_arg_owned(values.pop(), "TERM", "process.kill", span)?;
+        let pid = lowered_int_arg(values.pop(), "process.kill", span)?;
+        let mut queued_self_hook = false;
+        let result = self.process_kill(pid, &signal, span, &mut queued_self_hook);
+        Ok((lowered_module_result_value(result, span)?, queued_self_hook))
+    }
+
     define_lowered_module_op_authority! {
         fn eval_lowered_module_call_values(
             &mut self,
@@ -7526,9 +7538,7 @@ impl Evaluator {
                 )?
             }
             callable; RuntimeOp::ProcessKill if values.len() == 1 || values.len() == 2 => {
-                let signal = lowered_str_arg_owned(values.pop(), "TERM", "process.kill", span)?;
-                let pid = lowered_int_arg(values.pop(), "process.kill", span)?;
-                lowered_module_result_value(self.process_kill(pid, &signal, span), span)?
+                self.eval_lowered_process_kill_values(values, span)?.0
             }
             callable; RuntimeOp::ProcessRun if matches!(values.len(), 1 | 2) => {
                 let mask = lowered_optional_int_arg(values.get(1), "process.run", span)?;
