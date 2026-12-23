@@ -356,6 +356,10 @@ impl Checker {
         let declaration = self.scheme_value_contract(program, signature);
         if requirement.keeps_schemas_of(Some(&declaration)) { return None; }
         let instance = requirement.instance_evidence(&declaration).ok()??;
+        // Instance comparison allows a narrower Result error, but a direct
+        // call must keep the same checked result as the module contract.
+        let result = instance.constraints.resolve(&instance.instance.return_type).ok()?;
+        if &result != expected.sig.return_ty.as_ref() { return None; }
         let instantiation = instance.constraints.resolve_call_instantiation(instance.scheme.callable(), &instance.instance).ok()?;
         Some((signature.definition_target()?, instantiation))
     }
