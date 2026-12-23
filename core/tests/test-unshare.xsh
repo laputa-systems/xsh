@@ -226,11 +226,11 @@ test test_unshare_mount_proc_shows_the_new_pid_namespace { |ctx|
 test test_unshare_mount_proc_accepts_a_directory { |ctx|
   guard require_user_namespaces(ctx) else { return }
   let dir = test.temp_dir(ctx, name: "procdir")?
-  guard require_procfs_mount(ctx, dir) else { return }
   let probe = program(ctx, "procdir.xsh", f"print fp\"{dir}/self/stat\".read_text()?.fields()[0]\n")
   let missing = invoke(ctx, ["-r", "-m", f"--mount-proc={dir}/absent", "true"])?
   assert missing.status == 1
   assert missing.stderr == f"unshare: mount {dir}/absent failed: No such file or directory\n"
+  guard require_procfs_mount(ctx, dir) else { return }
   let ran = invoke(ctx, ["-r", "-p", "-f", f"--mount-proc={dir}", ctx.xsh_bin.display(), probe.display()])?
   assert ran.status == 0, ran.stderr
   assert ran.stdout == "1\n", ran.stdout
