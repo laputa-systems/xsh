@@ -148,61 +148,27 @@ pub(in crate::runtime::eval) fn internalize_binding_value(value: &mut Value, edg
 }
 
 pub(super) fn lowered_reaches_callable(value: &LoweredValue, matches: &impl Fn(&crate::runtime::value::CallableValue) -> bool) -> bool {
-    lowered_any_callable(value, &mut |callable| matches(callable))
-}
-
-fn lowered_any_callable(value: &LoweredValue, matches: &mut impl FnMut(&crate::runtime::value::CallableValue) -> bool) -> bool {
-    fn runtime(
-        value: &Value, matches: &mut impl FnMut(&crate::runtime::value::CallableValue) -> bool,
-    ) -> bool {
-        value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if matches(callable)))
-    }
+    let runtime = |value: &Value| value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if matches(callable)));
     match value {
         LoweredValue::Callable(callable) => matches(callable),
-        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(|value| lowered_any_callable(value, matches)),
-        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| lowered_any_callable(value, matches)),
-        LoweredValue::StatsBlob(stats) => stats.blobs.values().any(|value| lowered_any_callable(value, matches)),
-        LoweredValue::List(values) => values.iter().any(|value| lowered_any_callable(value, matches)),
-        LoweredValue::SharedList(values) => values.iter().any(|value| lowered_any_callable(value, matches)),
-        LoweredValue::Map(values) => values.values().any(|value| lowered_any_callable(value, matches)),
-        LoweredValue::Stream(stream) => stream.items.iter().any(|item| runtime(&item.value, matches)),
-        LoweredValue::Tag(tag) => tag.fields.iter().any(|value| lowered_any_callable(value, matches)),
-        LoweredValue::ResultOk(value) => lowered_any_callable(value, matches),
-        LoweredValue::ResultErr(value) | LoweredValue::Error(value) => runtime(value, matches),
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| lowered_reaches_callable(value, matches)),
+        LoweredValue::StatsBlob(stats) => stats.blobs.values().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::List(values) => values.iter().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::SharedList(values) => values.iter().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::Map(values) => values.values().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::Stream(stream) => stream.items.iter().any(|item| runtime(&item.value)),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(|value| lowered_reaches_callable(value, matches)),
+        LoweredValue::ResultOk(value) => lowered_reaches_callable(value, matches),
+        LoweredValue::ResultErr(value) | LoweredValue::Error(value) => runtime(value),
         _ => false,
     }
 }
 
-pub(super) fn internal_map_entry_namespaces(value: &LoweredValue) -> smallvec::SmallVec<[u64; 4]> {
-    let mut owners = smallvec::SmallVec::new();
-    lowered_any_callable(value, &mut |callable| {
-        if let Some(namespace) = callable.internal_binding_namespace() { owners.push(namespace); }
-        false
-    });
-    owners.sort_unstable();
-    owners.dedup();
-    owners
-}
-
-pub(super) fn retain_map_edit_external_leases(
-    value: &LoweredValue,
-) -> smallvec::SmallVec<[Arc<crate::runtime::eval::BindingNamespaceLease>; 4]> {
-    let mut leases = smallvec::SmallVec::new();
-    lowered_any_callable(value, &mut |callable| {
-        if let Some(lease) = callable.binding_lease()
-            && !leases.iter().any(|held| Arc::ptr_eq(held, lease))
-        {
-            leases.push(Arc::clone(lease));
-        }
-        false
-    });
-    leases
-}
-
-pub(in crate::runtime::eval) fn internalize_lowered_binding_value(value: &mut LoweredValue, edges: &mut impl Extend<u64>) {
+pub(in crate::runtime::eval) fn internalize_lowered_binding_value(value: &mut LoweredValue, edges: &mut Vec<u64>) {
     if !lowered_reaches_callable(value, &|callable| callable.has_binding_lease_state()) { return; }
     if let LoweredValue::Callable(callable) = value {
-        if let Some(namespace) = callable.internalize_binding_lease() { edges.extend([namespace]); }
+        if let Some(namespace) = callable.internalize_binding_lease() { edges.push(namespace); }
         return;
     }
     let mut runtime_edges = Vec::new();
@@ -1252,55 +1218,6 @@ mod tests {
         drop(program);
         evaluator.prune_binding_values();
         assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "an internal callback must not retain its own namespace");
-    }
-
-    #[test]
-    fn binding_store_snapshot_keeps_map_and_namespace_edges_at_one_revision() {
-        let source = "pure report(value: Str) -> Str { value }\n";
-        let mut sources = SourceMap::default();
-        let source_id = sources.add_file("callback-map-snapshot.xsh", source);
-        let parsed = Parser::parse_source_arena_only(source_id, source);
-        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
-        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
-        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
-        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
-        program.set_binding_namespace(namespace);
-        let program = Arc::new(program);
-        let name = program.symbol_owner().with_current(|| Name::intern("report"));
-        let mut callback = LoweredValue::Callable(crate::runtime::value::CallableValue::named(
-            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
-        ));
-        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-        let span = Span::at(source_id, 0);
-        evaluator.retain_forwarded_callable_owners(&program, &mut callback, span).unwrap();
-        let identity = crate::runtime::eval::RuntimeBindingIdentity {
-            namespace: 0, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
-        };
-        let key = crate::map_key::MapKey::Int(1);
-        evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
-            revision: 0,
-            value: LoweredValue::Map(Arc::new(std::collections::BTreeMap::from([(key.clone(), callback)]))),
-            mutable: true,
-        });
-        let snapshot = Arc::clone(&evaluator.binding_values);
-        let empty = LoweredValue::Map(Arc::new(std::collections::BTreeMap::new()));
-        evaluator.assign_binding_identity(&identity, empty, span).unwrap();
-
-        let old = snapshot.get(&identity).unwrap();
-        let current = evaluator.binding_values.get(&identity).unwrap();
-        assert_eq!(old.revision, 0);
-        assert_eq!(current.revision, 1);
-        let Some(crate::runtime::eval::BindingTargets::Value(targets)) = snapshot.graph.get(&identity) else {
-            panic!("expected the original flat binding graph");
-        };
-        assert_eq!(targets.as_slice(), &[namespace]);
-        assert!(!evaluator.binding_values.graph.contains_key(&identity));
-
-        let LoweredValue::Map(old_entries) = &old.value else { panic!("expected original map"); };
-        let LoweredValue::Map(current_entries) = &current.value else { panic!("expected replacement map"); };
-        let Some(LoweredValue::Callable(stored)) = old_entries.get(&key) else { panic!("expected retained callback"); };
-        assert_eq!(stored.internal_binding_namespace(), Some(namespace));
-        assert!(current_entries.is_empty());
     }
 
     #[test]

@@ -280,7 +280,6 @@ impl WorkList {
                 )
                 .with_span(self.span)
             })?;
-            let captured_slots = evaluator.indexed_slots_for_escape(slots, self.span)?.into_owned();
             let shared = shared.get_or_insert_with(|| evaluator.lowered_shared_state());
             let worker = match self.idle.pop() {
                 Some(worker) => worker,
@@ -289,7 +288,7 @@ impl WorkList {
             let job = WorkListJob {
                 item_index: self.dispatched,
                 shared: Arc::clone(shared),
-                slots: captured_slots,
+                slots: slots.to_vec(),
                 item,
                 call_stack: evaluator.call_stack.clone(),
                 tracing: evaluator.trace_enabled,

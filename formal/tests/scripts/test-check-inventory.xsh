@@ -774,24 +774,6 @@ test test_lowered_set_payload_is_derived_from_live_enum { |ctx|
   assert "ir.values" in outcome(inventory.compare_owner_items("ir.values", get(recorded, ["core_inventory", "ir.values", "items"]), changed_schema))
 }
 
-test test_canonical_map_slot_has_one_rejecting_codec_route { |ctx|
-  let root = repository(ctx)?
-  let recorded = recorded_coverage(root)?
-  let values = inventory.extract_enum(rust(root, "src/runtime/eval.rs")?, "LoweredValue")?
-  let schema = inventory.parse_lowered_value_schema(rust(root, "src/runtime/eval/indexed/full.rs")?)?
-  let routes = inventory.reconcile_lowered_value_routes(values, schema)?
-  let rejected = "reject:tokens:[\"Self\",\"::\",\"CanonicalMapSlot\"]"
-  assert [item for item in routes if "CanonicalMapSlot" in item] == [rejected]
-  let declared = get(recorded, ["core_inventory", "ir.lowered_value", "items"])
-  let declared_routes = get(recorded, ["core_inventory", "ir.values", "items"])
-  assert outcome(inventory.compare_owner_items("ir.lowered_value", declared, values)) == "<accepted>"
-  assert outcome(inventory.compare_owner_items("ir.values", declared_routes, routes)) == "<accepted>"
-
-  let omitted = [item for item in schema if item != rejected]
-  let failure = outcome(inventory.reconcile_lowered_value_routes(values, omitted))
-  assert "missing=['CanonicalMapSlot']" in failure, failure
-}
-
 test test_named_raw_instruction_schema_rows_parse { |ctx|
   let rows = inventory.parse_instruction_schema(inventory.rust_file(fixture(ctx, "instruction_schema.rs")?.read_text()?)?)?
   assert rows == [

@@ -345,7 +345,6 @@
         "alias:tokens:[\"Self\",\"::\",\"BytesView\",\"(\",\"value\",\")\"]=>Bytes|tokens:[\"Arc\",\"::\",\"<\",\"[\",\"u8\",\"]\",\">\",\"::\",\"from\",\"(\",\"value\",\".\",\"as_slice\",\"(\",\")\",\")\"]",
         "alias:tokens:[\"Self\",\"::\",\"SharedList\",\"(\",\"value\",\")\"]=>List|tokens:[\"value\",\".\",\"as_ref\",\"(\",\")\"]",
         "Set=19|custom:tokens:[\"Arc\",\"<\",\"BTreeSet\",\"<\",\"MapKey\",\">\",\">\"]|encode:tokens:[\"{\",\"Self\",\"::\",\"Set\",\"(\",\"value\",\")\",\"=>\",\"{\",\"payload\",\".\",\"push\",\"(\",\"u32\",\"::\",\"try_from\",\"(\",\"value\",\".\",\"len\",\"(\",\")\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrBuildError\",\"::\",\"format\",\"(\",\"\\\"set_overflow\\\"\",\",\",\"None\",\",\",\"0\",\",\",\"0\",\")\",\")\",\"?\",\",\",\")\",\";\",\"for\",\"element\",\"in\",\"value\",\".\",\"iter\",\"(\",\")\",\"{\",\"element\",\".\",\"encode\",\"(\",\"builder\",\",\",\"&\",\"mut\",\"payload\",\")\",\"?\",\";\",\"}\",\"}\",\"}\"]|decode:tokens:[\"{\",\"Self\",\"::\",\"Set\",\"(\",\"Arc\",\"::\",\"new\",\"(\",\"decode_set_payload\",\"(\",\"decoder\",\",\",\"&\",\"mut\",\"payload\",\")\",\"?\",\")\",\")\",\"}\"]|verify:tokens:[\"{\",\"decode_set_payload\",\"(\",\"decoder\",\",\",\"&\",\"mut\",\"payload\",\")\",\"?\",\";\",\"}\"]|decode_set_payload:tokens:[\"{\",\"let\",\"len\",\"=\",\"payload\",\".\",\"raw\",\"(\",\")\",\"?\",\"as\",\"usize\",\";\",\"let\",\"mut\",\"elements\",\"=\",\"BTreeSet\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"_\",\"in\",\"0\",\"..\",\"len\",\"{\",\"if\",\"!\",\"elements\",\".\",\"insert\",\"(\",\"crate\",\"::\",\"map_key\",\"::\",\"MapKey\",\"::\",\"decode\",\"(\",\"decoder\",\",\",\"payload\",\")\",\"?\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"set payload contains a duplicate element\\\"\",\",\",\")\",\")\",\";\",\"}\",\"}\",\"Ok\",\"(\",\"elements\",\")\",\"}\"]",
-        "reject:tokens:[\"Self\",\"::\",\"CanonicalMapSlot\"]",
         "reject:tokens:[\"Self\",\"::\",\"UnavailableBinding\"]",
         "reject:tokens:[\"Self\",\"::\",\"OmittedArgument\"]",
         "reject:tokens:[\"Self\",\"::\",\"Digest\",\"(\",\"_\",\")\"]",
@@ -1637,7 +1636,6 @@
         "Tag(tokens:[\"Box\",\"<\",\"LoweredTagValue\",\">\"])",
         "ResultOk(tokens:[\"Box\",\"<\",\"LoweredValue\",\">\"])",
         "ResultErr(tokens:[\"Box\",\"<\",\"Value\",\">\"])",
-        "CanonicalMapSlot",
         "UnavailableBinding"
       ],
       "derivation": "Variant payload types are encoded as unambiguous token arrays before being reconciled with codec routes.",

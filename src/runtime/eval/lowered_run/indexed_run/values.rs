@@ -4,6 +4,7 @@ use super::{
     FullExecution, FullTag, LoweredValue, Name, RuntimeError, Span, StmtFlow,
     TraceKind, TracePayload, Value, bytes_contains, checked_int_binary, indexed_error,
     indexed_value,
+    lowered_contains_value,
     lowered_path_method_value, lowered_record_field, lowered_record_field_value, lowered_record_vec_or_stats,
     lowered_result_err_value, lowered_status_segment_record,
     lowered_str_byte_at_value, lowered_str_byte_len_value, lowered_str_count_lines_value,
@@ -609,7 +610,7 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<ControlFlow<LoweredValue, i64>, RuntimeError> {
-        match eval_indexed_typed_scalar(self, execution, instruction, slots, call_span, true, self.coverage.as_ref())? {
+        match eval_indexed_typed_scalar(execution, instruction, slots, call_span, true, self.coverage.as_ref())? {
             TypedScalarValue::Int(value) => Ok(ControlFlow::Continue(value)),
             TypedScalarValue::Bool(_) => Err(RuntimeError::new(
                 "indexed-ir",
@@ -626,7 +627,7 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<ControlFlow<LoweredValue, bool>, RuntimeError> {
-        match eval_indexed_typed_scalar(self, execution, instruction, slots, call_span, false, self.coverage.as_ref())? {
+        match eval_indexed_typed_scalar(execution, instruction, slots, call_span, false, self.coverage.as_ref())? {
             TypedScalarValue::Bool(value) => Ok(ControlFlow::Continue(value)),
             TypedScalarValue::Int(_) => Err(RuntimeError::new(
                 "indexed-ir",
@@ -696,7 +697,6 @@ enum TypedScalarWork {
 }
 
 fn eval_indexed_typed_scalar(
-    evaluator: &Evaluator,
     execution: &FullExecution<'_>,
     instruction: u32,
     slots: &mut [LoweredValue],
@@ -708,7 +708,7 @@ fn eval_indexed_typed_scalar(
         return eval_typed_int_tree(execution, instruction, slots, call_span, coverage, TYPED_INT_TREE_DEPTH)
             .map(TypedScalarValue::Int);
     }
-    eval_typed_scalar_work(Some(evaluator), execution, TypedScalarWork::Bool(instruction), slots, call_span, coverage)
+    eval_typed_scalar_work(execution, TypedScalarWork::Bool(instruction), slots, call_span, coverage)
 }
 
 const TYPED_INT_TREE_DEPTH: u8 = 48;
@@ -722,7 +722,7 @@ fn eval_typed_int_tree(
     depth: u8,
 ) -> Result<i64, RuntimeError> {
     if depth == 0 {
-        return match eval_typed_scalar_work(None, execution, TypedScalarWork::Int(instruction), slots, call_span, coverage)? {
+        return match eval_typed_scalar_work(execution, TypedScalarWork::Int(instruction), slots, call_span, coverage)? {
             TypedScalarValue::Int(value) => Ok(value),
             TypedScalarValue::Bool(_) => Err(typed_scalar_stack_error("integer result", call_span)),
         };
@@ -760,9 +760,7 @@ fn eval_typed_int_tree(
 /// instructions it was decoded from, with the same errors at the same spans:
 /// a typed tree's slot reads at `call_span` (a right integer slot read at its
 /// operator), a binary expression's operands at its own span.
-pub(super) fn eval_immediate_node(
-    evaluator: &Evaluator, execution: &FullExecution<'_>, node: u32, slots: &mut [LoweredValue], call_span: Span,
-) -> Result<LoweredValue, RuntimeError> {
+pub(super) fn eval_immediate_node(execution: &FullExecution<'_>, node: u32, slots: &mut [LoweredValue], call_span: Span) -> Result<LoweredValue, RuntimeError> {
     let nodes = execution.immediate_nodes();
     Ok(match &nodes[node as usize] {
         ImmediateNode::Int(_) | ImmediateNode::IntSlot { .. } | ImmediateNode::IntBinary { .. } | ImmediateNode::IntField { .. }
@@ -771,13 +769,17 @@ pub(super) fn eval_immediate_node(
         }
         ImmediateNode::Bool(_) | ImmediateNode::BoolSlot(_) | ImmediateNode::BoolNot(_) | ImmediateNode::IntCompare { .. }
         | ImmediateNode::StrPredicate { .. } | ImmediateNode::StrContains { .. } | ImmediateNode::TrimEmpty { .. } | ImmediateNode::TrimStrPredicate { .. } => {
-            LoweredValue::Bool(eval_immediate_bool(evaluator, execution, nodes, node, slots, call_span)?)
+            LoweredValue::Bool(eval_immediate_bool(execution, nodes, node, slots, call_span)?)
         }
         ImmediateNode::Str(text) => LoweredValue::Str(text.clone()),
-        &ImmediateNode::Param(slot) => super::read_indexed_slot_value(evaluator, slots, slot as usize, call_span)?,
+        &ImmediateNode::Param(slot) => {
+            let slot = &mut slots[slot as usize];
+            super::lowered_freeze_large_slot_list(slot);
+            slot.clone()
+        }
         &ImmediateNode::Binary { op, left, right, span } => {
-            let left = eval_immediate_node(evaluator, execution, left, slots, span)?;
-            let right = eval_immediate_node(evaluator, execution, right, slots, span)?;
+            let left = eval_immediate_node(execution, left, slots, span)?;
+            let right = eval_immediate_node(execution, right, slots, span)?;
             super::lowered_binary_value(op, left, right, span)?
         }
     })
@@ -810,7 +812,7 @@ fn eval_immediate_int(execution: &FullExecution<'_>, nodes: &[ImmediateNode], no
     }
 }
 
-fn eval_immediate_bool(evaluator: &Evaluator, execution: &FullExecution<'_>, nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<bool, RuntimeError> {
+fn eval_immediate_bool(execution: &FullExecution<'_>, nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<bool, RuntimeError> {
     match &nodes[node as usize] {
         &ImmediateNode::Bool(value) => Ok(value),
         &ImmediateNode::BoolSlot(slot) => match &slots[slot as usize] {
@@ -818,7 +820,7 @@ fn eval_immediate_bool(evaluator: &Evaluator, execution: &FullExecution<'_>, nod
             LoweredValue::Status(status) => Ok(status.success),
             _ => Err(RuntimeError::new("type-error", "lowered expression expected Bool").with_span(call_span)),
         },
-        &ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(evaluator, execution, nodes, value, slots, call_span)?),
+        &ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(execution, nodes, value, slots, call_span)?),
         &ImmediateNode::IntCompare { op, left, right } => {
             let left = eval_immediate_int(execution, nodes, left, slots, call_span)?;
             let right = eval_immediate_int(execution, nodes, right, slots, call_span)?;
@@ -837,7 +839,7 @@ fn eval_immediate_bool(evaluator: &Evaluator, execution: &FullExecution<'_>, nod
             let value = &slots[*slot as usize];
             match lowered_str_value(value) {
                 Some(text) => Ok(bytes_contains(text.as_bytes(), needle.as_bytes())),
-                None => evaluator.indexed_slot_contains(slots, *slot as usize, &LoweredValue::Str(needle.clone()), *span),
+                None => lowered_contains_value(value, &LoweredValue::Str(needle.clone()), *span),
             }
         }
         ImmediateNode::TrimEmpty { slot, span } => lowered_trim_is_empty_value(&slots[*slot as usize], *span),
@@ -901,7 +903,6 @@ fn typed_int_list_index(slots: &[LoweredValue], slot: usize, index: i64, span: S
 }
 
 fn eval_typed_scalar_work(
-    evaluator: Option<&Evaluator>,
     execution: &FullExecution<'_>,
     root: TypedScalarWork,
     slots: &mut [LoweredValue],
@@ -1056,15 +1057,19 @@ fn eval_typed_scalar_work(
                         let needle = needle
                             .materialize()
                             .map_err(|error| indexed_error(error, span))?;
-                        let observer = evaluator.expect("typed boolean work has a value observer");
-                        values.push(TypedScalarValue::Bool(observer.indexed_slot_contains(slots, slot, &needle, span)?));
+                        values.push(TypedScalarValue::Bool(lowered_contains_value(
+                            &slots[slot], &needle, span,
+                        )?));
                     }
                     BoolView::StrContainsSlot { slot, needle, span } => {
                         let result = if let Some(text) = lowered_str_value(&slots[slot]) {
                             bytes_contains(text.as_bytes(), needle.as_bytes())
                         } else {
-                            evaluator.expect("typed boolean work has a value observer")
-                                .indexed_slot_contains(slots, slot, &LoweredValue::Str(Arc::from(needle)), span)?
+                            lowered_contains_value(
+                                &slots[slot],
+                                &LoweredValue::Str(Arc::from(needle)),
+                                span,
+                            )?
                         };
                         values.push(TypedScalarValue::Bool(result));
                     }
@@ -1085,8 +1090,9 @@ fn eval_typed_scalar_work(
                         let value = value
                             .materialize()
                             .map_err(|error| indexed_error(error, call_span))?;
-                        let equal = evaluator.expect("typed boolean work has a value observer")
-                            .indexed_slot_equals(slots, slot, &value, call_span)?;
+                        let equal = crate::runtime::eval::lowered_values_semantically_equal(
+                            &slots[slot], &value,
+                        );
                         let result = match op {
                             BinaryOp::Eq => equal,
                             BinaryOp::Ne => !equal,

@@ -265,8 +265,7 @@ impl Evaluator {
             .map_err(|error| indexed_error(error, call_span))?;
         let contract = program.stream_function_contract(view.index(), &invocation)
             .map_err(|error| indexed_error(error, call_span))?;
-        let owned_slots = self.indexed_slots_for_escape(slots, call_span)?.into_owned();
-        let state = self.start_script_producer(program, function, kind, view, owned_slots, invocation, call_span)?;
+        let state = self.start_script_producer(program, function, kind, view, slots.to_vec(), invocation, call_span)?;
         let mut stream = StreamValue::from_script(state);
         stream.contract = Some(contract);
         self.register_returned_stream(&mut stream, call_span)?;

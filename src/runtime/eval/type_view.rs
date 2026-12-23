@@ -154,8 +154,7 @@ impl<'a> ValueView<'a> {
                 LoweredValue::NetSocket(socket) => socket.endpoint.value_type(),
                 LoweredValue::Unit => Type::Unit,
                 LoweredValue::Tag(tag) => Type::Tag(tag.type_name),
-                LoweredValue::CanonicalMapSlot | LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument
-                | LoweredValue::List(_) | LoweredValue::SharedList(_)
+                LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_)
                 | LoweredValue::Map(_) | LoweredValue::Set(_) | LoweredValue::Stream(_)
                 | LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)
                 | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) | LoweredValue::Module(_)

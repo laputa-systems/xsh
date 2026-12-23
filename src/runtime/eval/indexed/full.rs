@@ -24825,9 +24825,6 @@ lowered_value_schema! {
         }
     }
     reject {
-        Self::CanonicalMapSlot => {
-            return Err(IrBuildError::format("canonical_map_slot_literal", None, 0, 0));
-        },
         Self::UnavailableBinding => {
             return Err(IrBuildError::format("unavailable_binding_literal", None, 0, 0));
         },
@@ -26530,21 +26527,6 @@ mod tests {
     use crate::syntax::parser::Parser;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn canonical_map_slot_cannot_encode_literal_or_prepared_constant() {
-        let marker = LoweredValue::CanonicalMapSlot;
-        let mut builder = FullBuilder::new(SourceId::new(0));
-        let mut words = Vec::new();
-        let error = marker.encode(&mut builder, &mut words).unwrap_err();
-        assert_eq!(error.construct, "canonical_map_slot_literal");
-        assert!(words.is_empty());
-
-        let mut image = program_image::ImageWriter::default();
-        let error = program_image::ImageCodec::put(&marker, &mut image).unwrap_err();
-        assert!(matches!(error, program_image::ImageError::Unsupported(_)));
-        assert_eq!(image.position(), 0);
-    }
 
     const INDEXED_EXECUTION: &str =
         include_str!("../../../../tests/fixtures/frontend-indexed/indexed-execution.xsh");

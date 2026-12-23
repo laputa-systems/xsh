@@ -2437,10 +2437,6 @@ theorem behavior or Rust conformance. [`xsh-lean.md`](../xsh-lean.md) is the
 owner-managed plan and is parsed by the inventory checker; preserve its
 G0–G10 structure when updating it.
 
-The inventory describes `CanonicalMapSlot` as a private runtime binding
-location with a rejected literal route, not a persistent map value. That owner
-entry adds no Lean constructor or claim about codec correctness.
-
 ## Source admission
 
 [`Conformance/Vertical/SourceAdmission.lean`](Xsh/Conformance/Vertical/SourceAdmission.lean)

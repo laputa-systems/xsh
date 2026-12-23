@@ -1481,6 +1481,7 @@ struct ModuleTopLevelValues {
     exports: RecordMap,
     visible_bindings: Vec<(Name, super::RuntimeBindingIdentity)>,
     lexical_bindings: Arc<super::BindingStore>,
+    binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
     module_cache: Arc<FxHashMap<String, CachedModule>>,
@@ -8836,6 +8837,7 @@ impl Evaluator {
         child.env = self.env.clone();
         child.script_arguments = Arc::clone(&self.script_arguments);
         child.binding_values = Arc::clone(&self.binding_values);
+        child.binding_graph_edges = Arc::clone(&self.binding_graph_edges);
         child.binding_namespace_leases = self.binding_namespace_leases.clone();
         child.indexed_dynamic_functions = Arc::clone(&self.indexed_dynamic_functions);
         child.module_export_signatures = Arc::clone(&self.module_export_signatures);
@@ -8874,12 +8876,12 @@ impl Evaluator {
                 }
                 let mut binding = incoming.clone();
                 module_utils::own_cross_program_record_keys(&mut binding.value);
-                bindings.entries.insert(identity.clone(), binding);
+                bindings.insert(identity.clone(), binding);
             }
-            Arc::clone_from(&mut bindings.graph, &values.lexical_bindings.graph);
         }
         self.root_refresh_pending = self.indexed_root_slots.is_some();
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+        self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         for (name, identity) in values.visible_bindings {
             if self
@@ -9175,6 +9177,7 @@ impl Evaluator {
             exports: RecordMap::from_name_values(record_fields),
             visible_bindings,
             lexical_bindings: Arc::clone(&self.binding_values),
+            binding_graph_edges: Arc::clone(&self.binding_graph_edges),
             dynamic_functions: Arc::clone(&self.indexed_dynamic_functions),
             export_signatures: Arc::clone(&self.module_export_signatures),
             module_cache: Arc::clone(&self.module_value_cache),
