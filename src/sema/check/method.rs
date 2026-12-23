@@ -516,6 +516,7 @@ impl Checker {
             Type::TcpConnection => Some(MethodReceiver::TcpConnection),
             Type::UdpSocket => Some(MethodReceiver::UdpSocket),
             Type::HttpStream => Some(MethodReceiver::HttpStream),
+            Type::Http2Connection => Some(MethodReceiver::Http2Connection),
             _ => None,
         };
         if let Some(receiver) = socket_receiver {

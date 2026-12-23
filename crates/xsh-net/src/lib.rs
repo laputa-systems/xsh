@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod http2;
 mod request_head;
 mod response_stream;
 mod rooted_download;
@@ -44,6 +45,7 @@ mod runtime;
 mod tls_stream;
 mod trust;
 
+pub use http2::{Http2Event, Http2Refusal, Http2Session, Http2Step, Http2Transport, http2_not_agreed};
 pub use request_head::{RequestHead, parse_request_head};
 pub use response_stream::{BodyRead, ResponseStream};
 pub use runtime::{

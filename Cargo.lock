@@ -2757,6 +2757,7 @@ name = "xsh-net"
 version = "0.0.1"
 dependencies = [
  "crossbeam-channel",
+ "futures-io",
  "graviola",
  "graviola-cpu",
  "h12tiny-client",
@@ -2767,6 +2768,7 @@ dependencies = [
  "laputa-async-io",
  "laputa-async-net",
  "laputa-futures-lite",
+ "laputa-h2-futures-lite",
  "laputa-hickory-proto",
  "laputa-hyper-futures-lite",
  "laputa-rustix",

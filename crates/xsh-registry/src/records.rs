@@ -499,7 +499,47 @@ pub fn net_ready_type() -> Type {
         ("readable".to_string(), indexes()),
         ("writable".to_string(), indexes()),
         ("listeners".to_string(), indexes()),
+        ("http2".to_string(), indexes()),
     ]))
+}
+
+fn http2_event(fields: Vec<(&str, Type)>) -> Type {
+    let id = [("id", Type::Int)];
+    Type::Record(name_type_map(id.into_iter().chain(fields).map(|(name, ty)| (name.to_string(), ty)).collect()))
+}
+
+fn header_list() -> Type {
+    Type::List(Box::new(net_header_type()))
+}
+
+pub fn http2_request_type() -> Type {
+    http2_event(vec![
+        ("method", Type::Str), ("path", Type::Str), ("authority", Type::Str), ("headers", header_list()), ("end", Type::Bool),
+    ])
+}
+
+pub fn http2_response_type() -> Type {
+    http2_event(vec![("status", Type::Int), ("headers", header_list()), ("end", Type::Bool)])
+}
+
+pub fn http2_data_type() -> Type {
+    http2_event(vec![("data", Type::Bytes), ("end", Type::Bool)])
+}
+
+pub fn http2_trailers_type() -> Type {
+    http2_event(vec![("headers", header_list())])
+}
+
+pub fn http2_reset_type() -> Type {
+    http2_event(vec![("code", Type::Int)])
+}
+
+pub fn http2_writable_type() -> Type {
+    http2_event(Vec::new())
+}
+
+pub fn http2_closed_type() -> Type {
+    Type::Record(name_type_map(vec![("code".to_string(), Type::Int)]))
 }
 
 pub fn http_stream_fields() -> BTreeMap<String, Type> {

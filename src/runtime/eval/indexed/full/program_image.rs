@@ -845,7 +845,7 @@ image_unit_enums! {
         Any, Null, Bool, Int, Float, Duration, Str, Bytes, Digest, FsTree, Regex, Path, List, Map, Stream, Record, Module, Result, Status,
         EnvPathList, Error, ErrorFamily, ErrorVariant, ErrorFacet, ProcessError, Function, Command, ProcessHandle, NetJob, FsRoot,
         Unit, Tag, Optional, UInt, ErasedRecord, DynamicModule, ExactModule, Union, Callable, Validated, Nominal, Set, Bounded,
-        FsLock, SchemeCallable, SshSession, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream,
+        FsLock, SchemeCallable, SshSession, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream, Http2Connection,
     }
     crate::runtime::eval::indexed::full::schema::FullSchemeTypeTag {
         Ground, SchemeCallable, Parameter, Callable, List, Map, Stream, Set, Result, Optional, Record, Union, Validated,
@@ -865,7 +865,7 @@ image_unit_enums! {
     crate::sema::wrapper_operation::WrapperSelection { Optional, Result, Capture, KeyValidation, ProcCompletion }
     crate::syntax::arena::UnknownFields { Preserve, Reject, Strip }
     xsh_registry::types::BuiltinTypeParameter { Receiver, Element, Key, Value, Error }
-    crate::modules::MethodReceiver { PathConstructor, Result, EnvPathList, Path, Int, Float, List, Map, Record, Stream, Str, Bytes, Status, Digest, FsTree, Regex, ProcessHandle, NetJob, FsRoot, NonEmpty, RelPath, Set, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream }
+    crate::modules::MethodReceiver { PathConstructor, Result, EnvPathList, Path, Int, Float, List, Map, Record, Stream, Str, Bytes, Status, Digest, FsTree, Regex, ProcessHandle, NetJob, FsRoot, NonEmpty, RelPath, Set, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream, Http2Connection }
     CheckedPatternVariantKind { Tag, Error }
     Effect { Fs, Net, Process, Env, Time, Error, Io }
     AssignOp { Set, Add, Sub, Mul, Div, Rem }
@@ -1790,7 +1790,7 @@ image_type! {
     SshSession = 38, Unit = 39, Tag(name) = 40, Optional(item) = 41, Union(members) = 42,
     Callable(callable) = 43, SchemeCallable(id) = 44, Validated(validated) = 45, SqliteDb = 46,
     TcpListener = 47, TcpConnection = 48,
-    UdpSocket = 49, FsTree = 50, HttpStream = 51,
+    UdpSocket = 49, FsTree = 50, HttpStream = 51, Http2Connection = 52,
 }
 
 #[test]

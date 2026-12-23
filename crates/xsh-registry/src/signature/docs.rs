@@ -20,6 +20,7 @@ pub fn associated_module_functions(
         MethodReceiver::TcpConnection => &[("net", "connect")],
         MethodReceiver::UdpSocket => &[("net", "udp_bind")],
         MethodReceiver::HttpStream => &[("net", "open")],
+        MethodReceiver::Http2Connection => &[],
         MethodReceiver::FsRoot => &[
             ("fs", "open_root"),
             ("fs", "tempdir"),
@@ -56,6 +57,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::TcpConnection => "TcpConnection",
         MethodReceiver::UdpSocket => "UdpSocket",
         MethodReceiver::HttpStream => "HttpStream",
+        MethodReceiver::Http2Connection => "Http2Connection",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -647,7 +649,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "wait_ready") => Some((
             "Waits until one of several TCP sockets can be used without waiting.",
-            "readable holds connections to receive from, writable connections to send on and listeners listeners to accept on; a connection may be in both lists. Returns as soon as any is ready, with the positions of all that are in each list. When timeout passes first, or at once with a zero timeout, the lists are empty; without timeout the call waits until one is ready. A connection whose peer has closed it or that failed counts as ready, and the next call on it says so. Ready is a hint: on TLS a received record may not be complete yet, and another worker may take a listener's connection first, so use a zero timeout for the call that follows. The wait also sends TLS records that send_some left queued on any connection given. A closed socket, or one that another worker owns, fails with NetError.Io, as does a listener that another worker closes during the wait. A signal, cancellation or an enclosing within block ends the wait. The cost grows with the number of sockets given, not with the time spent waiting.",
+            "readable holds connections to receive from, writable connections to send on, listeners listeners to accept on and http2 HTTP/2 connections whose next_event would return at once; a connection may be both readable and writable. Returns as soon as any is ready, with the positions of all that are in each list. When timeout passes first, or at once with a zero timeout, the lists are empty; without timeout the call waits until one is ready. A connection whose peer has closed it or that failed counts as ready, and the next call on it says so. Ready is a hint: on TLS a received record may not be complete yet, and another worker may take a listener's connection first, so use a zero timeout for the call that follows. The wait also sends TLS records that send_some left queued on any connection given, and moves HTTP/2 connections on: it answers pings and sends what is queued. A closed socket, or one that another worker owns, fails with NetError.Io, as does a listener that another worker closes during the wait. A signal, cancellation or an enclosing within block ends the wait. The cost grows with the number of sockets given, not with the time spent waiting.",
             &["net", "tcp", "readiness", "multiplex", "server"],
         )),
         ("net", "open") => Some((
@@ -3121,6 +3123,56 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "A second close fails with NetError.Io.",
             &["net", "udp", "ownership", "cleanup"],
         )),
+        ("Http2Connection", "next_event") => Some((
+            "Returns the next thing the peer did on any stream, or the end of the connection.",
+            "The id of an event names its stream in every other call. Streams and new requests take turns. On each stream a Request or Response comes first, then Data, then Trailers if there are any; once the peer has ended its side only a Reset can follow, and only while this side is still open. A server that ends a whole response with RST_STREAM and code 0 has not failed, so no Reset is reported. Closed is the last event. A connection that is lost while a stream is open or something this side queued has not been sent, or whose client dropped it with answers unread, fails with NetError.Io instead, once the events before that are taken, and so does every call after either; this call alone tells that a connection is gone. Without timeout it waits as long as it takes, and NetError.Timeout means that nothing happened. Taking Data lets the peer send as much again: at most 256 KiB wait unread for one stream and 1 MiB for the connection. The peer may have 100 streams open; one counts until its last event is taken. A peer that resets more than 20 streams the script has not seen ends the connection with code 11. Headers of one message may take 64 KiB. Interim 1xx answers are skipped, and header bytes that are not UTF-8 arrive as U+FFFD. The connection answers pings and moves on only inside its calls and in net.wait_ready.",
+            &["net", "http2", "event", "stream", "server", "client"],
+        )),
+        ("Http2Connection", "request") => Some((
+            "Opens a stream with a request head and returns its id.",
+            "path begins with / and holds any query. The scheme is https on TLS and http otherwise. end says that no body follows; otherwise go on with send and end it there or with send_trailers. Waits while the server allows no more streams, where a stream counts until its last event is taken, so pass a timeout: NetError.Timeout means that no stream was opened. After the server's GOAWAY or a lost connection it fails with NetError.Io; next_event says which. A header HTTP/2 forbids, such as connection, or a method, path or authority that is not valid fails with NetError.Other. CONNECT is not supported.",
+            &["net", "http2", "client", "request"],
+        )),
+        ("Http2Connection", "respond") => Some((
+            "Sends the response head of a stream.",
+            "status is a final one, 200 or above. end says that no body follows. Success means that the head is queued, not that it was sent. When the client reset the stream the call fails with NetError.Io: drop that stream and go on, as for every call on a stream. A server that answers before the request has ended frees the stream with reset(id, code: 0) after the whole answer; the client still gets all of it.",
+            &["net", "http2", "server", "response"],
+        )),
+        ("Http2Connection", "send") => Some((
+            "Sends all of data on a stream, waiting for the peer to take it.",
+            "The peer decides how much it takes, for the stream and for the connection, so a slow peer holds the call up. If it does not finish, by timeout, a signal, cancellation or an enclosing within block, the stream is reset with code 8 (CANCEL), so part of a message is never left on an open stream. end ends this side after data. Success means that the bytes are queued. To serve several connections use send_some. NetError.Io means that this stream has ended; next_event says whether the connection has.",
+            &["net", "http2", "write"],
+        )),
+        ("Http2Connection", "send_some") => Some((
+            "Sends the start of data on a stream and returns how many bytes were taken.",
+            "Takes what the peer's flow control and a queue of 256 KiB for the stream allow. NetError.Timeout means that nothing was taken. When less than all was taken, a Writable event says when to go on. end counts only once all of data is taken; empty data with end ends this side.",
+            &["net", "http2", "write", "nonblocking"],
+        )),
+        ("Http2Connection", "send_trailers") => Some((
+            "Sends headers after the body and ends this side of the stream.",
+            "Success means that they are queued. A header HTTP/2 forbids fails with NetError.Other and leaves the stream open.",
+            &["net", "http2", "trailers", "grpc"],
+        )),
+        ("Http2Connection", "reset") => Some((
+            "Ends a stream at once in both directions.",
+            "code is an HTTP/2 error code, 8 (CANCEL) by default. No event of the stream follows. What was queued is dropped, except with code 0. A stream that the script forgets instead stays open and keeps its share of the limits.",
+            &["net", "http2", "cancel"],
+        )),
+        ("Http2Connection", "pause") => Some((
+            "Holds back a stream's events, or lets them come again with paused: false.",
+            "The peer can then send at most the 256 KiB the stream may hold. Those bytes count against the connection's 1 MiB: four paused streams that are full stop every other stream of the connection from receiving until one goes on or is reset. A Reset still arrives.",
+            &["net", "http2", "flow-control", "backpressure"],
+        )),
+        ("Http2Connection", "finish") => Some((
+            "Opens no more streams and lets the connection end once those open are done.",
+            "A server tells the client, whose later requests are refused. Go on with next_event until Closed, then everything queued has been sent, except to a peer that lowered its flow-control window after the data was queued: what that holds back cannot be told from data sent. Sent is not received; only an answer of the peer shows that. close alone can cut off the end of a response.",
+            &["net", "http2", "shutdown", "graceful"],
+        )),
+        ("Http2Connection", "close") => Some((
+            "Closes the connection at once.",
+            "Open streams are reset and the peer is told, as far as the socket takes it without waiting. A second close fails with NetError.Io.",
+            &["net", "http2", "cleanup"],
+        )),
         ("HttpStream", "read") => Some((
             "Reads the next bytes of the response body, or null at its end.",
             "Waits until some bytes arrive and returns at most max_bytes of them without waiting for more; chunked framing is removed. max_bytes must be positive; one call returns at most 1 MiB. timeout bounds this wait only: it fails with NetError.Timeout, loses no bytes, and the response can be read again. A body the server cut short, or that a limit of the request ended, fails with a NetError after the bytes that arrived before it.",
@@ -3163,13 +3215,28 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("TcpConnection", "tls_accept") => Some((
             "Takes the server side of a TLS handshake on the connection.",
-            "cert_chain is a PEM file of certificates, the server's own first, and key is the PEM private key of that certificate. After success recv, send, shutdown and close work as before and carry TLS; no client certificate is requested. version limits the handshake to one protocol version; by default the client chooses between TLS 1.2 and TLS 1.3. recv returns an empty result when the client ends the TLS session, and fails with NetError.Io when the connection closes without that. A file that cannot be read or used fails with NetError.Credentials and leaves the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Tls when either side refuses it, NetError.Io when the client leaves during it, and NetError.Timeout when timeout passes.",
+            "cert_chain is a PEM file of certificates, the server's own first, and key is the PEM private key of that certificate. After success recv, send, shutdown and close work as before and carry TLS; no client certificate is requested. version limits the handshake to one protocol version; by default the client chooses between TLS 1.2 and TLS 1.3. alpn names the application protocols to agree on one of, most wanted first; a client that offers only others is refused, and one that offers none is not. recv returns an empty result when the client ends the TLS session, and fails with NetError.Io when the connection closes without that. A file that cannot be read or used fails with NetError.Credentials and leaves the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Tls when either side refuses it, NetError.Io when the client leaves during it, and NetError.Timeout when timeout passes.",
             &["net", "tcp", "tls", "server"],
         )),
         ("TcpConnection", "tls_connect") => Some((
             "Takes the client side of a TLS handshake on the connection.",
-            "server_name is the host name or IP address the server's certificate must be valid for, and the name the server is asked for. The certificate is checked as net.request checks it, against the system's roots or only those in the PEM file ca_certificate; there is no way to skip the check. After success recv, send, shutdown and close work as before and carry TLS 1.2 or 1.3. Call it when the protocol allows TLS to start, such as after the server accepts a STARTTLS command, and with no bytes received past that point: bytes read earlier were not protected. A name that is not valid fails with NetError.Tls and an unusable CA file with NetError.TrustStore, and both leave the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Certificate when the certificate is rejected, NetError.Tls for another TLS failure, NetError.Io when the server leaves during it, and NetError.Timeout when timeout passes.",
+            "server_name is the host name or IP address the server's certificate must be valid for, and the name the server is asked for. The certificate is checked as net.request checks it, against the system's roots or only those in the PEM file ca_certificate; there is no way to skip the check. After success recv, send, shutdown and close work as before and carry TLS 1.2 or 1.3. Call it when the protocol allows TLS to start, such as after the server accepts a STARTTLS command, and with no bytes received past that point: bytes read earlier were not protected. alpn names the application protocols to offer, most wanted first. A server with none in common may refuse, which is NetError.Tls, or ignore the offer; alpn() then returns null. A name that is not valid fails with NetError.Tls and an unusable CA file with NetError.TrustStore, and both leave the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Certificate when the certificate is rejected, NetError.Tls for another TLS failure, NetError.Io when the server leaves during it, and NetError.Timeout when timeout passes.",
             &["net", "tcp", "tls", "client", "starttls"],
+        )),
+        ("TcpConnection", "alpn") => Some((
+            "Returns the application protocol the TLS handshake agreed on.",
+            "The result is null when the handshake agreed on none, before a handshake and without TLS.",
+            &["net", "tcp", "tls", "alpn", "http2"],
+        )),
+        ("TcpConnection", "http2_client") => Some((
+            "Hands the connection over to HTTP/2 and takes the client side.",
+            "Returns at once; the greeting goes out as far as the socket takes it, and the peer's is awaited by the calls that need it. On TLS the handshake must have agreed on h2, so pass alpn: [\"h2\"] to tls_connect; otherwise the call fails with NetError.Tls. Without TLS the server must be known to speak HTTP/2. After success the TcpConnection is closed to the script, as after close, and the scope that receives the Http2Connection owns the socket. A call that fails leaves it open.",
+            &["net", "http2", "client", "grpc"],
+        )),
+        ("TcpConnection", "http2_server") => Some((
+            "Hands an accepted connection over to HTTP/2 and takes the server side.",
+            "Works as http2_client does, with alpn: [\"h2\"] passed to tls_accept. A peer that does not speak HTTP/2 ends the connection: next_event returns Closed with code 1.",
+            &["net", "http2", "server", "grpc"],
         )),
         ("TcpConnection", "close") => Some((
             "Closes the connection.",

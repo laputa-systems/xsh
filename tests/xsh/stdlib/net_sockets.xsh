@@ -701,10 +701,10 @@ test test_wait_ready_names_every_socket_that_can_be_used {
   let second = loopback_pair()?
   let servers = [first.server, second.server]
   let idle = net.wait_ready(servers, listeners: [listener], timeout: 0ms)?
-  assert idle == {readable: [], writable: [], listeners: []}
+  assert idle == {readable: [], writable: [], listeners: [], http2: []}
 
   second.client.send(b"hi")
-  assert net.wait_ready(servers, listeners: [listener], timeout: 5s)? == {readable: [1], writable: [], listeners: []}
+  assert net.wait_ready(servers, listeners: [listener], timeout: 5s)? == {readable: [1], writable: [], listeners: [], http2: []}
   # What is left unread keeps the connection ready.
   assert second.server.recv(1, timeout: 0ms)? == b"h"
   assert net.wait_ready(servers, timeout: 0ms)?.readable == [1]
@@ -715,7 +715,7 @@ test test_wait_ready_names_every_socket_that_can_be_used {
   first.client.close()
   second.client.send(b"again")
   let ready = net.wait_ready(servers, writable: [joining, second.server], listeners: [listener], timeout: 5s)?
-  assert ready == {readable: [0, 1], writable: [0, 1], listeners: [0]}
+  assert ready == {readable: [0, 1], writable: [0, 1], listeners: [0], http2: []}
   assert first.server.recv(16, timeout: 0ms)? == b""
   let _ = listener.accept(timeout: 0ms)?
 }
@@ -725,7 +725,7 @@ test test_wait_ready_waits_for_the_first_event_or_its_timeout {
   let started = time.monotonic()?
   assert net.wait_ready([pair.server], timeout: 60ms)?.readable == []
   assert time.monotonic()? - started >= 60 * 1000 * 1000
-  assert net.wait_ready([], timeout: 0ms)? == {readable: [], writable: [], listeners: []}
+  assert net.wait_ready([], timeout: 0ms)? == {readable: [], writable: [], listeners: [], http2: []}
 
   let port_listener = net.listen("127.0.0.1", 0)?
   let port = port_listener.port
