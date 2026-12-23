@@ -9,23 +9,33 @@ PLANS = {
         "dirs": ["nested"],
     },
     "missing": {
-        "series": "a.patch\ngone.patch\nz.patch\n",
-        "patches": {"a.patch": "a\n", "z.patch": "z\n"},
+        "series": "a.patch\n  \t# indented comment\n\t \ngone.txt\nz\n",
+        "patches": {"a.patch": "a\n", "z": "z\n"},
         "dirs": [],
     },
     "unlisted": {
         "series": "a.patch\n",
-        "patches": {"a.patch": "a\n", "extra.patch": "x\n", "zzz.patch": "yy\n"},
+        "patches": {"a.patch": "a\n", "extra": "x\n", "zzz.patch": "yy\n"},
         "dirs": [],
     },
     "duplicate": {
-        "series": "a.patch\nb.patch\na.patch\n",
-        "patches": {"a.patch": "a\n", "b.patch": "b\n"},
+        "series": "keep.patch\ndup.patch\ndup.patch\nkeep.patch\n",
+        "patches": {"keep.patch": "k\n"},
         "dirs": [],
     },
     "empty": {
         "series": "a.patch\nzero.patch\n",
-        "patches": {"a.patch": "a\n", "zero.patch": ""},
+        "patches": {"a.patch": "a\n", "zero.patch": "", "lonely.patch": "", "extra": " "},
+        "dirs": [],
+    },
+    "empty-series": {
+        "series": "",
+        "patches": {"extra.patch": "x\n", "plain": "y\n"},
+        "dirs": [],
+    },
+    "empty-patches": {
+        "series": "a.patch\n  \t# indented comment\n\t \n",
+        "patches": {},
         "dirs": [],
     },
 }

@@ -14,7 +14,9 @@
     "missing",
     "unlisted",
     "duplicate",
-    "empty"
+    "empty",
+    "empty-series",
+    "empty-patches"
   ],
   "exit_codes": [
     0,
