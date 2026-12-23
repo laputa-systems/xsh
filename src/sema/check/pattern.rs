@@ -1375,12 +1375,13 @@ impl Checker {
                 .into_iter()
                 .filter(|name| !coverage.constructors.contains(&Name::intern(name)))
                 .collect();
-            note = missing
-                .iter()
-                .find(|name| coverage.partial_constructors.contains(&Name::intern(name)))
-                .map(|name| {
-                    format!("each `{name}(...)` arm here matches only some values; add `{name}(_) => ...` after them for the rest")
-                });
+            if missing.iter().any(|name| coverage.partial_constructors.contains(&Name::intern(name))) {
+                let arms: Vec<String> = missing.iter().map(|name| format!("`{name}(_) => ...`")).collect();
+                note = Some(format!(
+                    "a pattern inside `Ok(...)` or `Err(...)` does not count as covering it; add {} after these arms",
+                    arms.join(" and ")
+                ));
+            }
             format!(
                 "value-producing match must be exhaustive: missing variant(s) `{}`",
                 missing.join(", ")

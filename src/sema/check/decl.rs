@@ -1598,7 +1598,7 @@ impl Checker {
                             span,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
                             DiagnosticCode::CheckDuplicateName,
-                            Some("rename it: every use of this name means the built-in type"),
+                            Some("rename it: the names of built-in types are reserved"),
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
@@ -1821,7 +1821,7 @@ impl Checker {
                             span,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
                             DiagnosticCode::CheckDuplicateName,
-                            Some("rename it: every use of this name means the built-in type"),
+                            Some("rename it: the names of built-in types are reserved"),
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);

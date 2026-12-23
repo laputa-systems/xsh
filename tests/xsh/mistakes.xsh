@@ -951,7 +951,18 @@ let label = match fetch() {
 print $label
 """,
       code: "check.match-value-exhaustive",
-      cause: "add `Err(_) => ...` after them",
+      cause: "add `Err(_) => ...` after these arms",
+      fix: "",
+    },
+    {
+      name: "result_arms_with_nested_patterns_only",
+      source: r"""let label = match "4".parse_int() {
+  Ok(4) => "four"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "add `Ok(_) => ...` and `Err(_) => ...` after these arms",
       fix: "",
     },
     {

@@ -3082,7 +3082,7 @@ impl Checker {
                 run_span,
                 &format!("`try` captures a run form that can fail, and this one yields `{ty}`"),
                 DiagnosticCode::CheckTryResult,
-                Some("remove `try` and test the status: `.ok` is false after any failure, and `.kind` is `\"exec\"` when the program could not start"),
+                Some("remove `try` and test the status: `.ok` is false after a nonzero exit, a signal, or a failed start, whose `.kind` is `\"exec\"`"),
             );
         }
         ty
