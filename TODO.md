@@ -606,15 +606,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** test-audit
 - **Effort:** S
 
-### XSH-587 · P3 · Port xsht lint and fmt interruption atomicity tests to native XSH
-
-- **Area:** Test migration · tooling cancellation
-- **Where:** `crates/xsht/tests/cli.rs` (`lint_fix_cancellation_writes_no_file`, `fmt_cancellation_during_one_large_file_is_prompt_and_writes_no_file`)
-- **Problem:** These two Rust CLI tests exercise real signal delivery and atomic edit behavior that native tooling tests do not yet cover. Coordination in [#1178](https://github.com/laputa-systems/xsh/issues/1178).
-- **Recommendation:** Preserve the original 96 × 1,000 lint and 100,000-function fmt workloads, real TERM and INT, exact normal status 128+signal, stdout/stderr, original timing bounds, and unchanged input bytes. Use existing owned process and bounded test primitives. Keep Rust originals until same verification products pass on Linux and Darwin.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-589 · P3 · Port initially closed descriptor startup tests to native XSH
 
 - **Area:** Test migration · process descriptor startup
