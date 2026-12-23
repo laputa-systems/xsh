@@ -6,6 +6,7 @@ pub(super) fn verify(
     store: &FullStore,
     scopes: &[Option<SchemeScope>],
     decoders: &InstructionDecoders<'_>,
+    producer_proof: &mut super::producers::ProducerProof<'_>,
     type_coverage: &mut [bool],
     row_coverage: &mut [bool],
     field_coverage: &mut [bool],
@@ -38,11 +39,26 @@ pub(super) fn verify(
                 store.semantic.to_type_with_budget(id, &mut budget.semantic_types).map(SchemeType::Ground)
             }
         };
-        if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
-            || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)
-        { return Err(invalid()); }
+        let root = store.materialization_nodes.get(header.root as usize).ok_or_else(invalid)?;
+        let annotation = if root.kind == K::Module {
+            if caller.is_some() || checked_expression_type_id(store, value.raw()).is_some()
+                || checked_expression_type_id(store, instruction as u32).is_some()
+            { return Err(invalid()); }
+            Some(producer_proof.static_module_initializer_contract(instruction)?.ok_or_else(invalid)?)
+        } else {
+            if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
+                || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)
+            { return Err(invalid()); }
+            None
+        };
         let mut proof = PlanProof { store, scopes, caller, nodes: &mut nodes, edges: &mut edges, leaves: &mut leaves, type_coverage, row_coverage, field_coverage, budget: &mut budget };
-        if proof.node(header.root, BodyTypeRef::Scheme(&source), BodyTypeRef::Scheme(&destination), 0)? == 0 { return Err(invalid()); }
+        let count = if let Some(annotation) = annotation {
+            proof.module_node(header.root, &source, &destination, &annotation,
+                |name, module| producer_proof.static_module_binding_export(value.raw() as usize, name, module))?
+        } else {
+            proof.node(header.root, BodyTypeRef::Scheme(&source), BodyTypeRef::Scheme(&destination), 0)?
+        };
+        if count == 0 { return Err(invalid()); }
     }
     if headers.iter().chain(&nodes).chain(&edges).chain(&leaves).any(|covered| !covered) { return Err(invalid()); }
     Ok(())
@@ -112,6 +128,7 @@ impl PlanProof<'_, '_> {
         self.budget.charge(children.len())?;
         if node.kind != K::Callable && node.leaf != IR_NONE { return Err(invalid()); }
         match node.kind {
+            K::Module => Err(invalid()),
             K::Keep => {
                 if !children.is_empty() { return Err(invalid()); }
                 let source = source.materialize(self.budget)?;
@@ -175,6 +192,59 @@ impl PlanProof<'_, '_> {
                 Ok(self.node(ok.node, source_ok, destination_ok, depth + 1)? + self.node(error.node, source_error, destination_error, depth + 1)?)
             }
         }
+    }
+
+    fn module_node(
+        &mut self, id: u32, source: &SchemeType, destination: &SchemeType, annotation: &crate::sema::types::Type,
+        mut export_target: impl FnMut(Name, &crate::sema::types::ModuleType) -> Result<Option<super::IrFunctionId>, IrVerifyError>,
+    ) -> Result<usize, IrVerifyError> {
+        use crate::sema::types::{CallableKind, Composite, ModuleExportType, Type, TypedCallable};
+        let (SchemeType::Ground(Type::Module(source)), SchemeType::Ground(destination_type @ Type::Module(destination)), Type::Module(declared)) =
+            (source, destination, annotation)
+        else { return Err(invalid()); };
+        self.budget.charge(source.exports.len().saturating_add(declared.exports.len()).saturating_add(1))?;
+        if self.caller.is_some() || !source.exact || !destination.exact || !source.keys().eq(destination.keys())
+            || !destination_type.matches_expected(annotation)
+        { return Err(invalid()); }
+        if std::mem::replace(self.nodes.get_mut(id as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
+        let root = self.store.materialization_nodes.get(id as usize).ok_or_else(invalid)?;
+        if root.kind != K::Module || root.reserved != [0; 3] || root.leaf != IR_NONE { return Err(invalid()); }
+        let children = mark_range(root.children, &self.store.materialization_edges, self.edges, "module materialization child ranges overlap or are invalid")?;
+        self.budget.charge(children.len())?;
+        let mut selected = BTreeSet::new();
+        for child in children {
+            self.budget.charge(1 + 3 * children.len().max(1).ilog2() as usize)?;
+            let name = Name::intern(self.store.string(child.name)?);
+            if !selected.insert(name) { return Err(invalid()); }
+            let Some(ModuleExportType::GenericCallable { kind: CallableKind::Pure, optional: false }) = source.get(&name)
+                else { return Err(invalid()); };
+            let Some(ModuleExportType::Callable { kind: CallableKind::Pure, sig, optional: false }) = destination.get(&name)
+                else { return Err(invalid()); };
+            if declared.get(&name) != destination.get(&name) { return Err(invalid()); }
+            if std::mem::replace(self.nodes.get_mut(child.node as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
+            let node = self.store.materialization_nodes.get(child.node as usize).ok_or_else(invalid)?;
+            if node.kind != K::Callable || node.reserved != [0; 3]
+                || !mark_range(node.children, &self.store.materialization_edges, self.edges, "module materialization leaf has an invalid child range")?.is_empty()
+            { return Err(invalid()); }
+            if std::mem::replace(self.leaves.get_mut(node.leaf as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
+            let leaf = *self.store.materialization_leaves.get(node.leaf as usize).ok_or_else(invalid)?;
+            let relationship = self.store.scheme_callable_values.get(leaf.relationship as usize).ok_or_else(invalid)?;
+            let targets = bounded(relationship.targets, &self.store.scheme_callable_targets, "module materialization target range is invalid")?;
+            let target = export_target(name, source)?.ok_or_else(invalid)?;
+            if relationship.canonical != target || !matches!(targets, [only] if only.function == target) {
+                return Err(invalid());
+            }
+            let function = self.store.functions.get(target.index()).ok_or_else(invalid)?;
+            let FullCallableContract::Scheme(scheme_id) = function.contract else { return Err(invalid()); };
+            let scheme = self.store.scheme(scheme_id)?;
+            let scope = self.scopes.get(scheme_id.index()).and_then(Option::as_ref).ok_or_else(invalid)?;
+            let claimed = Type::Callable(Composite::new(TypedCallable { kind: CallableKind::Pure, sig: sig.clone() }));
+            self.leaf_instance(function, scheme, scope, &leaf.instance, &SchemeType::Ground(claimed))?;
+        }
+        if source.iter().zip(destination.iter()).any(|((name, before), (_, after))| !selected.contains(name) && before != after) {
+            return Err(invalid());
+        }
+        Ok(children.len())
     }
 
     fn leaf_instance(

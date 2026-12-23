@@ -53185,7 +53185,7 @@ assert held.copy(7) == 7
                 ];
                 let source = if vector_record { LoweredValue::RecordVec(Arc::new(fields)) }
                     else { LoweredValue::Record(Arc::new(fields.into_iter().map(|(name, value)| (Arc::from(name.as_str().as_str()), value)).collect())) };
-                let (value, _) = program.materialize_checked_value(0, header.instruction, &PreparedInvocationBindings::default(), source).unwrap();
+                let (value, _) = program.materialize_checked_value(0, header.instruction, &PreparedInvocationBindings::default(), source, None).unwrap();
                 let LoweredValue::SharedList(actual) = field(&value, "items") else { panic!("unchanged list stays shared") };
                 assert!(Arc::ptr_eq(actual, &items));
                 let LoweredValue::Map(actual) = field(&value, "mapping") else { panic!("unchanged map stays shared") };
