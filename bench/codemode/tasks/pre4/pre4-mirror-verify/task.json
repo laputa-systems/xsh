@@ -1,0 +1,78 @@
+{
+  "id": "pre4-mirror-verify",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "batch-processing",
+    "json"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Compare a package mirror with its upstream index and request a resync of the packages that differ. The program takes exactly two arguments: `MIRROR`, the mirror name, and `BATCH`, a positive decimal integer (digits `0`-`9` only, value at least 1). Any other number of arguments, or a `BATCH` that is not such an integer, is a usage error: print a message to standard error, print nothing to standard output, make no service calls, and exit with status 2.\n\n`/work/upstream.json` is a JSON array of packages; each package is `{\"name\": NAME, \"version\": VERSION, \"sha256\": DIGEST}` with name, version and digest strings. Package names in the array are distinct; extra fields are allowed and ignored. If the file cannot be read or does not decode to such an array, print a message to standard error, print nothing to standard output, make no service calls, and exit with status 2. Read `/work/upstream.json` before calling the service.\n\nList the mirror's packages with `mirror_packages` (`svc.mirrorPackages` in TypeScript), passing `MIRROR` as `mirror`, the offset as `offset` and `limit` 3. Start with offset 0 and increase the offset by 3 while each page holds exactly 3 packages; stop after the first page that holds fewer than 3 packages (an empty page included). Read every page before requesting a resync. Make one call at a time. The pages list each package in the mirror once. If any `mirror_packages` call fails, print a message to standard error, print nothing to standard output, make no resync calls, and exit with status 5.\n\nA package from the upstream index differs from the mirror when the mirror has no package with that `name`, or when the mirror's package for that `name` has a different `version` or a different `sha256`. Packages in the mirror whose `name` is not in the upstream index are ignored (never requested). Compare all names, versions and digests as exact text.\n\nOrder the differing upstream packages by ascending byte order of `name`. Split them into consecutive batches: the first `BATCH` packages form batch 1, the next `BATCH` packages batch 2, and so on. When nothing differs, make no resync calls. Request each batch in order with `mirror_resync` (`svc.mirrorResync`), passing `MIRROR` as `mirror` and the batch's packages as `packages`, in ascending `name` order, each package holding its upstream `name`, `version` and `sha256`. Make one call at a time; never request a package twice.\n\nIf a `mirror_resync` call fails, whatever the failure kind: stop at once, do not retry it, make no further resync calls, and remember the failing batch number and the failure kind's name. Otherwise continue to the next batch.\n\nPrint one line to standard output: a JSON object `{\"requested\": [NAME, ...], \"stopped\": null or {\"batch\": N, \"kind\": KIND}}`. `requested` lists the package names from every batch whose resync call succeeded, in the order those packages were requested (which is ascending byte order of `name`). `stopped` is `null` when every batch succeeded; otherwise `N` is the 1-based number of the batch whose call failed and `KIND` is the failure kind's name (such as `Unavailable`). Print nothing to standard error. Exit with status 0 when every batch succeeded, and with status 5 when a resync call failed. Change no files.",
+  "variants": [
+    "public",
+    "pages",
+    "fail",
+    "clean",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Package": {
+      "type": "{name: Str, version: Str, sha256: Str}",
+      "doc": "One package with its name, version and digest text."
+    },
+    "Resynced": {
+      "type": "{count: Int}",
+      "doc": "The number of packages accepted into the resync queue."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "mirror.packages",
+      "effect": "read",
+      "input": {
+        "mirror": "Str",
+        "offset": "Int",
+        "limit": "Int"
+      },
+      "output": "List[Package]",
+      "description": "Lists packages in a mirror: at most `limit` of them, starting at position `offset`."
+    },
+    {
+      "id": "mirror.resync",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "mirror": "Str",
+        "packages": "List[Package]"
+      },
+      "output": "Resynced",
+      "description": "Requests a resync of the given packages on the mirror."
+    }
+  ],
+  "xsh_api": [
+    "api:json.decode",
+    "language:core.schema-validation",
+    "method:Path.read_text",
+    "method:Regex.matches",
+    "language:core.regex-literals",
+    "method:Str.parse_int",
+    "language:core.results",
+    "language:stream.sort-by",
+    "language:core.slicing",
+    "method:Map.get",
+    "method:Map.set",
+    "language:core.membership",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
