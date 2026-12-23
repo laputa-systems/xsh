@@ -31,6 +31,7 @@ corpora=(
   QuantifiedRowCases
   ResultControlCases
   ResultDiagnosticsCases
+  ReturnDomainCases
   StatementCases
   StatementPositionCases
   StatusConditionCases
