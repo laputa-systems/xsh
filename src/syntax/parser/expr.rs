@@ -281,6 +281,7 @@ impl<'a> Parser<'a> {
     ) -> Option<()> {
         let start = self.current_start();
         let (pattern, guard, spelling) = self.parse_match_arm_head_arena_only(arena, else_arm)?;
+        let value_start = self.current_start();
         let value = if self.at(TokenKindMatch::LBrace)
             && !self.brace_starts_record_value()
             && !self.brace_starts_set()
@@ -296,6 +297,16 @@ impl<'a> Parser<'a> {
         };
         let value_end = self.previous_end();
         if !self.at(TokenKindMatch::Comma) && !self.at_terminator() {
+            let body = self.span(value_start, value_end);
+            if self.span_text(body) == "fail" {
+                self.diagnostics.push(
+                    Diagnostic::error("`fail` in a match that gives a value needs braces")
+                        .with_code(DiagnosticCode::ParseExpectedTerminator)
+                        .with_label(Label::primary(body, "this arm must give a value"))
+                        .with_note("write `=> { fail FAILURE }`"),
+                );
+                return None;
+            }
             self.diagnostic_here("expected `,` or newline after match arm", DiagnosticCode::ParseExpectedTerminator);
         }
         if self.consume(TokenKindMatch::Comma).is_some() {
@@ -2178,6 +2189,26 @@ impl<'a> Parser<'a> {
             if self.brace_entry_is_element(written_field) {
                 let element = self.parse_precedence_arena_only(0, arena)?;
                 self.skip_comp_layout();
+                if self.consume(TokenKindMatch::Colon).is_some() {
+                    self.report_unbracketed_map_key(element.span);
+                    let value = self.parse_precedence_arena_only(0, arena)?;
+                    self.skip_comp_layout();
+                    if self.at_keyword(Keyword::For) {
+                        self.report_map_comprehension_entries(leading_entries);
+                        return self.parse_map_comp_tail_arena_only(arena, start, element.id, value.id);
+                    }
+                    written_field = true;
+                    entries.push(BraceEntry::Field(ArenaRecordFieldInput::Computed {
+                        key: element.id,
+                        value: value.id,
+                        span: self.span(field_start, value.span.end()),
+                    }));
+                    if self.consume(TokenKindMatch::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_comp_layout();
+                    continue;
+                }
                 if entries.is_empty() && self.at_keyword(Keyword::For) {
                     return self.parse_set_comp_tail_arena_only(arena, start, element.id, element.span);
                 }
@@ -2331,6 +2362,18 @@ impl<'a> Parser<'a> {
                 .with_label(Label::primary(braces, "braces hold fields, never set elements"))
                 .with_label(Label::secondary(first_element, "this entry is a value, not a field"))
                 .with_note(format!("write `set.from([{inner}])`")),
+        );
+    }
+
+    /// An entry `EXPR: value` is read as the map entry it means, and reported
+    /// with the brackets that a computed key needs.
+    fn report_unbracketed_map_key(&mut self, key: Span) {
+        let rewritten = format!("[{}]:", self.span_text(key));
+        self.diagnostics.push(
+            Diagnostic::error("a computed map key needs brackets")
+                .with_code(DiagnosticCode::ParseExpectedToken)
+                .with_label(Label::primary(key, "this key is an expression, not a field name"))
+                .with_note(format!("write `{rewritten}`")),
         );
     }
 

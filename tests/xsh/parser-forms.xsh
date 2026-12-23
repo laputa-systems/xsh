@@ -280,6 +280,33 @@ test test_multiline_set_entries_are_one_set_literal_error { |ctx|
   }
 }
 
+test test_a_computed_key_without_brackets_is_named { |ctx|
+  for row in [
+    {source: "let m = {name.upper(): 1 for name in [\"a\"]}\n", key: "[name.upper()]:"},
+    {source: "let k = \"a\"\nlet m = {f\"{k}b\": 1, c: 2}\n", key: "[f\"{k}b\"]:"},
+  ] {
+    let rejected = test.run_script(ctx, row.source)?
+    assert ! rejected.success, row.source
+    assert "a computed map key needs brackets" in rejected.stderr, rejected.stderr
+    assert f"write `{row.key}`" in rejected.stderr, rejected.stderr
+    assert rejected.stderr.split("err[").len() == 2, rejected.stderr
+  }
+}
+
+test test_a_bare_fail_in_a_value_arm_is_named { |ctx|
+  let rejected = test.run_script(ctx, """pure f(o: Int?) -> Result[Int] {
+  let v = match o {
+    null => fail "x"
+    n => n
+  }
+  Ok(v)
+}
+""")?
+  assert ! rejected.success
+  assert "write `=> { fail FAILURE }`" in rejected.stderr, rejected.stderr
+  assert rejected.stderr.split("err[").len() == 2, rejected.stderr
+}
+
 test test_command_words_parse { |ctx|
   for source in ["asrunsert seen == []\n", "f []\n", "f )\n", "pure f() { e { }\n"] {
     expect_parses(ctx, source)
