@@ -514,15 +514,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-600 · P3 · The musl linker test fails when a parallel test forks while its script is open
-
-- **Area:** Dev tooling, tests
-- **Where:** `dev/tests/test-targets.xsh`, `test_musl_linker_translates_direct_linker_arguments_and_preserves_others`
-- **Problem:** The test writes an executable script and runs it at once. In the first attempt of CI run 51315710469 it failed with `/bin/sh: bad interpreter: Text file busy`. The other 6250 tests passed and a rerun of the same commit passed. This is the usual effect of another thread forking while the script's write descriptor is open.
-- **Recommendation:** Write the script through a path that closes the writer before any fork can inherit it, for example a rename into place from a child process, or install the script once as a fixture. Do not add a retry around the assertion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ```xsh
 const boundary = rx"\bfoo"
 const word = rx"^\w$"

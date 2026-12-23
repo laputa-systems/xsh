@@ -1915,8 +1915,12 @@ like a method chain and needs no grouping: `xs |> drop(1).join("")` applies
 expression stage (`xs |> map x * 2`), a suffix or operator is part of the
 stage's expression, and a later `|>` adds a stage.
 
-The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses
-(`xsht lint --only <code> --fix`).
+The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses.
+A `??` beside `and` or `or` is grouped only where a literal shows which operand
+the fallback belongs to; `flag ?? other and ready` gets no fix, because
+`(flag ?? other) and ready` and `flag ?? (other and ready)` differ. Apply one
+with `xsht lint --fix --only <code>`, or every repair that has one meaning with
+`--only exact`.
 
 Parentheses are legal only where removing them would change the parse or break
 one of these grouping rules (`check.redundant-parens`, whose fix removes
