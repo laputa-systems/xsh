@@ -184,22 +184,56 @@ fn tar_inventory_lists_sparse_sizes_without_expanding_holes_or_hiding_following_
 }
 
 #[test]
-fn tar_sparse_payload_reads_name_the_unsupported_format() {
-    for (variant, bytes) in [
-        ("old GNU sparse", old_gnu_sparse_with_a_following_member()),
-        ("GNU sparse PAX 1.0", pax_sparse_v1_with_a_following_member()),
+fn tar_sparse_payload_is_refused_only_when_selected_or_read() {
+    for (variant, offset, bytes) in [
+        ("old GNU sparse", 0, old_gnu_sparse_with_a_following_member()),
+        ("GNU sparse PAX 1.0", 1024, pax_sparse_v1_with_a_following_member()),
     ] {
-        let mut archive = open(bytes.clone(), Format::Tar, Compression::Plain).unwrap();
-        let error = archive.next_entry().err().expect("sparse metadata is not a readable body");
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert!(error.message().contains(variant), "{error}");
-        let budget = Budget::uncancelable(Limits::default());
-        let mut archive = Archive::open(Source::from_bytes(bytes), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        // Stored bytes fit, but materializing the logical sparse file would
+        // exceed this entry limit. Skipping it must not consume its holes.
+        let limits = Limits { entry_output: bytes.len() as u64, ..Limits::default() };
+        assert!(limits.entry_output < SPARSE_LOGICAL);
+
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget).unwrap();
+        let mut sparse = archive.next_entry().unwrap().unwrap();
+        let mut buffer = [0xa5; 16];
+        let error = ErrorKind::Unsupported;
+        let refusal = xsh_archive::Error::from_read(&sparse.read(&mut buffer).unwrap_err());
+        assert_eq!(refusal.kind(), error);
+        assert!(refusal.message().contains(variant), "{refusal}");
+        assert_eq!(refusal.entry(), Some(b"disk.img".as_slice()));
+        assert_eq!(refusal.offset(), Some(offset));
+        assert_eq!(buffer, [0xa5; 16], "stored data must not escape the refused reader");
+        drop(sparse);
+
+        let mut after = archive.next_entry().unwrap().unwrap();
+        assert_eq!(after.meta().name, b"after.txt");
+        let mut tail = Vec::new();
+        after.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, b"tail");
+        drop(after);
+        assert!(archive.next_entry().unwrap().is_none());
+
         let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("output");
-        let error = xsh_archive::extract(&mut archive, &target, &xsh_archive::Policy::default(), &budget).err().unwrap();
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert!(error.message().contains(variant), "{error}");
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        let target = temp.path().join("following");
+        let policy = xsh_archive::Policy { members: vec![b"after.txt".to_vec()], ..xsh_archive::Policy::default() };
+        let report = xsh_archive::extract(&mut archive, &target, &policy, &budget).unwrap();
+        assert_eq!((report.entries, report.files, report.bytes), (1, 1, 4));
+        assert_eq!(std::fs::read(target.join("after.txt")).unwrap(), b"tail");
+        assert!(!target.join("disk.img").exists());
+
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        let target = temp.path().join("selected");
+        let policy = xsh_archive::Policy { members: vec![b"disk.img".to_vec()], ..xsh_archive::Policy::default() };
+        let refusal = xsh_archive::extract(&mut archive, &target, &policy, &budget).err().unwrap();
+        assert_eq!(refusal.kind(), error);
+        assert!(refusal.message().contains(variant), "{refusal}");
+        assert_eq!(refusal.entry(), Some(b"disk.img".as_slice()));
+        assert_eq!(refusal.offset(), Some(offset));
         assert!(!target.exists(), "an unsupported sparse member must not publish an extraction");
     }
 }
