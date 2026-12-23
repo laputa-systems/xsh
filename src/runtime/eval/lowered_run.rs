@@ -11476,15 +11476,17 @@ export let tuned = tune
         on_large_stack(|| {
             const PAD: &str = "##! Lib.\n\n## Pad.\nexport pure pad(x: Int, by: Int = 1) -> Int { x + by }\n";
             const SPEED: &str = "##! Lib.\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Enc.\nexport pure enc(s: Speed) -> Int { match s { Slow => 1, Fast => 2 } }\n";
-            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 4] = [
+            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 5] = [
                 ("a named argument", &[("lib", PAD)],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.pad(1, by: 10) }\n", "11\n", 1),
-                ("an enum constructor argument", &[("lib", SPEED)],
-                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 0),
+                ("a qualified enum constructor argument", &[("lib", SPEED)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 1),
                 ("a function value", &[("lib", "##! Lib.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n")],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  let f = lib.twice\n  f(3)\n}\n", "6\n", 0),
-                ("a linked import beside one named as a value", &[("lib", PAD), ("speed", SPEED)],
-                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 1),
+                ("two linked imports with a qualified enum constructor", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 2),
+                ("a linked import beside a function value", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { let f = speed.enc; lib.pad(f(speed.Fast)) }\n", "3\n", 1),
             ];
             let host = "type Plugin = module { export pure value() -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
             for (label, libraries, importer, expected, units) in cases {
