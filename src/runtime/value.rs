@@ -2517,15 +2517,21 @@ mod tests {
             ];
             let warm = vector_record(fields.clone());
             crate::mem_track::enable_tracking();
-            crate::mem_track::begin_stage();
-            let vector = vector_record(std::hint::black_box(fields.clone()));
-            let vector_traffic = crate::mem_track::end_stage();
-            crate::mem_track::begin_stage();
-            let small = RecordMap::from(std::hint::black_box(fields));
-            let small_traffic = crate::mem_track::end_stage();
-            assert_eq!(small, vector);
-            assert_eq!(small, warm);
-            assert!(vector_traffic.tracking_active && small_traffic.tracking_active);
+            // Another test that releases a name makes this thread copy its two
+            // spellings again, so the smallest of several samples is the cost.
+            let least_traffic = |build: fn([(Arc<str>, Value); 2]) -> RecordMap| {
+                (0..64).map(|_| {
+                    let sample = std::hint::black_box(fields.clone());
+                    crate::mem_track::begin_stage();
+                    let record = build(sample);
+                    let traffic = crate::mem_track::end_stage();
+                    assert_eq!(record, warm);
+                    assert!(traffic.tracking_active);
+                    traffic
+                }).min_by_key(|traffic| traffic.alloc_bytes).expect("samples were taken")
+            };
+            let vector_traffic = least_traffic(vector_record);
+            let small_traffic = least_traffic(RecordMap::from);
             assert_eq!(small_traffic.alloc_count + 1, vector_traffic.alloc_count,
                 "small record array must save its field Vec allocation");
             assert!(small_traffic.alloc_bytes < vector_traffic.alloc_bytes);

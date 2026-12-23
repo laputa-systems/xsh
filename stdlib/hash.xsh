@@ -84,7 +84,7 @@ pure verify_digest(digest: Digest, algorithm: Str, expected: Str) -> Result[Unit
 ## This entry is reached only through the specialized `hash.verify_file` call
 ## form: the algorithm arrives as a third argument rather than as a value, so
 ## the function is not a positional mirror of the public signature.
-export proc verify_file(file: Path, checksum: Str, algorithm: Str) [error] -> Result[Unit] {
+export proc verify_file(file: Path, checksum: Str, algorithm: Str) [fs, error] -> Result[Unit] {
   match algorithm {
     "md5" => return verify_digest(hash.md5(file)?, algorithm, checksum)
     "sha1" => return verify_digest(hash.sha1(file)?, algorithm, checksum)

@@ -43,9 +43,8 @@ impl Effect {
         }
     }
 
-    /// Host effects of a standard-library call, from the table defined in
-    /// `formal/Xsh/Effects/PrimitiveClassification.lean`.
-    pub fn from_module_call(module: &str, function: &str) -> &'static [Self] {
+    /// Host effects of a classified nonpure standard-library overload.
+    pub fn from_module_call(module: &str, function: &str) -> Option<&'static [Self]> {
         crate::syntax::effects::module_call_effects(module, function)
     }
 }

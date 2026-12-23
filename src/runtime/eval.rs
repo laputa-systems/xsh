@@ -4133,13 +4133,15 @@ struct CoverageTraceSite {
 }
 
 impl CoverageTraceSite {
-    fn of(event: &TraceEvent) -> Self {
+    fn of(event: TraceEvent) -> Self {
+        let TraceEvent { kind, api_id, name, source_span, definition_span, .. } = event;
         Self {
-            kind: event.kind as u8,
-            api_id: event.api_id.clone(),
-            name: event.name.clone(),
-            source_span: event.source_span,
-            definition_span: event.definition_span,
+            kind: kind as u8,
+            api_id,
+            // Coverage only needs declaration names, not runtime command names.
+            name: if matches!(kind, TraceKind::ProcEnter | TraceKind::PureEnter) { name } else { None },
+            source_span,
+            definition_span,
         }
     }
 
@@ -4200,8 +4202,13 @@ impl CoverageData {
 /// in the handle and merge into the collector when it is flushed or
 /// dropped, so a counted event takes no lock.
 struct CoverageCounts {
-    shared: Arc<Mutex<CoverageData>>,
+    shared: Arc<CoverageShared>,
     local: RefCell<CoverageLocal>,
+}
+
+struct CoverageShared {
+    counted_trace: bool,
+    data: Mutex<CoverageData>,
 }
 
 #[derive(Default)]
@@ -4257,12 +4264,12 @@ impl CoverageLocal {
 }
 
 impl CoverageCounts {
-    fn new(shared: Arc<Mutex<CoverageData>>) -> Self {
+    fn new(shared: Arc<CoverageShared>) -> Self {
         Self { shared, local: RefCell::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CoverageData> {
-        self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.shared.data.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn flush(&self) {
@@ -4281,7 +4288,8 @@ impl CoverageCounts {
             data.hits.entry(span).or_default().merge(counts.into_counts());
         }
         for (site, count) in trace_sites {
-            *data.trace_sites.entry(site).or_default() += count;
+            let total = data.trace_sites.entry(site).or_default();
+            *total = total.saturating_add(count);
         }
     }
 }
@@ -4363,7 +4371,7 @@ struct LoweredSharedState {
     /// owns the scope.
     within_deadlines: Vec<WithinDeadline>,
     sources: Arc<SourceMap>,
-    coverage: Option<Arc<Mutex<CoverageData>>>,
+    coverage: Option<Arc<CoverageShared>>,
     module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     command_name: String,
     script_operand: Option<Arc<str>>,
@@ -4402,12 +4410,47 @@ struct LoweredSharedState {
 }
 
 #[cfg(feature = "native-tests")]
+#[derive(Clone, Copy)]
+pub(crate) enum TestObservation {
+    None,
+    Trace,
+    Coverage,
+}
+
+#[cfg(feature = "native-tests")]
 impl PreparedTestProgram {
     pub fn eval_test(
         &self,
         test_name: &str,
         ctx: Value,
         trace_enabled: bool,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
+        let observation = if trace_enabled { TestObservation::Trace } else { TestObservation::None };
+        self.eval_test_observed(test_name, ctx, observation, force_frames, env_overlay, cancellation)
+    }
+
+    /// Evaluate a native XSHT coverage case. A nested coverage environment
+    /// alone never changes the format of a public full trace.
+    #[doc(hidden)]
+    pub fn eval_test_for_coverage(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
+        self.eval_test_observed(test_name, ctx, TestObservation::Coverage, force_frames, env_overlay, cancellation)
+    }
+
+    fn eval_test_observed(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        observation: TestObservation,
         force_frames: bool,
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
@@ -4420,7 +4463,7 @@ impl PreparedTestProgram {
         self.eval_test_with_route_witness_sink(
             test_name,
             ctx,
-            trace_enabled,
+            observation,
             force_frames,
             env_overlay,
             cancellation,
@@ -4450,7 +4493,7 @@ impl PreparedTestProgram {
         &self,
         test_name: &str,
         ctx: Value,
-        trace_enabled: bool,
+        observation: TestObservation,
         force_frames: bool,
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
@@ -4460,6 +4503,7 @@ impl PreparedTestProgram {
         let symbols = self.symbols.clone();
         run_eval(move || {
             symbols.with_current(|| {
+                let trace_enabled = !matches!(observation, TestObservation::None);
                 if !trace_enabled && let Some(failure) = &self.setup_failure {
                     return failure.clone();
                 }
@@ -4482,11 +4526,17 @@ impl PreparedTestProgram {
                     evaluator = evaluator.with_env_var(name, value);
                 }
                 evaluator = evaluator.without_harness_control_env();
-                if coverage_enabled {
-                    evaluator = evaluator.with_coverage();
+                if matches!(observation, TestObservation::Coverage) {
+                    evaluator = evaluator.with_coverage_tracing();
+                } else {
+                    if coverage_enabled {
+                        evaluator = evaluator.with_coverage();
+                    }
+                    if trace_enabled {
+                        evaluator = evaluator.with_tracing();
+                    }
                 }
                 if trace_enabled {
-                    evaluator = evaluator.with_tracing();
                     evaluator.eval_installed_indexed_test_inner(
                         &self.plan,
                         self.script_span,
@@ -4991,8 +5041,19 @@ impl Evaluator {
         self
     }
 
-    pub fn with_coverage(mut self) -> Self {
-        self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new(), trace_sites: BTreeMap::new() }))));
+    pub fn with_coverage(self) -> Self {
+        self.with_coverage_mode(false)
+    }
+
+    pub(crate) fn with_coverage_tracing(self) -> Self {
+        self.with_tracing().with_coverage_mode(true)
+    }
+
+    fn with_coverage_mode(mut self, counted_trace: bool) -> Self {
+        self.coverage = Some(CoverageCounts::new(Arc::new(CoverageShared {
+            counted_trace,
+            data: Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new(), trace_sites: BTreeMap::new() }),
+        })));
         self
     }
 
@@ -5055,9 +5116,13 @@ impl Evaluator {
     }
 
     fn record_trace_event(&mut self, event: TraceEvent) {
-        if let Some(coverage) = &self.coverage {
-            let site = CoverageTraceSite::of(&event);
-            *coverage.local.borrow_mut().trace_sites.entry(site).or_default() += 1;
+        if let Some(coverage) = &self.coverage
+            && coverage.shared.counted_trace
+        {
+            let site = CoverageTraceSite::of(event);
+            let mut local = coverage.local.borrow_mut();
+            let count = local.trace_sites.entry(site).or_default();
+            *count = count.saturating_add(1);
             return;
         }
         if self.trace_limit.is_some_and(|limit| self.trace_events.len() >= limit) {
@@ -11581,8 +11646,7 @@ assert total > 0\n";
                 .expect("coverage fixture passes IR verification"),
             );
             let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources)
-                .with_tracing()
-                .with_coverage();
+                .with_coverage_tracing();
             evaluator.install_compact_runtime_declarations(&declarations);
             evaluator.indexed_program = Some(Arc::clone(&program));
             for step in 0..program.driver_step_count().unwrap() {
@@ -11594,13 +11658,17 @@ assert total > 0\n";
             let events = evaluator.take_trace_events();
             let trace_sites = events
                 .iter()
-                .filter(|event| !matches!(event.payload, TracePayload::Coverage { .. }))
+                .filter(|event| !matches!(event.kind, TraceKind::CoverageBranch | TraceKind::CoverageStatement))
                 .count();
             assert!(
                 trace_sites <= 64,
                 "coverage retained {trace_sites} trace events for 300 loop iterations"
             );
-            assert!(events.iter().any(|event| event.kind == TraceKind::PureEnter));
+            let pure_hits: u64 = events.iter().filter_map(|event| {
+                if event.kind != TraceKind::PureEnter || event.name.as_deref() != Some("bump") { return None; }
+                match &event.payload { TracePayload::Coverage { count, outcome: None } => Some(*count), _ => None }
+            }).sum();
+            assert_eq!(pure_hits, 303);
             let label_hits: u64 = events
                 .iter()
                 .filter_map(|event| {
