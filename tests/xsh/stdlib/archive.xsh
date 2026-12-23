@@ -61,7 +61,7 @@ test test_archive_zip_error_contracts { |ctx|
 }
 
 # One member of a hand-written ustar archive: `kind` is the type flag ("0"
-# file, "1" hard link, "2" symlink, "g" pax global header).
+# file, "1" hard link, "2" symlink, "g" pax global header, "x" local header).
 type TarMember = {name: Str, kind: Str, link: Str, data: Bytes}
 
 type ZipFile = {name: Str, data: Bytes}
@@ -478,6 +478,67 @@ test test_archive_omits_pax_global_headers_from_tar_listing { |ctx|
   # Iterating the listing reads the same members without collecting it.
   let paths = [entry.path.display() for entry in archive.list(tarball, .Tar)?]
   assert paths.join(",") == "payload.txt"
+}
+
+proc write_pax_sparse_tar(tarball: Path) [fs, error] {
+  let extended = b"22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n28 GNU.sparse.name=disk.img\n28 GNU.sparse.realsize=8192\n"
+  let map = b"2\n1024\n3\n8192\n0\n"
+  let stored = bytes.concat([map, bytes.zero(512 - map.len())?, b"abc"])
+  write_tar(
+    tarball,
+    [
+      {name: "PaxHeaders/disk.img", kind: "x", link: "", data: extended},
+      {name: "GNUSparseFile.0/disk.img", kind: "0", link: "", data: stored},
+      {name: "after.txt", kind: "0", link: "", data: b"tail"},
+    ],
+  )
+}
+
+stream sparse_tar_chunks(data: Bytes) -> Stream[Bytes] {
+  yield data[0..511]
+  yield data[511..1537]
+  yield data[1537..data.len()]
+}
+
+test test_archive_lists_pax_sparse_files_from_path_bytes_and_stream { |ctx|
+  let tarball = test.temp_path(ctx, name: "sparse.tar")
+  write_pax_sparse_tar(tarball)
+  let raw = tarball.read_bytes()?
+  let from_path = archive.list(tarball, .Tar)?.collect()
+  let from_bytes = archive.list(raw, .Tar)?.collect()
+  let pumped = archive.list(sparse_tar_chunks(raw), .Tar)?.collect()
+  for entries in [from_path, from_bytes, pumped] {
+    assert entries.len() == 2
+    assert entries[0].path == p"disk.img"
+    assert entries[0].kind == .File
+    assert entries[0].size == 8192
+    assert entries[1].path == p"after.txt"
+    assert entries[1].kind == .File
+    assert entries[1].size == 4
+  }
+}
+
+test test_archive_extracts_following_file_but_refuses_pax_sparse_payload { |ctx|
+  let tarball = test.temp_path(ctx, name: "sparse.tar")
+  write_pax_sparse_tar(tarball)
+  let ordinary = test.temp_path(ctx, name: "ordinary")
+  archive.extract(tarball, ordinary, .Tar, members: [p"after.txt"], max_entry: 1024)
+  assert fp"{ordinary}/after.txt".read_bytes()? == b"tail"
+  assert ! fp"{ordinary}/disk.img".exists()?
+
+  let rejected = test.temp_path(ctx, name: "rejected")
+  let raw = tarball.read_bytes()?
+  let result = archive.extract(sparse_tar_chunks(raw), rejected, .Tar, members: [p"disk.img"], max_entry: 1024)
+  if let Err(.Unsupported {entry, offset, format, message}) = result {
+    assert entry == p"disk.img"
+    assert offset == 1024
+    assert format == .Tar
+    assert "GNU sparse PAX 1.0" in message
+  } else {
+    assert false, "selected sparse payload must be explicitly unsupported"
+  }
+
+  assert ! rejected.exists()?
 }
 
 test test_archive_extracts_tar_hardlinks_as_hardlinks { |ctx|

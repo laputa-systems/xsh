@@ -97,23 +97,145 @@ fn tar_reads_gnu_long_names_and_pax_names() {
     assert_eq!(entry.modified, Some(1234));
 }
 
-#[test]
-fn a_pax_sparse_member_is_an_unsupported_entry_not_a_regular_file() {
-    let mut builder = tar::Builder::new(Vec::new());
-    builder
-        .append_pax_extensions([
-            ("GNU.sparse.major", b"1".as_slice()),
-            ("GNU.sparse.name", b"sparse".as_slice()),
-            ("GNU.sparse.realsize", b"1048576".as_slice()),
-        ])
-        .unwrap();
-    let mut header = tar::Header::new_ustar();
-    header.set_size(2);
-    header.set_mode(0o600);
+const SPARSE_LOGICAL: u64 = 96 * 1024;
+const SPARSE_DATA: [u8; 7 * 512] = [b'x'; 7 * 512];
+const SPARSE_OFFSETS: [u64; 8] = [
+    1024, 9216, 17408, 25600, 33792, 41984, 50176, SPARSE_LOGICAL,
+];
+
+fn old_gnu_sparse_with_a_following_member() -> Vec<u8> {
+    let mut header = tar::Header::new_gnu();
+    header.set_path("disk.img").unwrap();
+    header.set_entry_type(tar::EntryType::GNUSparse);
+    header.set_size(SPARSE_DATA.len() as u64);
+    header.set_mode(0o644);
+    let gnu = header.as_gnu_mut().unwrap();
+    gnu.set_real_size(SPARSE_LOGICAL);
+    gnu.set_is_extended(true);
+    let mut extension = tar::GnuExtSparseHeader::new();
+    for (index, (slot, offset)) in gnu.sparse.iter_mut().chain(extension.sparse_mut()).zip(SPARSE_OFFSETS).enumerate() {
+        slot.set_offset(offset);
+        let length = if index + 1 == SPARSE_OFFSETS.len() { 0 } else { 512 };
+        slot.set_length(length);
+    }
     header.set_cksum();
-    builder.append_data(&mut header, "GNUSparseFile.0/sparse", &b"hi"[..]).unwrap();
-    let mut archive = open(builder.into_inner().unwrap(), Format::Tar, Compression::Plain).unwrap();
-    assert_eq!(list(&mut archive).unwrap().entries[0].kind, EntryKind::Other);
+    let mut data = header.as_bytes().to_vec();
+    data.extend_from_slice(extension.as_bytes());
+    data.extend_from_slice(&SPARSE_DATA);
+    data.extend(tar_with(&[(b"after.txt", b"tail")]));
+    data
+}
+
+fn pax_sparse_v1_with_a_following_member() -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    let logical = SPARSE_LOGICAL.to_string();
+    builder.append_pax_extensions([
+        ("GNU.sparse.major", b"1".as_slice()),
+        ("GNU.sparse.minor", b"0".as_slice()),
+        ("GNU.sparse.name", b"disk.img".as_slice()),
+        ("GNU.sparse.realsize", logical.as_bytes()),
+    ]).unwrap();
+    // An otherwise tiny file can have enough valid spans for a two-block map.
+    let mut map = b"65\n".to_vec();
+    for index in 0..64 {
+        writeln!(map, "{}\n512", index * 1024).unwrap();
+    }
+    writeln!(map, "{SPARSE_LOGICAL}\n0").unwrap();
+    assert!(map.len() > 512);
+    map.resize(map.len().next_multiple_of(512), 0);
+    map.resize(map.len() + 64 * 512, b'x');
+    let mut header = tar::Header::new_ustar();
+    header.set_size(map.len() as u64);
+    header.set_mode(0o644);
+    builder.append_data(&mut header, "./GNUSparseFile.1/disk.img", &map[..]).unwrap();
+
+    let mut following = tar::Header::new_ustar();
+    following.set_size(4);
+    following.set_mode(0o644);
+    builder.append_data(&mut following, "after.txt", &b"tail"[..]).unwrap();
+    builder.into_inner().unwrap()
+}
+
+#[test]
+fn tar_inventory_lists_sparse_sizes_without_expanding_holes_or_hiding_following_members() {
+    for bytes in [old_gnu_sparse_with_a_following_member(), pax_sparse_v1_with_a_following_member()] {
+        let limits = Limits { total_output: bytes.len() as u64, entry_output: SPARSE_LOGICAL, ..Limits::default() };
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        let sparse = archive.next_meta().unwrap().unwrap();
+        assert_eq!(sparse.name, b"disk.img");
+        assert_eq!(sparse.kind, EntryKind::File);
+        assert_eq!(sparse.size, Some(SPARSE_LOGICAL));
+        let following = archive.next_meta().unwrap().unwrap();
+        assert_eq!(following.name, b"after.txt");
+        assert_eq!(following.size, Some(4));
+        assert!(archive.next_meta().unwrap().is_none());
+        let completion = archive.finish(false).unwrap();
+        assert!(completion.contains(Completion::STRUCTURE_COMPLETE));
+        assert!(completion.contains(Completion::OUTER_COMPLETE));
+        assert!(!completion.contains(Completion::PAYLOAD_CONSUMED));
+        assert_eq!(budget.total_output(), bytes.len() as u64, "inventory reads only the stored archive");
+
+        let limits = Limits { entry_output: SPARSE_LOGICAL - 1, ..limits };
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes), Format::Tar, Compression::Plain, budget).unwrap();
+        assert_eq!(archive.next_meta().err().unwrap().kind(), ErrorKind::Limit);
+    }
+}
+
+#[test]
+fn tar_sparse_payload_is_refused_only_when_selected_or_read() {
+    for (variant, offset, bytes) in [
+        ("old GNU sparse", 0, old_gnu_sparse_with_a_following_member()),
+        ("GNU sparse PAX 1.0", 1024, pax_sparse_v1_with_a_following_member()),
+    ] {
+        // Stored bytes fit, but materializing the logical sparse file would
+        // exceed this entry limit. Skipping it must not consume its holes.
+        let limits = Limits { entry_output: bytes.len() as u64, ..Limits::default() };
+        assert!(limits.entry_output < SPARSE_LOGICAL);
+
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget).unwrap();
+        let mut sparse = archive.next_entry().unwrap().unwrap();
+        let mut buffer = [0xa5; 16];
+        let error = ErrorKind::Unsupported;
+        let refusal = xsh_archive::Error::from_read(&sparse.read(&mut buffer).unwrap_err());
+        assert_eq!(refusal.kind(), error);
+        assert!(refusal.message().contains(variant), "{refusal}");
+        assert_eq!(refusal.entry(), Some(b"disk.img".as_slice()));
+        assert_eq!(refusal.offset(), Some(offset));
+        assert_eq!(buffer, [0xa5; 16], "stored data must not escape the refused reader");
+        drop(sparse);
+
+        let mut after = archive.next_entry().unwrap().unwrap();
+        assert_eq!(after.meta().name, b"after.txt");
+        let mut tail = Vec::new();
+        after.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, b"tail");
+        drop(after);
+        assert!(archive.next_entry().unwrap().is_none());
+
+        let temp = tempfile::tempdir().unwrap();
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes.clone()), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        let target = temp.path().join("following");
+        let policy = xsh_archive::Policy { members: vec![b"after.txt".to_vec()], ..xsh_archive::Policy::default() };
+        let report = xsh_archive::extract(&mut archive, &target, &policy, &budget).unwrap();
+        assert_eq!((report.entries, report.files, report.bytes), (1, 1, 4));
+        assert_eq!(std::fs::read(target.join("after.txt")).unwrap(), b"tail");
+        assert!(!target.join("disk.img").exists());
+
+        let budget = Budget::uncancelable(limits);
+        let mut archive = Archive::open(Source::from_bytes(bytes), Format::Tar, Compression::Plain, budget.clone()).unwrap();
+        let target = temp.path().join("selected");
+        let policy = xsh_archive::Policy { members: vec![b"disk.img".to_vec()], ..xsh_archive::Policy::default() };
+        let refusal = xsh_archive::extract(&mut archive, &target, &policy, &budget).err().unwrap();
+        assert_eq!(refusal.kind(), error);
+        assert!(refusal.message().contains(variant), "{refusal}");
+        assert_eq!(refusal.entry(), Some(b"disk.img".as_slice()));
+        assert_eq!(refusal.offset(), Some(offset));
+        assert!(!target.exists(), "an unsupported sparse member must not publish an extraction");
+    }
 }
 
 #[test]

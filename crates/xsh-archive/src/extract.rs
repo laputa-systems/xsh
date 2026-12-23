@@ -1,6 +1,6 @@
 use crate::archive::Archive;
 use crate::budget::Budget;
-use crate::cursor::Completion;
+use crate::cursor::{Completion, Entry};
 use crate::entry::{EntryKind, EntryMeta};
 use crate::error::{Error, ErrorKind, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -486,7 +486,7 @@ impl State<'_> {
                 .any(|filter| components.starts_with(filter))
     }
 
-    fn apply(&mut self, meta: &EntryMeta, body: &mut impl Read, budget: &Arc<Budget>) -> Result<()> {
+    fn apply(&mut self, meta: &EntryMeta, entry: &mut Entry<'_>, budget: &Arc<Budget>) -> Result<()> {
         let full = normalize(&meta.name)?;
         if !self.selected(&full) {
             return Ok(());
@@ -494,11 +494,12 @@ impl State<'_> {
         if full.len() <= self.policy.strip_components {
             return Ok(());
         }
+        entry.require_payload()?;
         let components: Components = full[self.policy.strip_components..].to_vec();
         self.entries += 1;
         match meta.kind {
             EntryKind::Directory => self.directory(meta, &components),
-            EntryKind::File => self.file(meta, &components, body, budget),
+            EntryKind::File => self.file(meta, &components, entry, budget),
             EntryKind::Symlink => self.symlink(meta, &components),
             EntryKind::Hardlink => self.hardlink(meta, &components),
             EntryKind::Fifo | EntryKind::CharDevice | EntryKind::BlockDevice => {
