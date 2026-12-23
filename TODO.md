@@ -211,6 +211,15 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-571 · P2 · Counted coverage must preserve old readers and proc hit counts
+
+- **Area:** Dev tooling, coverage
+- **Where:** `src/runtime/eval.rs`, `src/runner.rs`, `crates/xsht/src/cli/coverage.rs`, native coverage driver
+- **Problem:** The merged #1228 count accumulator fixes the original unbounded per-call event retention for its measured workload, but source review of 8938f387 shows an unnegotiated counted wire format and proc collectors still increment by one. A real old XSHT reader previously counted one instead of three observations from an unnegotiated counted row. Expanded public trace plus coverage must also retain its per-event ordering and payload. The original performance improvement is not grounds to retire the compatibility/coverage contract. See [#1198](https://github.com/laputa-systems/xsh/issues/1198) and exact-green [#1222](https://github.com/laputa-systems/xsh/pull/1222).
+- **Recommendation:** Retain the merged aggregation and select counted mode only for an explicitly negotiated matching coverage sink; otherwise emit expanded events. Count both proc paths and API events accurately, preserving nested/worker behavior, exact coverage JSON and public expanded tracing. Require old/new and new/new reader/writer pairs, matching and stale capability-directory controls, repeated proc hits, and actual matched optimized memory receipts before retirement.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-572 · P3 · `xsht check` still lowers a shared module once for every root that imports it
 
 - **Area:** Dev tooling, performance
