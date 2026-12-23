@@ -66,7 +66,7 @@ proc check(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, tim
   if code in ["drift", "tool", "tokens", "wall", "missing"] {
     fail "unattested program reached the checker"
   }
-  Ok(if code == "repair" { execution(2, "public diagnostic") } else { execution(0, "") })
+  Ok(if code.starts_with("repair") { execution(2, "public diagnostic") } else { execution(0, "") })
 }
 
 proc run_stub(
@@ -98,7 +98,7 @@ proc run_stub(
 }
 
 proc play(cell: trial.Cell, replies: List[Str]) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
-  let engine = evaluate.Engine(check:, variant: run_stub)
+  let engine = evaluate.Engine(check:, repair: null, variant: run_stub)
   let record = trial.run_with(cell, .Replay(replies), replies[0] != "missing", scripted, engine)?
   let dir = trial.trial_directory(cell.out, TASK, cell.condition.name, cell.sample)
   guard let saved = trial.load(fp"{dir}/trial.json")? else {
@@ -178,22 +178,47 @@ test drift_foreign_content_budget_breaches_and_missing_live_tokens_never_reach_t
   }?
 }
 
-proc check_and_fix(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
-  let _ = tools
-  if program_text(arm, program)? == "repair" {
-    fp"{program}/main.xsh".write("fixed\n")
+proc repair_stub(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  let _ = toolchain
+  match program_text("xsh", program)? {
+    "repair" => {
+      fp"{program}/main.xsh".write("fixed\n")
+      Ok(execution(0, ""))
+    }
+    "repair in part" => {
+      fp"{program}/main.xsh".write("repair\n")
+      Ok(execution(2, "public diagnostic"))
+    }
+    "repair crash" => Ok(execution(4, "disk full"))
+    "repair late" => Ok({...execution(0, ""), exit: null, timed_out: true})
+    else => Ok(execution(2, "public diagnostic"))
   }
-  Ok(execution(0, ""))
 }
 
-test a_repaired_program_is_the_one_recorded_and_the_submission_is_kept { |ctx|
+test a_repaired_program_is_the_one_judged_and_the_submission_is_kept { |ctx|
   tempdir root {
+    let engine = evaluate.Engine(check:, repair: repair_stub, variant: run_stub)
     let cell = prepared(ctx.file.parent().parent(), root, .XshLuna)?
-    let record = trial.run_with(cell, .Replay(["repair"]), true, scripted, evaluate.Engine(check: check_and_fix, variant: run_stub))?
+    let record = trial.run_with(cell, .Replay(["repair in part", "repair hopeless", "repair"]), true, scripted, engine)?
     let dir = trial.trial_directory(cell.out, TASK, .XshLuna, 0)
-    assert (record.attempts |> map .status) == ["correct"]
-    assert record.attempts[0].code_file == "code-0.repaired.xsh"
-    assert fp"{dir}/code-0.repaired.xsh".read_text()? == "fixed\n"
-    assert fp"{dir}/code-0.xsh".read_text()? == "repair\n"
+    assert (record.attempts |> map .status) == ["rejected", "rejected", "correct"]
+    assert [attempt.code_file ?? "" for attempt in record.attempts] == ["code-0.repaired.xsh", "code-1.xsh", "code-2.repaired.xsh"]
+    assert fp"{dir}/code-2.repaired.xsh".read_text()? == "fixed\n"
+    assert fp"{dir}/code-2.xsh".read_text()? == "repair\n"
+    assert "public diagnostic" in fp"{dir}/attempt-2/submitted-check.json".read_text()?
+    assert !fp"{dir}/attempt-1/submitted-check.json".exists()?
+  }?
+}
+
+test a_failed_repair_is_not_the_authors_rejection { |ctx|
+  tempdir root {
+    let engine = evaluate.Engine(check:, repair: repair_stub, variant: run_stub)
+    for {code, detail} in [{code: "repair crash", detail: "exited 4: disk full"}, {code: "repair late", detail: "timed out: "}] {
+      let cell = prepared(ctx.file.parent().parent(), fp"{root}/{code}", .XshLuna)?
+      let record = trial.run_with(cell, .Replay([code]), true, scripted, engine)?
+      assert record.state != .Done
+      assert record.attempts[0].status == "infra-error"
+      assert record.attempts[0].detail == f"xsht lint --fix {detail}"
+    }
   }?
 }

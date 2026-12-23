@@ -17,7 +17,7 @@ const OUTPUT_LIMIT = 200000
 const STARTED_AT = "{{.State.StartedAt}}"
 
 ## Docker could not start a container, or the fixture service did not come up.
-export error BoundaryError = Unstarted | ServiceDown
+export error BoundaryError = Unstarted | ServiceDown | RepairFailed
 
 ## One container run as boundary.Execution records it; exit is null when it timed out.
 export type Execution = {command: List[Str], exit: Int?, stdout: Str, stderr: Str, seconds: Float, timed_out: Bool}

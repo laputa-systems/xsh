@@ -19,10 +19,26 @@ pure record(attempts: List[luna.Attempt]) -> luna.TrialRecord {
 }
 
 test a_toolchain_that_lacks_an_exact_repair_is_named {
-  let listing = [f"{code} warning fixable" for code in config.EXACT_REPAIRS].join("\n") + "\n\n"
-  assert guide_trials.missing_repairs(listing) == []
-  assert guide_trials.missing_repairs(listing.replace("parse.not-prefix ", with: "parse.not-prefixed ")) == ["parse.not-prefix"]
-  assert guide_trials.missing_repairs("") == config.EXACT_REPAIRS
+  let listing = [f"{json.encode({code: code, summary: "what it does"})?}\n" for code in config.EXACT_REPAIRS].join("")
+  assert guide_trials.missing_repairs(listing)? == []
+  assert guide_trials.missing_repairs(listing.replace("parse.not-prefix\"", with: "parse.not-prefixed\""))? == ["parse.not-prefix"]
+  assert guide_trials.missing_repairs("")? == config.EXACT_REPAIRS
+}
+
+test a_run_directory_keeps_to_the_inputs_it_started_with {
+  tempdir root {
+    let out = fp"{root}/run"
+    guide_trials.pin_inputs(out, "first\n")
+    guide_trials.pin_inputs(out, "first\n")
+    let other = guide_trials.pin_inputs(out, "second\n")
+    assert other is Err(_)
+    assert fp"{out}/inputs.json".read_text()? == "first\n"
+    fp"{out}/inputs.json".remove()
+    fp"{out}/lessons".mkdir()
+    let lost = guide_trials.pin_inputs(out, "first\n")
+    assert lost is Err(_)
+    assert !fp"{out}/inputs.json".exists()?
+  }?
 }
 
 test each_guide_goes_first_on_half_of_the_tasks_and_samples {
