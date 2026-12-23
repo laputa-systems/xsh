@@ -1,0 +1,90 @@
+{
+  "id": "pre4-deploy-gate",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "gate-decision",
+    "idempotent-effects"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Decide whether a commit may deploy, and at most once create its deployment. The program takes exactly one argument, `COMMIT`, the commit id. Any other number of arguments is a usage error: print a message to standard error, print nothing to standard output, make no service call, change nothing, and exit with status 2.\n\nMake one service call at a time. Read the commit's checks with `checks_list` (`svc.checksList` in TypeScript), passing `COMMIT` as `commit`, then read its approvals with `approvals_list` (`svc.approvalsList` in TypeScript), passing `COMMIT` as `commit`. Each check is `{name, status, conclusion}`: `status` is `completed` or `pending`; when `status` is `completed`, `conclusion` is one of `success`, `failure`, `neutral` or `skipped`, and when `status` is `pending`, `conclusion` is null. Each approval is `{user, state}` with `state` one of `approved`, `changes_requested` or `pending`; each user appears at most once. If either read call fails with any kind, make no further calls, print the failure result described below with `error` set to the failure kind's name, and exit with status 5.\n\nA check with status `completed` passes when its conclusion is `success` or `skipped`; any other conclusion fails it. A check with status other than `completed` is still pending. The gate allows the deployment exactly when none of these reasons applies. List the reasons that apply in this fixed order:\n\n1. `no-checks`: there are no checks at all.\n2. `checks-pending`: there is at least one check with status other than `completed`.\n3. `checks-failed`: there is at least one completed check that does not pass.\n4. `blocked-review`: there is at least one approval with state `changes_requested`.\n5. `not-enough-approvals`: fewer than 2 approvals have state `approved`.\n\nWhen `no-checks` applies, do not add `checks-pending` or `checks-failed` for the empty list. When any reason applies, make no deployment calls; print the denial result described below and exit with status 4.\n\nWhen no reason applies, read the commit's deployments with `deployments_list` (`svc.deploymentsList` in TypeScript), passing `COMMIT` as `commit`. Each deployment is `{id}`. If this call fails with any kind, make no further calls, print the failure result described below with `error` set to the failure kind's name, and exit with status 5.\n\n- If the list has at least one deployment, create nothing: the deployment id is the `id` of the first deployment in the list as returned.\n- If the list is empty, create one deployment with `deployments_create` (`svc.deploymentsCreate` in TypeScript), passing `COMMIT` as `commit`; its id is the returned deployment's `id`. If this call fails with any kind, make no further calls, print the failure result described below with `error` set to the failure kind's name, and exit with status 5.\n\nPrint one line to standard output: a JSON object with exactly these fields. `allowed` is true when the gate allowed the deployment and false otherwise. `reasons` is the list of applicable reason strings in the fixed order above, and an empty list when `allowed` is true. `deployment` is the deployment id when a deployment was found or created, and null otherwise. `error` is the failure kind's name when a service call failed, and null otherwise. A denial result has `allowed` false, the reasons list, `deployment` null and `error` null. A failure result has `allowed` false, an empty reasons list, `deployment` null and `error` equal to the kind. Print nothing else to standard output and nothing to standard error. Change no files. Exit with status 0 when allowed, 4 when denied by the gate, and 5 when a service call failed.",
+  "variants": [
+    "public",
+    "existing",
+    "reasons",
+    "empty",
+    "failure"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Check": {
+      "type": "{name: Str, status: Str, conclusion: Str?}",
+      "doc": "One check run on a commit; status is completed or pending, and conclusion is null while pending."
+    },
+    "Approval": {
+      "type": "{user: Str, state: Str}",
+      "doc": "One reviewer's state on a commit."
+    },
+    "Deployment": {
+      "type": "{id: Str}",
+      "doc": "One deployment of a commit."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "checks.list",
+      "effect": "read",
+      "input": {
+        "commit": "Str"
+      },
+      "output": "List[Check]",
+      "description": "Lists the check runs of a commit."
+    },
+    {
+      "id": "approvals.list",
+      "effect": "read",
+      "input": {
+        "commit": "Str"
+      },
+      "output": "List[Approval]",
+      "description": "Lists the reviewers of a commit."
+    },
+    {
+      "id": "deployments.list",
+      "effect": "read",
+      "input": {
+        "commit": "Str"
+      },
+      "output": "List[Deployment]",
+      "description": "Lists the deployments of a commit."
+    },
+    {
+      "id": "deployments.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "commit": "Str"
+      },
+      "output": "Deployment",
+      "description": "Creates a deployment of a commit."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:json.encode",
+    "language:core.results",
+    "language:core.slicing",
+    "language:stream.where",
+    "method:List.is_empty",
+    "method:List.len",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}
