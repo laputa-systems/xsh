@@ -220,15 +220,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-571 · P2 · Counted coverage must preserve old readers and proc hit counts
-
-- **Area:** Dev tooling, coverage
-- **Where:** `src/runtime/eval.rs`, `src/runner.rs`, `crates/xsht/src/cli/coverage.rs`, native coverage driver
-- **Problem:** #1228 removed unbounded per-call event retention on the measured workload. #1242, integrated by #1241, limits counted events to an explicitly negotiated coverage sink, keeps expanded public traces, and preserves repeated procedure and method hit counts. The [exact integration tests](https://github.com/laputa-systems/xsh/actions/runs/51246377296) passed on ordinary and forced-frame routes, including absent, stale and matching capability controls and expanded tracing with coverage. Released mixed-version compatibility and matched optimized performance are still unqualified. See [#1198](https://github.com/laputa-systems/xsh/issues/1198).
-- **Recommendation:** Verify checksum-pinned installed XSH and XSHT in all four old/new writer-reader combinations, comparing exact coverage JSON, repeated proc hits and ordered expanded tracing. Record matched optimized peak RSS and CPU on the original aggregation workload before retirement.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-579 · P2 · A narrowed proc field still fails to load at top level and through an optional record
 
 - **Area:** Lowering
