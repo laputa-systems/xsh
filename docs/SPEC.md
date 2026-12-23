@@ -68,8 +68,8 @@ Builtin type and constructor names:
 
 ```text
 Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsLock FsRoot
-FsTree HttpStream Int List Map Module NetJob Null Ok Path ProcessError
-ProcessHandle Proc Pure Record Regex RelPath Result SqliteDb SshSession Status
+FsTree HttpStream Int List Map Module NetJob NonEmpty Null Ok Path ProcessError
+ProcessHandle Proc Pure Record Regex RelPath Result Set SqliteDb SshSession Status
 Str Stream TcpConnection TcpListener UInt UdpSocket Union Unit
 ```
 
@@ -88,12 +88,9 @@ takes precedence wherever the name resolves, so the declaration could never
 be named. The builtin names in section 2.3 are reserved the same way, except
 `List`, `Stream`, `Union`, `Ok` and `Err`.
 
-The library's record types, such as `User`, `Group` and `FsEntry`, are not
-reserved. A `type` declaration with such a name replaces it in that file or
-module, and other files keep the library's meaning. Records are compared by
-their fields, so a library function still accepts and returns its own record
-type there. An `error` declaration or an enum constructor may not take one of
-these names.
+A `type` declaration may take the name of a library record such as `User`, and
+replaces it in that file or module (`tests/xsh/checker-boundaries.xsh`); an
+`error` declaration or an enum constructor may not.
 
 Record destructuring may bind fields named like modules, because standard
 records commonly have fields such as `path`.
