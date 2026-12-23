@@ -251,7 +251,7 @@ test test_fix_groups_a_bool_fallback_beside_and_or_or { |ctx|
 test test_a_fallback_with_two_readings_gets_no_edit { |ctx|
   let dir = test.temp_dir(ctx, name: "unclear-fallback")?
   let file = fp"{dir}/flags.xsh"
-  let head = "let flag: Bool? = true\nlet count: Int? = 3\nlet ready = false\nlet other = true\n"
+  let head = "let flag: Bool? = true\nlet count: Int? = 3\nlet size = 3\nlet ready = false\nlet other = true\n"
   for mixed in [
     "flag ?? other and ready",
     "flag ?? other or ready",
@@ -260,6 +260,7 @@ test test_a_fallback_with_two_readings_gets_no_edit { |ctx|
     "!flag ?? false and ready",
     "flag ?? count == 3 and ready",
     "count ?? other > 2 and ready",
+    "count ?? size > 2 and size < 4",
   ] {
     let source = f"{head}print ({mixed})\n"
     let fixed = fixed_by(file, "exact", source)?
