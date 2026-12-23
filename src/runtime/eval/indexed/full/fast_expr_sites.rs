@@ -210,7 +210,7 @@ impl FullExecution<'_> {
                 child(key.raw())?;
                 false
             }
-            ExprView::ResultFallback { left, right } => {
+            ExprView::ResultFallback { left, right } if self.store().wrapper_site(self.owner, instruction).ok()?.is_none() => {
                 child(left.raw())?;
                 child(right.raw())?;
                 false
