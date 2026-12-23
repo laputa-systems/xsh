@@ -578,3 +578,18 @@ test test_within_ends_a_blocked_tls_accept { |ctx|
   assert outcome is Err(_)
   assert pair.client.recv(64, timeout: 5s)? == b""
 }
+
+test test_a_worker_is_told_that_a_captured_socket_is_not_its_own {
+  let listener = net.listen("127.0.0.1", 0)?
+  let client = net.connect("127.0.0.1", listener.port)?
+  let server = listener.accept()?
+  let told = [1, 2] |> par-map(jobs: 2) { |_n|
+    if let Err(problem) = client.send(b"hi") { problem.message } else { "sent" }
+  } |> collect()
+  for message in told {
+    assert "belongs to the worker or script that opened it" in message, message
+  }
+
+  client.send(b"hi")?
+  assert server.recv(16)? == b"hi"
+}
