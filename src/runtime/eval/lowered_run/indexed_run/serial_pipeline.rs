@@ -3316,7 +3316,9 @@ impl IndexedSerialPipeline {
 
         let span = self.span;
         while !self.stopped && self.emitted < self.limit {
-            if self.pending.is_empty() {
+            let (stage_index, value) = if let Some(entry) = self.pending.pop() {
+                entry
+            } else {
                 if self.source_index & 1023 == 1023 {
                     evaluator.stage_checkpoint(span)?;
                 }
@@ -3328,10 +3330,9 @@ impl IndexedSerialPipeline {
                 else {
                     return Ok(IndexedSerialStep::Item(None));
                 };
-                self.pending.push((0, item));
                 self.source_index += 1;
-            }
-            let (stage_index, value) = self.pending.pop().expect("pending pipeline item");
+                (0, item)
+            };
             if stage_index >= self.stages.len() {
                 if stage_index == POLL_MARK {
                     evaluator.stage_checkpoint(span)?;
