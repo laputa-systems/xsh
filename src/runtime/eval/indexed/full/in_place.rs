@@ -153,6 +153,8 @@ pub(in crate::runtime::eval) enum CallStore {
     Let,
     Assign,
     AssignInt,
+    /// Returns the value from the function; `slot` and `op` are unused.
+    Return,
 }
 
 /// A statement of an admitted block, derived by the verifier so the driver
@@ -180,10 +182,10 @@ pub(in crate::runtime::eval) enum ImmediateRow {
     /// block, which the driver resumes at the next row once the statement
     /// completes.
     Frames,
-    /// A `let` or assignment of a call: the driver tries the frame route's
+    /// A `let`, assignment or `return` of a call or a tree of operands: the driver tries the frame route's
     /// in-place evaluation of the statement and hands it to frames like a
     /// `Frames` row when that evaluation is pending. `span` is absent for a
-    /// `let`, which evaluates at the call.
+    /// `let` or `return`, which evaluates at the call.
     Call { store: CallStore, slot: u32, op: AssignOp, value: u32, span: Option<Span> },
 }
 

@@ -3735,6 +3735,8 @@ impl FullProgram {
                         blocks.extend(execution.immediate_arm_bodies(arms, count));
                         if fallback != IR_NONE { blocks.push(fallback); }
                     }
+                    ImmediateRow::Call { store: in_place::CallStore::Let, value, .. } if execution.stands_alone(value) => {}
+                    ImmediateRow::Call { store: in_place::CallStore::Return, value, .. } if execution.stands_alone(value) => break,
                     ImmediateRow::Break | ImmediateRow::Continue | ImmediateRow::Frames | ImmediateRow::Call { .. } => return Ok(None),
                 }
                 row += 1;
@@ -9798,7 +9800,8 @@ impl<'a> FullDecoder<'a> {
         use in_place::{CallStore, ImmediateArm, ImmediateBranch, ImmediateRow};
         let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
         let may_call = |value: u32| {
-            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall | FullTag::ExprBinary | FullTag::ExprField))
+            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall | FullTag::ExprBinary | FullTag::ExprField
+                | FullTag::ExprModuleCall | FullTag::ExprRecord | FullTag::ExprCheckedValue))
         };
         let call = |store: CallStore, target: usize, op: AssignOp, value: u32, span: Option<Span>| -> Result<ImmediateRow, IrVerifyError> {
             Ok(ImmediateRow::Call { store, slot: slot(target)?, op, value, span })
@@ -9913,7 +9916,12 @@ impl<'a> FullDecoder<'a> {
                         tag: tag == FullTag::StmtTagMatch, value: self.immediate_operand(value.raw())?, arms: 0, count: 0, fallback, span,
                     }
                 }
-                schema::StmtView::Return { value } => ImmediateRow::Return { value: self.immediate_operand(value.raw())? },
+                schema::StmtView::Return { value } => {
+                    if may_call(value.raw()) || matches!(self.store.tags.get(value.raw() as usize), Some(FullTag::ExprOk | FullTag::ExprErr | FullTag::ExprTry)) {
+                        fallback = Some(call(CallStore::Return, 0, AssignOp::Set, value.raw(), None)?);
+                    }
+                    ImmediateRow::Return { value: self.immediate_operand(value.raw())? }
+                }
                 _ => unreachable!("immediate statement tag and generated view disagree"),
                 }
             }

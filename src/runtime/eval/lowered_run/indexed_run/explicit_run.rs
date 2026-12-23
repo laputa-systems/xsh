@@ -4933,6 +4933,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     super::CheckedValueOutcome::Propagate(_) => unreachable!("a ground check returns its value or raises"),
                 }
             }
+            FullTag::ExprOk | FullTag::ExprErr => {
+                let view = ExprView::decode(&execution, tag, payload)
+                    .map_err(|error| indexed_error(error, span))?;
+                let (ExprView::Ok(value) | ExprView::Err { value, .. }) = &view else {
+                    unreachable!("a Result constructor tag has its view")
+                };
+                let value = match self.eval_inline_child(index, value.raw(), span)? {
+                    InlineOperand::Value(value) => value,
+                    InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline Result payload"),
+                };
+                Ok(InlineOperand::Value(match view {
+                    ExprView::Ok(_) => super::super::lowered_result_ok(value),
+                    _ => super::lowered_err_with_cause(value.into_value(), None, span)?,
+                }))
+            }
             FullTag::ExprStrByteLen => {
                 let ExprView::StrByteLen { receiver, span: value_span } =
                     ExprView::decode(&execution, tag, payload)
@@ -6405,6 +6421,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.hand_off = rows;
         self.hand_off.clear();
         match self.pending_call.take() {
+            Some(call) if call.store == CallStore::Return => {
+                let span = self.calls[index].call_span;
+                let next = FrameContinuation::Return {
+                    transfers_resource: self.calls[index].execution.transfers_resource(statement),
+                    application: self.calls[index].execution.program().application_return(statement, &self.calls[index].applications)
+                        .map_err(|error| indexed_error(error, span))?,
+                };
+                self.push_expr(index, call.value, span, next);
+                Ok(())
+            }
             Some(call) => self.push_call_operand(index, call),
             None => self.eval_statement(index, statement),
         }
@@ -6424,6 +6450,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.start_operand(index, value, call.span, call.assignment(singleton))
             }
             CallStore::AssignInt => self.start_operand(index, call.value, call.span, call.assignment(false)),
+            CallStore::Return => unreachable!("a hand-off starts its return itself"),
         }
     }
 
@@ -6658,6 +6685,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 ImmediateRow::Frames => return self.stop_at_frames_row(index, row - 1, entry),
                 ImmediateRow::Call { store, slot, op, value, span } => {
                     let call = PendingCall { store, slot: slot as usize, op, value, span: span.unwrap_or(call_span) };
+                    if store == CallStore::Return {
+                        return match self.run_returned_tree(index, row - 1, call)? {
+                            SlotStore::Pending => self.stop_at_frames_row(index, row - 1, entry),
+                            SlotStore::Stored | SlotStore::Escaped => Ok(BlockRun::Left),
+                        };
+                    }
                     match self.run_call_row(index, call)? {
                         SlotStore::Stored => {}
                         SlotStore::Escaped => return Ok(BlockRun::Left),
@@ -6682,6 +6715,31 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let transfers = self.calls[index].execution.transfers_resource(instruction);
         self.complete_return(index, value, transfers, application)
+    }
+
+    /// The driver's `return` of a tree of operands. A leaf body has ruled out
+    /// every reason to leave the tree to frames.
+    #[inline(never)]
+    fn run_returned_tree(&mut self, index: usize, row: u32, call: PendingCall) -> Result<SlotStore, RuntimeError> {
+        let evaluated = if self.leaf.is_some() {
+            self.eval_inline_child(index, call.value, call.span)?
+        } else {
+            self.try_eval_fast_value(index, call.value, call.span)?
+        };
+        let value = match evaluated {
+            InlineOperand::Value(value) => value,
+            InlineOperand::Escaped => return Ok(SlotStore::Escaped),
+            InlineOperand::Pending => {
+                self.pending_call = Some(call);
+                return Ok(SlotStore::Pending);
+            }
+        };
+        let instruction = self.calls[index].execution.immediate_statement(row);
+        let application = self.calls[index].execution.program().application_return(instruction, &self.calls[index].applications)
+            .map_err(|error| indexed_error(error, call.span))?;
+        let transfers = self.calls[index].execution.transfers_resource(instruction);
+        self.complete_return(index, value, transfers, application)?;
+        Ok(SlotStore::Stored)
     }
 
     /// A nested block handed a statement off: the enclosing block resumes
@@ -6713,7 +6771,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 InlineOperand::Escaped => SlotStore::Escaped,
                 InlineOperand::Pending => SlotStore::Pending,
             },
-            CallStore::Let => match self.try_eval_fast_value(index, value, span)? {
+            CallStore::Return => unreachable!("a return leaves the block"),
+            CallStore::Let => match if self.leaf.is_some() {
+                self.eval_inline_child(index, value, span)?
+            } else {
+                self.try_eval_fast_value(index, value, span)?
+            } {
                 InlineOperand::Value(evaluated) => {
                     self.calls[index].slots[slot] = evaluated;
                     self.declare_slot(index, slot);
@@ -6734,7 +6797,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         self.calls[index].slots[slot] = evaluated;
                         self.declare_slot(index, slot);
                     }
-                    CallStore::Assign | CallStore::AssignInt => self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?,
+                    CallStore::Assign | CallStore::AssignInt | CallStore::Return => self.apply_fast_slot_assignment(index, slot, op, evaluated, false, span)?,
                 }
                 Ok(SlotStore::Stored)
             }
@@ -16216,6 +16279,13 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
             proc hook(m: Map[Int]) -> Result[Int] { Ok(m.len()) }\n\
             proc word(m: Map[Int], text: Str) -> Result[Str] { Ok(f\"{text.parse_int()? + m.len()}\") }\n\
             pure unsigned(m: Map[Int], n: Int) -> UInt { n as UInt }\n\
+            pure guarded(n: Int) -> Result[Int] {\n  if n < 0 { return Err(error.failure(f\"below {n}\")) }\n  Ok(n * 2)\n}\n\
+            pure judged(n: Int) -> Result[Int] { if n < 0 { Err(error.failure(\"below\")) } else { Ok(n) } }\n\
+            pure word_at(data: Bytes, at: Int) -> Result[Int] {\n  let low = bytes.unpack_le(data, 1, offset: at)?\n  Ok(low + bytes.unpack_le(data, 1, offset: at + 1)? * 256)\n}\n\
+            pure raw_at(data: Bytes, at: Int) -> Result[Int] { bytes.unpack_le(data, 1, at) }\n\
+            pure counted(n: Int) -> Result[Int] {\n  if n == 0 { return Ok(0) }\n  Ok(counted(n - 1)? + 1)\n}\n\
+            pure even(n: Int) -> Result[Int] {\n  return Ok(1) when n == 0\n  odd(n - 1)\n}\n\
+            pure odd(n: Int) -> Result[Int] {\n  return Ok(0) when n == 0\n  even(n - 1)\n}\n\
             proc through(m: Map[Int], text: Str) -> Result[Int] {\n  let n = read(m, text)?\n  var sum = 0\n  for i in range(3) {\n    if i > 0 { sum += sized(m) } else { let first = read(m, text)?\n      sum += first }\n  }\n  Ok(sum + n)\n}\n";
         crate::runtime::eval::run_eval(|| {
             for body in [
@@ -16243,6 +16313,15 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 r#"match through(m, "5") { Ok(n) => f"{n}", Err(e) => e.message }"#,
                 r#"match through(m, "five") { Ok(n) => f"{n}", Err(e) => e.message }"#,
                 r#"let n = through(m, "five")?; f"{n}""#,
+                r#"f"{guarded(3)? + judged(4)?}""#,
+                r#"f"{guarded(0 - 3)?}""#,
+                r#"let n = judged(0 - 3)?; f"{n}""#,
+                r#"match guarded(0 - 3) { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"f"{word_at(b"abc", 1)?} {raw_at(b"abc", 2)?}""#,
+                r#"let n = word_at(b"abc", 2)?; f"{n}""#,
+                r#"let n = raw_at(b"abc", 9)?; f"{n}""#,
+                r#"match word_at(b"abc", 2) { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"f"{counted(5)?} {even(7)?} {odd(7)?}""#,
                 r#"let h = Hook(run: hook); let held = hook; f"{h.run(m)? + held(m)?}""#,
                 r#"let n = unsigned(m, 3); f"{n}""#,
                 r#"let n = unsigned(m, 0 - 3); f"{n}""#,
@@ -16276,6 +16355,11 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
         let (program, _) = full_program("pure flat(m: Map[Int]) -> Int {\n  let n = m.len()\n  if n > 1 { return n }\n  0\n}\n\
             pure calls(m: Map[Int]) -> Int { flat(m) }\n\
             pure loops(m: Map[Int]) -> Int {\n  var n = 0\n  for i in range(m.len()) { n += i }\n  n\n}\n\
+            pure guards(n: Int) -> Result[Int] {\n  if n < 0 { return Err(error.failure(\"below\")) }\n  Ok(n)\n}\n\
+            pure reads(data: Bytes, at: Int) -> Result[Int] {\n  let low = bytes.unpack_le(data, 1, offset: at)?\n  Ok(low + 1)\n}\n\
+            pure tail(data: Bytes) -> Result[Int] { bytes.unpack_le(data, 1) }\n\
+            pure asks(n: Int) -> Result[Int] { Ok(guards(n)? + 1) }\n\
+            pure repeats(n: Int) -> Result[Int] {\n  if n == 0 { return Ok(0) }\n  Ok(repeats(n - 1)? + 1)\n}\n\
             proc defers(m: Map[Int]) -> Int {\n  defer { print \"x\" }\n  m.len()\n}\n");
         program.symbol_owner().with_current(|| {
             for (name, kind, leaf) in [
@@ -16283,6 +16367,11 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 ("calls", CallableKind::Pure, false),
                 ("loops", CallableKind::Pure, false),
                 ("defers", CallableKind::Proc, false),
+                ("guards", CallableKind::Pure, true),
+                ("reads", CallableKind::Pure, true),
+                ("tail", CallableKind::Pure, true),
+                ("asks", CallableKind::Pure, false),
+                ("repeats", CallableKind::Pure, false),
             ] {
                 let index = program.function_view(LoweredFunctionKey::Name(Name::intern(name)), kind).unwrap().unwrap().index();
                 assert_eq!(program.leaf_row(index).is_some(), leaf, "{name}");
