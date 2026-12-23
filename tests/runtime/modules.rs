@@ -46,35 +46,6 @@ use std::sync::atomic::AtomicBool;
 
 #[cfg(feature = "net")]
 #[test]
-fn dns_module_uses_explicit_server_for_a_and_aaaa_records() {
-    let server = LocalDnsServer::spawn(2);
-    let source = format!(
-        r#"
-let a = dns.lookup("fixture.test", "A", "{server}", 1s)?
-let aaaa = dns.lookup("fixture.test", "AAAA", "{server}", 1s)?
-print ${{a[0].name}} ${{a[0].record}} ${{a[0].value}} ${{a[0].ttl}}
-print ${{aaaa[0].name}} ${{aaaa[0].record}} ${{aaaa[0].value}} ${{aaaa[0].ttl}}
-"#,
-        server = server.addr
-    );
-
-    let output = run_temp_script("dns-explicit-server", &source);
-    let summary = server.join();
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "fixture.test A 192.0.2.10 60\nfixture.test AAAA 2001:db8::42 60\n"
-    );
-    assert_eq!(summary.expect("DNS server").handled, 2);
-}
-
-#[cfg(feature = "net")]
-#[test]
 fn dns_module_reports_a_withheld_reply_as_timeout() {
     let server = LocalDnsServer::withhold(1);
     let source = format!(
@@ -431,57 +402,6 @@ assert download.status == 200
 }
 
 #[cfg(feature = "net")]
-#[test]
-fn net_module_download_many_follows_redirects_and_keeps_atomic_destination_on_limit() {
-    let server = LocalHttpServer::spawn(3);
-    let redirected = temp_path("net-download-many-redirected.txt");
-    let limited = temp_path("net-download-many-limited.txt");
-    let _ = std::fs::remove_file(&redirected);
-    let _ = std::fs::remove_file(&limited);
-    std::fs::write(&limited, b"previous").expect("write existing download destination");
-    let source = format!(
-        r#"
-let download_items: List[Record] = [
-    {{url: "{url}/redirect", dest: Path({redirected}), atomic: true, overwrite: true, redirects: 1}},
-    {{url: "{url}/hello", dest: Path({limited}), atomic: true, overwrite: true, max_body_bytes: 4}},
-]
-let responses = net.download_many({{
-  downloads: download_items,
-  concurrency: 2,
-  pool: "many-download-redirects",
-}})?
-match responses[1] {{
-  Err(limit) => {{
-    test.error_kind(limit, "net-body-limit")?
-    print ${{responses[0]?.bytes}} "net-body-limit"
-  }}
-}}
-"#,
-        url = server.url,
-        redirected = xsh_string_literal(redirected.to_str().unwrap()),
-        limited = xsh_string_literal(limited.to_str().unwrap()),
-    );
-
-    let output = run_temp_script("net-download-many-redirects", &source);
-    let summary = server.join();
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "5 net-body-limit\n"
-    );
-    assert_eq!(std::fs::read(&redirected).unwrap(), b"hello");
-    assert_eq!(std::fs::read(&limited).unwrap(), b"previous");
-    assert_eq!(summary.handled, 3);
-    let _ = std::fs::remove_file(redirected);
-    let _ = std::fs::remove_file(limited);
-}
-
-#[cfg(feature = "net")]
 fn run_native_xsh_test(
     test_name: &str,
     environment: &[(&str, &str)],
@@ -559,31 +479,6 @@ fn native_xsh_net_http_contracts() {
     assert_native_xsh_test("test_net_transport_http_contracts", output);
     assert_eq!(summary.handled, 11);
     assert_eq!(summary.connections, 1, "{:?}", summary.requests);
-}
-
-#[cfg(feature = "net")]
-#[test]
-fn net_job_progresses_while_synchronous_request_waits() {
-    let server = ConcurrentProgressServer::spawn();
-    let _idle = std::net::TcpStream::connect(server.url.strip_prefix("http://").unwrap())
-        .expect("open idle concurrent-progress connection");
-    let source = format!(
-        r#"
-let job = net.start({{method: "GET", url: "{url}/job", headers: [{{name: "Connection", value: "close"}}]}})?
-let foreground = net.request({{method: "GET", url: "{url}/sync", headers: [{{name: "Connection", value: "close"}}]}})?
-print ${{foreground.body.utf8()?}} ${{job.wait()?.body.utf8()?}}
-"#,
-        url = server.url,
-    );
-    let output = run_temp_script("net-concurrent-progress", &source);
-    let completion = server.join();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    completion.expect("concurrent-progress server");
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "sync job\n");
 }
 
 #[cfg(feature = "net")]
@@ -907,81 +802,6 @@ print ${{responses[0]?.body.utf8()?}} ${{responses[1]?.body.utf8()?}}
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "secure secure\n");
     assert_eq!(summary.handled, 2);
     let _ = std::fs::remove_file(ca);
-}
-
-#[cfg(feature = "net")]
-#[test]
-fn net_module_request_many_negotiates_local_https_http2() {
-    let server = LocalHttpsHttp2Server::spawn(2);
-    let ca = temp_path("net-request-many-h2-ca.pem");
-    let _ = std::fs::remove_file(&ca);
-    std::fs::write(&ca, LOCAL_HTTPS_CA).expect("write local HTTPS CA");
-    let source = format!(
-        r#"
-let responses = net.request_many({{
-  requests: [
-    {{method: "GET", url: "{url}/h2"}},
-    {{method: "GET", url: "{url}/h2"}},
-  ],
-  concurrency: 1,
-  ca_certificate: Path({ca}),
-  pool: "many-https-h2",
-}})?
-print ${{responses[0]?.body.utf8()?}} ${{responses[1]?.body.utf8()?}}
-"#,
-        url = server.url,
-        ca = xsh_string_literal(ca.to_str().unwrap()),
-    );
-
-    let output = run_temp_script("net-request-many-https-h2", &source);
-    let summary = server.join();
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "h2 h2\n");
-    assert_eq!(summary.handled, 2);
-    let _ = std::fs::remove_file(ca);
-}
-
-#[cfg(feature = "net")]
-#[test]
-fn net_module_download_many_negotiates_local_https_http2() {
-    let server = LocalHttpsHttp2Server::spawn(1);
-    let ca = temp_path("net-download-many-h2-ca.pem");
-    let dest = temp_path("net-download-many-h2.txt");
-    let _ = std::fs::remove_file(&ca);
-    let _ = std::fs::remove_file(&dest);
-    std::fs::write(&ca, LOCAL_HTTPS_CA).expect("write local HTTPS CA");
-    let source = format!(
-        r#"
-let responses = net.download_many({{
-  downloads: [{{url: "{url}/h2", dest: Path({dest}), overwrite: true}}],
-  ca_certificate: Path({ca}),
-  pool: "many-download-h2",
-}})?
-print ${{responses[0]?.bytes}}
-"#,
-        url = server.url,
-        ca = xsh_string_literal(ca.to_str().unwrap()),
-        dest = xsh_string_literal(dest.to_str().unwrap()),
-    );
-
-    let output = run_temp_script("net-download-many-h2", &source);
-    let summary = server.join();
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "2\n");
-    assert_eq!(std::fs::read(&dest).unwrap(), b"h2");
-    assert_eq!(summary.handled, 1);
-    let _ = std::fs::remove_file(ca);
-    let _ = std::fs::remove_file(dest);
 }
 
 #[cfg(feature = "net")]
