@@ -5689,16 +5689,17 @@ impl Evaluator {
 
     /// Whether the fast routes may run. Observation does not change the
     /// answer: each route emits the profile, trace and coverage events the
-    /// frame route emits, or declines where it cannot.
+    /// frame route emits, or declines where it cannot. Nor does a deadline, a
+    /// child, a stream or a job that is live but idle: every loop a fast route
+    /// runs takes a checkpoint after a bounded amount of work. An interruption
+    /// that is pending, or was delivered and not yet rearmed, needs the
+    /// statement checkpoints of the frame route.
     #[inline]
     pub(in crate::runtime::eval) fn scalar_fast_path_ready(&self) -> bool {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.within_deadlines.is_empty()
-            && self.process_handles.is_empty()
-            && self.live_process_streams == 0
-            && self.net_jobs.is_empty()
+            && self.within_deadlines.iter().all(|deadline| !deadline.delivered)
             && self.network_wait_depth == 0
             && !self.signal_state.hook_running
             && !self.signal_state.hook_started
