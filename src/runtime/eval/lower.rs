@@ -3630,6 +3630,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if facts.scheme().kind() == crate::sema::types::CallableKind::Proc
             && (matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::If { .. } | ArenaStmtKind::Match { .. })
                 || self.is_proc_return_completion(tail, facts))
+            || self.scheme_tail_has_diverging_control(block, facts)
         {
             let mut tail_types = BTreeMap::new();
             let body = self.lower_scheme_completion_block(block, slots, current_function, facts, &mut visited, &mut lowered_types, &mut tail_types, None)?;
@@ -3707,7 +3708,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             body.extend(self.lower_scheme_return_completion_expression(expression, slots, current_function, facts, visited, lowered_types, tail_types, ResourceTransferSite::Return(tail))?);
             return Some(body);
         }
-        if matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::Exit(_)) {
+        if matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::Exit(_))
+            || matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::While { .. } | ArenaStmtKind::Loop { .. }) && self.scheme_tail_has_diverging_control(block, facts)
+        {
             self.lower_scheme_statement(tail, slots, current_function, facts, visited, lowered_types, &mut body)?;
             return Some(body);
         }
@@ -4129,6 +4132,24 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             self.lower_scheme_pattern_condition(expression, slots, current_function, facts, visited, lowered_types)
         } else {
             self.lower_scheme_lazy_expression(expression, slots, current_function, facts, visited, lowered_types).map(|condition| (condition, Vec::new()))
+        }
+    }
+
+    /// Whether a block ends in control flow that has no value because every
+    /// path through it returns.
+    fn scheme_tail_has_diverging_control(&self, block: BlockId, facts: &SchemeBodyFacts) -> bool {
+        let Some(tail) = self.program.arena.stmt_ids(self.program.arena.block(block).statements).last() else { return false };
+        let tail = self.program.arena.core_stmt_id(tail);
+        match self.program.arena.stmt_kind(tail) {
+            ArenaStmtKind::If { branches, else_block: Some(else_block) } => !facts.tail_types().contains_key(&tail)
+                || self.scheme_tail_has_diverging_control(else_block, facts)
+                || self.program.arena.if_branches(branches).iter().any(|branch| self.scheme_tail_has_diverging_control(branch.block, facts)),
+            ArenaStmtKind::Match { arms, .. } => !facts.tail_types().contains_key(&tail)
+                || self.program.arena.match_arms(arms).iter().any(|arm| self.scheme_tail_has_diverging_control(arm.block, facts)),
+            ArenaStmtKind::While { .. } | ArenaStmtKind::Loop { .. } => block_callable_body_cannot_fall_through_arena(
+                self.program, block, false, &self.bodies.expr_types, &self.bodies.conversions, &self.bodies.argument_bindings,
+                &self.bodies.checked_control_flow, &self.bodies.resolved_bindings),
+            _ => false,
         }
     }
 
@@ -6366,17 +6387,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         { return self.block_scheme_lowering_expr(callee); }
                     }
                     let function = self.function_index().checked_target_key(target)?;
-                    let scheme = self.checked_function_scheme(function);
-                    let arguments = if scheme.as_ref().is_none_or(|scheme| scheme.type_parameters().is_empty() && scheme.row_parameters().is_empty()) {
-                        let arguments = self.expand_static_positional_source_arguments(self.program.arena.call_args(args));
-                        for &list in &arguments.expanded_lists {
-                            if (facts.expression_types().contains_key(&list) || facts.constructor_producers().contains_key(&list))
-                                && !visited.insert(list) { return self.block_scheme_lowering_expr(expression); }
-                        }
-                        self.lower_scheme_source_arguments(expression, &arguments.arguments, None, slots, current_function, facts, visited, lowered_types, body)?
-                    } else {
-                        self.lower_scheme_call_arguments(expression, args, None, slots, current_function, facts, visited, lowered_types, body)?
-                    };
+                    let arguments = self.expand_static_positional_source_arguments(self.program.arena.call_args(args));
+                    for &list in &arguments.expanded_lists {
+                        if (facts.expression_types().contains_key(&list) || facts.constructor_producers().contains_key(&list))
+                            && !visited.insert(list) { return self.block_scheme_lowering_expr(expression); }
+                    }
+                    let arguments = self.lower_scheme_source_arguments(expression, &arguments.arguments, None, slots, current_function, facts, visited, lowered_types, body)?;
                     let arguments = self.lower_checked_function_arguments(expression, &arguments, function, slots, Some(current_function), None, SchemeType::closed_ground_type)?;
                     self.record_scheme_call_argument_checks(&arguments, lowered_types);
                     let lowered = self.lower_checked_function_call_values(function, arguments, span, Some(current_function))?;
@@ -6479,6 +6495,33 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     });
                     self.scratch.borrow_mut().scheme_methods.insert(lowered.index(), ordinal);
                     return Some(self.publish_scheme_expression(lowered, ty, slots, lowered_types, body));
+                }
+                if let Some(call) = self.bodies.api_calls.get(&expression).filter(|call| call.receiver == Some(crate::modules::MethodReceiver::EnvPathList)) {
+                    let (op, parameter_count, argument_slots) = (call.sig.op, call.sig.params.len(), call.argument_slots.clone());
+                    let ArenaExprKind::Field { base, .. } = self.program.arena.expr_kind(callee) else { return self.block_scheme_lowering_expr(expression) };
+                    if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
+                    let mut receiver_block = None;
+                    if matches!(self.program.arena.expr_kind(base), ArenaExprKind::EnvPathList) {
+                        if facts.expression_types().contains_key(&base) { visited.insert(base); }
+                    } else {
+                        let mut statements = Vec::new();
+                        let source = self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, &mut statements)?;
+                        statements.push(push_build_row!(self, stmt, BuildStmtRow::LetRecord { source, target: LoweredCompTarget::Discard, span }));
+                        receiver_block = Some(statements);
+                    }
+                    let arguments = self.lower_scheme_call_arguments(expression, args, None, slots, current_function, facts, visited, lowered_types, receiver_block.as_mut().unwrap_or(body))?;
+                    if arguments.len() != argument_slots.len() { return self.block_scheme_lowering_expr(expression); }
+                    let mut ordered = vec![None; parameter_count];
+                    for (argument, &slot) in arguments.into_iter().zip(argument_slots.iter()) {
+                        if argument.splice || ordered.get_mut(slot)?.replace(argument.lowered?).is_some() { return self.block_scheme_lowering_expr(expression); }
+                    }
+                    let mut value = push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op, args: ordered, span });
+                    if let Some(mut statements) = receiver_block {
+                        lowered_types.insert(value, ty.clone());
+                        statements.push(push_build_row!(self, stmt, BuildStmtRow::Value { value }));
+                        value = push_build_row!(self, expr, BuildExprRow::ValueBlock { body: statements, span });
+                    }
+                    return Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body));
                 }
                 let plan = facts.registered_calls().get(&expression).cloned();
                 let receiver = if plan.as_ref().is_some_and(|plan| plan.receiver.is_some()) {
