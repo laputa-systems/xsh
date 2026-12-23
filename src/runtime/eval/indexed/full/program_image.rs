@@ -857,7 +857,7 @@ image_unit_enums! {
     crate::sema::callable_application::CallableKindRequirement { Pure, Effectful }
     crate::sema::schemes::IterationSourceKind { Direct, DirectOrResult }
     crate::sema::schemes::InstantiationRole { Call, Value }
-    crate::sema::sealed_operation::TypeDomain { SortKey, CountKey, CollectItem, MinMaxItem, OrderingOperand, NegationOperand }
+    crate::sema::sealed_operation::TypeDomain { SortKey, CountKey, CollectItem, MinMaxItem, OrderingOperand, NegationOperand, CacheCallback }
     crate::sema::sealed_operation::SliceBounds { Unbounded, Start, End, Both }
     xsh_registry::signature::ArithmeticOperator { Add, Subtract, Multiply, Divide, Remainder }
     xsh_registry::signature::ArithmeticSignature { Integer, Float, StringConcatenation, ListConcatenation, SetDifference, DurationPair, DurationScale, IntegerScale, DurationRatio }
@@ -2460,6 +2460,22 @@ pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMa
     Ok((program, state))
 }
 
+/// Compare the stored closure in its existing wire order without allocating its names.
+fn check_source_digests(input: &mut ImageReader<'_>, digests: &SourceDigests) -> ImageResult<()> {
+    let count = input.len()?;
+    let mut matches = count == digests.len();
+    for index in 0..count {
+        let name = std::str::from_utf8(input.raw()?).or_else(|_| malformed("text is not UTF-8"))?;
+        let digest = <[u8; 32]>::take(input)?;
+        // Read the whole vector before reporting inequality, as the owning decoder did.
+        matches &= digests.get(index).is_some_and(|(expected_name, expected_digest)| {
+            name == expected_name.as_str() && digest == *expected_digest
+        });
+    }
+    if !matches { return malformed("image sources differ from the loaded closure"); }
+    Ok(())
+}
+
 fn decode_program<T>(
     bytes: &[u8],
     sources: Arc<SourceMap>,
@@ -2474,9 +2490,7 @@ fn decode_program<T>(
     if &input.array::<8>()? != magic {
         return malformed("image magic differs");
     }
-    if Vec::<(String, [u8; 32])>::take(&mut input)? != *digests {
-        return malformed("image sources differ from the loaded closure");
-    }
+    check_source_digests(&mut input, digests)?;
     let table = Vec::<String>::take(&mut input)?;
     if !table.is_sorted_by(|left, right| left < right) {
         return malformed("image symbol table is not strictly ordered by spelling");
@@ -2581,6 +2595,50 @@ pub(in crate::runtime::eval) fn decode_run_state(bytes: &[u8]) -> ImageResult<(I
     };
     input.finish()?;
     Ok((state, symbols))
+}
+
+#[test]
+fn borrowed_source_digests_match_the_owning_decoder() {
+    let digests: SourceDigests = vec![
+        ("/first/root.xsh".to_owned(), [11; 32]),
+        ("/first/leaf.xsh".to_owned(), [22; 32]),
+    ];
+    let mut output = ImageWriter::default();
+    digests.put(&mut output).unwrap();
+    output.u8(42);
+    let valid = &output.bytes;
+    let compare = |bytes: &[u8], expected: &SourceDigests| {
+        let mut owned = ImageReader::new(bytes);
+        let previous = Vec::<(String, [u8; 32])>::take(&mut owned).and_then(|actual| {
+            if actual == *expected { Ok(()) } else { malformed("image sources differ from the loaded closure") }
+        });
+        let mut borrowed = ImageReader::new(bytes);
+        let current = check_source_digests(&mut borrowed, expected);
+        assert_eq!(current, previous);
+        assert_eq!(borrowed.input, owned.input);
+    };
+
+    compare(valid, &digests);
+    let mut wrong_order = digests.clone();
+    wrong_order.reverse();
+    compare(valid, &wrong_order);
+    let mut wrong_source = digests.clone();
+    wrong_source[1].0 = "/other/leaf.xsh".to_owned();
+    compare(valid, &wrong_source);
+    let mut wrong_digest = digests.clone();
+    wrong_digest[1].1 = [33; 32];
+    compare(valid, &wrong_digest);
+    compare(valid, &vec![digests[0].clone()]);
+    compare(valid, &Vec::new());
+    for length in 0..valid.len() {
+        compare(&valid[..length], &digests);
+        compare(&valid[..length], &wrong_order);
+    }
+
+    let mut invalid_text = valid.to_vec();
+    // First byte of the first length-prefixed source name.
+    invalid_text[8] = 0xff;
+    compare(&invalid_text, &digests);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 type Decision = {kind: Str, start_offset: Int, arms: Map[Str, Int]}
+
 type Coverage = {
   file: Str,
   branches: List[Decision],
@@ -8,9 +9,13 @@ type Coverage = {
   covered_lines: Int,
   covered_branch_arms: Int,
 }
+
 type Totals = {fused_branch_points: Int}
+
 type Basis = {ast: Totals}
+
 type Report = {source_coverage: List[Coverage], source_totals_by_basis: Basis}
+
 type Sample = {source: Str, file: Coverage, ast_fused: Int}
 
 proc coverage(ctx: TestContext, name: Str) -> Result[Sample] {
@@ -61,11 +66,23 @@ test test_coverage_reports_fused_line_scan_decisions { |ctx|
       assert arms[arm] == 0, arm
     }
   }
+
   assert file.fused_branch_points == 2
   assert sample.ast_fused == 2
   for line in [4, 5, 6, 7, 8, 9] {
     assert line in file.executable_line_numbers
     assert f"{line}" in file.line_tests
+  }
+}
+
+test test_coverage_reports_the_lines_of_a_block_that_only_gives_a_value { |ctx|
+  let sample = coverage(ctx, "value-blocks")?
+  let choice = arms_at(sample.file, sample.source, "if", "if i < 2")?
+  assert choice["arm:0"] == 2
+  assert choice["else"] == 1
+  for line in [4, 5, 7, 9] {
+    assert line in sample.file.executable_line_numbers, f"{line}"
+    assert f"{line}" in sample.file.line_tests, f"{line}"
   }
 }
 
@@ -87,6 +104,7 @@ test test_coverage_reports_fused_byte_scanner_without_selecting_branch_arms { |c
       }
     }
   }
+
   assert file.fused_branch_points >= fused.len()
   let first_line = sample.source.split(begin)[0].split("\n").len()
   let last_line = sample.source.split(stop)[0].split("\n").len()
@@ -185,6 +203,7 @@ test test_coverage_keeps_value_method_reports_equal_on_both_routes { |ctx|
     # Schema matching keeps extra fields, so compare the entire file record.
     reports += [json.encode(file)?]
   }
+
   assert reports[0] == reports[1]
 }
 
@@ -223,4 +242,122 @@ test test_extract {
     }
   }
   assert reports[0] == reports[1]
+}
+
+type ApiCoverageHit = {events: Int, tests: Int}
+type CountedCoverageReport = {api_hits: Map[Str, ApiCoverageHit], source_coverage: List[Coverage]}
+
+test test_coverage_counts_repeated_native_parallel_and_child_calls { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  fp"{root}/tests".mkdir()
+  fp"{root}/child.xsh".write(r"""
+proc main() [error] {
+  let data = b"\x01"
+  var n = 0
+  while n < 11 {
+    assert bytes.unpack_be(data, 1)? == 1
+    n += 1
+  }
+}
+""")
+  fp"{root}/plugin.xsh".write(r"""
+##! Repeated coverage fixture module.
+let size = bytes.unpack_be(b"\x01", 1) ?? 0
+## Add the decoded width to n.
+export pure pad(n: Int) -> Int { n + size }
+""")
+  fp"{root}/tests/repeated.xsh".write(r"""
+type Plugin = module { export pure pad(n: Int) -> Int }
+pure width() -> Int { 1 }
+
+test repeated { |ctx|
+  let data = b"\x01"
+  var n = 0
+  while n < 17 {
+    assert bytes.unpack_be(data, width())? == 1
+    assert data.hex() == "01"
+    n += 1
+  }
+  let parallel = [1, 1, 1, 1]
+    |> par-map(jobs: 2) { |value| bytes.unpack_be(data, width())? + value }
+    |> collect()
+  assert parallel == [2, 2, 2, 2]
+  for value in [1, 1, 1].to_queue() |> par-map(jobs: 2) { |value| bytes.unpack_be(data, width())? + value } {
+    assert value == 2
+  }
+  let plugin = module.load(p"plugin.xsh")?.require(Plugin)?
+  assert plugin.pad(2) == 3
+  let output = run.text $ctx.xsh_bin p"child.xsh"
+  assert output == ""
+}
+""")
+  let reports = collect {
+    for forced in [false, true] {
+      let args = if forced {
+        ["--force-frames", "--cov", "--api", "--cov-json", "report.json"]
+      } else {
+        ["--cov", "--api", "--cov-json", "report.json"]
+      }
+      let path = run_coverage_suite(ctx, root, args)?
+      let report = json.read(path)?.require(CountedCoverageReport)?
+      let unpack = report.api_hits["module.bytes.unpack_be"]
+      assert unpack.events == 36
+      assert unpack.tests == 1
+      let method = report.api_hits["method.Bytes.hex"]
+      assert method.events == 17
+      assert method.tests == 1
+      assert source_coverage(report.source_coverage, "child.xsh")?.covered_lines > 0
+      assert source_coverage(report.source_coverage, "plugin.xsh")?.covered_lines > 0
+      yield path.read_text()?
+    }
+  }
+  assert reports[0] == reports[1]
+}
+
+type ChildCoverageRow = {kind: Str, api_id: Str?, count: Int?}
+
+test test_nested_coverage_counted_wire_requires_reader_opt_in { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  let child = fp"{root}/child.xsh"
+  child.write(r"""
+proc main() [error] {
+  var i = 0
+  while i < 4 {
+    assert bytes.unpack_be(b"\x01", 1)? == 1
+    i += 1
+  }
+  let parallel = [1, 1, 1]
+    |> par-map(jobs: 2) { |value| bytes.unpack_be(b"\x01", 1)? + value }
+    |> collect()
+  assert parallel == [2, 2, 2]
+}
+""")
+  for format in ["legacy", "stale-reader", "counted-v1"] {
+    let traces = fp"{root}/{format}"
+    var environment: Map[Str, Bytes] = {XSH_COVERAGE_TRACE_DIR: traces.bytes()}
+    if format != "legacy" {
+      let opted_in = if format == "counted-v1" { traces } else { fp"{root}/other-reader" }
+      environment["XSH_COVERAGE_COUNTED_V1_DIR"] = opted_in.bytes()
+    }
+    let stderr = fp"{root}/stderr"
+    let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, child], cwd: root, env_clear: true, env: environment, stderr:)
+    let status = process.run(command)?
+    assert status.exited_with(0), stderr.read_text()?
+    let files = traces.glob("*.jsonl")?
+    assert files.len() == 1
+    let observations = collect {
+      for line in files[0].read_text()?.trim().split("\n") {
+        let row = json.decode(line)?.require(ChildCoverageRow)?
+        if row.kind == "module.call" and row.api_id == "module.bytes.unpack_be" {
+          yield row.count
+        }
+      }
+    }
+    if format == "counted-v1" {
+      assert observations.len() == 2 and 4 in observations and 3 in observations
+    } else {
+      assert observations.len() == 7
+      for count in observations { assert count == null }
+    }
+  }
 }

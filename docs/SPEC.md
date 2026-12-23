@@ -1370,9 +1370,8 @@ satisfies no such entry. A stream cannot leave the evaluator that runs it, and
 `module.load` runs the module in its own evaluator: `.require` on a loaded
 module refuses every value entry that holds a stream in a field, an item, a
 map value, a tag payload, either arm of a `Result`, or an error payload, and
-says so for that entry. A stream a callable reaches through a capture or a
-module binding does not appear in the callable's type, so `.require` does not
-find it; a call that pulls the stream outside the module fails. Loading the same file again returns the same exports
+says so for that entry, including a stream reached through a loaded callable's
+captures or through the functions it calls or names. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of
@@ -5898,6 +5897,10 @@ reached. Bounds are checked, and a range with more items than any list could
 hold fails with a catchable allocation error, before the first item is pulled.
 Pipeline `range` retains its eager materialization and its catchable allocation
 failures.
+
+The items run from `start`, or from `0`, towards `end` and never include it.
+When `end` is below `start` they count down: `range(2, 0)` gives `2, 1` and
+`range(-2)` gives `0, -1`, so test a count that may be negative before the loop.
 
 Range source bounds must be positional `Int` expressions. The checker validates
 each bound before execution, including bounds inside functions that are never

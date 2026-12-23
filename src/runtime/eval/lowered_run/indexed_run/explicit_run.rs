@@ -30,7 +30,8 @@ use super::{
     RedirectionKind, RunKind, StmtFlow, StreamValue, TraceArg, TraceKind, TracePayload,
     TracebackFrame, TracebackFrameKind,
     append_call_argument, append_lowered_list_element, append_lowered_map_literal,
-    apply_indexed_assignment, apply_indexed_path_assignment, assign_lowered_bytes_view,
+    append_checked_local_record_list, apply_indexed_assignment, apply_indexed_path_assignment,
+    assign_lowered_bytes_view,
     assign_lowered_str_view,
     bind_indexed_comp_target, bind_lowered_comp_target, capture_checked_error,
     checked_indexed_assignment,
@@ -191,6 +192,14 @@ type StatementMatchPosition =
 
 enum StatementMatchCursor {
     Linear(StatementMatchPosition),
+    Indexed {
+        plan: Arc<IndexedStatementMatch>,
+        offset: usize,
+    },
+}
+
+enum MatchExprCursor {
+    Linear(MatchExprPosition),
     Indexed {
         plan: Arc<IndexedStatementMatch>,
         offset: usize,
@@ -1222,7 +1231,7 @@ struct DynamicArgumentsState {
         position: CallArgumentPosition,
         mode: CallArgumentMode,
         values: Vec<LoweredValue>,
-        group_ends: Vec<usize>,
+        group_ends: Option<Vec<usize>>,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -1257,7 +1266,7 @@ struct CallArgumentsState {
 
 struct MatchExprGuardState {
         instruction: u32,
-        arms: MatchExprPosition,
+        arms: MatchExprCursor,
         value: LoweredValue,
         body: u32,
         span: Span,
@@ -1271,8 +1280,17 @@ struct ModuleArgumentsState {
         position: ModuleArgumentPosition,
         values: Vec<Option<LoweredValue>>,
         span: Span,
-        next: Box<FrameContinuation>,
+        next: FrameContinuation,
     }
+
+/// What a module call's arguments still need before the call runs.
+enum ModuleArgumentStep {
+    /// This argument needs frames of its own.
+    Evaluate(u32),
+    /// A `?` in an argument has already left the function.
+    Escaped,
+    Ready,
+}
 
 struct MethodReceiverState {
         instruction: u32,
@@ -1297,7 +1315,7 @@ struct MatchGuardState {
 struct DynamicCalleeState {
         instruction: u32,
         position: CallArgumentPosition,
-        values: Vec<LoweredValue>,
+        capacity: usize,
         typed_kind: Option<CallableKind>,
         span: Span,
         next: Box<FrameContinuation>,
@@ -1416,7 +1434,7 @@ struct ExprPatternIfState {
 
 struct MatchExprValueState {
         instruction: u32,
-        arms: MatchExprPosition,
+        arms: MatchExprCursor,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -4482,11 +4500,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !self.calls[index].execution.inline_expr(instruction).calls_leaf() {
             return Ok(InlineOperand::Pending);
         }
-        self.eval_leaf_operand(index, instruction, span)
+        self.eval_leaf_operand::<false>(index, instruction, span)
     }
 
+    /// `NESTED` for a call inside a tree that has begun to run: what could
+    /// send it to frames was ruled out before the tree's first operand.
     #[inline(never)]
-    fn eval_leaf_operand(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
+    fn eval_leaf_operand<const NESTED: bool>(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         let (call, call_span, propagation) = if tag == FullTag::ExprTry {
@@ -4506,8 +4526,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             kind: site.kind,
             index: target,
         };
-        let Some(row) = self.leaf_row(index, &resolved) else { return Ok(InlineOperand::Pending) };
-        if !self.expr_wrappers(index, call, call_span)?.is_empty()
+        let row = if NESTED { resolved.program.program().leaf_row(target) } else { self.leaf_row(index, &resolved) };
+        let Some(row) = row else { return Ok(InlineOperand::Pending) };
+        if NESTED {
+            debug_assert!(self.leaf.is_none());
+        } else if !self.expr_wrappers(index, call, call_span)?.is_empty()
             || propagation.is_some() && !self.expr_wrappers(index, instruction, span)?.is_empty()
         {
             return Ok(InlineOperand::Pending);
@@ -4515,7 +4538,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // Trace and profile see each method an argument calls, so frames must
         // not evaluate again what ran here: decide before the first argument.
         for argument in &site.arguments {
-            if let StaticArgument::Expression { instruction, .. } = argument
+            if !NESTED && let StaticArgument::Expression { instruction, .. } = argument
                 && !self.expr_wrappers(index, *instruction, site.span)?.is_empty()
             {
                 return Ok(InlineOperand::Pending);
@@ -4690,6 +4713,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if call.execution.is_in_place(instruction) && !self.inline_tree_evaluates_in_place(index, tag) {
             return self.eval_inline_in_place(index, instruction, span);
         }
+        if (tag == FullTag::ExprTry || tag.is_static_call()) && self.calls[index].execution.inline_expr(instruction).calls_leaf() {
+            return self.eval_leaf_operand::<true>(index, instruction, span);
+        }
         self.eval_inline_tree(index, instruction, span)
     }
 
@@ -4736,7 +4762,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 unreachable!("checked inline record field");
                             };
                             match self.eval_inline_child(index, value.raw(), span)? {
-                                InlineOperand::Value(value) => fields.push((name, value)),
+                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_value(value))),
                                 InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                 InlineOperand::Pending => unreachable!("checked inline record field"),
                             }
@@ -4834,11 +4860,78 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
             }
+            FullTag::ExprModuleCall => {
+                let ExprView::ModuleCall { op, call_plan, args, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("module call tag has a typed call view")
+                };
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let Some(arg) = arg.map_err(|error| indexed_error(error, value_span))? else {
+                        values.push(None);
+                        continue;
+                    };
+                    match self.eval_inline_child(index, arg.raw(), value_span)? {
+                        InlineOperand::Value(value) => values.push(Some(value)),
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline module argument"),
+                    }
+                }
+                let values = super::super::NativeArgumentValues::new(values);
+                match self.evaluator.eval_indexed_module_call_values(op, values, value_span, call_plan.map(|plan| &**plan))? {
+                    ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
+                    ControlFlow::Break(value) => {
+                        self.complete_expression_escape(index, value)?;
+                        Ok(InlineOperand::Escaped)
+                    }
+                }
+            }
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
                 let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
+            }
+            FullTag::ExprTry => {
+                let ExprView::Try { value, span: propagation } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("try tag has a try view")
+                };
+                self.eval_inline_try(index, value.raw(), span, propagation)
+            }
+            FullTag::ExprField => {
+                let ExprView::Field { base, name, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("field tag has a field view")
+                };
+                match self.eval_inline_child(index, base.raw(), value_span)? {
+                    InlineOperand::Value(base) => self.evaluator.indexed_field_value(&execution, base, name, value_span).map(InlineOperand::Value),
+                    InlineOperand::Escaped => Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline field base"),
+                }
+            }
+            FullTag::ExprCheckedValue => {
+                let ExprView::CheckedValue { value, check, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("checked-value tag has a checked-value view")
+                };
+                let value = match self.eval_inline_child(index, value.raw(), value_span)? {
+                    InlineOperand::Value(value) => value,
+                    InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline value"),
+                };
+                match super::finish_checked_value(self.evaluator, &execution, &self.calls[index].applications, instruction, &check, value, value_span)? {
+                    super::CheckedValueOutcome::Value(value) => Ok(InlineOperand::Value(value)),
+                    super::CheckedValueOutcome::Propagate(_) => unreachable!("a ground check returns its value or raises"),
+                }
             }
             FullTag::ExprStrByteLen => {
                 let ExprView::StrByteLen { receiver, span: value_span } =
@@ -5031,6 +5124,27 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(ExprWrappers { stream_contract, scheme_callable })
     }
 
+    /// The collection a parameter read may move out of its slot because
+    /// nothing reads the slot again, so whoever changes it next finds no
+    /// second holder.
+    #[inline]
+    fn take_handed_over(&mut self, index: usize, instruction: u32, span: Span) -> Option<LoweredValue> {
+        let call = &self.calls[index];
+        if !call.execution.hands_over(instruction) {
+            return None;
+        }
+        let slot = indexed_slot_read(&call.execution, instruction, span).ok()??;
+        if !matches!(call.slots.get(slot)?, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::Map(_)
+                | LoweredValue::Set(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_))
+            || call.execution.program().has_scheme_callable_values()
+            || self.evaluator.indexed_root_binds(&call.slots, slot)
+            || self.slot_take_blocked(index, slot, span)
+        {
+            return None;
+        }
+        Some(std::mem::replace(&mut self.calls[index].slots[slot], LoweredValue::Unit))
+    }
+
     /// Evaluates an operand that needs no frame work in place, under the
     /// routing and continuation wrappers `eval_expr` applies to it.
     fn eval_inline_operand(
@@ -5057,6 +5171,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator.sync_indexed_root_slots(&mut call.slots, span)?;
             }
             if let Some(slot) = indexed_slot_read(&call.execution, instruction, span)? {
+                if !publication_pending && let Some(taken) = self.take_handed_over(index, instruction, span) {
+                    return Ok(InlineOperand::Value(taken));
+                }
+                let call = &mut self.calls[index];
                 match call.slots.get_mut(slot) {
                     Some(LoweredValue::Int(value)) => {
                         return Ok(InlineOperand::Value(LoweredValue::Int(*value)));
@@ -5073,6 +5191,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
         }
+        let call = &mut self.calls[index];
         if in_place {
             return match self.evaluator.eval_indexed_expr(
                 &call.execution,
@@ -5189,16 +5308,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         instruction: u32,
         mut position: CallArgumentPosition,
         mut values: Vec<LoweredValue>,
-        mut group_ends: Vec<usize>,
+        mut group_ends: Option<Vec<usize>>,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
-        let track_groups = self.calls[index]
+        let layout = self.calls[index]
             .execution
             .program()
             .application_layout(instruction, &self.calls[index].applications)
-            .map_err(|error| indexed_error(error, span))?
-            .is_some();
+            .map_err(|error| indexed_error(error, span))?;
+        if let Some(layout) = layout {
+            group_ends.get_or_insert_with(|| Vec::with_capacity(layout.argument_slots.len()));
+        }
         while let Some((argument, next_position)) = call_argument_at(
             &self.calls[index].execution,
             instruction,
@@ -5209,7 +5330,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 CallArgumentOperand::Default(slot) => {
                     let resolved = self.resolve_callable_value(index, &callee, span)?;
                     values.push(self.argument_default_for_target(&resolved, slot, span)?);
-                    if track_groups {
+                    if let Some(group_ends) = &mut group_ends {
                         group_ends.push(values.len());
                     }
                     position = next_position;
@@ -5222,7 +5343,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         match self.eval_inline_operand(index, argument, span)? {
                             InlineOperand::Value(value) => {
                                 append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
-                                if track_groups {
+                                if let Some(group_ends) = &mut group_ends {
                                     group_ends.push(values.len());
                                 }
                                 position = next_position;
@@ -5276,7 +5397,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let layout = self.calls[index].execution.program().application_layout(instruction, &self.calls[index].applications)
             .map_err(|error| indexed_error(error, span))?;
         let mut values = if let Some(layout) = layout {
-            self.arrange_application_arguments(&resolved, values, group_ends, &layout, span)?
+            self.arrange_application_arguments(&resolved, values, group_ends.unwrap_or_default(), &layout, span)?
         } else { values };
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
         let arguments = self.bind_dynamic_arguments(&resolved, values, span)?;
@@ -5774,11 +5895,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 body,
                 span,
             } => self.step_for_pipeline(index, slot, pipeline, body, span),
-            FrameWork::StageValue(boxed) => { let WorkStageValueState {
-                pipeline,
-                span,
-                next,
-            } = *boxed; self.step_stage_value(index, pipeline, span, next) },
+            FrameWork::StageValue(state) => self.step_stage_value(index, state),
             FrameWork::ForStrLines {
                 slot,
                 text,
@@ -6205,7 +6322,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 InlineOperand::Pending => {}
             }
         }
-        if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
+        // A method may consume the slot this overwrites, which only the frame
+        // route's assignment lets it do.
+        let method = match vtag {
+            FullTag::ExprTry => {
+                let (tag, payload) = indexed_value(execution.instruction_id(value_raw), value_span)?;
+                matches!(ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, value_span))?,
+                    ExprView::Try { value, .. } if execution.instruction_id(value.raw()).is_ok_and(|(tag, _)| tag == FullTag::ExprMethod))
+            }
+            tag => tag == FullTag::ExprMethod,
+        };
+        if !(op == AssignOp::Set && method) {
             let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
                 (value_raw, false)
             } else {
@@ -6439,8 +6566,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             match statement {
                 ImmediateRow::Let { slot, value } => {
-                    let Some(evaluated) = self.eval_immediate_operand(index, value, call_span)? else {
-                        return Ok(BlockRun::Left);
+                    // Only an atom names an instruction that may be a slot read.
+                    let atom = value.mode == OperandMode::Atom;
+                    let evaluated = match atom.then(|| self.take_handed_over(index, value.instruction, call_span)).flatten() {
+                        Some(taken) => taken,
+                        None => match self.eval_immediate_operand(index, value, call_span)? {
+                            Some(evaluated) => evaluated,
+                            None => return Ok(BlockRun::Left),
+                        },
                     };
                     self.calls[index].slots[slot as usize] = evaluated;
                     self.declare_slot(index, slot as usize);
@@ -7225,7 +7358,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut arms,
                 span: value_span,
             } => {
-                let plan = self.calls[index].execution.indexed_statement_match(instruction, arms.len());
+                let plan = self.calls[index].execution.indexed_match(instruction, arms.len());
                 let position = match plan {
                     Some(plan) => StatementMatchCursor::Indexed { plan, offset: 0 },
                     None => {
@@ -8042,8 +8175,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !self.can_eval_inline_expr(index, value.raw(), depth - 1) {
             return Ok(InlineOperand::Pending);
         }
+        self.eval_inline_try(index, value.raw(), span, propagation)
+    }
+
+    /// `?` on an operand that is known to run inline.
+    fn eval_inline_try(&mut self, index: usize, operand: u32, span: Span, propagation: Span) -> Result<InlineOperand, RuntimeError> {
         self.evaluator.pending_traceback = None;
-        let operand = match self.eval_inline_child(index, value.raw(), span)? {
+        let operand = match self.eval_inline_child(index, operand, span)? {
             InlineOperand::Value(value) => value,
             InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
             InlineOperand::Pending => unreachable!("checked inline try operand"),
@@ -8121,7 +8259,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             return self.eval_inline_in_place(index, instruction, span);
         }
-        if !execution.inline_expr(instruction).fits(depth, &self.evaluator.script_arguments) {
+        let proof = execution.inline_expr(instruction);
+        // A tree around a call runs only when nothing can turn the call away
+        // once its other operands have been evaluated.
+        if !proof.fits(depth, &self.evaluator.script_arguments)
+            && !(proof.fits_around_leaf(depth, &self.evaluator.script_arguments)
+                && self.leaf.is_none() && self.evaluator.coverage.is_none() && !self.evaluator.force_frames
+                && self.evaluator.route_witness_sink.is_none() && self.evaluator.pending_value_block_flow.is_none()
+                && self.scalar_fast_path_ready())
+        {
             return Ok(InlineOperand::Pending);
         }
         self.eval_inline_child(index, instruction, span)
@@ -8513,13 +8659,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 )?;
             }
             ExprViewKind::MatchExpr => {
-                let (value, arms, value_span) = decode_match_expr(
-                    execution,
-                    tag,
-                    payload,
-                    span,
-                )?;
-                let arms_position = arms.position();
+                let ExprView::MatchExpr { value, mut arms, span: value_span } =
+                    ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("match-expression tag has a matching borrowed expression view")
+                };
+                let value = value.raw();
+                let arms_position = match execution.indexed_match(instruction, arms.len()) {
+                    Some(plan) => MatchExprCursor::Indexed { plan, offset: 0 },
+                    None => {
+                        arms.preflight().map_err(|error| indexed_error(error, value_span))?;
+                        MatchExprCursor::Linear(arms.position())
+                    }
+                };
                 if self.evaluator.pending_value_block_flow.is_none() {
                     match self.eval_inline_expr(index, value, value_span, 4)? {
                         InlineOperand::Value(matched_value) => {
@@ -9079,7 +9231,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 instruction,
                                 position,
                                 values,
-                                Vec::new(),
+                                None,
                                 value_span,
                                 next,
                             )?;
@@ -9096,7 +9248,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     FrameContinuation::DynamicCallee(Box::new(DynamicCalleeState {
                         instruction,
                         position,
-                        values: Vec::with_capacity(capacity),
+                        capacity,
                         typed_kind,
                         span: value_span,
                         next: Box::new(next),
@@ -9202,17 +9354,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let capacity = args.len();
                 args.preflight()
                     .map_err(|error| indexed_error(error, value_span))?;
-                let position = args.position();
-                self.step_module_arguments(
-                    index,
-                    instruction,
-                    position,
+                let mut state = ModuleArgumentsState {
                     op,
-                    call_plan.cloned(),
-                    Vec::with_capacity(capacity),
-                    value_span,
+                    call_plan: call_plan.cloned(),
+                    instruction,
+                    position: args.position(),
+                    values: Vec::with_capacity(capacity),
+                    span: value_span,
                     next,
-                )?;
+                };
+                match self.next_module_argument(index, &mut state)? {
+                    ModuleArgumentStep::Evaluate(argument) => {
+                        self.push_expr(index, argument, value_span, FrameContinuation::ModuleArguments(Box::new(state)));
+                    }
+                    ModuleArgumentStep::Escaped => {}
+                    ModuleArgumentStep::Ready => self.finish_module_arguments(index, state)?,
+                }
             }
             ExprViewKind::Call | ExprViewKind::SelfCall | ExprViewKind::DirectPureCall | ExprViewKind::ExternalCall => {
                 unreachable!("static calls start from their prepared site")
@@ -9662,30 +9819,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             } },
-            FrameContinuation::ModuleArguments(state) => { let ModuleArgumentsState {
-                op,
-                call_plan,
-                instruction,
-                position,
-                mut values,
-                span,
-                next,
-            } = *state; match value {
+            FrameContinuation::ModuleArguments(mut state) => match value {
                 FrameValue::Value(value) => {
-                    values.push(Some(value));
-                    self.step_module_arguments(
-                        index,
-                        instruction,
-                        position,
-                        op,
-                        call_plan,
-                        values,
-                        span,
-                        *next,
-                    )?;
+                    state.values.push(Some(value));
+                    match self.next_module_argument(index, &mut state)? {
+                        ModuleArgumentStep::Evaluate(argument) => {
+                            self.push_expr(index, argument, state.span, FrameContinuation::ModuleArguments(state));
+                        }
+                        ModuleArgumentStep::Escaped => {}
+                        ModuleArgumentStep::Ready => self.finish_module_arguments(index, *state)?,
+                    }
                 }
-                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            } },
+                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), state.next),
+            },
             FrameContinuation::UtilsCacheResult(state) => { let UtilsCacheResultState { key, span, next } = *state; {
                 let value = match value {
                     FrameValue::Value(value) => {
@@ -9865,15 +10011,25 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if let Some(value) = self.update_root_path(
                         index, state.slot, &state.selectors, state.op, value, state.singleton, state.check.as_ref(), state.span,
                     )? {
-                        apply_indexed_path_assignment(
-                            &mut self.calls[index].slots[state.slot],
-                            &state.selectors,
-                            state.op,
-                            value,
-                            state.singleton,
-                            state.check.as_ref(),
-                            state.span,
-                        )?;
+                        let frame = &mut self.calls[index];
+                        let pending = if let Some(check) = state.check.as_ref()
+                            && matches!(frame.owner, FrameOwner::Function(_, CallableKind::Proc | CallableKind::Pure))
+                            && matches!(&frame.slots, FrameSlots::Owned(_))
+                            && !self.evaluator.indexed_root_binds(&frame.slots, state.slot)
+                        {
+                            append_checked_local_record_list(
+                                &mut frame.slots[state.slot], &state.selectors, state.op,
+                                value, state.singleton, check, state.span,
+                            )?
+                        } else {
+                            Some(value)
+                        };
+                        if let Some(value) = pending {
+                            apply_indexed_path_assignment(
+                                &mut frame.slots[state.slot], &state.selectors, state.op, value, state.singleton,
+                                state.check.as_ref(), state.span,
+                            )?;
+                        }
                         self.publish_slot_assignment(index, state.slot, state.span)?;
                     }
                     if let Some(incoming) = incoming {
@@ -10966,7 +11122,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameContinuation::DynamicCallee(state) => { let DynamicCalleeState {
                 instruction,
                 position,
-                values,
+                capacity,
                 typed_kind,
                 span,
                 next,
@@ -10975,14 +11131,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if let Some(kind) = typed_kind {
                         super::indexed_typed_callee_kind(&callee, kind, span)?;
                     }
-                    let group_ends = Vec::with_capacity(values.capacity());
+                    let mut values = self.evaluator.take_lowered_slots(0);
+                    values.reserve(capacity);
                     self.push_dynamic_arguments(
                         index,
                         callee,
                         instruction,
                         position,
                         values,
-                        group_ends,
+                        None,
                         span,
                         *next,
                     )?
@@ -11003,7 +11160,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } = *state; match value {
                 FrameValue::Value(value) => {
                     append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
-                    group_ends.push(values.len());
+                    if let Some(group_ends) = &mut group_ends {
+                        group_ends.push(values.len());
+                    }
                     self.push_dynamic_arguments(
                         index,
                         callee,
@@ -12235,57 +12394,42 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     // Argument holes preserve omitted native defaults; present operands run once
     // in source order without retaining recursive evaluator frames across calls.
-    fn step_module_arguments(
+    fn next_module_argument(
         &mut self,
         index: usize,
-        instruction: u32,
-        mut position: ModuleArgumentPosition,
-        op: super::RuntimeOp,
-        call_plan: Option<Arc<crate::runtime::eval::call_plan::ModuleCallPlan>>,
-        mut values: Vec<Option<LoweredValue>>,
-        span: Span,
-        next: FrameContinuation,
-    ) -> Result<(), RuntimeError> {
+        state: &mut ModuleArgumentsState,
+    ) -> Result<ModuleArgumentStep, RuntimeError> {
         while let Some((argument, next_position)) = module_argument_at(
             &self.calls[index].execution,
-            instruction,
-            position,
-            span,
+            state.instruction,
+            state.position,
+            state.span,
         )? {
-            if let Some(argument) = argument {
-                self.push_expr(
-                    index,
-                    argument,
-                    span,
-                    FrameContinuation::ModuleArguments(Box::new(ModuleArgumentsState {
-                        op,
-                        call_plan,
-                        instruction,
-                        position: next_position,
-                        values,
-                        span,
-                        next: Box::new(next),
-                    })),
-                );
-                return Ok(());
+            state.position = next_position;
+            let Some(argument) = argument else {
+                state.values.push(None);
+                continue;
+            };
+            match self.eval_inline_expr(index, argument, state.span, 4)? {
+                InlineOperand::Value(value) => state.values.push(Some(value)),
+                InlineOperand::Escaped => return Ok(ModuleArgumentStep::Escaped),
+                InlineOperand::Pending => return Ok(ModuleArgumentStep::Evaluate(argument)),
             }
-            values.push(None);
-            position = next_position;
         }
+        Ok(ModuleArgumentStep::Ready)
+    }
+
+    fn finish_module_arguments(
+        &mut self,
+        index: usize,
+        state: ModuleArgumentsState,
+    ) -> Result<(), RuntimeError> {
+        let ModuleArgumentsState { op, call_plan, values, span, next, .. } = state;
+        let values = super::super::NativeArgumentValues::new(values);
         if op == super::RuntimeOp::UtilsCache {
-            return self.step_utils_cache(
-                index,
-                super::super::NativeArgumentValues::new(values),
-                span,
-                next,
-            );
+            return self.step_utils_cache(index, values, span, next);
         }
-        let flow = self.evaluator.eval_indexed_module_call_values(
-            op,
-            super::super::NativeArgumentValues::new(values),
-            span,
-            call_plan.as_deref(),
-        )?;
+        let flow = self.evaluator.eval_indexed_module_call_values(op, values, span, call_plan.as_deref())?;
         self.push_value(
             index,
             match flow {
@@ -12550,11 +12694,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn finish_deferred_call(&mut self, index: usize, flow: StmtFlow) -> Result<(), RuntimeError> {
         let defers = std::mem::take(&mut self.calls[index].defers);
         let leaves_with_error = self.checked_flow_leaves_with_error(index, &flow)?;
-        if index == 0 && !leaves_with_error
+        if index == 0
             && let FrameOwner::Function(key, _) = self.calls[index].owner
             && self.evaluator.signal_state.run_outcome_call == Some(key)
         {
-            self.evaluator.signal_state.outcome_decided = true;
+            if leaves_with_error {
+                self.evaluator.decide_failure_cleanup();
+            } else {
+                self.evaluator.signal_state.outcome_decided = true;
+            }
         }
         let released = match &flow {
             StmtFlow::Propagate(value) => {
@@ -12584,6 +12732,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn finish_error_deferred_call(&mut self, index: usize) -> Result<(), RuntimeError> {
         let defers = std::mem::take(&mut self.calls[index].defers);
         let leaves_with_error = !self.unwinding_successful_exit();
+        if index == 0
+            && leaves_with_error
+            && self.pending_error.as_ref().is_some_and(|error| error.abort.is_none())
+            && let FrameOwner::Function(key, _) = self.calls[index].owner
+            && self.evaluator.signal_state.run_outcome_call == Some(key)
+        {
+            self.evaluator.decide_failure_cleanup();
+        }
         if let Some(error) = self.pending_error.as_ref()
             && error.abort.is_none()
             && error.propagated
@@ -14293,17 +14449,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn step_stage_value(
         &mut self,
         index: usize,
-        mut pipeline: Box<IndexedStageEngine>,
-        span: Span,
-        next: FrameContinuation,
+        mut state: Box<WorkStageValueState>,
     ) -> Result<(), RuntimeError> {
+        let span = state.span;
         let polled = self
             .evaluator
             .service_pending_signal(span)
             .and_then(|()| self.evaluator.shutdown_abort(span));
         if let Err(error) = polled {
             if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
-                pipeline.finish(evaluator, Some(&error))
+                state.pipeline.finish(evaluator, Some(&error))
             }) {
                 if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
                     return Err(cleanup);
@@ -14317,45 +14472,37 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let pulled = {
             let call = &mut self.calls[index];
             let program = std::ptr::from_ref(call.execution.program()) as usize;
-            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &call.applications, &mut call.slots)
+            state.pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &call.applications, &mut call.slots)
         };
         self.refresh_caller_bindings(index, span)?;
         match pulled {
             Ok(IndexedStageStep::Done(value)) => {
                 self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, None)
+                    state.pipeline.finish(evaluator, None)
                 })?;
-                self.push_value(index, FrameValue::Value(value), next);
+                self.push_value(index, FrameValue::Value(value), state.next);
                 Ok(())
             }
             Ok(IndexedStageStep::Expr(expression)) => {
-                self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
-                    pipeline,
-                    span,
-                    next,
-                })));
+                self.calls[index].work.push(FrameWork::StageValue(state));
                 self.push_expr(index, expression, span, FrameContinuation::StageResult);
                 Ok(())
             }
             Ok(IndexedStageStep::Block(block)) => {
-                self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
-                    pipeline,
-                    span,
-                    next,
-                })));
+                self.calls[index].work.push(FrameWork::StageValue(state));
                 self.push_statement_block(index, block, span)
             }
             Ok(IndexedStageStep::Break(value)) => {
                 self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, None)
+                    state.pipeline.finish(evaluator, None)
                 })?;
-                self.push_value(index, FrameValue::Break(value), next);
+                self.push_value(index, FrameValue::Break(value), state.next);
                 Ok(())
             }
             Err(error) => {
-                let stage_item = pipeline.pending_item_error();
+                let stage_item = state.pipeline.pending_item_error();
                 if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, Some(&error))
+                    state.pipeline.finish(evaluator, Some(&error))
                 }) {
                     if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
                         return Err(cleanup);
@@ -14389,21 +14536,29 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         instruction: u32,
-        mut arms: MatchExprPosition,
+        mut arms: MatchExprCursor,
         value: LoweredValue,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         loop {
-            let Some(((pattern, guard, body), position)) = match_expr_arm_at(
-                &self.calls[index].execution,
-                instruction,
-                arms,
-                span,
-            )? else {
+            let arm = match &mut arms {
+                MatchExprCursor::Linear(position) => {
+                    let arm = match_expr_arm_at(&self.calls[index].execution, instruction, *position, span)?;
+                    arm.map(|(arm, next)| {
+                        *position = next;
+                        arm
+                    })
+                }
+                MatchExprCursor::Indexed { plan, offset } => {
+                    let arm = plan.arm_at(&value, *offset);
+                    *offset += 1;
+                    arm.map(|arm| (arm.pattern, arm.guard, arm.body))
+                }
+            };
+            let Some((pattern, guard, body)) = arm else {
                 return Err(lowered_match_no_arm(span));
             };
-            arms = position;
             let matches = {
                 let call = &mut self.calls[index];
                 Evaluator::indexed_pattern_matches(
@@ -14457,8 +14612,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameContinuation::MatchExprValue(ref state) => {
                     let execution = &self.calls[index].execution;
-                    if let Some(((pattern, None, body), _)) =
-                        match_expr_arm_at(execution, state.instruction, state.arms, state.span)?
+                    if let MatchExprCursor::Linear(arms) = state.arms
+                        && let Some(((pattern, None, body), _)) =
+                            match_expr_arm_at(execution, state.instruction, arms, state.span)?
                     {
                         let (tag, payload) = execution.pattern(pattern).map_err(|error| indexed_error(error, state.span))?;
                         if let PatternView::ResultOk { slot, unit_only } =
@@ -14543,13 +14699,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             let key = crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, span)?;
             crate::runtime::eval::lowered_ops::require_lowered_map_key_domain(map, key, span)?;
-            let map = Arc::make_mut(map);
-            match key.get_mut(map) {
-                Some(entry) => *entry = value,
-                None => {
-                    map.insert(key.to_owned(), value);
-                }
-            }
+            super::super::store_map_entry(map, key, value);
             return self.publish_slot_assignment(index, slot, span);
         }
         let step = resolve_assign_index(key, span)?;

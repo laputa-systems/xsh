@@ -72,6 +72,61 @@ pub(super) struct SlotScope {
     declared: Vec<(Name, Option<usize>)>,
     high_water: usize,
     plain_pure_return: bool,
+    /// What the operands of the generalized expression being lowered may
+    /// leave in their consumer; `None` outside one.
+    scheme_operands: Option<SchemeOperands>,
+    /// The same for the value about to be published.
+    scheme_in_place: SchemeOperands,
+}
+
+#[cfg(test)]
+thread_local! {
+    static BIND_EVERY_SCHEME_OPERAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, this thread lowers every generalized operand to a
+/// temporary, as lowering does beside a sibling that runs statements. Tests
+/// that forge IR use it to have a declaration to forge for each operand.
+#[cfg(test)]
+pub(in crate::runtime::eval) struct BoundSchemeOperands(());
+
+#[cfg(test)]
+impl BoundSchemeOperands {
+    pub(in crate::runtime::eval) fn new() -> Self {
+        BIND_EVERY_SCHEME_OPERAND.set(true);
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for BoundSchemeOperands {
+    fn drop(&mut self) {
+        BIND_EVERY_SCHEME_OPERAND.set(false);
+    }
+}
+
+#[cfg(test)]
+fn binds_every_scheme_operand() -> bool {
+    BIND_EVERY_SCHEME_OPERAND.get()
+}
+
+#[cfg(not(test))]
+const fn binds_every_scheme_operand() -> bool {
+    false
+}
+
+/// What an operand of a generalized expression may leave in its consumer
+/// instead of binding it to a temporary first.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum SchemeOperands {
+    /// Nothing: a sibling may run a statement that stores to a slot.
+    #[default]
+    Bound,
+    /// A slot read or a literal, which no sibling changes.
+    Reads,
+    /// Any value: every operand stays in its consumer, so they still run in
+    /// order.
+    Trees,
 }
 
 enum PhysicalReadContract<'a> {
@@ -667,6 +722,8 @@ pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     root_statements: ArenaRange,
     modules: Vec<&'a ArenaUserModule>,
     unreachable_functions: Rc<FxHashSet<FunctionDefId>>,
+    // Tests are checked, but not callable by a dynamically loaded module.
+    test_only_functions: Rc<FxHashSet<FunctionDefId>>,
     /// Functions of other units this scope calls instead of lowering, with
     /// the contract each unit verified.
     links: Rc<FxHashMap<QualifiedName, super::indexed::full::LinkContract>>,
@@ -680,6 +737,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: program.statements,
             modules: program.modules.iter().collect(),
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: false,
@@ -691,10 +749,56 @@ impl<'a> CompactRootScope<'a> {
             root_statements: view.root_statements(),
             modules: view.modules().collect(),
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: false,
         }
+    }
+
+    pub(in crate::runtime::eval) fn without_dynamic_tests(mut self, program: &ArenaProgram) -> Self {
+        self.test_only_functions = Rc::new(program.arena.stmt_ids(self.root_statements)
+            .chain(self.modules.iter().flat_map(|module| program.module_statements(module)))
+            .filter_map(|statement| reachable_imports::module_function_definition(program, statement))
+            .filter(|&definition| program.arena.function_def(definition).test_declaration)
+            .collect());
+        self
+    }
+
+    /// Checked call sites in root tests that this dynamic program will not lower.
+    pub(in crate::runtime::eval) fn omitted_root_test_calls(&self, program: &ArenaProgram, bodies: &CompactBodyFacts) -> FxHashSet<ExprId> {
+        let mut calls = FxHashSet::default();
+        if self.test_only_functions.is_empty() { return calls; }
+        let arena = &program.arena;
+        let mut pending = arena.stmt_ids(self.root_statements)
+            .filter_map(|statement| reachable_imports::module_function_definition(program, statement))
+            .filter(|definition| self.test_only_functions.contains(definition))
+            .map(|definition| ArenaChild::Block(arena.function_def(definition).body))
+            .collect::<Vec<_>>();
+        let mut visited = FxHashSet::default();
+        while let Some(child) = pending.pop() {
+            // The source and core views may share a body or expression.
+            if !visited.insert(child) { continue; }
+            let mut push = |child| pending.push(child);
+            match child {
+                ArenaChild::Stmt(statement) => {
+                    if matches!(arena.stmt_kind(statement), ArenaStmtKind::Sugar { .. }) {
+                        arena.for_each_stmt_child(statement, SugarView::Source, &mut push);
+                    }
+                    arena.for_each_stmt_child(statement, SugarView::Core, push);
+                }
+                ArenaChild::Expr(expression) => {
+                    if bodies.selected_function_calls.contains_key(&expression) { calls.insert(expression); }
+                    arena.for_each_expr_child(expression, push);
+                }
+                ArenaChild::Block(block) => arena.for_each_block_child(block, push),
+                ArenaChild::Pattern(pattern) => arena.for_each_pattern_child(pattern, push),
+                ArenaChild::BindingTarget(target) => arena.for_each_binding_target_child(target, push),
+                ArenaChild::AssignTarget(target) => arena.for_each_assign_target_child(target, push),
+                ArenaChild::TypeExpr(ty) => arena.for_each_type_expr_child(ty, push),
+            }
+        }
+        calls
     }
 
     /// The scope of one module's unit: every function of `root`, with the
@@ -708,6 +812,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: ArenaRange::default(),
             modules,
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::new(links),
             linked_modules: Rc::new(linked_modules),
             unit: true,
@@ -724,6 +829,7 @@ impl<'a> CompactRootScope<'a> {
             root_statements: ArenaRange::default(),
             modules,
             unreachable_functions: Rc::default(),
+            test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
             unit: true,
@@ -815,7 +921,7 @@ impl<'a> CompactRootScope<'a> {
     }
 
     fn reaches_function(&self, definition: FunctionDefId) -> bool {
-        !self.unreachable_functions.contains(&definition)
+        !self.unreachable_functions.contains(&definition) && !self.test_only_functions.contains(&definition)
     }
 
     pub(in crate::runtime::eval) fn root_statements(&self) -> ArenaRange {
@@ -4111,7 +4217,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<()> {
         let start = { let scratch = self.scratch.borrow(); (scratch.expressions.len(), scratch.statements.len()) };
         let body_start = body.len();
+        let outer = slots.scheme_operands.take();
         let result = self.lower_scheme_statement_inner(statement, slots, current_function, facts, visited, lowered_types, body);
+        slots.scheme_operands = outer;
         if result.is_some() && body.len() > body_start && let Some(lowered) = body.last() {
             self.scratch.borrow_mut().statement_spans[lowered.index()] = Some(self.program.arena.stmt_span(statement));
         }
@@ -4620,8 +4728,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
     ) -> Option<BuildExprId> {
         let mut body = Vec::new();
-        let value = self.lower_scheme_expression(expression, slots, current_function, facts, visited, lowered_types, &mut body)?;
+        let outer = slots.scheme_operands.take();
+        let value = self.lower_scheme_expression(expression, slots, current_function, facts, visited, lowered_types, &mut body);
+        slots.scheme_operands = outer;
+        let value = self.take_last_scheme_temporary(value?, slots, &mut body);
         let ty = lowered_types.get(&value)?.clone();
+        if body.is_empty() { return Some(value); }
         let start = { let scratch = self.scratch.borrow(); (scratch.expressions.len(), scratch.statements.len()) };
         let tail = push_build_row!(self, stmt, BuildStmtRow::Value { value });
         if ty.may_hold_resource() { self.scratch.borrow_mut().mark_resource_transfer(tail); }
@@ -4630,6 +4742,30 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         self.record_scheme_guard_rows(facts.guard_scopes().expressions.get(&expression).copied(), start);
         lowered_types.insert(value, ty);
         Some(value)
+    }
+
+    /// Returns the value of the temporary `read` reads when `body` ends by
+    /// binding it, without the binding: nothing runs between the two.
+    fn take_last_scheme_temporary(&self, read: BuildExprId, slots: &mut SlotScope, body: &mut Vec<BuildStmtId>) -> BuildExprId {
+        if binds_every_scheme_operand() { return read; }
+        let Some(&declaration) = body.last() else { return read };
+        let mut scratch = self.scratch.borrow_mut();
+        let BuildExprRow::Param(slot) = scratch.expressions[read.index()] else { return read };
+        let BuildStmtRow::Let { slot: bound, value, annotation: None } = scratch.statements[declaration.index()] else { return read };
+        let guards = &scratch.scheme_guards;
+        if bound != slot || guards.sites.contains_key(&read.index()) || guards.sites.contains_key(&value.index())
+            || guards.expressions.get(&read.index()) != guards.expressions.get(&value.index())
+        {
+            return read;
+        }
+        if scratch.expression_spans[value.index()].is_none() {
+            scratch.expression_spans[value.index()] = scratch.expression_spans[read.index()];
+        }
+        scratch.scheme_guards.expressions.remove(&read.index());
+        scratch.scheme_guards.statements.remove(&declaration.index());
+        body.pop();
+        slots.scheme_declarations.remove(&declaration);
+        value
     }
 
     fn record_scheme_storage_elaboration(
@@ -4941,6 +5077,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>, body: &mut Vec<BuildStmtId>,
     ) -> BuildExprId {
         lowered_types.insert(lowered, ty.clone());
+        if match slots.scheme_in_place {
+            SchemeOperands::Bound => false,
+            SchemeOperands::Reads => matches!(self.scratch.borrow().expressions[lowered.index()],
+                BuildExprRow::Param(_) | BuildExprRow::Null | BuildExprRow::Bool(_) | BuildExprRow::Int(_) | BuildExprRow::Float(_) | BuildExprRow::Duration(_) | BuildExprRow::Str(_)),
+            SchemeOperands::Trees => true,
+        } {
+            return lowered;
+        }
         let slot = slots.reserve("generic body expression");
         let declaration = push_build_row!(self, stmt, BuildStmtRow::Let { slot, value: lowered, annotation: None });
         slots.scheme_declarations.insert(declaration, super::SchemeLocalDeclaration { ty: ty.clone(), mutability: super::SchemeLocalMutability::Immutable });
@@ -5259,7 +5403,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         body: &mut Vec<BuildStmtId>,
     ) -> Option<BuildExprId> {
         let start = { let scratch = self.scratch.borrow(); (scratch.expressions.len(), scratch.statements.len()) };
+        let outer = (slots.scheme_operands, slots.scheme_in_place);
+        let operands = outer.0.unwrap_or_else(|| self.scheme_operands(expression, facts));
+        slots.scheme_operands = Some(operands);
+        // The consumer of a whole expression is not known here, so only its
+        // operands stay in place.
+        slots.scheme_in_place = if outer.0.is_some() && !facts.guard_scopes().sites.contains_key(&expression) { operands } else { SchemeOperands::Bound };
         let result = self.lower_scheme_expression_inner(expression, slots, current_function, facts, visited, lowered_types, body);
+        (slots.scheme_operands, slots.scheme_in_place) = outer;
         if let Some(lowered) = result {
             self.scratch.borrow_mut().expression_spans[lowered.index()] = Some(self.program.arena.expr_span(expression));
         }
@@ -5273,6 +5424,56 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             self.scratch.borrow_mut().scheme_guards.sites.entry(lowered.index()).or_default().extend(sites.iter().copied().filter(|site| !matches!(site, crate::sema::guarded_requirements::GuardBodySite::Output(_))));
         }
         result
+    }
+
+    /// What the operands of `expression` may leave in their consumers.
+    fn scheme_operands(&self, expression: ExprId, facts: &SchemeBodyFacts) -> SchemeOperands {
+        if binds_every_scheme_operand() { return SchemeOperands::Bound; }
+        use crate::syntax::arena::{ArenaCallArgKind, ArenaFmtPart};
+        let arena = &self.program.arena;
+        let mut found = SchemeOperands::Trees;
+        let mut pending = vec![expression];
+        while let Some(expression) = pending.pop() {
+            if facts.guard_scopes().sites.contains_key(&expression) || facts.wrapper_site(expression).is_some() {
+                found = SchemeOperands::Reads;
+            }
+            match arena.expr_kind(expression) {
+                ArenaExprKind::Null | ArenaExprKind::Bool(_) | ArenaExprKind::Int(_) | ArenaExprKind::Float(_) | ArenaExprKind::Duration(_)
+                | ArenaExprKind::Str(_) | ArenaExprKind::PathStr(_) | ArenaExprKind::Bytes(_) | ArenaExprKind::Regex(_) | ArenaExprKind::Ident(_)
+                | ArenaExprKind::Item => {}
+                ArenaExprKind::Unary { expr, .. } => pending.push(expr),
+                ArenaExprKind::Field { base, .. } => pending.push(base),
+                ArenaExprKind::Binary { op, left, right } => {
+                    if op == BinaryOp::ResultFallback { found = SchemeOperands::Reads; }
+                    pending.extend([left, right]);
+                }
+                ArenaExprKind::List(elements) => for element in arena.list_elements(elements) {
+                    pending.push(element.value);
+                },
+                kind => {
+                    found = SchemeOperands::Reads;
+                    match kind {
+                        ArenaExprKind::EnvString(_) | ArenaExprKind::EnvPathList => {}
+                        ArenaExprKind::Try(value) | ArenaExprKind::NullSafeField { base: value, .. } => pending.push(value),
+                        ArenaExprKind::Index { base, index, .. } => pending.extend([base, index]),
+                        ArenaExprKind::Slice { base, start, end, .. } => pending.extend([Some(base), start, end].into_iter().flatten()),
+                        ArenaExprKind::FmtString(parts) | ArenaExprKind::PathFmtString(parts) => {
+                            pending.extend(arena.fmt_parts(parts).filter_map(|part| match part { ArenaFmtPart::Expr(value, _) => Some(value), ArenaFmtPart::Text(_) => None }));
+                        }
+                        ArenaExprKind::Call { callee, args } => {
+                            pending.push(callee);
+                            for argument in arena.call_args(args) {
+                                let (ArenaCallArgKind::Positional(value) | ArenaCallArgKind::NamedSpread { value, .. }
+                                    | ArenaCallArgKind::Splice { value, .. } | ArenaCallArgKind::Named { value, .. }) = argument.kind;
+                                pending.push(value);
+                            }
+                        }
+                        _ => return SchemeOperands::Bound,
+                    }
+                }
+            }
+        }
+        found
     }
 
     fn lower_scheme_expression_inner(

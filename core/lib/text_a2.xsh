@@ -339,7 +339,12 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
             cursor += unit.size
             if boundary == next { aligned = true }
           }
-          if next > pos and next <= column and aligned and (leading or at - start > 1 or value == 9) {
+
+          # A nonleading single space just before a finite last stop stays
+          # pending: blanks beyond that stop cannot make it a tab.
+          let pending_at_last_stop = spec.interval == 0 and ! leading and value != 9
+            and pos == origin and next > 0 and next == origin + 1 and next == spec.stops[-1]
+          if next > pos and next <= column and aligned and ! pending_at_last_stop and (leading or at - start > 1 or value == 9) {
             yield b"\t"
             pos = next
             converted = true
@@ -354,7 +359,19 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
     } else {
       let unit = if by_bytes { {size: 1, width: if value == 0 { 0 } else { 1 }} } else { character(data, at) }
       at += unit.size
-      if value == 10 { column = 0; leading = true } else if value == 8 { if column > 0 { column -= 1 } } else if value == 9 { let next = next_stop(column, spec); column = if next < 0 { column + 1 } else { next } } else { column += unit.width; if value != 32 { leading = false } }
+      if value == 10 {
+        column = 0
+        leading = true
+      } else if value == 8 {
+        if column > 0 { column -= 1 }
+        leading = false
+      } else if value == 9 {
+        let next = next_stop(column, spec)
+        column = if next < 0 { column + 1 } else { next }
+      } else {
+        column += unit.width
+        if value != 32 { leading = false }
+      }
     }
   }
   bytes.concat([@out, data[held..]])

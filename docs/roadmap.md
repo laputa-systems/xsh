@@ -4,6 +4,30 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Owner direction, 2026-12-22: what XSH takes from Blood.** Blood is a young language with
+effect handlers, generational references and a query-based compiler. Approved, in this order:
+
+1. **Exhaustive model checking as a library.** Done for the first consumer:
+   [iac #28](https://github.com/joshuarli/iac/pull/28) gives its three cloud models one shared search in
+   plain XSH (`tests/support/explore.xsh`). Move it to a shared place only when a second project
+   uses it.
+2. **Profile the checker before designing anything.** Done. Lowering shared modules again for every
+   root took 79% of a whole-tree check, and records nobody read again held the memory. Not checking
+   imported files as roots and releasing those records cut a check of Stuff from 43.6 to 17.6 s of
+   user CPU and from 4.32 to 2.53 GB. XSH-572 and XSH-574 hold the rest. A query engine is not
+   justified. Reusing the results of tests without host
+   effects is dropped: in Stuff, 574 such tests take 24.5 of 3,646 seconds of test time (0.7%). The
+   profile found host operations missing from the effect table. Each now has a row or is refused;
+   XSH-575 holds the rest.
+3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
+   rewriting real Stuff tests with them saved too little.
+
+The same work found XSH-569 to XSH-571, all fixed since, and a mock table that did not reach workers.
+
+Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
+Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
+and a compiler rewrite. All of it stays within the feature freeze below.
+
 **Owner direction, 2026-12-19: shared filesystem engine, next after ish merges.**
 One native filesystem engine in XSH serves `xshi`, usr's `sweep` and Laputa. It ranks
 above new language features and is an approved exception to the feature freeze below.
@@ -1712,6 +1736,13 @@ while they are cheap.
 6. **Expand deployment:** complex resources, dynamic modules, standalone
    binaries and runtime trimming.
 
+A lexer for XSH, written in XSH, is the preferred workload for the step 4
+qualification and a candidate for the step 3 slice (owner, 2026-12-22). It is small, does scalar byte work and direct calls, and needs one
+host operation to read a file. The Rust lexer and the corpus that already
+compares it with `formal/Xsh/Syntax/Grammar/Lexer.lean` check its output. It is a test program
+for the backend and does not replace the Rust lexer; see
+[XSH in XSH](#xsh-in-xsh) for what would have to hold first.
+
 Target Linux x86-64 and AArch64 first, with the interpreter as the reference
 backend. Evaluate Cranelift, generated Rust and Bun's AOT architecture before
 choosing a backend. Generated Rust can serve as an early feasibility oracle and
@@ -1750,9 +1781,9 @@ These come from the campaign but are language design, each needing its own RFC:
   consumes-resource and observes-identity, which decide whether reordering,
   elimination, fusion, parallelization and allocation placement are legal.
   `xsh-registry` and the Lean effect definitions are the starting point.
-  Language-level effect handlers are
-  [XSH-530](rfc/XSH-530-host-effect-handlers.md), and their lowering is part
-  of this IR's design.
+  Language-level effect handlers were
+  [rejected](rfc/XSH-530-host-effect-handlers.md#consumer-gate-result-2026-12-22)
+  for lack of a consumer. The IR should not rule them out.
 - **Capabilities, not only effects.** An effect says what kind of operation code
   may perform; a capability says which authority it holds. Move toward code
   whose authority comes from the resources passed to it (`FsRoot`, `FsLock`,
@@ -2022,3 +2053,39 @@ become the successor to ish; retiring ish needs a separate decision.
 - LAP-52: owner-deferred platform work.
 - LAP-87, LAP-88: complete the aarch64 musl and zlib security proofs where the host can run them.
 - LAP-16: physical sound and wireless hardware enablement remains out of scope.
+
+### XSH in XSH
+
+An XSH frontend (lexer, parser, checker and lowering) written in XSH, compiled by
+XSH's own native backend. The owner wants the idea kept but not started until nearly
+everything it stands on has matured (2026-12-22). No work is authorized here.
+
+The appeal is a demanding consumer with strong oracles, and a language that carries its
+own implementation. Rust would keep the runtime, the Lean definitions would stay
+independent, and the language would gain nothing that exists only to make a compiler
+convenient.
+
+Why not now:
+
+- Interpreted XSH is too slow for it. A minimal lexer without f-strings, command syntax or
+  diagnostics read `core/lib/awk.xsh` (229,444 bytes, 53,883 tokens) in 106 to 120 ms on an
+  Apple M5 Max, about 2 MB/s. In a hosted Linux arm64 Lint run the Rust frontend read,
+  lexed, parsed and resolved imports for 2,276 files in 1.80 s of thread time. The hosts and
+  inputs differ, so this only shows a gap of several times.
+- The frontend still changes daily, so a second implementation would chase it.
+- The runtime is larger than the frontend and stays in Rust, so the port would not remove
+  the Rust toolchain from the build.
+- [XTS](https://github.com/laputa-systems/xts) already is a compiler written in XSH and finds
+  the same deficiencies, XSH-556 among them.
+
+Revisit its viability when all of these hold:
+
+1. The [stabilization phase](#status) has ended, and XSH-225 and XSH-556 are fixed.
+2. [Native compilation](#campaign-native-compilation) is qualified on fleet workloads.
+3. The natively compiled XSH lexer agrees with the Rust lexer on the whole corpus at a speed
+   close enough to replace it.
+4. The grammar and checker have settled enough for a port to finish.
+5. The port would delete its Rust counterpart, component by component, rather than leave two
+   to maintain.
+
+Then start with the lexer and parser alone, and decide on the checker from that result.

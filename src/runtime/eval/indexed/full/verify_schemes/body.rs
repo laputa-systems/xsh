@@ -4993,6 +4993,7 @@ let parent_absolute: Path = parent_transform(p"/a/b", 7)
 
     #[test]
     fn generic_record_get_authenticates_projection_and_registry() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         use super::super::super::schemes::FullSchemeBodyFactValue;
         let program = prepare("type Info = {arch: Str, count: Int}\npure choose(row: Info, marker, wrong: Str) -> Result[Str] { let _ = marker; let _ = wrong; let _ = row.get(\"count\"); row.get(\"arch\")? }\nlet result = choose({arch: \"arm\", count: 4}, 1, \"wrong\")");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "choose").unwrap();
@@ -5514,6 +5515,7 @@ proc check_completions() -> Result[Bool] {
 
     #[test]
     fn proc_completion_sources_cannot_claim_an_application_return() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("type TextRow = {name: Str}\nproc projected(value) [error] { value?.name }\nproc relay(value) { projected(value) }\nproc relay_explicit(first, second, value, flag: Bool) [error] { let _ = value?.name; if flag { return first(value) }; second(value) }\nproc authored(row, selected: Bool) [error] { let _ = row?.name; if selected { return Ok(\"done\") }; return Err(\"failed\") }\nproc construct(value) { Ok({name: value}) }\nproc selected_forward(marker, value) [error] { let _ = marker?.name; projected(construct(value)) }\nproc mixed(value) [error] { let _ = value?.name; projected(value) }\nproc mixed_sources(left, right) [error] { let _ = left?.name; projected(right) }\nproc mixed_reverse(left, right) [error] { let _ = right?.name; projected(left) }\nproc mixed_explicit_result(left, right) [error] { let _ = left?.name; return right }");
         assert_eq!(std::mem::size_of::<super::super::super::schemes::FullWrapperContribution>(), 8);
         let owner = program.store.functions.iter().enumerate().find(|(_, function)| program.store.string(function.name).unwrap() == "relay_explicit").map(|(owner, _)| owner).unwrap();
@@ -5767,6 +5769,7 @@ proc check_completions() -> Result[Bool] {
 
     #[test]
     fn optional_guard_refinement_requires_the_actual_immutable_source() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(marker, source: Int?, other: Int?) -> Int? { let _ = marker; let _ = other; guard let number = source else { return null }; source }");
         let (owner, _) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6083,6 +6086,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn mutable_optional_guard_cannot_refine_a_foreign_lexical_source() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(marker, value: Int?, other: Int?, flag: Bool) -> Int? { let _ = marker; var source = value; if flag { var foreign = other; guard let selected = foreign else { return null }; let _ = selected }; guard let selected = source else { return null }; source }");
         let (owner, _) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6531,6 +6535,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_aggregate_binary_cannot_invent_unsigned_items() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, unsigned: List[UInt], signed: List[Int]) { let _ = unsigned + unsigned; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6574,6 +6579,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_aggregate_bounds_authenticate_the_actual_operand() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         for operation in ["[value][index]", "[value][index..]"] {
             let program = prepare(&format!("pure keep(value, index: Int, wrong: Str) {{ {operation} }}"));
             let (owner, scheme) = generic_owner(&program);
@@ -6649,6 +6655,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_guarded_results_authenticate_the_owner_error_family() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("error First = Missing\nerror Second = Missing\npure keep(value, items: Result[List[Int], First], wrong: Result[List[Int], Second]) -> Result[Int, First] { let _ = value; let _ = wrong; Ok(items?[0]) }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6680,6 +6687,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_guarded_receivers_follow_the_actual_nullable_producer() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, items: List[Int]?, wrong: List[Str]?) { let _ = wrong; let _ = items?[0]; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6742,6 +6750,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_guarded_key_requirements_preserve_the_owner_error_family() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("error First = Missing\npure keep(marker, items: Map[UInt, Int]?, key: UInt, wrong: Int) -> Result[Int, First] { let _ = marker; let _ = wrong; let _ = items?.get(key); Ok(7) }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6928,6 +6937,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_construction_interpolation_requires_the_actual_display_domain() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         for prefix in ["f", "fp"] {
             let program = prepare(&format!("pure keep(value, text: Str, wrong: Regex) {{ let _ = {prefix}\"{{text}}\"; value }}"));
             let (owner, scheme) = generic_owner(&program);
@@ -6946,6 +6956,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_construction_splices_preserve_the_actual_payload_domain() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         prepare("pure keep(value, items: NonEmpty[Int]) { let _ = [@items]; value }");
         let program = prepare("pure keep(value, items: List[Int], wrong: List[Str]) { let _ = [@items, 1]; value }");
         let (owner, scheme) = generic_owner(&program);
@@ -7232,6 +7243,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_operators_logical_contracts_reject_conflicting_operands_and_results() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, flag: Bool, wrong: Int) { let _ = flag and flag; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -7442,6 +7454,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_operators_membership_and_sets_preserve_actual_domains() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, other) { let _ = value in [value]; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -8299,6 +8312,75 @@ proc main(...argv: List[Str]) [error] -> Result[Unit] {
     }
 
     #[test]
+    fn cache_callback_registry_erasure_needs_the_exact_operand_and_owner() {
+        use super::super::{operations::cache_callback_registry_argument, scoped_expression_type};
+        use crate::modules::RuntimeOp;
+        let program = prepare(r#"
+proc cached(callback, other) -> Int {
+    let _ = other
+    utils.cache(callback, [1]).require(Int)?
+}
+pure plain(value) { value }
+pure scaled(value) { -value }
+pure bump(value: Int) -> Int { value + 1 }
+assert cached(bump, "other") == 2
+assert plain(7) == 7
+assert scaled(7) == -7
+"#);
+        let store = &program.store;
+        let scopes = verify_function_schemes(store, &mut effects::EffectCoverage::new(store)).unwrap();
+        let mut budget = SchemeInstantiationBudget::new(store);
+        let find = |name| {
+            let owner = store.functions.iter().position(|function| store.string(function.name).unwrap() == name).unwrap();
+            let FullCallableContract::Scheme(id) = store.functions[owner].contract else {
+                panic!("{name} keeps its checked scheme");
+            };
+            (owner, id)
+        };
+        let (owner, id) = find("cached");
+        let decoder = decoder_for_function(store, owner).unwrap();
+        let instruction = store.function_instruction_range(owner).unwrap().find(|&instruction| {
+            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::ModuleCall { op: RuntimeOp::UtilsCache, .. }))
+        }).unwrap();
+        let schema::ExprView::ModuleCall { mut args, .. } = decoder.expression_view(instruction).unwrap() else {
+            unreachable!();
+        };
+        let producer = args.next().unwrap().unwrap().unwrap().raw();
+        let actual = scoped_expression_type(store, &decoder, producer, &scopes, &mut budget).unwrap().unwrap();
+        let scope = scopes[id.index()].as_ref().unwrap().at_instruction(instruction).unwrap();
+        assert!(matches!(actual, SchemeType::Parameter(_)));
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 0, &actual, &mut budget).unwrap(), Some(SchemeType::Ground(Type::Any)));
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 1, &actual, &mut budget).unwrap(), None);
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::JsonEncode, 0, &actual, &mut budget).unwrap(), None);
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 0, &SchemeType::Ground(Type::Int), &mut budget).unwrap(), None);
+
+        let parameters = bounded(store.scheme(id).unwrap().params, &store.scheme_params, "cache wrapper parameters").unwrap();
+        let unrelated = decode_scheme_type(store, &scope, parameters[1].ty, &mut budget, 0).unwrap();
+        assert!(matches!(unrelated, SchemeType::Parameter(_)));
+        assert_ne!(unrelated, actual);
+        let refuse = |scope: &SchemeScope, operand: &SchemeType, budget: &mut SchemeInstantiationBudget| {
+            let error = cache_callback_registry_argument(store, scope, RuntimeOp::UtilsCache, 0, operand, budget).unwrap_err();
+            assert_eq!(error.message, "generic utils.cache callback lacks its scoped invocation predicate");
+        };
+        refuse(&scope, &unrelated, &mut budget);
+
+        // Both scopes are decoded from real, unmodified source. The same
+        // program's callback predicate must not become visible to either.
+        for name in ["plain", "scaled"] {
+            let (peer_owner, peer_id) = find(name);
+            let peer_scope = scopes[peer_id.index()].as_ref().unwrap();
+            let parameters = bounded(store.scheme(peer_id).unwrap().params, &store.scheme_params, "peer parameters").unwrap();
+            let peer = decode_scheme_type(store, peer_scope, parameters[0].ty, &mut budget, 0).unwrap();
+            assert!(matches!(peer, SchemeType::Parameter(_)));
+            assert_eq!(peer_scope.operations.len, if name == "plain" { 0 } else { 1 });
+            refuse(peer_scope, &peer, &mut budget);
+            let peer_decoder = decoder_for_function(store, peer_owner).unwrap();
+            let error = scoped_expression_type(store, &peer_decoder, producer, &scopes, &mut budget).unwrap_err();
+            assert_eq!(error.message, "scoped expression belongs to another executable owner");
+        }
+    }
+
+    #[test]
     fn generic_ordering_predicates_require_their_scoped_domain() {
         use crate::sema::sealed_operation::{SealedOperationSignature, TypeDomain};
         use crate::sema::schemes::SealedOperationBinding;
@@ -8940,6 +9022,7 @@ pure selected(rows: List[Int], other: List[Str], selected: Bool, wrong: Int, wro
 
     #[test]
     fn generic_arguments_actual_payloads_must_fit_the_selected_scheme() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure head(value, ...items: List[Int]) { let _ = items; value }\npure call(value, other) { let _ = other; head(value, 1, 2) }");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "call").unwrap();
         let FullCallableContract::Scheme(scheme) = program.store.functions[owner].contract else { panic!("the caller retains its independent payload binders") };
@@ -8954,6 +9037,7 @@ pure selected(rows: List[Int], other: List[Str], selected: Bool, wrong: Int, wro
 
     #[test]
     fn generic_arguments_actual_splices_must_fit_the_rest_domain() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure head(value, ...items: List[Int]) { let _ = items; value }\npure call(value, items: List[Int], wrong: List[Str]) { let _ = wrong; head(value, @items) }");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "call").unwrap();
         let FullCallableContract::Scheme(scheme) = program.store.functions[owner].contract else { panic!("the caller retains its actual rest domains") };
@@ -9389,6 +9473,7 @@ pure label(opts) -> Str {
 
     #[test]
     fn a_whole_record_read_after_a_write_cannot_claim_the_narrowed_record() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare(r#"
 pure label(opts) -> Str {
   var entry = {flag: "--mount", file: opts.mnt}
@@ -10454,6 +10539,7 @@ observe()?
 
     #[test]
     fn guarded_opaque_records_preserve_typed_fields_and_reject_opaque_refinement() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime/guarded-opaque-records.xsh")).unwrap();
         let mut program = prepare(&source);
         assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
@@ -10485,6 +10571,7 @@ observe()?
 
     #[test]
     fn generic_record_field_guards_reject_refinement_after_a_source_write() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = guarded_record_fixture();
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "written_record_guard").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -10511,7 +10598,84 @@ observe()?
 
 
     #[test]
+    fn a_record_read_left_in_its_field_cannot_claim_the_type_of_another_moment() {
+        let mut program = guarded_record_fixture();
+        program.store.in_place.take();
+        program.store.checked_expr_types.retain(|fact| fact.is_contract());
+        FullVerifier::verify(&program).unwrap();
+        for name in ["written_record_guard", "stale_record_guard", "stale_block_record_guard"] {
+            let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == name).unwrap();
+            let decoder = decoder_for_function(&program.store, owner).unwrap();
+            let reads = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::Field { base, name, .. }) if name == "flush" => match decoder.expression_view(base.raw() as usize) {
+                    Ok(schema::ExprView::Param(slot)) => Some((base.raw(), slot)),
+                    _ => panic!("the field reads its record in place"),
+                },
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(reads.len(), 2);
+            assert_eq!(reads[0].1, reads[1].1, "both fields read the written variable itself");
+            let facts = [reads[0].0, reads[1].0].map(|read| program.store.scheme_body_facts.iter().position(|fact| {
+                fact.function.index() == owner && fact.instruction == read && fact.kind() == FullSchemeBodyFactKind::Expression
+            }).unwrap());
+            let values = facts.map(|fact| program.store.scheme_body_facts[fact].value);
+            assert_ne!(values[0], values[1]);
+            for (forged_fact, claimed) in [(facts[0], values[1]), (facts[1], values[0])] {
+                let mut forged = program.clone();
+                forged.store.scheme_body_facts[forged_fact].value = claimed;
+                assert!(FullVerifier::verify(&forged).is_err(), "{name}");
+            }
+            let mut swapped = program.clone();
+            swapped.store.scheme_body_facts[facts[0]].value = values[1];
+            swapped.store.scheme_body_facts[facts[1]].value = values[0];
+            assert!(FullVerifier::verify(&swapped).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_operand_left_in_place_cannot_read_a_binding_of_another_type() {
+        let mut program = prepare(r#"
+pure mixed(marker, count: Int, label: Str, items: List[Int]) {
+  let _ = marker
+  let sum = count + items[count] + 1
+  let named = label + f"{count}"
+  let held = count in items and label != "x"
+  [sum, items.len() + count]
+}
+proc driver() [error] -> Result[Unit, Error] {
+    assert mixed(null, 1, "a", [2, 3]) == [5, 3]
+    assert mixed("m", 0, "x", [2, 3]) == [3, 2]
+    Ok()
+}
+"#);
+        program.store.in_place.take();
+        FullVerifier::verify(&program).unwrap();
+        let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "mixed").unwrap();
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let range = program.store.function_instruction_range(owner).unwrap();
+        let declared = range.clone().filter_map(|instruction| match decoder.statement_view(instruction) {
+            Ok(schema::StmtView::Let { value, .. }) => Some(value.raw() as usize),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let reads = range.filter(|instruction| !declared.contains(instruction)).filter_map(|instruction| match decoder.expression_view(instruction) {
+            Ok(schema::ExprView::Param(slot)) if (1..4).contains(&slot) => Some((instruction, slot)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert!(reads.len() >= 9, "operands read their parameters in place: {reads:?}");
+        for (read, slot) in reads {
+            let word = program.store.data[read].lhs as usize;
+            assert_eq!(program.store.extra[word] as usize, slot);
+            for other in (1..4).filter(|other| *other != slot) {
+                let mut forged = program.clone();
+                forged.store.extra[word] = other as u32;
+                assert!(FullVerifier::verify(&forged).is_err(), "read {read} of parameter {slot} accepted parameter {other}");
+            }
+        }
+    }
+
+    #[test]
     fn generic_record_field_guards_reject_stale_precondition_aliases() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let mut program = guarded_record_fixture();
         program.store.in_place.take();
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -10582,6 +10746,7 @@ observe()?
 
     #[test]
     fn generic_record_guard_continuations_authenticate_handler_scope_and_divergence() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let mut program = record_continuation_fixture();
         program.store.in_place.take();
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -10627,6 +10792,7 @@ observe()?
 
     #[test]
     fn generic_record_guard_continuations_reject_written_and_stale_sources() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let mut program = record_continuation_fixture();
         program.store.in_place.take();
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -10964,6 +11130,7 @@ mod structured_pipeline_tests {
 
     #[test]
     fn generic_noncompletion_requires_actual_callbacks_cardinality_and_owners() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         use super::super::super::schemes::FullSchemeBodyFactValue as Fact;
         for (input, callback_write) in [("[1]", ""), ("[@[1], @other]", ""), ("[1]", "written = other;")] {
             let declaration = if callback_write.is_empty() { "pure" } else { "proc" };

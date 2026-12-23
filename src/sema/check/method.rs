@@ -295,16 +295,22 @@ impl Checker {
                 expected,
                 self.schema_expectation_for_expr(arena, base),
             );
-            if name == "len"
-                && args.is_empty()
-                && result == Type::Int
-                && item.as_ref() == &Type::Unknown
+            if item.as_ref() == &Type::Unknown
                 && let HostCallSource::Expression(call) = call_source
                 && let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = arena.arena.expr_kind(call)
                 && matches!(arena.arena.expr_kind(callee), crate::syntax::arena::ArenaExprKind::Field { base: receiver, .. } if receiver == base)
-                && self.api_calls.get(&span).is_some_and(|call| call.sig.op == xsh_registry::RuntimeOp::ListLen)
+                && self.api_calls.get(&span).is_some_and(|call| {
+                    use xsh_registry::RuntimeOp;
+                    match (name, call.sig.op, &result) {
+                        ("len", RuntimeOp::ListLen, Type::Int)
+                        | ("is_empty", RuntimeOp::ListIsEmpty, Type::Bool) => args.is_empty(),
+                        ("join", RuntimeOp::TextJoin, Type::Str) => matches!(args,
+                            [] | [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }]),
+                        _ => false,
+                    }
+                })
             {
-                self.note_script_empty_list_len(arena, base, span);
+                self.note_script_empty_list_method(arena, base, span);
             }
             return result;
         }
@@ -947,7 +953,7 @@ impl Checker {
         }
     }
 
-    fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
+    pub(super) fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
         let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
         if let Some(target) = self.resolve_callable_alias_target(arena, expression)
             && let Some((quantifiers, rendered)) = super::callable_contract::generic_scheme_parameters(target.signature.scheme(), &callables)
@@ -1098,6 +1104,22 @@ impl Checker {
         if receiver == MethodReceiver::List && matches!(name, "append" | "add") {
             diagnostic = diagnostic.with_note("lists are values: append to a `var` with `items += [value]`, or build a new list with `.push(value)`");
             candidates.clear();
+        }
+        if receiver == MethodReceiver::Str {
+            let note = match name {
+                "slice" | "substring" | "substr" | "char_at" => {
+                    Some("`text[start..end]` slices by character")
+                }
+                "chars" => Some("`for character in text` visits each character"),
+                "index_of" | "index" => Some(
+                    "`text.find(needle)` returns the byte offset as `Int?`; cut at byte offsets with `text.byte_slice(offset, length)`",
+                ),
+                _ => None,
+            };
+            if let Some(note) = note {
+                diagnostic = diagnostic.with_note(note);
+                candidates.clear();
+            }
         }
         // A method that only a validated form of the receiver has: say how
         // the value gets that type.

@@ -38,7 +38,7 @@ use crate::sema::check::{CheckedCallableContract, CompactDeclOutput};
 use crate::sema::types::CallableKind;
 use crate::source::{SourceId, SourceMap};
 use crate::symbol::{Name, QualifiedName, SymbolOwner};
-use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule};
+use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule, ExprId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -74,9 +74,9 @@ enum Origin<'c> {
     /// the verified program.
     Image,
     /// Lowered from the workspace this process checked: each contract is the
-    /// checker's. One that will be stored is also derived, as a later decode
-    /// will derive it, and is stored only where the two agree.
-    Built { contracts: &'c CheckedContracts, stored: bool },
+    /// checker's, offered only where it agrees with the contract a later
+    /// decode would derive, independently of whether the unit is stored.
+    Built { contracts: &'c CheckedContracts },
 }
 
 /// The functions an importer calls in one import, by member, and whether it
@@ -107,6 +107,8 @@ fn offerable(program: &ArenaProgram, declarations: &CompactDeclOutput, target: &
     let Some(signature) = declarations.qualified_pures.get(&qualified).or_else(|| declarations.qualified_procs.get(&qualified)) else { return false };
     link_plain_types(signature.params.iter().map(|parameter| &parameter.ty).chain(std::iter::once(&signature.return_ty)))
 }
+
+type CallsBySource = FxHashMap<SourceId, FxHashMap<Name, ImportCalls>>;
 
 struct UnitTable {
     owner: SymbolOwner,
@@ -139,7 +141,7 @@ pub(super) struct Units<'a> {
     module_imports: RefCell<FxHashMap<&'a str, std::rc::Rc<[&'a ArenaUserModule]>>>,
     text_digests: RefCell<FxHashMap<SourceId, Option<[u8; 32]>>>,
     keys: RefCell<FxHashMap<&'a str, Option<[u8; 32]>>>,
-    calls: std::cell::OnceCell<FxHashMap<SourceId, FxHashMap<Name, ImportCalls>>>,
+    calls: std::cell::OnceCell<CallsBySource>,
 }
 
 impl<'a> Units<'a> {
@@ -300,7 +302,7 @@ impl<'a> Units<'a> {
         }
         let checked = checked?;
         let declarations = checked.declarations;
-        let (linked, reached) = self.linked(module.source_id, self.module_imports(module), checked, |candidates| {
+        let (linked, reached) = self.linked(module.source_id, self.module_imports(module), checked, None, |candidates| {
             CompactRootScope::unit_closure(closure.clone()).reachable_linking(self.program, &declarations.bodies, self.sources, Some(&module.key), candidates)
         });
         let scope = |linked: &[(&ArenaUserModule, Arc<PreparedUnit>)]| {
@@ -319,7 +321,7 @@ impl<'a> Units<'a> {
         };
         let built = first.and_then(build).or_else(|| if linked.is_empty() { None } else { scope(&[]).and_then(build) });
         let finished = built.and_then(|program| {
-            self.finish(key, module, program, Origin::Built { contracts: checked.contracts, stored: entry.is_some() }, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
+            self.finish(key, module, program, Origin::Built { contracts: checked.contracts }, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
         });
         let Some((unit, held)) = finished else {
             self.publish(key, None);
@@ -376,8 +378,8 @@ impl<'a> Units<'a> {
             let derived = || super::derived_ground_contract(&program, &self.schemas, key, Some(module.name), kind, definition);
             let checked = match origin {
                 Origin::Image => derived(),
-                Origin::Built { contracts, stored } => contracts.get(&(Some(module.name), definition.name, kind)).cloned()
-                    .filter(|checked| !stored || derived().as_ref() == Some(checked)),
+                Origin::Built { contracts } => contracts.get(&(Some(module.name), definition.name, kind)).cloned()
+                    .filter(|checked| derived().as_ref() == Some(checked)),
             };
             let Some(checked) = checked else {
                 held = false;
@@ -391,20 +393,23 @@ impl<'a> Units<'a> {
     /// The functions each source of the checked workspace calls in each
     /// module, and whether every one of them may be offered by that module's
     /// unit. A module a source names a function of as a value is never linked.
-    fn calls(&self, declarations: &CompactDeclOutput) -> &FxHashMap<SourceId, FxHashMap<Name, ImportCalls>> {
-        self.calls.get_or_init(|| {
-            let mut calls = FxHashMap::<SourceId, FxHashMap<Name, ImportCalls>>::default();
-            for (&id, target) in &declarations.bodies.selected_function_calls {
-                let Some(namespace) = target.namespace else { continue };
-                calls.entry(self.program.arena.expr_span(id).source_id).or_default().entry(namespace).or_default().members.insert(target.name, *target);
+    /// The dynamic root may discard demand from tests it will not lower. Its
+    /// filtered calls never enter the workspace table used by recursive units.
+    fn collect_calls(&self, declarations: &CompactDeclOutput, root: Option<(SourceId, &FxHashSet<ExprId>)>) -> CallsBySource {
+        let mut calls = CallsBySource::default();
+        for (&id, target) in &declarations.bodies.selected_function_calls {
+            let Some(namespace) = target.namespace else { continue };
+            let source = self.program.arena.expr_span(id).source_id;
+            if root.is_some_and(|(root, omitted)| source != root || omitted.contains(&id)) { continue; }
+            calls.entry(source).or_default().entry(namespace).or_default().members.insert(target.name, *target);
+        }
+        for (span, (target, _)) in &declarations.bodies.selected_function_references {
+            if root.is_some_and(|(root, _)| span.source_id != root) { continue; }
+            if let Some(namespace) = target.namespace {
+                calls.entry(span.source_id).or_default().entry(namespace).or_default().referenced = true;
             }
-            for (span, (target, _)) in &declarations.bodies.selected_function_references {
-                if let Some(namespace) = target.namespace {
-                    calls.entry(span.source_id).or_default().entry(namespace).or_default().referenced = true;
-                }
-            }
-            calls
-        })
+        }
+        calls
     }
 
     /// The units of the imports `importer` links: those it calls into whose
@@ -416,9 +421,17 @@ impl<'a> Units<'a> {
     /// it links exactly the imports linked here.
     fn linked<'s>(
         &self, importer: SourceId, imports: Vec<&'a ArenaUserModule>, checked: Checked<'_>,
+        omitted_root_calls: Option<&FxHashSet<ExprId>>,
         reach: impl FnOnce(FxHashSet<String>) -> CompactRootScope<'s>,
     ) -> (Vec<(&'a ArenaUserModule, Arc<PreparedUnit>)>, Option<CompactRootScope<'s>>) {
-        let Some(calls) = self.calls(checked.declarations).get(&importer) else { return (Vec::new(), None) };
+        let root_calls;
+        let calls = if let Some(omitted) = omitted_root_calls.filter(|calls| !calls.is_empty()) {
+            root_calls = self.collect_calls(checked.declarations, Some((importer, omitted)));
+            &root_calls
+        } else {
+            self.calls.get_or_init(|| self.collect_calls(checked.declarations, None))
+        };
+        let Some(calls) = calls.get(&importer) else { return (Vec::new(), None) };
         let offered = imports.into_iter().filter_map(|import| {
             let called = calls.get(&import.name).filter(|called| called.offerable(self.program, checked.declarations))?;
             self.key(import).map(|_| (import, called))
@@ -456,9 +469,12 @@ impl<'a> Units<'a> {
     /// where no shared or stored unit exists, and the root scope `reach`
     /// gave when it links exactly those imports.
     pub(super) fn root_units<'s>(
-        &self, root: SourceId, checked: Checked<'_>, reach: impl FnOnce(FxHashSet<String>) -> CompactRootScope<'s>,
+        &self, root: SourceId, checked: Checked<'_>, scope: &CompactRootScope<'s>,
     ) -> (RootUnits<'_, 'a>, Option<CompactRootScope<'s>>) {
-        let (linked, reached) = self.linked(root, self.root_imports(), checked, reach);
+        let omitted = scope.omitted_root_test_calls(self.program, &checked.declarations.bodies);
+        let (linked, reached) = self.linked(root, self.root_imports(), checked, Some(&omitted), |candidates| {
+            scope.clone().reachable_linking(self.program, &checked.declarations.bodies, self.sources, None, candidates)
+        });
         (RootUnits { units: self, linked }, reached)
     }
 

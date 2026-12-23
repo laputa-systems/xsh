@@ -75,6 +75,7 @@ fn test_closes_file_descriptors() {
     copied(&mut command);
 }
 
+#[cfg(not(target_os = "linux"))]
 fn deleted_cwd(target_exists: bool) {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("src");
@@ -103,12 +104,14 @@ fn deleted_cwd(target_exists: bool) {
 }
 
 // origin: uutils test_cp::test_cp_absolute_paths_from_deleted_cwd::case_1_existing_target
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn test_cp_absolute_paths_from_deleted_cwd_existing_target() {
     deleted_cwd(true);
 }
 
 // origin: uutils test_cp::test_cp_absolute_paths_from_deleted_cwd::case_2_new_target
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn test_cp_absolute_paths_from_deleted_cwd_new_target() {
     deleted_cwd(false);

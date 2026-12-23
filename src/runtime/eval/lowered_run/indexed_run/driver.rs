@@ -583,7 +583,7 @@ impl Evaluator {
                 value, &|callable| callable.has_binding_lease_state(),
             ));
         let mut resources = crate::runtime::eval::ResourceTransferWorklist::default();
-        if !self.owned_scope_counts.is_empty() {
+        if self.may_own_below(self.scope_ids[0]) {
             for value in &suffix { self.collect_lowered_resources(value, &mut resources); }
         }
         if allow_take
@@ -678,7 +678,7 @@ impl Evaluator {
         }
         crate::runtime::eval::lowered_ops::normalize_binding_item(&mut incoming);
         let mut resources = crate::runtime::eval::ResourceTransferWorklist::default();
-        if !self.owned_scope_counts.is_empty() {
+        if self.may_own_below(self.scope_ids[0]) {
             self.collect_lowered_resources(&incoming, &mut resources);
         }
         let (_, stored) = Arc::get_mut(&mut self.binding_values)

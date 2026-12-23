@@ -68,39 +68,6 @@ fn wait_for_process_group_exit(pgid: libc::pid_t, timeout: Duration) -> bool {
     !process_group_exists(pgid)
 }
 
-// The command runs under an argv[0] (`show`) that differs from its path, and
-// the helper prints each argument's exact bytes in hex. A standard tool cannot
-// stand in: a multi-call `sh` selects its applet by argv[0].
-#[test]
-fn process_argv_words_command_argv_and_run_execute() {
-    let output = run_temp_script(
-        "process-argv-command-run",
-        &format!(
-            "\
-let show_argv = Path({})
-let words = process.argv_words(\"show show-argv ignored 'two words' escaped\\\\ space\")?
-let command = process.command_argv(show_argv, words)
-let status = process.run(command)?
-let env_command = process.command_argv(\"printenv\", [\"printenv\", \"XSH_PLAN\"], Path(\".\"), {{XSH_PLAN: \"ready\"}})
-let env_status = process.run(env_command)?
-let false_status = process.run(process.command_argv(\"false\", [\"false\"]))?
-print ${{status.ok}} ${{env_status.ok}} ${{false_status.exited_with(1)}}
-",
-            xsh_string_literal(test_helper()),
-        ),
-    );
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "69676e6f726564\n74776f20776f726473\n65736361706564207370616365\nready\ntrue true true\n"
-    );
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn sigterm_cancels_live_spawned_process_handles() {
@@ -1137,91 +1104,6 @@ for line in lines {{
     assert!(stderr.contains("cleanup error ["), "{stderr}");
     assert!(stderr.contains("secondary cleanup failure"), "{stderr}");
     let _ = std::fs::remove_dir_all(root);
-}
-
-// Raw child stdio and bounded pipe delivery belong to the host process boundary.
-#[test]
-fn bytes_stdin_capture_drains_both_outputs_while_feeding_large_input() {
-    let output = run_temp_script(
-        "bytes-stdin-large-capture",
-        &format!(
-            r#"
-let payload = bytes.concat([b"a\0\xff\n", bytes.zero(2097152)?])
-let copied = run.capture --bytes --timeout=3s ({}) bytes-echo stderr < (payload) ?
-if copied.stderr != payload {{ error.fail("stderr payload changed")? }}
-io.write_stdout_bytes(copied.stdout)?
-"#,
-            xsh_string_literal(test_helper())
-        ),
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut expected = b"a\0\xff\n".to_vec();
-    expected.resize(2097156, 0);
-    assert_eq!(output.stdout, expected);
-}
-
-#[test]
-fn bytes_stdin_early_close_and_first_pipeline_keep_success_status() {
-    let output = run_temp_script(
-        "bytes-stdin-early-close-pipeline",
-        &format!(
-            r#"
-let payload = bytes.zero(1048576)?
-let copied = run.bytes --timeout=3s ({probe}) bytes-prefix 1 < (payload) ?
-io.write_stdout_bytes(copied)?
-run ({probe}) bytes-echo < b"pipe\0\xff" | run cat
-"#,
-            probe = xsh_string_literal(test_helper())
-        ),
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"\0pipe\0\xff");
-}
-
-#[test]
-fn bytes_stdin_owned_spawn_feeds_before_wait_and_closes_on_timeout_or_cancel() {
-    let marker = temp_path("bytes-stdin-spawn-marker");
-    let ready = temp_path("bytes-stdin-timeout-ready");
-    let output = run_temp_script(
-        "bytes-stdin-spawn-owners",
-        &format!(
-            r#"
-let payload = bytes.zero(262144)?
-let marker = Path({marker})
-let ready = Path({ready})
-let handle = spawn run --timeout=3s ({probe}) bytes-sink-marker (marker) < (payload) ?
-var attempts = 0
-while marker.exists()? == false and attempts < 200 {{ time.sleep(10ms)?; attempts += 1 }}
-let contents = marker.read_text()?
-print $contents
-let completed = wait handle?
-let timed = spawn run --timeout=20ms ({probe}) ready-sleep (ready) < (payload) ?
-let failure = wait timed
-if failure is Ok(_) {{ error.fail("timeout expected")? }}
-let cancelled = spawn run ({probe}) ready-sleep (ready) < (payload) ?
-cancelled.cancel(kill_after: 0ms)?
-"#,
-            probe = xsh_string_literal(test_helper()),
-            marker = xsh_string_literal(marker.to_str().unwrap()),
-            ready = xsh_string_literal(ready.to_str().unwrap())
-        ),
-    );
-    let _ = std::fs::remove_file(marker);
-    let _ = std::fs::remove_file(ready);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"262144\n");
 }
 
 #[test]

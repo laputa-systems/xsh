@@ -368,9 +368,15 @@ test test_wget_tls_verification { |ctx|
   assert "ERROR: cannot verify 127.0.0.1's certificate" in untrusted.stderr
   assert "To connect to 127.0.0.1 insecurely, use `--no-check-certificate'.\n" in untrusted.stderr
 
-  let insecure = wget(ctx, ["--no-check-certificate", "-q", "-O", "-", tls.url])?
-  assert insecure.status == 0, insecure.stderr
-  assert insecure.stdout == "http-tls fixture\n"
+  let insecure = wget(ctx, ["--no-check-certificate", "-O", "-", tls.url])?
+  if http_tls.trust_policy_installed() {
+    assert insecure.status == 5, insecure.stderr
+    assert http_tls.UNVERIFIED_REFUSED in insecure.stderr, insecure.stderr
+    assert insecure.stdout == ""
+  } else {
+    assert insecure.status == 0, insecure.stderr
+    assert insecure.stdout == "http-tls fixture\n"
+  }
 
   let trusted = wget(ctx, [f"--ca-certificate={tls.ca}", "-q", "-O", "-", tls.url])?
   assert trusted.status == 0, trusted.stderr

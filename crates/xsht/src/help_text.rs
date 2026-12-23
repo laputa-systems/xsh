@@ -173,10 +173,12 @@ returns.
 A fix scoped by `--only` edits only the selected spans and formats no other
 bytes; an unscoped fix formats each rewritten file. Every fix candidate is
 reparsed and rechecked, and a fix is declined when it adds checker diagnostics
-or drops comments. `--runless` reports external-command use unless
-`[lint] runless-except` permits the command. `--list` prints the rule catalog;
-`--format jsonl` prints it for tools. Rule switches and excludes are in
-`xsht help config`.
+or drops comments. Before that, `--fix` repairs rejected spellings that have one
+exact replacement, such as a detached `else`. Those repairs are kept while
+other errors remain; a file under an invalid config is left unchanged.
+`--runless` reports external-command use unless `[lint] runless-except` permits
+the command. `--list` prints the rule catalog; `--format jsonl` prints it for
+tools. Rule switches and excludes are in `xsht help config`.
 "#,
     },
     HelpSection {

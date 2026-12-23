@@ -795,6 +795,13 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
     *slot = LoweredValue::SharedList(Arc::new(items));
 }
 
+/// A value about to become part of a record, list or map. Reading it back out
+/// then shares a long list instead of copying it.
+pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    value
+}
+
 fn lowered_reduce_fields_owned(
     output: LoweredValue,
     key_field: &str,
@@ -1544,13 +1551,13 @@ fn prepare_dynamic_module(
     reads: &crate::loader::ModuleSourceReads,
     cache: Option<&crate::prepared_cache::PreparedCache>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
-    use crate::loader::entry_source_from_bytes;
+    use crate::loader::entry_source_from_path;
 
     let key = operand.resolved_path().to_string_lossy();
     let roots = Arc::clone(&search.roots);
     let module_roots = &roots;
     let byte_script_arguments = search.byte_script_arguments;
-    let entry_source = entry_source_from_bytes(display_path, bytes.clone());
+    let entry_source = entry_source_from_path(operand.path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
             "failed to load",
@@ -1593,9 +1600,12 @@ fn prepare_dynamic_module(
             }
         }
     });
-    let module_sources = loaded.sources;
+    let mut module_sources = loaded.sources;
     let parsed = loaded.parsed;
     let module_source_id = loaded.entry_id;
+    if let Some(origin) = entry_source.sources.get(entry_source.source_id).and_then(SourceFile::origin) {
+        module_sources.record_origin(module_source_id, origin.to_owned());
+    }
     let records = loaded.records;
     let import_resolutions = loaded.import_resolutions;
     if !parsed.diagnostics.is_empty() {
@@ -1693,11 +1703,11 @@ fn prepare_dynamic_module(
         let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
-                receipt::module(Lookup::HitChecked, Store::Unattempted);
                 let (checked, contracts) = check(profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
+                    receipt::module(Lookup::HitChecked, Store::Unattempted);
                     Some((decoded, interface))
                 } else {
                     refused_check = Some((checked, contracts));
@@ -1779,20 +1789,21 @@ fn prepare_dynamic_module(
                         super::lower::StdlibLowerLinkage::External,
                         scope,
                     );
-                    let (root_units, reached) = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, |candidates| {
-                        super::lower::CompactRootScope::from_view(&view).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
-                    });
+                    let root_scope = super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program);
+                    let (root_units, reached) = units.root_units(
+                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope,
+                    );
                     let (linking, unlinked) = match reached {
                         Some(reached) if root_units.is_empty() => (None, Some(reached)),
                         Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
+                        None => ((!root_units.is_empty()).then(|| root_scope.clone()
                             .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
                             .flatten(), None),
                     };
                     let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
                     let built = match linked {
                         Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
+                        None => build(&unlinked.unwrap_or_else(|| root_scope.reachable_from_root(program, &declarations.bodies, &module_sources)))?,
                     };
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
@@ -4817,6 +4828,41 @@ fn remember_accepted(container: CheckedRecord, ty: &Type) {
     });
 }
 
+/// Gives up what the container at `address` was accepted as, so that a write
+/// can change it where it stands.
+fn release_accepted(address: usize) -> Option<Type> {
+    ACCEPTED.with_borrow_mut(|accepted| {
+        let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
+        slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
+    })
+}
+
+/// Stores one entry. A map that matched its type before still does when the
+/// entry fits, so a loop that stores into a checked map does not have the
+/// whole map read again each time.
+pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key: crate::map_key::MapKeyRef<'_>, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(map) == 1).then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
+        matches!(ty, Type::Map(expected, item)
+            if value_matches_static_type(ValueView::Key(key), expected) && lowered_value_fits(&value, item))
+    });
+    let entries = Arc::make_mut(map);
+    match key.get_mut(entries) {
+        Some(entry) => *entry = value,
+        None => { entries.insert(key.to_owned(), value); }
+    }
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+}
+
+/// `store_map_entry` for an item that `items` already has.
+pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(items) == 1).then(|| release_accepted(Arc::as_ptr(items) as usize)).flatten()
+        .filter(|ty| matches!(ty, Type::List(item) if lowered_value_fits(&value, item)));
+    super::replace_shared_list_item(items, index, value);
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &ty); }
+}
+
 /// `value_matches_static_type`, except that a long list or map inside `value`
 /// that already matched the same type is not read again. A record or container
 /// built around an unchanged list costs its own size, not the list's.
@@ -4824,6 +4870,17 @@ fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     match (value, ty) {
         (LoweredValue::Null, Type::Optional(_)) => true,
         (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
+        (LoweredValue::Int(_), Type::Int)
+        | (LoweredValue::Bool(_), Type::Bool)
+        | (LoweredValue::Float(_), Type::Float)
+        | (LoweredValue::Str(_), Type::Str) => true,
+        (LoweredValue::ResultOk(value), Type::Result(ok, _)) => lowered_value_fits(value, ok),
+        // A record with the type's own fields holds them in the type's order.
+        (LoweredValue::RecordVec(items), Type::Record(fields))
+            if items.len() == fields.len() && items.iter().zip(fields.keys()).all(|((held, _), name)| held == name) =>
+        {
+            items.iter().zip(fields.values()).all(|((_, value), ty)| lowered_value_fits(value, ty))
+        }
         (LoweredValue::RecordVec(_) | LoweredValue::Record(_), Type::Record(fields)) => {
             let view = ValueView::Lowered(value);
             fields.iter().all(|(name, ty)| match view.field(*name) {
@@ -7345,6 +7402,12 @@ impl Evaluator {
                 )?
             }
             callable; RuntimeOp::ModuleLoad if values.len() == 1 => return self.eval_lowered_module_load_values(values, span),
+            callable; RuntimeOp::ModulePath if values.is_empty() => {
+                self.sources.get(span.source_id).and_then(SourceFile::origin).map_or(
+                    LoweredValue::Null,
+                    |path| LoweredValue::Path(PathValue { bytes: path.as_os_str().as_bytes().to_vec() }),
+                )
+            }
             callable; RuntimeOp::NetValidateRootBundle if values.len() == 1 => {
                 let pem = lowered_bytes_arg(&values[0], "net.validate_root_bundle", span)?;
                 lowered_runtime_result(net_module::validate_root_bundle(pem, span).map(|()| Value::Unit), span)?
@@ -7851,13 +7914,14 @@ impl Evaluator {
             callable; RuntimeOp::TestCalls if values.len() == 1 || values.len() == 2 => {
                 let _ctx = lowered_record_arg(values.first().cloned(), "test.calls", span)?;
                 let op = lowered_str_arg_owned(values.get(1).cloned(), "", "test.calls", span)?;
-                let mut calls = Vec::new();
-                for call in self
-                    .test_calls
-                    .iter()
-                    .filter(|call| op.is_empty() || call.op == op)
-                {
-                    let args = lowered_runtime_value(Value::Record(call.args.clone()), span)?;
+                let recorded = self.test_host_effects.as_ref().map_or_else(Vec::new, |effects| {
+                    effects.lock().expect("test host effects").calls.iter()
+                        .filter(|call| op.is_empty() || call.op == op)
+                        .cloned().collect()
+                });
+                let mut calls = Vec::with_capacity(recorded.len());
+                for call in recorded {
+                    let args = lowered_runtime_value(Value::Record(call.args), span)?;
                     calls.push(LoweredValue::Record(Arc::new(BTreeMap::from([
                         (Arc::from("op"), LoweredValue::Str(call.op.as_str().into())),
                         (Arc::from("args"), args),
@@ -8832,6 +8896,12 @@ impl Evaluator {
 
         self.active_modules.push(key.clone());
         let mut child = Evaluator::new_lowered_worker(harvest);
+        #[cfg(feature = "native-tests")]
+        {
+            // A prepared module is shared across callers; its initializer
+            // must inherit the live test's effects, not the cached snapshot.
+            child.test_host_effects = self.test_host_effects.clone();
+        }
         child.script_operand = self.script_operand.clone();
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();
@@ -10033,10 +10103,10 @@ mod module_image_cache_tests {
     }
 
     fn prepare(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) -> PreparedDynamicModule {
-        prepare_with_profile(path, roots, cache, &mut None)
+        prepare_with_profile(path, roots, Some(cache), &mut None)
     }
 
-    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
+    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: Option<&crate::prepared_cache::PreparedCache>, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
         let display_path = path.to_string_lossy().into_owned();
         let mut file = std::fs::File::open(path).unwrap();
         let operand = crate::loader::EntryOperand::for_module(path, &file);
@@ -10044,7 +10114,7 @@ mod module_image_cache_tests {
         file.read_to_end(&mut bytes).expect("read the module");
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let reads = crate::loader::ModuleSourceReads::default();
-        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, Some(cache))
+        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, cache)
             .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
     }
 
@@ -10404,6 +10474,31 @@ export let tuned = tune
     }
 
     #[test]
+    fn fresh_unit_link_decision_is_independent_of_cache_policy() {
+        on_large_stack(|| {
+            let plugin_source = "##! Plugin.\nuse common\n\n## Returns the settings level.\nexport pure value(x: Str) -> Int { common.reading(x).level }\n";
+            for (annotation, links) in [("", false), (" -> Settings", true)] {
+                let (root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let common = root.path().join("modules/common.xsh");
+                std::fs::write(common, format!("##! Common.\n\n## Settings with a default.\nexport type Settings = {{name: Str, level: Int = 1}}\n\n## Reads settings.\nexport pure reading(x: Str){annotation} {{ Settings(name: x) }}\n")).unwrap();
+                let off = prepare_with_profile(&plugin, &roots, None, &mut None);
+                assert_eq!(off.module_program.has_links(), links, "cache off: {annotation:?}");
+                forget_workspace(&roots);
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                assert_eq!(cold.module_program.has_links(), links, "cold: {annotation:?}");
+                forget_workspace(&roots);
+                let stored = stored_images(&cache_directory);
+                let warm = prepare(&plugin, &roots, &cache);
+                assert_eq!(warm.module_program.has_links(), links, "warm: {annotation:?}");
+                assert_eq!(stored_images(&cache_directory), stored, "warm rebuilt image: {annotation:?}");
+                assert_same_interface("warm", &warm, &cold);
+                forget_workspace(&roots);
+            }
+        });
+    }
+
+    #[test]
     fn a_warm_module_installs_its_checked_interface_from_the_image_tail() {
         on_large_stack(|| {
             let warm = assert_warm_interface(GROUND_PLUGIN, true);
@@ -10461,10 +10556,11 @@ export let tuned = tune
     }
 
     #[test]
-    fn a_warm_module_with_test_declarations_is_checked() {
+    fn a_warm_module_with_test_declarations_binds_without_tests() {
         on_large_stack(|| {
-            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", false);
-            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
+            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", true);
+            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "double"));
+            assert!(!warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
         });
     }
 
@@ -10846,7 +10942,10 @@ export let tuned = tune
                 std::fs::write(&plugin, honest).unwrap();
                 reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
                 let mut profile = Some(Box::new(ProfileState::default()));
-                let prepared = prepare_with_profile(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()), &mut profile);
+                let (prepared, receipts) = receipt::capture_module_receipts(|| {
+                    prepare_with_profile(&plugin, &roots, Some(&crate::prepared_cache::PreparedCache::in_directory(cache.clone())), &mut profile)
+                });
+                assert_eq!(receipts, [(Lookup::Rejected, Store::Stored)], "{label}: a refused image is not a checked hit");
                 forget_prepared(&directory, &roots);
                 let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
                 assert_eq!(checks, 1, "{label}: the refused hit checked the module again");
@@ -11399,15 +11498,17 @@ export let tuned = tune
         on_large_stack(|| {
             const PAD: &str = "##! Lib.\n\n## Pad.\nexport pure pad(x: Int, by: Int = 1) -> Int { x + by }\n";
             const SPEED: &str = "##! Lib.\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Enc.\nexport pure enc(s: Speed) -> Int { match s { Slow => 1, Fast => 2 } }\n";
-            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 4] = [
+            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 5] = [
                 ("a named argument", &[("lib", PAD)],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.pad(1, by: 10) }\n", "11\n", 1),
-                ("an enum constructor argument", &[("lib", SPEED)],
-                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 0),
+                ("a qualified enum constructor argument", &[("lib", SPEED)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 1),
                 ("a function value", &[("lib", "##! Lib.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n")],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  let f = lib.twice\n  f(3)\n}\n", "6\n", 0),
-                ("a linked import beside one named as a value", &[("lib", PAD), ("speed", SPEED)],
-                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 1),
+                ("two linked imports with a qualified enum constructor", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 2),
+                ("a linked import beside a function value", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { let f = speed.enc; lib.pad(f(speed.Fast)) }\n", "3\n", 1),
             ];
             let host = "type Plugin = module { export pure value() -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
             for (label, libraries, importer, expected, units) in cases {

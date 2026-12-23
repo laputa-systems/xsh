@@ -304,7 +304,7 @@ proc run_both(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[
 }
 
 proc run_both_with_vars(s: uu.Scene, args: List[Str], vars: Record) [fs, process, env, error] -> Result[LsipcPair, Error] {
-  requires.host_path(p"/usr/bin/lsipc", "util-linux lsipc reference executable is unavailable")
+  requires.host_path(ul.reference_executable("lsipc")?, "util-linux lsipc reference executable is unavailable")
   let reference = ul.reference(s, "lsipc", args, timeout: 5s, vars:) ?? { |failure| return Err(error.failure(f"lsipc reference argv {args.join(" ")}: {failure.message}"), cause: failure) }
   let candidate = uu.invoke(s, "lsipc", args, vars:, timeout: 5s)?
   Ok({reference: reference, candidate: candidate})
@@ -1900,6 +1900,7 @@ test test_lsipc_regression_zero_limit { |ctx|
   return when ul.rerun_ipc_isolated(ctx)
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
+  let oracle = ul.reference_executable("lsipc")?
   let out = fp"{s.root}/zero.out"
   let err = fp"{s.root}/zero.err"
   let script = """
@@ -1908,19 +1909,19 @@ test test_lsipc_regression_zero_limit { |ctx|
     qid=\$(/usr/bin/ipcmk -Q | awk '{print \$NF}')
     trap '/usr/bin/ipcrm -q \"\$qid\" 2>/dev/null || true' EXIT
     echo 0 > /proc/sys/kernel/msgmni
-    env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"\$1/ref\"
+    env -u LIBSMARTCOLS_JSON \"\$4\" -g -J > \"\$1/ref\"
     env -u LIBSMARTCOLS_JSON \"\$2\" \"\$3/lsipc.xsh\" -- -g -J > \"\$1/cand\"
     cmp \"\$1/ref\" \"\$1/cand\"
     grep -q 'inf%' \"\$1/ref\"
     /usr/bin/ipcrm -q \"\$qid\"
     trap - EXIT
-    env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"\$1/ref\"
+    env -u LIBSMARTCOLS_JSON \"\$4\" -g -J > \"\$1/ref\"
     env -u LIBSMARTCOLS_JSON \"\$2\" \"\$3/lsipc.xsh\" -- -g -J > \"\$1/cand\"
     cmp \"\$1/ref\" \"\$1/cand\"
     grep -q -- '-nan%' \"\$1/ref\"
     
     """
-  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-c", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-c", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir, oracle]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
 }
@@ -1946,16 +1947,17 @@ test test_lsipc_without_procfs_empty_namespace { |ctx|
   return when ul.rerun_ipc_isolated(ctx)
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
+  let oracle = ul.reference_executable("lsipc")?
   let out = fp"{s.root}/no-proc.out"
   let err = fp"{s.root}/no-proc.err"
   let script = """
     mount -t tmpfs none /proc
-    LC_ALL=C /usr/bin/lsipc -m > \"\$1/ref\" 2> \"\$1/referr\"
+    LC_ALL=C \"\$4\" -m > \"\$1/ref\" 2> \"\$1/referr\"
     LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -m > \"\$1/cand\" 2> \"\$1/canderr\"
     cmp \"\$1/ref\" \"\$1/cand\" && cmp \"\$1/referr\" \"\$1/canderr\"
     
     """
-  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir, oracle]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
 }
@@ -2000,12 +2002,13 @@ test test_lsipc_inaccessible_semaphore_elements { |ctx|
   return when ul.rerun_ipc_isolated(ctx)
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
+  let oracle = ul.reference_executable("lsipc")?
   let created = run.capture --text ipcmk -S 2 -p 000
   assert created.status.exited_with(0)
   let id = created.stdout.trim().fields()[-1]
   defer { run.status ipcrm -s $id }
   let script = fp"{ctx.core_dir}/lsipc.xsh"
-  let reference = run.capture --text setpriv --inh-caps=-all --bounding-set=-all /usr/bin/lsipc -s -i $id
+  let reference = run.capture --text setpriv --inh-caps=-all --bounding-set=-all $oracle -s -i $id
   let candidate = run.capture --text setpriv --inh-caps=-all --bounding-set=-all ${ctx.xsh_bin} $script -- -s -i $id
   assert reference.status.exited_with(1) and candidate.status.exited_with(1)
   assert reference.stdout == candidate.stdout and reference.stderr == candidate.stderr
@@ -2032,12 +2035,13 @@ test test_lsipc_missing_global_limits { |ctx|
   return when ul.rerun_ipc_isolated(ctx)
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
+  let oracle = ul.reference_executable("lsipc")?
   let out = fp"{s.root}/limits.out"
   let err = fp"{s.root}/limits.err"
   let script = """
     mount -t tmpfs none /proc/sys/fs/mqueue
     for args in '-g' '-g -Q'; do
-      LC_ALL=C /usr/bin/lsipc \$args > \"\$1/ref\"
+      LC_ALL=C \"\$4\" \$args > \"\$1/ref\"
       LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- \$args > \"\$1/cand\"
       cmp \"\$1/ref\" \"\$1/cand\"
     done
@@ -2049,7 +2053,7 @@ test test_lsipc_missing_global_limits { |ctx|
     done
     
     """
-  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir, oracle]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 30s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
 }

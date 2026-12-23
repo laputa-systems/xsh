@@ -69,6 +69,47 @@ test test_cut_rejects_repeated_modes_and_keeps_fields_abbreviation { |ctx|
   assert "only one list may be specified" in error.read_text()?
 }
 
+test test_cut_range_lists_keep_empty_items_at_real_separators { |ctx|
+  let input = test.temp_file(ctx, name: "cut-items", contents: b"abcd\n")?
+  let delimited = test.temp_file(ctx, name: "cut-fields", contents: b"a:b:c:d\n")?
+  let script = fp"{ctx.core_dir}/cut.xsh"
+  for item in [
+    {mode: "-b", message: "byte/character positions are numbered from 1"},
+    {mode: "-c", message: "byte/character positions are numbered from 1"},
+    {mode: "-f", message: "fields are numbered from 1"},
+  ] {
+    for spec in ["", ",1", "1,", "1,,3", "1, 3", "1  3", "1\t\t3"] {
+      let result = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- $item.mode $spec $input
+      assert result.status.exited_with(1) and result.stdout == "", spec
+      assert result.stderr == f"cut: {item.message}\nTry 'cut --help' for more information.\n", result.stderr
+    }
+  }
+  for spec in ["1,3", "1 3", "1\t3", "3,1-2,2"] {
+    let expected = if spec == "3,1-2,2" { "abc\n" } else { "ac\n" }
+    let bytes = run.text LC_ALL=C ${ctx.xsh_bin} $script -- -b $spec $input
+    let characters = run.text LC_ALL=C ${ctx.xsh_bin} $script -- -c $spec $input
+    let fields = run.text LC_ALL=C ${ctx.xsh_bin} $script -- -d: -f $spec $delimited
+    assert bytes == expected and characters == expected, spec
+    assert fields == (if spec == "3,1-2,2" { "a:b:c\n" } else { "a:c\n" }), spec
+  }
+}
+
+test test_cut_range_errors_keep_the_original_suffix { |ctx|
+  let input = test.temp_file(ctx, name: "cut-bad-range", contents: b"abcd\n")?
+  let script = fp"{ctx.core_dir}/cut.xsh"
+  for item in [
+    {mode: "-b", spec: "1\n2,3", message: "invalid byte/character position '\\n2,3'"},
+    {mode: "-c", spec: "1\r2,3", message: "invalid byte/character position '\\r2,3'"},
+    {mode: "-f", spec: "1\u{b}2,3", message: "invalid field value '\\v2,3'"},
+    {mode: "-b", spec: "1-2x,3", message: "invalid byte/character position 'x,3'"},
+    {mode: "-f", spec: "1,2é3,4", message: "invalid field value '\\303\\2513,4'"},
+  ] {
+    let result = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- $item.mode $item.spec $input
+    assert result.status.exited_with(1) and result.stdout == "", result.stderr
+    assert result.stderr == f"cut: {item.message}\nTry 'cut --help' for more information.\n", result.stderr
+  }
+}
+
 test test_cut_range_zero_start_and_decreasing_end_are_distinct_errors { |ctx|
   let input = test.temp_file(ctx, name: "table", contents: b"a:b\n")?
   let error = test.temp_path(ctx, name: "range-error")

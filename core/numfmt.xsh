@@ -1774,20 +1774,38 @@ proc main(...argv: List[Bytes]) [process, env, error, io] {
     }
   }
 
+  let header_count = if ! opts.numbers.is_empty() {
+    0
+  } else if settings.header < lines.len() {
+    settings.header
+  } else {
+    lines.len()
+  }
+
+  if header_count > 0 {
+    var header = []
+    for index in range(header_count) {
+      let raw = lines[index]
+      # GNU writes headers as C strings, preserving arbitrary bytes up to NUL.
+      if let nul = raw.find(b"\0") {
+        header += [raw[..nul]]
+      } else {
+        header += [raw]
+        if ends[index] and ! settings.zero { header += [b"\n"] }
+      }
+    }
+    gnu.write_bytes(bytes.concat(header))
+  }
+
   if byte_delimiter {
     let terminator_bytes = bytes.from_text(if settings.zero { "\0" } else { "\n" })
     var output = []
     var failed = false
     var saw_invalid = false
 
-    for index in range(lines.len()) {
+    for index in range(header_count, lines.len()) {
       let raw = lines[index]
       let eol = if ends[index] { terminator_bytes } else { b"" }
-
-      if opts.numbers.is_empty() and index < settings.header {
-        output += [raw, eol]
-        continue
-      }
 
       let result = format_delimited_bytes(raw, delimiter_bytes, settings)
 
@@ -1827,18 +1845,11 @@ proc main(...argv: List[Bytes]) [process, env, error, io] {
   var out = ""
   var failed = false
   var saw_invalid = false
-  var index = 0
+  var index = header_count
 
   while index < lines.len() {
     let raw = lines[index]
     let eol = if ends[index] { terminator } else { "" }
-    let from_stdin = opts.numbers.is_empty()
-
-    if from_stdin and index < settings.header {
-      out += (raw.utf8() ?? "") + eol
-      index += 1
-      continue
-    }
 
     let result = convert_line(raw, settings)
 

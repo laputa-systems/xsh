@@ -161,7 +161,8 @@ pure decode_with_symbols(data: Bytes, kind: Str, ignore: Bool, symbols: List[Int
   let values = collect {
     for position in range(data.len()) {
       let byte = data.byte_at(position) ?? 0
-      continue when byte == 10 or byte == 13
+      # Only LF is a line delimiter. CR is ordinary garbage, skipped only with -i.
+      continue when byte == 10
       if byte == 61 and kind in ["base64", "base64url", "base32", "base32hex"] {
         padded = true
         pads += 1
@@ -169,7 +170,8 @@ pure decode_with_symbols(data: Bytes, kind: Str, ignore: Bool, symbols: List[Int
       }
       let value = symbols[byte]
       if value < 0 {
-        continue when ignore
+        # GNU's Z85 garbage filter retains NUL; the decoder rejects it.
+        continue when ignore and (byte != 0 or kind != "z85")
         valid = false
         break
       }

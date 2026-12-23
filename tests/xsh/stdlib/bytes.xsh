@@ -25,6 +25,66 @@ test test_signed_fields {
   test.error_kind(bytes.unpack_signed(b"x", 0, 1, "native"), "bytes-unpack")
 }
 
+test test_module_arguments_resume_in_order_and_stop_at_control_flow { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc marked_data(label: Str) -> Bytes {
+  print $label
+  b"z\x80\0z"
+}
+proc marked_int(label: Str, value: Int) -> Int {
+  print $label
+  value
+}
+proc marked_text(label: Str, value: Str) -> Str {
+  print $label
+  value
+}
+proc fail_offset() -> Result[Int] {
+  defer { print "offset cleanup" }
+  print "failing offset"
+  fail "offset unavailable"
+}
+proc rejected() -> Result[Int] {
+  bytes.unpack_signed(marked_data("first"), fail_offset()?, marked_int("unexpected width", 2), marked_text("unexpected endian", "big"))
+}
+print (bytes.unpack_signed(marked_data("data")[1..3], marked_int("offset", 0), marked_int("width", 2), marked_text("endian", " big ").trim())?)
+print (bytes.unpack_le(b"\xff", 1)?)
+match try { rejected()? } {
+  Ok(value) => { print $value }
+  Err(_) => { print "caught" }
+}
+assert process.current_pid()? > 0
+for i in [0] {
+  let unused = bytes.unpack_signed(
+    marked_data("before break"),
+    if i == 0 { print "breaking"; break; 0 } else { 1 },
+    marked_int("unexpected after break", 1),
+    "big",
+  )?
+  print $unused
+}
+print "after break"
+""",
+    status: 0,
+  )?
+  assert output.stdout == """data
+offset
+width
+endian
+-32768
+255
+first
+failing offset
+offset cleanup
+caught
+before break
+breaking
+after break
+"""
+  assert output.stderr == ""
+}
+
 test test_pack_float {
   assert bytes.pack_float(1.5, "binary16", "big")? == b"\x3e\0"
   assert bytes.pack_float(1.5, "bfloat16", "little")? == b"\xc0\x3f"

@@ -258,6 +258,51 @@ impl Checker {
         }
     }
 
+    // The contract of an unannotated module export must hold for each
+    // observed declared schema, not only the schemas common to every arm.
+    // This is separate from checked origins used for inference.
+    pub(super) fn export_schemas_at(&self, span: Span) -> &[crate::sema::constants::SchemaExpectation] {
+        self.export_schema_alternatives.get(&span).map_or(&[], Vec::as_slice)
+    }
+
+    fn export_block_schemas(&self, arena: &ArenaProgram, block: BlockId) -> &[crate::sema::constants::SchemaExpectation] {
+        let Some(tail) = arena.arena.stmt_ids(arena.arena.block(block).statements).last() else { return &[] };
+        self.export_schemas_at(arena.arena.stmt_span(arena.arena.core_stmt_id(tail)))
+    }
+
+    fn remember_export_schemas(&mut self, span: Span, schemas: Vec<crate::sema::constants::SchemaExpectation>) {
+        let mut unique = Vec::new();
+        for schema in schemas {
+            if !unique.contains(&schema) { unique.push(schema); }
+        }
+        self.export_schema_alternatives.remove(&span);
+        if !unique.is_empty() { self.export_schema_alternatives.insert(span, unique); }
+    }
+
+    fn derive_export_schemas(&self, arena: &ArenaProgram, expression: ExprId) -> Vec<crate::sema::constants::SchemaExpectation> {
+        use crate::sema::constants::{SchemaComponent, SchemaExpectation};
+        let schemas = |value| self.export_schemas_at(arena.arena.expr_span(value));
+        match arena.arena.expr_kind(expression) {
+            ArenaExprKind::List(items) => arena.arena.list_elements(items).flat_map(|item| {
+                schemas(item.value).iter().map(move |schema| {
+                    if item.splice_span.is_some() { return schema.clone(); }
+                    let mut list = SchemaExpectation::default();
+                    list.insert_child(SchemaComponent::Item, schema.clone());
+                    list
+                })
+            }).collect(),
+            ArenaExprKind::If { branches, else_value } => arena.arena.if_expr_branches(branches).iter()
+                .map(|branch| branch.value).chain([else_value])
+                .filter(|&value| self.stream_expr_may_complete(arena, value))
+                .flat_map(|value| schemas(value).iter().cloned()).collect(),
+            ArenaExprKind::Match { arms, .. } => arena.arena.match_expr_arms(arms).iter()
+                .map(|arm| arm.value).filter(|&value| self.stream_expr_may_complete(arena, value))
+                .flat_map(|value| schemas(value).iter().cloned()).collect(),
+            ArenaExprKind::ValueBlock(block) => self.export_block_schemas(arena, block).to_vec(),
+            _ => self.schema_expectation_for_expr(arena, expression).into_iter().collect(),
+        }
+    }
+
     pub(super) fn checked_schema_for_expr(
         &self, arena: &ArenaProgram, expression: ExprId,
     ) -> Option<super::super::constants::SchemaExpectation> {
@@ -362,6 +407,21 @@ impl Checker {
                     .map(|block| self.checked_block_schema(arena, block))),
             _ => None,
         };
+        if self.current_exported {
+            let schemas = match statement.kind {
+                ArenaStmtKind::Expr(value) => self.export_schemas_at(arena.arena.expr_span(value)).to_vec(),
+                ArenaStmtKind::TailBareIdent(name) => self.lookup_value_binding_at(name, statement.span)
+                    .binding().and_then(|binding| binding.schemas.expectation.clone()).into_iter().collect(),
+                ArenaStmtKind::If { branches, else_block: Some(otherwise) } => arena.arena.if_branches(branches).iter()
+                    .map(|branch| branch.block).chain([otherwise]).filter(|&block| self.stream_block_may_complete(arena, block))
+                    .flat_map(|block| self.export_block_schemas(arena, block).iter().cloned()).collect(),
+                ArenaStmtKind::Match { arms, .. } => arena.arena.match_arms(arms).iter()
+                    .map(|arm| arm.block).filter(|&block| self.stream_block_may_complete(arena, block))
+                    .flat_map(|block| self.export_block_schemas(arena, block).iter().cloned()).collect(),
+                _ => Vec::new(),
+            };
+            self.remember_export_schemas(statement.span, schemas);
+        }
         self.checked_schema_origins.remove(&statement.span);
         if let Some(schema) = schema { self.checked_schema_origins.insert(statement.span, schema); }
     }
@@ -760,6 +820,10 @@ impl Checker {
     pub(super) fn record_checked_expression_origins(&mut self, arena: &ArenaProgram, expression: ExprId, actual: &Type) {
         self.record_checked_stream_origin(arena, expression, actual);
         let span = arena.arena.expr_span(expression);
+        if self.current_exported {
+            let schemas = if actual.contains_typed_callable() { self.derive_export_schemas(arena, expression) } else { Vec::new() };
+            self.remember_export_schemas(span, schemas);
+        }
         self.checked_schema_origins.remove(&span);
         if let Some(schema) = self.derive_checked_schema_origin(arena, expression) { self.checked_schema_origins.insert(span, schema); }
     }
@@ -3881,6 +3945,9 @@ impl Checker {
                             Type::Optional(_) => Some(
                                 "handle `null` with `??` or a null test before using the value",
                             ),
+                            Type::Str if op == BinaryOp::Mul => Some(
+                                "`text.repeat(count)` repeats text and returns a Result; unwrap it with `?` or `??`",
+                            ),
                             _ => None,
                         };
                         if let Some(note) = note {
@@ -4196,6 +4263,28 @@ impl Checker {
             "generic callable module exports must be called directly",
             DiagnosticCode::CheckModuleMember,
         );
+        Type::Unknown
+    }
+
+    pub(super) fn unsupported_index_error(&mut self, receiver: &Type, span: Span) -> Type {
+        let reported = self.diagnostics.len();
+        self.error(
+            span,
+            "indexing requires List or Record",
+            DiagnosticCode::CheckIndexType,
+        );
+        let note = match receiver.unvalidated() {
+            Type::Str => Some(
+                "`text[start..end]` slices by character; `text.byte_at(offset)` reads one byte as `Int?`",
+            ),
+            Type::Bytes => Some(
+                "`data.byte_at(offset)` reads one byte as `Int?`; `data[start..end]` slices",
+            ),
+            _ => None,
+        };
+        if let (Some(note), Some(diagnostic)) = (note, self.diagnostics.get_mut(reported)) {
+            diagnostic.notes.push(note.to_owned());
+        }
         Type::Unknown
     }
 
@@ -4843,14 +4932,7 @@ impl Checker {
                 Type::Unknown
             }
             Type::Optional(inner) => self.optional_index_error(&inner, span),
-            _ => {
-                self.error(
-                    span,
-                    "indexing requires List or Record",
-                    DiagnosticCode::CheckIndexType,
-                );
-                Type::Unknown
-            }
+            other => self.unsupported_index_error(&other, span),
         };
         Self::lift_postfix_type(result, lift)
     }

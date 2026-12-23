@@ -105,10 +105,35 @@ proc observe(s: uu.Scene, command: Str, args: List[Path], words: List[Path], var
   Ok({util: command, args: [word.display() for word in args], termination: termination, stdout: out, stderr: err})
 }
 
-## Builds lossless reference argv with the same isolated launcher policy as candidate fixtures.
-export proc reference_argv(s: uu.Scene, command: Str, args: List[Path], vars: Record = {}) [fs, error] -> Result[List[Path], Error] {
+## Resolves one of the five pinned util-linux references. The default matches
+## Dockerfile.test. A test-only XSH_UTIL_LINUX_REFERENCE_ROOT uses the same
+## layout on a verified read-only oracle tree and never falls back to PATH.
+export proc reference_executable(command: Str) [fs, env, error] -> Result[Path, Error] {
   assert command in ["lslocks", "lsipc", "lsmem", "mountpoint", "namei"]
-  let executable = if command == "mountpoint" { p"/bin/mountpoint" } else { fp"/usr/bin/{command}" }
+  let relative = if command == "mountpoint" { "bin/mountpoint" } else { f"usr/bin/{command}" }
+  for entry in env.entries()? {
+    continue when entry.name != b"XSH_UTIL_LINUX_REFERENCE_ROOT"
+    let value = entry.value as Path
+    guard value.starts_with(p"/") else { fail "XSH_UTIL_LINUX_REFERENCE_ROOT must be an absolute oracle directory" }
+    let root = value.resolve() ?? { |_| fail "XSH_UTIL_LINUX_REFERENCE_ROOT does not exist" }
+    guard root != p"/" and fs.stat(root)?.kind == "dir" else {
+      fail "XSH_UTIL_LINUX_REFERENCE_ROOT must name a separate oracle directory"
+    }
+    let executable = fp"{root}/{relative}"
+    let meta = fs.stat(executable, follow_symlinks: false) ?? { |_|
+      fail f"configured util-linux reference is missing: {command}"
+    }
+    guard meta.kind == "file" and meta.mode.bit_and(0o111) != 0 and executable.resolve()? == executable else {
+      fail f"configured util-linux reference must be a regular executable inside the oracle root: {command}"
+    }
+    return Ok(executable)
+  }
+  Ok(fp"/{relative}")
+}
+
+## Builds lossless reference argv with the same isolated launcher policy as candidate fixtures.
+export proc reference_argv(s: uu.Scene, command: Str, args: List[Path], vars: Record = {}) [fs, env, error] -> Result[List[Path], Error] {
+  let executable = reference_executable(command)?
   if ! executable.exists() {
     eprint f"util-linux reference executable is missing: {command}"
     test.skip("requires the util-linux reference executable")
@@ -126,7 +151,7 @@ proc exited(observation: Observed) [error] -> Result[uu.Ran, Error] {
 }
 
 ## Runs the reference while preserving actual signal termination.
-export proc observe_reference(s: uu.Scene, command: Str, args: List[Path], vars: Record = {}, timeout = 5s) [fs, process, error] -> Result[Observed, Error] {
+export proc observe_reference(s: uu.Scene, command: Str, args: List[Path], vars: Record = {}, timeout = 5s) [fs, process, env, error] -> Result[Observed, Error] {
   assert timeout > 0ms and timeout <= 30s
   observe(s, command, args, reference_argv(s, command, args, vars)?, vars, timeout)
 }
@@ -211,7 +236,7 @@ export proc reference_paths(
   args: List[Path],
   timeout = 5s,
   vars: Record = {},
-) [fs, process, error] -> Result[uu.Ran, Error] {
+) [fs, process, env, error] -> Result[uu.Ran, Error] {
   exited(observe_reference(s, command, args, vars:, timeout:)?)
 }
 
@@ -222,7 +247,7 @@ export proc reference(
   args: List[Str],
   timeout = 5s,
   vars: Record = {},
-) [fs, process, error] -> Result[uu.Ran, Error] {
+) [fs, process, env, error] -> Result[uu.Ran, Error] {
   reference_paths(s, command, [fp"{word}" for word in args], timeout:, vars:)
 }
 

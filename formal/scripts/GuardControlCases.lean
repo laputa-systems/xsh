@@ -191,9 +191,24 @@ private def cleanupReturnCases : List Case := [
   transfer "return-stays-in-callable"
     "proc fine() [] { return }" [.block, .callable] .returnValue]
 
+private def explicitExitCases : List Case :=
+  let bool : Ty := .primitive .boolean
+  let int : Ty := .primitive .integer
+  [
+    { (condition "guard-script-explicit-exit" "guard false else { exit 17 }\n19" bool .exitScript []) with status := some 17 },
+    { (condition "guard-script-skip-explicit-exit" "guard true else { exit 17 }\n19" bool .exitScript []) with status := some 19 },
+    condition "guard-script-fallthrough" "guard false else { let _ = 17 }\n19" bool .ordinary [],
+    { label := "guard-let-script-explicit-exit",
+      source := "let value: Int? = null\nguard let found = value else { exit 23 }\nfound + 0",
+      errors := checkGuardLet [] (.optional int) none 0 .exitScript, status := some 23 },
+    { label := "guard-let-script-skip-explicit-exit",
+      source := "let value: Int? = 7\nguard let found = value else { exit 23 }\nfound + 0",
+      errors := checkGuardLet [] (.optional int) none 0 .exitScript, status := some 7 }
+  ]
+
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type, optional script status"
-  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases ++ cleanupReturnCases do
+  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases ++ cleanupReturnCases ++ explicitExitCases do
     let (expression, type) ← match c.observed with
       | none => pure ("-", "-")
       | some (text, ty) =>

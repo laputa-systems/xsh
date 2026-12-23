@@ -949,7 +949,7 @@ fn bytes_module() -> ModuleSig {
 fn cpu_module() -> ModuleSig {
     module_sig(vec![(
         "count",
-        sig(Vec::new(), Type::Int, true, RuntimeOp::CpuCount),
+        sig(Vec::new(), Type::Int, false, RuntimeOp::CpuCount),
     )])
 }
 
@@ -1201,6 +1201,9 @@ fn module_module() -> ModuleSig {
             false,
             RuntimeOp::ModuleLoad,
         ),
+    ), (
+        "path",
+        sig(Vec::new(), Type::Optional(Box::new(Type::Path)), true, RuntimeOp::ModulePath),
     )])
 }
 

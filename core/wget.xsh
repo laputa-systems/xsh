@@ -730,7 +730,7 @@ pure failure_plan(failure: http_transfer.TransferFailure, host: Str) -> Plan {
       line: f"connected.\nERROR: cannot verify {host}'s certificate, issued by unknown authority:\n  Unable to locally verify the issuer's authority.\nTo connect to {host} insecurely, use `--no-check-certificate'.\n",
       retry: false,
     }
-    http_transfer.TransferFailure.Handshake => {status: EXIT_TLS, line: "connected.\nUnable to establish SSL connection.\n", retry: false}
+    http_transfer.TransferFailure.Handshake {message} => {status: EXIT_TLS, line: f"connected.\n{message}\nUnable to establish SSL connection.\n", retry: false}
     http_transfer.TransferFailure.TrustStore => {status: EXIT_TLS, line: "failed: Cannot read the CA certificate file.\n", retry: false}
     http_transfer.TransferFailure.Redirects {message} => {status: EXIT_SERVER, line: f"{message}.\n", retry: false}
     http_transfer.TransferFailure.Write {message} => {status: EXIT_IO, line: f"{message}\n", retry: false}

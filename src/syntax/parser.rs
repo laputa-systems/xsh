@@ -1565,6 +1565,39 @@ mod tests {
     }
 
     #[test]
+    fn preparation_record_schema_fields_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let fields = (0..length).map(|index| format!("field{index}: Int = {index}")).collect::<Vec<_>>().join(", ");
+            for (suffix, malformed) in [("", false), (",\n", false), (",\n:", true)] {
+                let source = format!("type Row = {{{fields}{suffix}}}\nassert true\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                let attempts = length + usize::from(malformed);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), (attempts - 1) / 256);
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+            }
+        }
+    }
+
+    #[test]
     fn preparation_block_statements_check_between_groups() {
         std::thread_local! {
             static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

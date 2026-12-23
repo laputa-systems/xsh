@@ -88,7 +88,7 @@ export proc terminal_stdout_observe(s: uu.Scene, command: Str, args: List[Path],
 }
 
 ## Runs the qualified reference through the shared launcher with both output streams on terminals.
-export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, env, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, ul.reference_argv(s, command, args, vars)?, columns, vars)
 }
 

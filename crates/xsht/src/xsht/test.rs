@@ -26,7 +26,7 @@ use xsh::execution::evaluator::{
     Evaluator, NativeTestRunKind, NativeTestRunRequest, PreparedTestProgram, TestCancellation,
     NATIVE_TEST_FORCE_FRAMES_ENV,
 };
-use xsh::execution::script::XSH_COVERAGE_TRACE_DIR;
+use xsh::execution::script::{XSH_COVERAGE_COUNTED_V1_DIR, XSH_COVERAGE_TRACE_DIR};
 use xsh::execution::value::{PathValue, RecordMap, ResultValue, RuntimeError, Value};
 use xsh::frontend::check::Type;
 use xsh::frontend::check::{CheckOptions, CheckSession, Checker};
@@ -1444,6 +1444,7 @@ fn discover_native_tests(
             }
         };
         inputs.push(ArenaEntryInput {
+            path: Some(file.path.clone()),
             file: file_name,
             bytes,
             module_roots: file.module_roots.clone(),
@@ -2117,7 +2118,9 @@ fn run_native_test_in_directory(
         ));
     }
     if let Some(dir) = &nested_coverage_dir {
-        env_overlay.push((XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), path_bytes(dir)));
+        let bytes = path_bytes(dir);
+        env_overlay.push((XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), bytes.clone()));
+        env_overlay.push((XSH_COVERAGE_COUNTED_V1_DIR.as_bytes().to_vec(), bytes));
     }
     if let Some(output_dir) = route_witness_output_dir {
         env_overlay.push((
@@ -2129,14 +2132,11 @@ fn run_native_test_in_directory(
             path_bytes(output_dir),
         ));
     }
-    let evaluated = case.prepared.eval_test(
-        &case.name,
-        ctx,
-        options.collect_coverage(),
-        options.force_frames,
-        env_overlay,
-        cancellation,
-    );
+    let evaluated = if options.collect_coverage() {
+        case.prepared.eval_test_for_coverage(&case.name, ctx, options.force_frames, env_overlay, cancellation)
+    } else {
+        case.prepared.eval_test(&case.name, ctx, false, options.force_frames, env_overlay, cancellation)
+    };
 
     let mut detail = String::new();
     if !evaluated.output.diagnostics.is_empty() {

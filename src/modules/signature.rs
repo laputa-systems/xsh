@@ -193,10 +193,9 @@ impl ApiSpec {
             .map(|sig| sig.op)
     }
 
-    pub fn module_required_effects(&self, module: &str, name: &str) -> &'static [Effect] {
-        self.module_overloads(module, name)
-            .and_then(|overloads| overloads.first())
-            .map_or(&[], |sig| sig.effects)
+    pub(crate) fn uniform_module_effects(&self, module: &str, name: &str) -> Option<&'static [Effect]> {
+        let (first, rest) = self.module_overloads(module, name)?.split_first()?;
+        rest.iter().all(|overload| overload.effects == first.effects).then_some(first.effects)
     }
 
     pub fn method_overloads(&self, receiver: MethodReceiver, name: &str) -> Option<&[MethodSig]> {
@@ -916,7 +915,7 @@ fn convert_module_fn_sig(module: &str, function: &str, sig: &registry::ModuleFnS
         semantic_rule: sig.semantic_rule,
         op: sig.op,
         binding: sig.binding,
-        effects: match sig.binding { ImplBinding::Schema(CodecSchemaIntrinsic::Read) => &[Effect::Fs], _ if sig.pure => &[], _ => Effect::from_module_call(module, function) },
+        effects: module_required_effects(module, function, sig.pure),
         discardable: sig.discardable,
     }
 }
@@ -1060,14 +1059,42 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
 /// `formal/Xsh/Effects/PrimitiveClassification.lean`. The effect of a `Path`
 /// method follows the registry's purity flag, so a new filesystem method
 /// cannot be registered without it.
+fn module_required_effects(module: &str, function: &str, pure: bool) -> &'static [Effect] {
+    if pure { return &[]; }
+    Effect::from_module_call(module, function)
+        .unwrap_or_else(|| panic!("nonpure registry overload {module}.{function} has no effect row"))
+}
+
 fn method_required_effects(receiver: MethodReceiver, pure: bool) -> &'static [Effect] {
     crate::syntax::effects::method_effects(receiver, pure)
+        .unwrap_or_else(|| panic!("nonpure registry method on {receiver:?} has no effect row"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{api_spec, convert_type};
     use xsh_registry::signature as registry;
+
+    #[test]
+    fn host_effect_rows_preserve_overload_sensitive_purity() {
+        use crate::sema::types::Type;
+        use crate::syntax::node::Effect;
+        let spec = api_spec();
+        let [cpu_count] = spec.module_overloads("cpu", "count").unwrap() else { panic!("one CPU count overload") };
+        assert!(!cpu_count.pure);
+        assert_eq!(cpu_count.effects, &[Effect::Env]);
+        let [lexical_path] = spec.module_overloads("path", "absolute").unwrap() else { panic!("one absolute path overload") };
+        assert_eq!(lexical_path.effects, &[Effect::Fs]);
+        let digests = spec.module_overloads("hash", "sha256").unwrap();
+        assert_eq!(digests.len(), 2);
+        for digest in digests {
+            match digest.params[0].ty {
+                Type::Bytes => assert!(digest.pure && digest.effects.is_empty()),
+                Type::Path => assert!(!digest.pure && digest.effects == [Effect::Fs]),
+                ref other => panic!("unexpected digest overload for {other}"),
+            }
+        }
+    }
 
     #[test]
     fn codec_schema_intrinsics_have_explicit_value_operands_and_no_native_dispatch() {
@@ -1199,10 +1226,7 @@ mod tests {
                     assert_module_overload_matches_registry(main_overload, registry_overload);
                     assert_eq!(
                         main_overload.effects,
-                        if registry_overload.pure { &[] } else { crate::syntax::node::Effect::from_module_call(
-                            main_module.name,
-                            main_function.name,
-                        ) }
+                        super::module_required_effects(main_module.name, main_function.name, registry_overload.pure)
                     );
                 }
             }

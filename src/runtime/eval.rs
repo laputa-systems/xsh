@@ -1040,6 +1040,14 @@ pub(super) struct TestCall {
     pub args: RecordMap,
 }
 
+/// One native test's mocks and calls, in host-call interception order.
+#[cfg(feature = "native-tests")]
+#[derive(Default)]
+struct TestHostEffects {
+    mocks: FxHashMap<String, Vec<TestMock>>,
+    calls: Vec<TestCall>,
+}
+
 macro_rules! build_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -3395,6 +3403,31 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
 }
 
+/// Replace one item of a shared list, keeping what is known of the others.
+fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let facts = known_shared_list_facts(items);
+    let inert = facts.inert && value.is_inert();
+    let context_plain = inert || facts.context_plain && value.is_plain_data(true);
+    Arc::make_mut(items)[index] = value;
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replaced_item_keeps_only_the_facts_it_shares() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_inert(&items));
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(2));
+    assert!(known_shared_list_facts(&items).inert);
+    replace_shared_list_item(&mut items, 0, lowered_str_view_value(Arc::from(" row "), 1, 4));
+    let facts = known_shared_list_facts(&items);
+    assert!(facts.context_plain && !facts.inert);
+    replace_shared_list_item(&mut items, 1, LoweredValue::Int(3));
+    assert!(!known_shared_list_facts(&items).inert);
+}
+
 #[cfg(test)]
 #[test]
 fn scoped_plain_list_facts_do_not_imply_inertness_or_survive_other_writes() {
@@ -4022,9 +4055,7 @@ pub struct Evaluator {
     // Suspended process cursors keep signal checkpoints active between pulls.
     live_process_streams: usize,
     #[cfg(feature = "native-tests")]
-    pub(super) test_mocks: FxHashMap<String, Vec<TestMock>>,
-    #[cfg(feature = "native-tests")]
-    pub(super) test_calls: Vec<TestCall>,
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
     #[cfg(feature = "native-tests")]
     pub(super) native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
@@ -4092,11 +4123,56 @@ struct CoverageSpan {
     match_keys: BTreeMap<String, u64>,
 }
 
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct CoverageTraceSite {
+    kind: u8,
+    api_id: Option<String>,
+    name: Option<String>,
+    source_span: Option<Span>,
+    definition_span: Option<Span>,
+}
+
+impl CoverageTraceSite {
+    fn of(event: TraceEvent) -> Self {
+        let TraceEvent { kind, api_id, name, source_span, definition_span, .. } = event;
+        Self {
+            kind: kind as u8,
+            api_id,
+            // Coverage only needs declaration names, not runtime command names.
+            name: if matches!(kind, TraceKind::ProcEnter | TraceKind::PureEnter) { name } else { None },
+            source_span,
+            definition_span,
+        }
+    }
+
+    fn into_event(self, event_id: u64, count: u64) -> TraceEvent {
+        let mut event = TraceEvent::new(
+            event_id,
+            TraceKind::ALL[usize::from(self.kind)],
+        )
+        .with_payload(TracePayload::Coverage { count, outcome: None });
+        if let Some(span) = self.source_span {
+            event = event.with_span(span);
+        }
+        if let Some(span) = self.definition_span {
+            event = event.with_definition_span(span);
+        }
+        if let Some(name) = self.name {
+            event = event.with_name(name);
+        }
+        if let Some(api_id) = self.api_id {
+            event = event.with_api_id(api_id);
+        }
+        event
+    }
+}
+
 struct CoverageData {
     sources: SourceMap,
     source_ids: FxHashMap<usize, SourceId>,
     source_snapshots: Vec<SourceMap>,
     hits: BTreeMap<Span, CoverageSpan>,
+    trace_sites: BTreeMap<CoverageTraceSite, u64>,
 }
 
 impl CoverageSpan {
@@ -4126,8 +4202,13 @@ impl CoverageData {
 /// in the handle and merge into the collector when it is flushed or
 /// dropped, so a counted event takes no lock.
 struct CoverageCounts {
-    shared: Arc<Mutex<CoverageData>>,
+    shared: Arc<CoverageShared>,
     local: RefCell<CoverageLocal>,
+}
+
+struct CoverageShared {
+    counted_trace: bool,
+    data: Mutex<CoverageData>,
 }
 
 #[derive(Default)]
@@ -4137,6 +4218,7 @@ struct CoverageLocal {
     index: FxHashMap<Span, u32>,
     recent: [Option<(Span, u32)>; 4],
     spans: Vec<(Span, LocalCoverageSpan)>,
+    trace_sites: FxHashMap<CoverageTraceSite, u64>,
 }
 
 /// A span's counts in one handle. Boolean and loop decisions, the counts
@@ -4182,25 +4264,32 @@ impl CoverageLocal {
 }
 
 impl CoverageCounts {
-    fn new(shared: Arc<Mutex<CoverageData>>) -> Self {
+    fn new(shared: Arc<CoverageShared>) -> Self {
         Self { shared, local: RefCell::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CoverageData> {
-        self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.shared.data.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn flush(&self) {
-        let spans = {
+        let (spans, trace_sites) = {
             let mut local = self.local.borrow_mut();
             local.index.clear();
             local.recent = Default::default();
-            std::mem::take(&mut local.spans)
+            (
+                std::mem::take(&mut local.spans),
+                std::mem::take(&mut local.trace_sites),
+            )
         };
-        if spans.is_empty() { return; }
+        if spans.is_empty() && trace_sites.is_empty() { return; }
         let mut data = self.lock();
         for (span, counts) in spans {
             data.hits.entry(span).or_default().merge(counts.into_counts());
+        }
+        for (site, count) in trace_sites {
+            let total = data.trace_sites.entry(site).or_default();
+            *total = total.saturating_add(count);
         }
     }
 }
@@ -4282,7 +4371,7 @@ struct LoweredSharedState {
     /// owns the scope.
     within_deadlines: Vec<WithinDeadline>,
     sources: Arc<SourceMap>,
-    coverage: Option<Arc<Mutex<CoverageData>>>,
+    coverage: Option<Arc<CoverageShared>>,
     module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     command_name: String,
     script_operand: Option<Arc<str>>,
@@ -4311,11 +4400,21 @@ struct LoweredSharedState {
     #[cfg(feature = "native-tests")]
     native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
+    #[cfg(feature = "native-tests")]
     test_temp_counter: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "native-tests")]
     linux_fake: Option<Arc<LinuxFake>>,
     #[cfg(feature = "native-tests")]
     unix_fake: Option<Arc<UnixFake>>,
+}
+
+#[cfg(feature = "native-tests")]
+#[derive(Clone, Copy)]
+pub(crate) enum TestObservation {
+    None,
+    Trace,
+    Coverage,
 }
 
 #[cfg(feature = "native-tests")]
@@ -4329,6 +4428,33 @@ impl PreparedTestProgram {
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
     ) -> TestEvalOutput {
+        let observation = if trace_enabled { TestObservation::Trace } else { TestObservation::None };
+        self.eval_test_observed(test_name, ctx, observation, force_frames, env_overlay, cancellation)
+    }
+
+    /// Evaluate a native XSHT coverage case. A nested coverage environment
+    /// alone never changes the format of a public full trace.
+    #[doc(hidden)]
+    pub fn eval_test_for_coverage(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
+        self.eval_test_observed(test_name, ctx, TestObservation::Coverage, force_frames, env_overlay, cancellation)
+    }
+
+    fn eval_test_observed(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        observation: TestObservation,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
         let (route_witness_invocation, env_overlay) =
             match route_witness::take_invocation_context(env_overlay) {
             Ok(context) => context,
@@ -4337,7 +4463,7 @@ impl PreparedTestProgram {
         self.eval_test_with_route_witness_sink(
             test_name,
             ctx,
-            trace_enabled,
+            observation,
             force_frames,
             env_overlay,
             cancellation,
@@ -4367,7 +4493,7 @@ impl PreparedTestProgram {
         &self,
         test_name: &str,
         ctx: Value,
-        trace_enabled: bool,
+        observation: TestObservation,
         force_frames: bool,
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
@@ -4377,6 +4503,7 @@ impl PreparedTestProgram {
         let symbols = self.symbols.clone();
         run_eval(move || {
             symbols.with_current(|| {
+                let trace_enabled = !matches!(observation, TestObservation::None);
                 if !trace_enabled && let Some(failure) = &self.setup_failure {
                     return failure.clone();
                 }
@@ -4387,6 +4514,7 @@ impl PreparedTestProgram {
                 };
                 let mut evaluator = Evaluator::new_lowered_worker(shared);
                 evaluator.test_temp_counter = Arc::default();
+                evaluator.test_host_effects = Some(Arc::default());
                 evaluator.route_witness_sink = route_witness_sink;
                 evaluator.route_witness_invocation = route_witness_invocation;
                 evaluator.force_frames |= force_frames;
@@ -4398,11 +4526,17 @@ impl PreparedTestProgram {
                     evaluator = evaluator.with_env_var(name, value);
                 }
                 evaluator = evaluator.without_harness_control_env();
-                if coverage_enabled {
-                    evaluator = evaluator.with_coverage();
+                if matches!(observation, TestObservation::Coverage) {
+                    evaluator = evaluator.with_coverage_tracing();
+                } else {
+                    if coverage_enabled {
+                        evaluator = evaluator.with_coverage();
+                    }
+                    if trace_enabled {
+                        evaluator = evaluator.with_tracing();
+                    }
                 }
                 if trace_enabled {
-                    evaluator = evaluator.with_tracing();
                     evaluator.eval_installed_indexed_test_inner(
                         &self.plan,
                         self.script_span,
@@ -4688,9 +4822,7 @@ impl Evaluator {
             route_witness_invocation: None,
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: None,
             #[cfg(feature = "native-tests")]
             native_test_host: None,
             #[cfg(feature = "native-tests")]
@@ -4909,8 +5041,19 @@ impl Evaluator {
         self
     }
 
-    pub fn with_coverage(mut self) -> Self {
-        self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() }))));
+    pub fn with_coverage(self) -> Self {
+        self.with_coverage_mode(false)
+    }
+
+    pub(crate) fn with_coverage_tracing(self) -> Self {
+        self.with_tracing().with_coverage_mode(true)
+    }
+
+    fn with_coverage_mode(mut self, counted_trace: bool) -> Self {
+        self.coverage = Some(CoverageCounts::new(Arc::new(CoverageShared {
+            counted_trace,
+            data: Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new(), trace_sites: BTreeMap::new() }),
+        })));
         self
     }
 
@@ -4959,6 +5102,10 @@ impl Evaluator {
                     .with_payload(TracePayload::Coverage { count, outcome });
                 self.trace_events.push(event);
             }
+            for (site, count) in std::mem::take(&mut coverage.trace_sites) {
+                let event_id = next_event_id(&self.trace_events);
+                self.trace_events.push(site.into_event(event_id, count));
+            }
         }
         std::mem::take(&mut self.trace_events)
     }
@@ -4969,6 +5116,15 @@ impl Evaluator {
     }
 
     fn record_trace_event(&mut self, event: TraceEvent) {
+        if let Some(coverage) = &self.coverage
+            && coverage.shared.counted_trace
+        {
+            let site = CoverageTraceSite::of(event);
+            let mut local = coverage.local.borrow_mut();
+            let count = local.trace_sites.entry(site).or_default();
+            *count = count.saturating_add(1);
+            return;
+        }
         if self.trace_limit.is_some_and(|limit| self.trace_events.len() >= limit) {
             self.trace_dropped_events += 1;
         } else {
@@ -5055,6 +5211,17 @@ impl Evaluator {
     }
 
     fn lowered_shared_state(&self) -> Arc<LoweredSharedState> {
+        // Prepared test and module snapshots outlive a single invocation.
+        self.snapshot_lowered_state(false)
+    }
+
+    fn lowered_worker_state(&self) -> Arc<LoweredSharedState> {
+        self.snapshot_lowered_state(true)
+    }
+
+    fn snapshot_lowered_state(&self, for_worker: bool) -> Arc<LoweredSharedState> {
+        #[cfg(not(feature = "native-tests"))]
+        let _ = for_worker;
         Arc::new(LoweredSharedState {
             par_map_depth: self.par_map_depth(),
             waits_outlive_primary: self.waits_outlive_primary(),
@@ -5087,6 +5254,8 @@ impl Evaluator {
             route_witness_invocation: self.route_witness_invocation.clone(),
             #[cfg(feature = "native-tests")]
             native_test_host: self.native_test_host.clone(),
+            #[cfg(feature = "native-tests")]
+            test_host_effects: if for_worker { self.test_host_effects.clone() } else { None },
             #[cfg(feature = "native-tests")]
             test_temp_counter: Arc::clone(&self.test_temp_counter),
             #[cfg(feature = "native-tests")]
@@ -5210,9 +5379,7 @@ impl Evaluator {
             route_witness_invocation: shared.route_witness_invocation.clone(),
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: shared.test_host_effects.clone(),
             #[cfg(feature = "native-tests")]
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
@@ -5226,6 +5393,17 @@ impl Evaluator {
     pub(super) fn shutting_down(&self) -> bool {
         self.signal_state.shutdown_complete
             && (self.signal_state.shutdown_force || self.cleanup_depth == 0 && !self.signal_state.outcome_decided)
+    }
+
+    /// Record an ordinary failure at the same cleanup checkpoint as success.
+    /// A signal already recorded before this decision still owns cancellation.
+    fn decide_failure_cleanup(&mut self) {
+        if !self.signal_state.shutdown_complete
+            && self.signal_state.shutdown_status.is_none()
+            && signal_snapshot().primary.is_none()
+        {
+            self.signal_state.outcome_decided = true;
+        }
     }
 
     /// Whether waits go on despite a recorded primary signal: inside a hook,
@@ -7201,6 +7379,8 @@ impl Evaluator {
         self.signal_state.run_outcome_call = None;
         if traceback.is_none() && abort.is_none() && !stopped && self.signal_state.shutdown_status.is_none() {
             self.signal_state.outcome_decided = true;
+        } else if traceback.is_some() && abort.is_none() {
+            self.decide_failure_cleanup();
         }
         let cleanup_result = if abort.is_some_and(|signal: AbortSignal| signal.force)
             || self.signal_state.shutdown_force
@@ -7408,6 +7588,7 @@ impl Evaluator {
         ctx: Value,
     ) -> TestEvalOutput {
         self.capture_process_output = true;
+        self.test_host_effects = Some(Arc::default());
         let symbols = program.symbol_owner().clone();
         run_eval(move || {
             symbols.with_current(|| self.eval_test_inner(program, source_id, test_name, ctx))
@@ -8485,6 +8666,16 @@ impl Evaluator {
         true
     }
 
+    /// Whether a value could carry a live resource out to `target`. Ownership
+    /// only moves from a scope to one of its ancestors, so without an owner
+    /// below `target` a value need not be searched, however large it is. With
+    /// many owners, asking each one could cost more than the search.
+    fn may_own_below(&self, target: u64) -> bool {
+        const ASKED: usize = 8;
+        self.owned_scope_counts.len() > ASKED
+            || self.owned_scope_counts.keys().any(|scope| *scope != target && self.scope_descends_from(*scope, target))
+    }
+
     fn push_host_capability(&mut self, value: HostCapability) -> i64 {
         let owner_scope = self.current_scope_id();
         self.register_owned_resource(owner_scope, ResourceKind::Capability);
@@ -8927,7 +9118,7 @@ impl Evaluator {
         value: &LoweredValue,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8948,7 +9139,7 @@ impl Evaluator {
 
     #[cfg(test)]
     fn transfer_owned_host_resources_in_stream(&mut self, stream: &StreamValue, target_scope: u64) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8972,7 +9163,7 @@ impl Evaluator {
         values: impl Iterator<Item = &'a Value>,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -10560,12 +10751,7 @@ fn main_thread_stack_holds(_size: usize) -> bool {
 
 fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     const EVAL_STACK_SIZE: usize = 12 * 1024 * 1024;
-    let parent_death_signal = inherited_parent_death_signal();
-    let work = std::sync::Mutex::new(Some(f));
     let execute = || {
-        let f = work.lock().expect("evaluation work lock").take()
-            .expect("evaluation work runs once");
-        restore_parent_death_signal(parent_death_signal);
         // Measure allocation traffic on the thread that executes the script;
         // both calls are inert unless allocation counting is enabled.
         crate::mem_track::begin_stage();
@@ -10577,6 +10763,21 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     if main_thread_stack_holds(stack_size) {
         return execute();
     }
+    on_stack_of(stack_size, execute)
+}
+
+/// Runs `f` on a thread with `stack_size` bytes of stack that stands for the
+/// process: it receives the process's signals and keeps the parent-death
+/// signal the caller had.
+pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
+    let parent_death_signal = inherited_parent_death_signal();
+    let work = std::sync::Mutex::new(Some(f));
+    let execute = || {
+        let f = work.lock().expect("evaluation work lock").take()
+            .expect("evaluation work runs once");
+        restore_parent_death_signal(parent_death_signal);
+        f()
+    };
     std::thread::scope(|scope| {
         match std::thread::Builder::new()
             .stack_size(stack_size)
@@ -11415,5 +11616,86 @@ mod capture_transfer_tests {
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
         assert!(!evaluator.host_capabilities.contains_key(&0));
         assert!(!evaluator.owned_scope_counts.contains_key(&child_scope));
+    }
+}
+
+#[cfg(test)]
+mod coverage_trace_aggregation_tests {
+    use super::*;
+
+    #[test]
+    fn coverage_aggregates_call_events_by_site() {
+        run_eval(|| {
+            let source = "pure bump(value: Int) -> Int { value + 1 }\n\
+var total = 0\n\
+let data = b\"01234567\"\n\
+for i in range(300) {\n\
+  total += bytes.unpack_be(data.slice(0, 8), 4)?\n\
+  total += bump(i)\n\
+  let label = f\"{i}\"\n\
+  total += label.byte_len()\n\
+}\n\
+let paired = [1, 2, 3] |> par-map(jobs: 2) { |n| bump(n) }\n\
+assert paired == [2, 3, 4]\n\
+assert total > 0\n";
+            let mut sources = crate::source::SourceMap::new();
+            let source_id = sources.add_file("coverage-aggregation.xsh", source);
+            let parsed = crate::syntax::parser::Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let declarations = crate::sema::check::Checker::check_compact_declarations(
+                &parsed.arena,
+                &sources,
+                source_id,
+            );
+            assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+            let program = Arc::new(
+                FullBuilder::build_compact(
+                    &parsed.arena,
+                    &declarations,
+                    source,
+                    Arc::new(sources.clone()),
+                    source_id,
+                )
+                .expect("coverage fixture passes IR verification"),
+            );
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources)
+                .with_coverage_tracing();
+            evaluator.install_compact_runtime_declarations(&declarations);
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            for step in 0..program.driver_step_count().unwrap() {
+                evaluator
+                    .eval_indexed_driver_step(step, Span::at(source_id, 0))
+                    .expect("driver step")
+                    .expect("driver step evaluates");
+            }
+            let events = evaluator.take_trace_events();
+            let trace_sites = events
+                .iter()
+                .filter(|event| !matches!(event.kind, TraceKind::CoverageBranch | TraceKind::CoverageStatement))
+                .count();
+            assert!(
+                trace_sites <= 64,
+                "coverage retained {trace_sites} trace events for 300 loop iterations"
+            );
+            let pure_hits: u64 = events.iter().filter_map(|event| {
+                if event.kind != TraceKind::PureEnter || event.name.as_deref() != Some("bump") { return None; }
+                match &event.payload { TracePayload::Coverage { count, outcome: None } => Some(*count), _ => None }
+            }).sum();
+            assert_eq!(pure_hits, 303);
+            let label_hits: u64 = events
+                .iter()
+                .filter_map(|event| {
+                    if event.kind != TraceKind::CoverageStatement {
+                        return None;
+                    }
+                    let TracePayload::Coverage { count, outcome: None } = &event.payload else {
+                        return None;
+                    };
+                    let text = evaluator.sources.span_text(event.source_span?)?;
+                    (text.trim() == "let label = f\"{i}\"").then_some(*count)
+                })
+                .sum();
+            assert_eq!(label_hits, 300);
+        });
     }
 }
