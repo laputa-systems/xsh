@@ -22,6 +22,7 @@ use xsh::frontend::check::{
 };
 use xsh::frontend::load as loader;
 use xsh::frontend::source::{SourceId, SourceMap};
+use xsh::frontend::syntax::arena::{ArenaProgram, ArenaRange, ArenaStmtKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AnnotationPolicy {
@@ -189,16 +190,6 @@ pub fn check_paths_timed(
     });
     timings.record(Stage::Discover, discover_started.elapsed());
 
-    // Annotation rewrites files that later entries import, so each entry must
-    // finish before the next one loads.
-    let worker_count = if annotation_selection.is_some() {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1)
-            .min(files.len().max(1))
-    };
     let shared_workspace = if annotation_selection.is_none() {
         let load_started = Instant::now();
         let workspace = load_check_workspace(&files);
@@ -210,12 +201,38 @@ pub fn check_paths_timed(
     } else {
         None
     };
+    let mut skipped = vec![false; files.len()];
+    if annotation_selection.is_none()
+        && let Some(workspace) = shared_workspace.as_ref()
+    {
+        let imported = imported_root_paths(workspace);
+        for (index, file) in files.iter().enumerate() {
+            let path = file.to_string_lossy();
+            let Some(entry) = workspace.entries.get(path.as_ref()) else {
+                continue;
+            };
+            skipped[index] = skip_imported_root(workspace, entry, &imported, file);
+        }
+    }
+    let work_indices = (0..files.len())
+        .filter(|&index| !skipped[index])
+        .collect::<Vec<_>>();
+    // Annotation rewrites files that later entries import, so each entry must
+    // finish before the next one loads.
+    let worker_count = if annotation_selection.is_some() {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(work_indices.len().max(1))
+    };
     let next_file = AtomicUsize::new(0);
     let mut reports = std::thread::scope(|scope| {
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
         for _ in 0..worker_count {
             let report_tx = report_tx.clone();
-            let (files, next_file) = (&files, &next_file);
+            let (files, work_indices, next_file) = (&files, &work_indices, &next_file);
             let shared_workspace = shared_workspace.as_ref();
             std::thread::Builder::new()
                 .name("xsht-check".to_string())
@@ -225,10 +242,11 @@ pub fn check_paths_timed(
                         if cancellation_output().is_some() {
                             break;
                         }
-                        let file_index = next_file.fetch_add(1, Ordering::Relaxed);
-                        let Some(file) = files.get(file_index) else {
+                        let work_index = next_file.fetch_add(1, Ordering::Relaxed);
+                        let Some(&file_index) = work_indices.get(work_index) else {
                             break;
                         };
+                        let file = &files[file_index];
                         let report = check_entry(
                             &file.to_string_lossy(),
                             annotation_selection,
@@ -248,7 +266,26 @@ pub fn check_paths_timed(
     if let Some(output) = cancellation_output() {
         return output;
     }
-    assert_eq!(reports.len(), files.len(), "checker worker panicked");
+    assert_eq!(reports.len(), work_indices.len(), "checker worker panicked");
+    if let Some(workspace) = shared_workspace.as_ref() {
+        let reported = reported_diagnostic_paths(&reports, workspace);
+        let rerun = (0..files.len())
+            .filter(|&index| skipped[index] && reported.contains(&canonical_path(&files[index])))
+            .collect::<Vec<_>>();
+        for file_index in rerun {
+            if let Some(output) = cancellation_output() {
+                return output;
+            }
+            let file = &files[file_index];
+            let report = check_entry(
+                &file.to_string_lossy(),
+                annotation_selection,
+                timings,
+                Some(workspace),
+            );
+            reports.push((file_index, report));
+        }
+    }
 
     // Entries are checked in any order and reported in file order, so the
     // output and the cross-file deduplication never depend on scheduling.
@@ -321,6 +358,135 @@ struct CheckWorkspace {
     program: Arc<xsh::frontend::syntax::arena::ArenaProgram>,
     session: CheckSession,
     entries: rustc_hash::FxHashMap<String, loader::LoadedArenaEntry>,
+}
+
+fn canonical_path(path: &std::path::Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn imported_root_paths(workspace: &CheckWorkspace) -> rustc_hash::FxHashSet<PathBuf> {
+    let program = workspace.program.as_ref();
+    let mut imported = rustc_hash::FxHashSet::default();
+    for entry in workspace.entries.values() {
+        if !entry.diagnostics.is_empty() {
+            continue;
+        }
+        let entry_path = canonical_path(std::path::Path::new(&entry.file));
+        let mut pending = Vec::new();
+        let mut visited = rustc_hash::FxHashSet::default();
+        for statement in program.arena.stmt_ids(entry.statements) {
+            if let ArenaStmtKind::Use(use_id) = program.arena.stmt_kind(statement)
+                && let Some(key) = program.arena.use_stmt(use_id).resolved.as_ref()
+            {
+                pending.push(Arc::clone(key));
+            }
+        }
+        while let Some(key) = pending.pop() {
+            if !visited.insert(Arc::clone(&key)) {
+                continue;
+            }
+            for module in program
+                .modules
+                .iter()
+                .filter(|module| module.key.as_str() == key.as_ref())
+            {
+                if let Some(source) = workspace.sources.get(module.source_id) {
+                    let path = canonical_path(std::path::Path::new(source.name()));
+                    if path != entry_path {
+                        imported.insert(path);
+                    }
+                }
+                for statement in program.module_statements(module) {
+                    if let ArenaStmtKind::Use(use_id) = program.arena.stmt_kind(statement)
+                        && let Some(next) = program.arena.use_stmt(use_id).resolved.as_ref()
+                    {
+                        pending.push(Arc::clone(next));
+                    }
+                }
+            }
+        }
+    }
+    imported
+}
+
+fn defines_entry(program: &ArenaProgram, statements: ArenaRange) -> bool {
+    program.arena.stmt_ids(statements).any(|statement| {
+        let mut inner = statement;
+        while let ArenaStmtKind::Export(next) = program.arena.stmt_kind(inner) {
+            inner = next;
+        }
+        match program.arena.stmt_kind(inner) {
+            ArenaStmtKind::CliMain(_) => true,
+            ArenaStmtKind::ProcDef(definition) => {
+                let definition = program.arena.function_def(definition);
+                !definition.test_declaration && definition.name.as_str() == "main"
+            }
+            _ => false,
+        }
+    })
+}
+
+fn skip_imported_root(
+    workspace: &CheckWorkspace,
+    entry: &loader::LoadedArenaEntry,
+    imported: &rustc_hash::FxHashSet<PathBuf>,
+    file: &std::path::Path,
+) -> bool {
+    if !imported.contains(&canonical_path(file)) || !entry.diagnostics.is_empty() {
+        return false;
+    }
+    if defines_entry(workspace.program.as_ref(), entry.statements) {
+        return false;
+    }
+    let source = workspace
+        .sources
+        .get(entry.source_id)
+        .map(|source| source.text())
+        .unwrap_or("");
+    xsh::frontend::syntax::grouping::grouping_diagnostics_in_range(
+        workspace.program.as_ref(),
+        entry.statements,
+        source,
+    )
+    .is_empty()
+}
+
+fn reported_diagnostic_paths(
+    reports: &[(usize, EntryReport)],
+    workspace: &CheckWorkspace,
+) -> rustc_hash::FxHashSet<PathBuf> {
+    let mut sources = rustc_hash::FxHashMap::default();
+    let mut paths = rustc_hash::FxHashSet::default();
+    let mut record = |diagnostics: &[Diagnostic]| {
+        for diagnostic in diagnostics {
+            let Some(span) = diagnostic
+                .labels
+                .first()
+                .map(|label| label.span)
+                .or(diagnostic.span)
+            else {
+                continue;
+            };
+            let path = sources.entry(span.source_id).or_insert_with(|| {
+                workspace
+                    .sources
+                    .get(span.source_id)
+                    .map(|source| canonical_path(std::path::Path::new(source.name())))
+            });
+            if let Some(path) = path {
+                paths.insert(path.clone());
+            }
+        }
+    };
+    for (_, report) in reports {
+        for part in &report.output {
+            if let EntryOutput::Diagnostics(diagnostics) = part {
+                record(diagnostics);
+            }
+        }
+        record(&report.lowering_diagnostics);
+    }
+    paths
 }
 
 fn load_check_workspace(files: &[std::path::PathBuf]) -> Option<CheckWorkspace> {
@@ -802,8 +968,12 @@ fn validate_annotation_candidate(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_annotation_candidate;
+    use super::{
+        canonical_path, imported_root_paths, load_check_workspace, skip_imported_root,
+        validate_annotation_candidate,
+    };
     use std::fs;
+    use std::path::Path;
     use tempfile::TempDir;
 
     #[test]
@@ -836,5 +1006,49 @@ mod tests {
             fs::read_to_string(&module_path).expect("read imported module"),
             module_source
         );
+    }
+
+    #[test]
+    fn imported_roots_skip_modules_but_keep_entries_and_error_files() {
+        let root = TempDir::new().expect("create project root");
+        let files = [
+            ("lib.xsh", "##! Library.\n## Return one.\nexport pure value() -> Int { 1 }\n"),
+            (
+                "entry.xsh",
+                "##! Entry.\nuse lib\n## Return one.\nexport pure value() -> Int { 1 }\n## Run.\nproc main(...argv: List[Str]) { print f\"{lib.value()}\" }\n",
+            ),
+            ("broken.xsh", "let =\n"),
+            ("orphan_lib.xsh", "##! Orphan.\n## Return one.\nexport pure orphan() -> Int { 2 }\n"),
+            (
+                "consumer.xsh",
+                "use lib\nuse entry\nuse broken\nuse orphan_lib\nprint f\"{lib.value()}{entry.value()}\"\n",
+            ),
+            ("plain.xsh", "print \"plain\"\n"),
+        ];
+        let paths = files
+            .iter()
+            .map(|(name, source)| {
+                let path = root.path().join(name);
+                fs::write(&path, source).expect("write fixture");
+                path
+            })
+            .collect::<Vec<_>>();
+        let workspace = load_check_workspace(&paths).expect("load workspace");
+        let imported = imported_root_paths(&workspace);
+        let skips = |name: &str| {
+            let path = root.path().join(name);
+            let entry = workspace
+                .entries
+                .get(path.to_string_lossy().as_ref())
+                .expect("entry was loaded");
+            skip_imported_root(&workspace, entry, &imported, &path)
+        };
+        assert!(skips("lib.xsh"));
+        assert!(!skips("entry.xsh"));
+        assert!(!skips("broken.xsh"));
+        assert!(!skips("orphan_lib.xsh"));
+        assert!(!skips("consumer.xsh"));
+        assert!(!skips("plain.xsh"));
+        assert!(imported.contains(&canonical_path(&Path::new(&root.path().join("lib.xsh")))));
     }
 }
