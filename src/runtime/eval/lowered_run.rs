@@ -4869,6 +4869,17 @@ fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     match (value, ty) {
         (LoweredValue::Null, Type::Optional(_)) => true,
         (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
+        (LoweredValue::Int(_), Type::Int)
+        | (LoweredValue::Bool(_), Type::Bool)
+        | (LoweredValue::Float(_), Type::Float)
+        | (LoweredValue::Str(_), Type::Str) => true,
+        (LoweredValue::ResultOk(value), Type::Result(ok, _)) => lowered_value_fits(value, ok),
+        // A record with the type's own fields holds them in the type's order.
+        (LoweredValue::RecordVec(items), Type::Record(fields))
+            if items.len() == fields.len() && items.iter().zip(fields.keys()).all(|((held, _), name)| held == name) =>
+        {
+            items.iter().zip(fields.values()).all(|((_, value), ty)| lowered_value_fits(value, ty))
+        }
         (LoweredValue::RecordVec(_) | LoweredValue::Record(_), Type::Record(fields)) => {
             let view = ValueView::Lowered(value);
             fields.iter().all(|(name, ty)| match view.field(*name) {
