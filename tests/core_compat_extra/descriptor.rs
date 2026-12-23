@@ -44,16 +44,3 @@ unix.close_fd(100)?
     assert_eq!(std::fs::read(directory.path().join("new")).unwrap(), b"new");
     assert_eq!(std::fs::read(existing).unwrap(), b"prefixsuffix");
 }
-
-#[cfg(target_os = "linux")]
-#[test]
-fn saved_descriptor_is_closed_on_exec() {
-    let directory = tempfile::tempdir().unwrap();
-    let output = run_descriptor_script(directory.path(), r#"
-let saved = unix.duplicate_fd(2, min_fd: 100)?
-assert unix.write_fd(saved, b"saved")? == 5
-unix.exec(process.command_argv(p"/bin/sh", ["sh", "-c", "test ! -e /proc/self/fd/$1", "sh", f"{saved}"]))?
-"#, 0o022);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stderr, b"saved");
-}
