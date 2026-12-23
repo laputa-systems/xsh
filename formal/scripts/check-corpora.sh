@@ -11,6 +11,7 @@ corpora=(
   ApplicationProvenanceCases
   ArithCases
   AuthoredCallableCases
+  AuthoredTailCases
   CleanupOrderCases
   CleanupPolicyCases
   ContextualResultCases
@@ -21,6 +22,7 @@ corpora=(
   EffectPredicateCases
   FiniteIterationCases
   GuardControlCases
+  GuardedPostfixCases
   MembershipCases
   MembershipPreparedCases
   OrdinaryInvocationCases
@@ -32,6 +34,7 @@ corpora=(
   QuantifiedRowCases
   ResultControlCases
   ResultDiagnosticsCases
+  ReturnDomainCases
   StatementCases
   StatementPositionCases
   StatusConditionCases

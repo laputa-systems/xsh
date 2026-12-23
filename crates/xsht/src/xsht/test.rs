@@ -555,6 +555,18 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             }
         }
     }
+    if !options.list && !options.list_json
+        && !cases.iter().any(|case| matches!(case, TestCase::Invalid { .. }))
+        && let Some(filter) = options.filters.iter().find(|filter| !cases.iter().any(|case| case.id().contains(filter.as_str())))
+    {
+        return test_input_error(format!("no native tests matched filter: {filter}"));
+    }
+
+    // Listing and execution consume the same sorted inventory. In particular,
+    // distinct native paths can have the same lossy displayed ID.
+    if let Some(pair) = cases.windows(2).find(|pair| pair[0].id() == pair[1].id()) {
+        return test_input_error(format!("duplicate discovered test ID: {}", pair[0].id()));
+    }
     if options.list_json {
         let mut ids = Vec::with_capacity(cases.len());
         for case in &cases {
@@ -590,12 +602,6 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             trace_text: String::new(),
             syscall_summary: None,
         };
-    }
-
-    if !cases.iter().any(|case| matches!(case, TestCase::Invalid { .. }))
-        && let Some(filter) = options.filters.iter().find(|filter| !cases.iter().any(|case| case.id().contains(filter.as_str())))
-    {
-        return test_input_error(format!("no native tests matched filter: {filter}"));
     }
 
     let run_id = test_run_id();

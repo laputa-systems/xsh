@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 619
+Next: 620
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -514,24 +514,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-597 · P3 · A comment inside a parameter list is a parse error
-
-- **Area:** Parser, formatter
-- **Where:** Parameter parsing in `src/syntax/parser`, the Lean grammar and the formatter
-- **Problem:** Record types and record values accept comments between fields. A parameter list does not: `proc add(` followed by a line `# the left operand` reports `parse.expected-ident` and three follow-on errors. Agents write this form when they document parameters.
-- **Recommendation:** Accept and preserve a comment between parameters, as #1304 did for record types. Update the grammar definition, the formatter and the conformance tests together.
-- **Fix with:** direct
-- **Effort:** S
-
-### XSH-600 · P3 · The musl linker test fails when a parallel test forks while its script is open
-
-- **Area:** Dev tooling, tests
-- **Where:** `dev/tests/test-targets.xsh`, `test_musl_linker_translates_direct_linker_arguments_and_preserves_others`
-- **Problem:** The test writes an executable script and runs it at once. In the first attempt of CI run 51315710469 it failed with `/bin/sh: bad interpreter: Text file busy`. The other 6250 tests passed and a rerun of the same commit passed. This is the usual effect of another thread forking while the script's write descriptor is open.
-- **Recommendation:** Write the script through a path that closes the writer before any fork can inherit it, for example a rename into place from a child process, or install the script once as a fixture. Do not add a retry around the assertion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ```xsh
 const boundary = rx"\bfoo"
 const word = rx"^\w$"
@@ -557,36 +539,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** direct
 - **Effort:** S
 
-### XSH-608 · P3 · Three unannotated function bodies pass the checker and cannot be compiled
+### XSH-619 · P3 · A command plan cannot be captured or bounded
 
-- **Area:** Lowering, inference
-- **Where:** `lower_scheme_expression` and the tail lowering in `src/runtime/eval/lower.rs`
-- **Problem:** The checker finds no type error, then the loader refuses the program even when nothing calls the function. Annotating the parameters makes each load. A rewrite sweep on 2026-12-23 hit the first form in 13 programs, the second in 10.
-
-  Refused with `generic tail value could not be lowered`:
-
-  ```xsh
-  pure pick(result) -> Int { if let Ok(n) = result { return n } else { return 0 } }
-  print "x"
-  ```
-
-  Refused with `generic expression is outside the supported parameter projection path`:
-
-  ```xsh
-  proc probe(unused) [env, error] { let _ = env.PATH.pop() }
-  print "x"
-  ```
-
-  Refused with `generic positional splice must target the final rest parameter`:
-
-  ```xsh
-  pure accepts(value) { let _ = value; 0 }
-  pure forward(value) { accepts(@[value]) }
-  print "x"
-  ```
-
-- **Recommendation:** Lower each form as the annotated function is lowered, or refuse it in the checker with a message that names the missing annotation.
-- **Fix with:** root-cause
+- **Area:** Processes, stdlib
+- **Where:** `run.capture` and `process.command_argv`, `process.run` in `src/runtime/process.rs` and `src/runtime/stdlib/module_process.rs`
+- **Problem:** `run.capture` returns a child's output but fixes the limit at 16 MiB per stream and cannot start the child from an empty environment. A plan can (`env_clear: true`), but `process.run` only sends its output to a file. The caller who needs both, `tools/swarm/src/host_git.xsh` in usr, runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. That glue is why its Git calls stay out of `stdlib.git`.
+- **Recommendation:** Add `process.capture(plan: Command, max_output: Int = 16 MiB, address_space: Int? = null)`, which returns `Result[{status: Status, stdout: Bytes, stderr: Bytes}, ProcessError]`. The limit is per stream. A stream over it kills the child's process group, reaps the child and fails with `CaptureLimit`. `address_space` sets `RLIMIT_AS` in the child before it starts the program; macOS does not enforce that limit, so a value there is refused rather than ignored. State the remaining hole in the documentation: a descendant that leaves the process group is not killed. Then give `stdlib.git` a call for untrusted repositories and move `host_git.xsh` to it. Starts after the `fix/fifo-waits` branch (XSH-461) merges, because that branch rewrites the same files.
+- **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
 ### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
@@ -834,15 +793,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Recommendation:** Check the arguments of a block's tail call as those of a call statement. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-616 · P4 · `reveal_type` inside a block or a proc is refused as an internal error
-
-- **Area:** Checker, tooling
-- **Where:** `reveal_type` in `src/sema/check` and `src/runtime/eval/lower.rs`
-- **Problem:** `if true { reveal_type(1) }` fails with ``indexed IR could not encode `top_level_boundary_blocker` ``, and `proc go() { reveal_type(1) }` with ``this function cannot be compiled yet: call `reveal_type` ``. The type is still reported.
-- **Recommendation:** Do not lower a program that calls `reveal_type`, or say in the message that the call is for `xsht check` only.
-- **Fix with:** direct
 - **Effort:** S
 
 ### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS

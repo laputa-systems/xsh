@@ -3,7 +3,7 @@ name: Release
 on:
   workflow_dispatch:
   workflow_run:
-    workflows: [Test, Lint]
+    workflows: [Test]
     types: [completed]
     branches: [master]
 
@@ -12,7 +12,9 @@ permissions: {}
 # A release takes over an hour, so one run holds the group and only the newest
 # waiting run is kept: the newest green commit releases, not every commit it
 # superseded. A run that will not release gets a group of its own so it cannot
-# displace a waiting release.
+# displace a waiting release. That is why Lint does not start this workflow: a
+# commit whose Lint had passed and whose Test had not would take the place of a
+# green one. The preflight waits for Lint instead.
 concurrency:
   group: ${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'master' && github.event.workflow_run.head_repository.full_name == github.repository)) && 'release' || format('release-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -52,20 +54,17 @@ jobs:
           persist-credentials: false
           ref: ${{ env.RELEASE_SHA }}
       - name: Require green Test and Lint for this commit
-        id: ci
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           verdict="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/release_ci.xsh -- \
-            "$GITHUB_REPOSITORY" "$RELEASE_SHA" "$DEFAULT_BRANCH" "$GITHUB_EVENT_NAME" "$GITHUB_WORKFLOW")"
-          case "$verdict" in
-            green) echo green=true >> "$GITHUB_OUTPUT" ;;
-            pending) echo "Waiting for Test and Lint at $RELEASE_SHA" ;;
-            *) echo "Unexpected release CI verdict: $verdict" >&2; exit 1 ;;
-          esac
+            "$GITHUB_REPOSITORY" "$RELEASE_SHA" "$DEFAULT_BRANCH" "$GITHUB_EVENT_NAME" "$GITHUB_WORKFLOW" 90 60)"
+          if [ "$verdict" != green ]; then
+            echo "Unexpected release CI verdict: $verdict" >&2
+            exit 1
+          fi
       - name: Skip a commit that is already released
-        if: steps.ci.outputs.green == 'true'
         id: existing
         env:
           GH_TOKEN: ${{ github.token }}
