@@ -11,24 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-585 · P3 · tee rejects raw-byte output filenames
-
-- **Area:** Core applets · GNU compatibility
-- **Where:** `core/tee.xsh` argument and descriptor path handling
-- **Problem:** On aa98a06d, distinct raw-byte filenames are refused before stdin is copied. GNU writes both files without lossy conversion. Reproduced in [#1172](https://github.com/laputa-systems/xsh/issues/1172).
-- **Recommendation:** Preserve byte argv, destination identity, append and diagnostic behavior. Probe actual filesystem support instead of skipping platform-wide. Candidate: [#1175](https://github.com/laputa-systems/xsh/pull/1175).
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-586 · P3 · mkdir and rmdir reject raw-byte directory paths
-
-- **Area:** Core applets · GNU compatibility
-- **Where:** `core/mkdir.xsh`, `core/rmdir.xsh`
-- **Problem:** On aa98a06d, `mkdir -pv` and `rmdir -pv` refuse non-UTF-8 parent and leaf operands. GNU creates/removes exact byte paths and quotes ancestors correctly. Reproduced in [#1176](https://github.com/laputa-systems/xsh/issues/1176).
-- **Recommendation:** Preserve raw argv and byte-safe lexical parent/slash handling, without changing permissions, modes or symlink safety. Qualify exact diagnostics and directory state against GNU in both routes.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-594 · P3 · dhcpc misses a carrier that returns while the interface is admin-down
 
 - **Area:** DHCP client · operator commands
@@ -46,15 +28,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Preserve the original 96 × 1,000 lint and 100,000-function fmt workloads, real TERM and INT, exact normal status 128+signal, stdout/stderr, original timing bounds, and unchanged input bytes. Use existing owned process and bounded test primitives. Keep Rust originals until same verification products pass on Linux and Darwin.
 - **Fix with:** none
 - **Effort:** M
-
-### XSH-588 · P3 · wc rejects raw file operands and NUL-list filenames
-
-- **Area:** Core applets · GNU compatibility
-- **Where:** `core/wc.xsh` argv and `--files0-from` file/stream readers
-- **Problem:** On aa98a06d, raw filename argv and NUL-list records are refused. GNU counts the files and prints lossless labels or total-only output; the standard `find -print0 | wc --files0-from=-` path is incomplete. Reproduced in [#1183](https://github.com/laputa-systems/xsh/issues/1183).
-- **Recommendation:** Keep raw argv and NUL-list records through file access and byte output; preserve ordinary ASCII/count fast paths and GNU status/diagnostics. Differentially verify both file and stdin lists.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-589 · P3 · Port initially closed descriptor startup tests to native XSH
 
@@ -278,8 +251,8 @@ if true {
 
 - **Area:** Runtime performance
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; `dev/performance/abstraction/inline-{a,b}.xsh`
-- **Problem:** A scalar helper call still costs far more than the inline expression; the 1.25x helper/inline target is unmet. Lane 90 (item 17, `perf/lane90-call-rows`, landed at `a8af81e72`) runs an assigned procedure call as a driver `Call` row in place instead of handing the statement to frames, but the call itself still goes through frames' call machinery. `perf stat -e instructions:u` on the "assign a procedure call" loop, verification profile, at the end of lane 90 round 2 (`3b4f49ced`): 11,078 to 10,716 instructions per iteration (-3.3%) against base `4b3a975b5`; not remeasured at `a8af81e72`. Earlier cycle counts (2026-11-24, master `e343441e1`): `inline-a` 1.595e9 instructions and 0.541e9 cycles, `inline-b` 5.530e9 and 1.907e9, so a helper call cost about 19.7k instructions over the inline loop body. The helper body `value * 2 + 1` lowers to the generic `ExprBinary` (scheduled, never in-place) while the inline assignment lowers to typed `IntBinary`: no expression tag carries a typed integer value, so a function's value or return position cannot use the typed operand path; a function-level "reads only slots" flag to skip caller publication never fires for that reason and was dropped. Boxing frame continuations (2026-11-24, `258b41f75` and follow-up) cut `inline-a` cycles 19.4% and `inline-b` 11.9% with memcpy from 15.6% to 2.5% of self cycles; the inline path gained more, so the helper/inline cycle ratio rose from 1.77x to 1.94x. A call whose parameter or result is not a scalar, and a record construction, are tracked with current numbers in XSH-558. A worker attempt at a typed value form (parked on `lane/typed-tail` at `c697e30c3`) fails `slot_past_the_owner_is_rejected` and `absent_driver_location_is_rejected` in `Certificate.lean` and 42 `runtime::eval` tests.
-- **Recommendation:** Add a typed integer and boolean value form for expression positions (a value or return statement, or an argument) so helper bodies over typed parameters lower to the typed in-place operands, updating the in-place proof and its formal model; then skip caller publication around calls whose bodies read only slots. Compare interleaved cycle counts on the abstraction suite and preserve call, pruning and traceback behavior.
+- **Problem:** The 1.25x helper/inline process-CPU target on `inline-a/b` is not yet qualified. The existing slot-only scalar plan admits the exact `inline-b` fixture (`scalar_calls.rs`, named ordinary-source test), executes its 200,000 helper calls without helper allocations, and precedes general frame fallback. A 32-block ABBA/BAAB comparison of sealed Linux x86_64 musl `2c2d92ae` gave paired CPU median 1.111x (range 0.854–1.639, about 17% steal); diagnostic only. #982 reduced the representative scalar/empty-loop instruction counts from 1,313/949 to 1,301/929 in matched optimized x86_64 builds, but this separate workload is not `inline-a/b` timing. Existing typed `LetInt`/`LetBool` temporary lowering already covers larger eligible returns. Boxed/non-scalar calls and record construction are XSH-558.
+- **Recommendation:** Re-run unchanged `inline-a/b` on a quiet native Linux host with the same checksum-verified optimized artifact, cache off, alternating ABBA/BAAB process-CPU pairs and A/A noise control; require exact `40000000000` plus newline, empty stderr, status zero, confirmation of the ordinary scalar route in a separate profile, and stable paired CPU ratio at most 1.25x before retirement. If the target is repeatably missed, attribute residual costs on the existing route before changing representation. Preserve call, cleanup and traceback behavior. Do not revive the parked typed-expression redesign on current evidence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
