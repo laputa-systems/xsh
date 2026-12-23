@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 583
+Next: 588
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,38 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-584 · P3 · numfmt drops raw-byte header rows and adds NUL separators
+
+- **Area:** Core applets · GNU compatibility
+- **Where:** `core/numfmt.xsh` header-copy paths
+- **Problem:** On aa98a06d, non-UTF-8 header bytes are discarded in the text path, and the zero-delimited path preserves NUL separators where GNU writes headers as C strings. Reproduced in [#1168](https://github.com/laputa-systems/xsh/issues/1168).
+- **Recommendation:** Preserve raw bytes up to the first NUL for header rows without changing converted records, option modes or argv bypass. Require exact GNU output and native normal/forced cases. Candidate: [#1169](https://github.com/laputa-systems/xsh/pull/1169).
+- **Effort:** S
+
+### XSH-585 · P3 · tee rejects raw-byte output filenames
+
+- **Area:** Core applets · GNU compatibility
+- **Where:** `core/tee.xsh` argument and descriptor path handling
+- **Problem:** On aa98a06d, distinct raw-byte filenames are refused before stdin is copied. GNU writes both files without lossy conversion. Reproduced in [#1172](https://github.com/laputa-systems/xsh/issues/1172).
+- **Recommendation:** Preserve byte argv, destination identity, append and diagnostic behavior. Probe actual filesystem support instead of skipping platform-wide. Candidate: [#1175](https://github.com/laputa-systems/xsh/pull/1175).
+- **Effort:** S
+
+### XSH-586 · P3 · mkdir and rmdir reject raw-byte directory paths
+
+- **Area:** Core applets · GNU compatibility
+- **Where:** `core/mkdir.xsh`, `core/rmdir.xsh`
+- **Problem:** On aa98a06d, `mkdir -pv` and `rmdir -pv` refuse non-UTF-8 parent and leaf operands. GNU creates/removes exact byte paths and quotes ancestors correctly. Reproduced in [#1176](https://github.com/laputa-systems/xsh/issues/1176).
+- **Recommendation:** Preserve raw argv and byte-safe lexical parent/slash handling, without changing permissions, modes or symlink safety. Qualify exact diagnostics and directory state against GNU in both routes.
+- **Effort:** S
+
+### XSH-587 · P3 · Port xsht lint and fmt interruption atomicity tests to native XSH
+
+- **Area:** Test migration · tooling cancellation
+- **Where:** `crates/xsht/tests/cli.rs` (`lint_fix_cancellation_writes_no_file`, `fmt_cancellation_during_one_large_file_is_prompt_and_writes_no_file`)
+- **Problem:** These two Rust CLI tests exercise real signal delivery and atomic edit behavior that native tooling tests do not yet cover. Coordination in [#1178](https://github.com/laputa-systems/xsh/issues/1178).
+- **Recommendation:** Preserve the original 96 × 1,000 lint and 100,000-function fmt workloads, real TERM and INT, exact normal status 128+signal, stdout/stderr, original timing bounds, and unchanged input bytes. Use existing owned process and bounded test primitives. Keep Rust originals until same verification products pass on Linux and Darwin.
+- **Effort:** M
 
 ### XSH-568 · P2 · The native syscall helper-count test intermittently times out on hosted Linux
 
