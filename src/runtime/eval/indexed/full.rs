@@ -3,6 +3,7 @@ use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 pub(in crate::runtime::eval) mod decode;
 pub(in crate::runtime::eval) mod in_place;
 mod fast_expr_sites;
+mod hand_over;
 pub(in crate::runtime::eval) mod schema;
 mod verify_schemes;
 mod verify_effects;
@@ -968,6 +969,7 @@ struct InstructionMarks {
     immediate: ImmediateRows,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
     inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
+    hand_overs: Box<[std::sync::atomic::AtomicU8]>,
     field_spellings: Arc<PreparedFieldSpellings>,
 }
 
@@ -991,8 +993,9 @@ impl InstructionMarks {
     fn new(in_place: Vec<bool>, immediate: ImmediateRows, field_spellings: Arc<PreparedFieldSpellings>) -> Self {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
-        let inline_exprs = (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { in_place, immediate, plain_factories, inline_exprs, field_spellings }
+        let unknown = || (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
+        let (inline_exprs, hand_overs) = (unknown(), unknown());
+        Self { in_place, immediate, plain_factories, inline_exprs, hand_overs, field_spellings }
     }
 
     #[inline]
@@ -1014,7 +1017,7 @@ impl InstructionMarks {
         self.in_place.capacity() * size_of::<bool>()
             + self.immediate.retained_bytes()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
-            + self.inline_exprs.len() * size_of::<std::sync::atomic::AtomicU8>()
+            + (self.inline_exprs.len() + self.hand_overs.len()) * size_of::<std::sync::atomic::AtomicU8>()
             + self.field_spellings.0.capacity() * size_of::<(Name, NameText)>()
     }
 }
@@ -9749,8 +9752,8 @@ impl<'a> FullDecoder<'a> {
     }
 
     /// The row the immediate driver runs for a statement it may admit, with
-    /// the `Call` row it runs instead when its operand, a method call or a
-    /// call of a callable value, proves not immediate. The statement is
+    /// the `Call` row it runs instead when its operand, which may hold a call,
+    /// proves not immediate. The statement is
     /// admitted only if every operand beneath it is in place and wrapper-free,
     /// which the instruction proof decides as the walk finishes.
     fn immediate_row(
@@ -9763,15 +9766,8 @@ impl<'a> FullDecoder<'a> {
     > {
         use in_place::{CallStore, ImmediateArm, ImmediateBranch, ImmediateRow};
         let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
-        let method = |value: u32, try_value: bool| {
-            let value = match self.store.tags.get(value as usize) {
-                Some(FullTag::ExprTry) if try_value => match self.expression_view(value as usize) {
-                    Ok(schema::ExprView::Try { value, .. }) => value.raw(),
-                    _ => return false,
-                },
-                _ => value,
-            };
-            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall))
+        let may_call = |value: u32| {
+            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall | FullTag::ExprBinary | FullTag::ExprField))
         };
         let call = |store: CallStore, target: usize, op: AssignOp, value: u32, span: Option<Span>| -> Result<ImmediateRow, IrVerifyError> {
             Ok(ImmediateRow::Call { store, slot: slot(target)?, op, value, span })
@@ -9787,32 +9783,32 @@ impl<'a> FullDecoder<'a> {
                     if !self.slot_holds_plain_data(target)? {
                         return Ok(None);
                     }
-                    if self.calls_in_statement(value.raw(), true) {
+                    if self.calls_in_statement(value.raw()) {
                         call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?
                     } else {
-                        if method(value.raw(), true) {
+                        if may_call(value.raw()) {
                             fallback = Some(call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?);
                         }
                         ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                     }
                 }
-                schema::StmtView::LetInt { slot: target, value } if self.calls_in_statement(value.raw(), true) => {
+                schema::StmtView::LetInt { slot: target, value } if self.calls_in_statement(value.raw()) => {
                     call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?
                 }
                 schema::StmtView::LetInt { slot: target, value } => {
-                    if method(value.raw(), true) {
+                    if may_call(value.raw()) {
                         fallback = Some(call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?);
                     }
                     ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                 }
                 schema::StmtView::AssignInt { slot: target, op, value, span }
-                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                    if self.calls_in_statement(value.raw()) =>
                 {
                     call(CallStore::AssignInt, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::AssignInt { slot: target, op, value, span } => {
-                    if method(value.raw(), false) {
+                    if may_call(value.raw()) {
                         fallback = Some(call(CallStore::AssignInt, target, op, value.raw(), Some(span))?);
                     }
                     ImmediateRow::Assign { slot: slot(target)?, op, value: self.immediate_operand(value.raw())?, singleton: false, span: Some(span) }
@@ -9822,13 +9818,13 @@ impl<'a> FullDecoder<'a> {
                 },
                 schema::StmtView::Assign { check: Some(_), .. } => return Ok(None),
                 schema::StmtView::Assign { slot: target, op, value, check: None, span }
-                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                    if self.calls_in_statement(value.raw()) =>
                 {
                     call(CallStore::Assign, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
                     let value = value.raw();
-                    if method(value, false) {
+                    if may_call(value) {
                         fallback = Some(call(CallStore::Assign, target, op, value, Some(span))?);
                     }
                     match (op, self.store.tags.get(value as usize).copied()) {
@@ -9897,24 +9893,11 @@ impl<'a> FullDecoder<'a> {
         Ok(Some((row, branches, arms, fallback)))
     }
 
-    /// Whether a `let` (`try_value`) or assignment stores a call, which a
-    /// `Call` row first tries in place as the frame route does.
-    fn calls_in_statement(&self, value: u32, try_value: bool) -> bool {
-        match self.store.tags.get(value as usize) {
-            Some(FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) => true,
-            Some(FullTag::ExprTry) => try_value,
-            _ => false,
-        }
-    }
-
-    /// Whether `value` is `?` on a call of a function or a callable value.
-    fn tries_call(&self, value: u32) -> Result<bool, IrVerifyError> {
-        if self.store.tags.get(value as usize) != Some(&FullTag::ExprTry) {
-            return Ok(false);
-        }
-        let schema::ExprView::Try { value, .. } = self.expression_view(value as usize)? else { unreachable!("try tag has a try view") };
-        Ok(self.store.tags.get(value.raw() as usize)
-            .is_some_and(|tag| tag.is_static_call() || matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)))
+    /// Whether a `let` or assignment stores a call or a `?`, which a `Call`
+    /// row first tries in place as the frame route does.
+    fn calls_in_statement(&self, value: u32) -> bool {
+        matches!(self.store.tags.get(value as usize),
+            Some(FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall | FullTag::ExprTry))
     }
 
     /// The bounds of a `for` over `range(start, end)`, which the driver may

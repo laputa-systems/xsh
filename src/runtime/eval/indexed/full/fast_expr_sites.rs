@@ -1,13 +1,18 @@
 use super::decode::RecordEntryView;
 use super::schema::{ExprView, StmtView};
+use super::static_calls::StaticArgument;
 use super::{ExecutableOwner, FullCallableContract, FullExecution, FullTag, PreparedInvocationBindings};
 use crate::runtime::eval::{IndexOperand, ScriptArgumentWord, ScriptArguments};
+use crate::modules::RuntimeOp;
 use crate::syntax::node::BinaryOp;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const MAX_INLINE_DEPTH: u8 = 6;
 const SCALAR_CONTEXT: u8 = 16;
 const SCRIPT_ARGUMENT_WORD_SHIFT: u8 = 5;
+/// The tree holds one call, to a function whose body needs no scheduler.
+const NESTED_LEAF: u8 = 128;
+// The markers below have a depth no proof reaches, so none reads as a tree.
 const FRAME_CALL: u8 = u8::MAX - 2;
 const LEAF_CALL: u8 = u8::MAX - 3;
 const UNAVAILABLE: u8 = u8::MAX - 1;
@@ -18,10 +23,22 @@ pub(in crate::runtime::eval) struct InlineExpr(u8);
 impl InlineExpr {
     #[inline]
     pub(in crate::runtime::eval) fn fits(self, depth: u8, args: &ScriptArguments) -> bool {
+        self.0 & NESTED_LEAF == 0 && self.tree_fits(depth, args)
+    }
+
+    /// Whether the site is a tree around one leaf call. Its caller has to know
+    /// that the call can run before the first operand does.
+    #[inline]
+    pub(in crate::runtime::eval) fn fits_around_leaf(self, depth: u8, args: &ScriptArguments) -> bool {
+        self.0 & NESTED_LEAF != 0 && self.tree_fits(depth, args)
+    }
+
+    #[inline]
+    fn tree_fits(self, depth: u8, args: &ScriptArguments) -> bool {
         if self.0 & (SCALAR_CONTEXT - 1) > depth {
             return false;
         }
-        let words = self.0 >> SCRIPT_ARGUMENT_WORD_SHIFT;
+        let words = (self.0 & !NESTED_LEAF) >> SCRIPT_ARGUMENT_WORD_SHIFT;
         (words & ScriptArgumentWord::Text as u8 == 0 || args.matches_word(ScriptArgumentWord::Text))
             && (words & ScriptArgumentWord::Bytes as u8 == 0 || args.matches_word(ScriptArgumentWord::Bytes))
     }
@@ -43,10 +60,20 @@ impl InlineExpr {
         self.0 & SCALAR_CONTEXT != 0
     }
 
-    fn include(&mut self, child: Self) {
+    fn include(&mut self, child: Self) -> Option<()> {
+        if self.0 & child.0 & NESTED_LEAF != 0 { return None; }
         let depth = (self.0 & (SCALAR_CONTEXT - 1)).max(child.0 & (SCALAR_CONTEXT - 1));
         self.0 = depth | ((self.0 | child.0) & !(SCALAR_CONTEXT - 1));
+        Some(())
     }
+}
+
+/// Module calls that only turn numbers, text and bytes into each other. They
+/// call nothing back and read no binding, so they can run where a value is due.
+fn converts_bytes(op: RuntimeOp) -> bool {
+    matches!(op, RuntimeOp::BytesConcat | RuntimeOp::BytesFromInts | RuntimeOp::BytesFromText
+        | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackFloat | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackSigned
+        | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackFloat | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackSigned)
 }
 
 impl FullExecution<'_> {
@@ -103,8 +130,11 @@ impl FullExecution<'_> {
         let remaining = remaining.checked_sub(1)?;
         let mut proof = InlineExpr(0);
         let mut child = |id| {
-            proof.include(self.prove_inline_expr(id, remaining)?);
-            Some(())
+            match self.prove_inline_expr(id, remaining) {
+                Some(operand) => proof.include(operand),
+                None if self.is_nested_leaf(id) => proof.include(InlineExpr(NESTED_LEAF)),
+                None => None,
+            }
         };
         let needs_scalar_context = match ExprView::decode(self, tag, payload).ok()? {
             ExprView::Record(entries) => {
@@ -146,6 +176,23 @@ impl FullExecution<'_> {
                 }
                 false
             }
+            ExprView::ModuleCall { op, args, .. } if converts_bytes(op) => {
+                for arg in args {
+                    if let Some(arg) = arg.ok()? { child(arg.raw())?; }
+                }
+                false
+            }
+            // `?` on a call that needs a frame is a call site of its own.
+            ExprView::Try { value, .. } if !self.call_runs_on_frames(instruction) => {
+                child(value.raw())?;
+                false
+            }
+            ExprView::Field { base, .. }
+                if self.store().wrapper_site(self.owner, instruction).ok()?.is_none() && !program.has_invocation(instruction) =>
+            {
+                child(base.raw())?;
+                false
+            }
             ExprView::StrByteLen { receiver, .. } => {
                 child(receiver.raw())?;
                 false
@@ -179,5 +226,27 @@ impl FullExecution<'_> {
             proof.0 |= SCALAR_CONTEXT;
         }
         Some(InlineExpr(proof.0 + 1))
+    }
+
+    /// Whether `instruction` is a leaf call, or `?` on one, that a tree in this
+    /// function can run where its value is due.
+    fn is_nested_leaf(&self, instruction: u32) -> bool {
+        let program = self.program();
+        if !matches!(ExecutableOwner::from_raw(self.owner), Ok(ExecutableOwner::Function(_)))
+            || program.has_scheme_callable_values()
+            || !self.call_runs_on_frames(instruction)
+            || !self.calls_leaf(instruction)
+        {
+            return false;
+        }
+        let call = match self.instruction_id(instruction).and_then(|(tag, payload)| ExprView::decode(self, tag, payload)) {
+            Ok(ExprView::Try { value, .. }) => value.raw(),
+            Ok(_) => instruction,
+            Err(_) => return false,
+        };
+        self.static_call(call).is_ok_and(|site| site.arguments.iter().all(|argument| match argument {
+            StaticArgument::Expression { instruction, .. } => self.prove_inline_expr(*instruction, 1).is_some(),
+            _ => true,
+        }))
     }
 }

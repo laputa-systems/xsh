@@ -14,6 +14,7 @@ use super::{
     normalize_path_value, path_parent, path_posix_dirname, path_posix_extension,
     path_text_field, path_value_from_pathbuf, path_with_ext, pathbuf_from_path_value,
 };
+use super::lowered_run::lowered_held_value;
 use super::type_view::ValueView;
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::runtime::process::{ProcessStatus, ProcessStatusKind};
@@ -62,7 +63,7 @@ pub(super) fn append_lowered_list_element(
         output.extend(items);
     } else {
         reserve_list_elements(output, 1, span)?;
-        output.push(value);
+        output.push(lowered_held_value(value));
     }
     Ok(())
 }
@@ -144,7 +145,7 @@ pub(super) fn append_lowered_map_literal(
 ) -> Result<(), RuntimeError> {
     if let Some(key) = key {
         require_lowered_map_key_domain(output, key.as_ref(), span)?;
-        output.insert(key, value);
+        output.insert(key, lowered_held_value(value));
     } else {
         let LoweredValue::Map(values) = value else {
             return Err(
@@ -3518,7 +3519,7 @@ pub(super) fn lowered_list_method_value(
         }
         "push" if args.len() == 1 => {
             let mut items = items;
-            items.push(args[0].clone());
+            items.extend(args.into_iter().map(lowered_held_value));
             Ok(LoweredValue::List(items))
         }
         "extend" if args.len() == 1 => {
@@ -3691,7 +3692,8 @@ pub(super) fn lowered_map_method_value(
             let key = lowered_map_key_ref(&args[0], span)?;
             require_lowered_map_key_domain(&map, key, span)?;
             let mut map = map;
-            map.insert(key.to_owned(), args[1].clone());
+            let key = key.to_owned();
+            map.insert(key, lowered_held_value(args.into_iter().nth(1).expect("set has two arguments")));
             Ok(LoweredValue::Map(Arc::new(map)))
         }
         "remove" if args.len() == 1 => {
