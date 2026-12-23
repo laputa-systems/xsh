@@ -50,9 +50,18 @@ export enum Operation {
   RemoveRoute(Route),
 }
 
+## Why a wanted change did not happen: a foreign object holds the place, or the
+## kernel refused the MTU.
+export enum ConflictKind: Str {
+  ForeignAddress = "foreign_address",
+  AddressOtherPrefix = "address_other_prefix",
+  ForeignRoute = "foreign_route",
+  MtuRefused = "mtu_refused",
+}
+
 ## Something foreign that stands where the client would put its own state, or an
-## MTU the kernel refused (`mtu_refused`). It is reported and left untouched.
-export type Conflict = {kind: Str, subject: Str}
+## MTU the kernel refused. It is reported and left untouched.
+export type Conflict = {kind: ConflictKind, subject: Str}
 
 ## What to do, why nothing else is done, and what the owned record will be if
 ## every operation succeeds. `before` is the observation the plan was made
@@ -78,7 +87,6 @@ export error ObserveReject =
   BadValue(detail: Str)
 
 const IFLA_MTU = 4
-const MTU_REFUSED = "mtu_refused"
 
 ## The main routing table.
 export const TABLE_MAIN = 254
@@ -261,9 +269,9 @@ pure plan_additions(desired_addresses: List[Address], desired_paths: List[Route]
         operations += [AddAddress(wanted)]
       }
     } else if present_address(view, wanted) {
-      conflicts += [{kind: "foreign_address", subject: address_key(wanted)}]
+      conflicts += [{kind: .ForeignAddress, subject: address_key(wanted)}]
     } else if same_ip_other_prefix(view, wanted) {
-      conflicts += [{kind: "address_other_prefix", subject: address_key(wanted)}]
+      conflicts += [{kind: .AddressOtherPrefix, subject: address_key(wanted)}]
     } else {
       operations += [AddAddress(wanted)]
       owned = {...owned, addresses: owned.addresses.push(wanted)}
@@ -272,13 +280,13 @@ pure plan_additions(desired_addresses: List[Address], desired_paths: List[Route]
   for wanted in desired_paths {
     if holds_route(observed.routes, wanted) {
       if ! holds_route(owned.routes, wanted) {
-        conflicts += [{kind: "foreign_route", subject: route_key(wanted)}]
+        conflicts += [{kind: .ForeignRoute, subject: route_key(wanted)}]
       }
     } else if ! slot_taken(surviving_routes(observed, base.operations), wanted) {
       operations += [AddRoute(wanted)]
       owned = {...owned, routes: owned.routes.push(wanted)}
     } else {
-      conflicts += [{kind: "foreign_route", subject: route_key(wanted)}]
+      conflicts += [{kind: .ForeignRoute, subject: route_key(wanted)}]
     }
   }
   {operations: operations, conflicts: conflicts, owned_after: owned, before: observed}
@@ -497,7 +505,7 @@ pure close(walk: Walk, settled: Settled, owned: Owned, conflicts: List[Conflict]
 }
 
 pure settled_for(conflicts: List[Conflict]) -> Settled {
-  if [item for item in conflicts if item.kind != MTU_REFUSED].is_empty() { Converged } else { Conflicted }
+  if [item for item in conflicts if item.kind != .MtuRefused].is_empty() { Converged } else { Conflicted }
 }
 
 pure plan_from(walk: Walk, observed: Observation) -> Move {
@@ -531,12 +539,23 @@ pure after_refusal(walk: Walk, reason: Str) -> Move {
     let kept = {
       ...planned,
       operations: [item for item in planned.operations if item != SetMtu(mtu)],
-      conflicts: planned.conflicts.push({kind: MTU_REFUSED, subject: f"{mtu}: {reason}"}),
-      owned_after.mtu: held_mtu(walk.owned, planned.before),
+      conflicts: planned.conflicts.push({kind: .MtuRefused, subject: f"{mtu}: {reason}"}),
+      owned_after.mtu: walk.intent.mtu,
     }
     next_operation({...walk, plan: kept}, walk.pending |> drop(1))
   } else {
     failed
+  }
+}
+
+# A failed MTU request may still have taken effect, because only its reply was
+# lost, so the claim and the refusal follow the MTU the link has.
+pure confirmed(planned: Plan, desired: machine.Lease?, after: Observation) -> Plan {
+  let wanted = desired?.mtu ?? planned.owned_after.mtu?.original ?? after.mtu
+  {
+    ...planned,
+    conflicts: [item for item in planned.conflicts if item.kind != .MtuRefused or after.mtu != wanted],
+    owned_after.mtu: held_mtu(planned.owned_after, after),
   }
 }
 
@@ -588,7 +607,8 @@ export pure advance(walk: Walk, feedback: Feedback) -> Move {
       if let Observed(after) = feedback {
         let leftovers = verify(planned, after)
         if leftovers.is_empty() {
-          {walk: {...walk, phase: Saving, intent: planned.owned_after}, action: DoPersist({owned: planned.owned_after, reconcile: false})}
+          let settled = confirmed(planned, walk.desired, after)
+          {walk: {...walk, phase: Saving, plan: settled, intent: settled.owned_after}, action: DoPersist({owned: settled.owned_after, reconcile: false})}
         } else if walk.round + 1 >= MAX_ROUNDS {
           close(walk, Partial(f"did not converge: {leftovers.join("; ")}"), walk.intent, planned.conflicts)
         } else {

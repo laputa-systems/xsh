@@ -109,11 +109,11 @@ test test_foreign_state_in_the_way_is_reported_and_never_claimed_or_replaced {
   let occupied = link([host(ADDRESS)], [connected(ADDRESS), {...default_via(ROUTER), protocol: 4, gateway: NEW_ROUTER}], true)
   let planned = network.plan(lease(ADDRESS, ROUTER), METRIC, network.empty_owned(IFINDEX), occupied)
   assert planned.operations.is_empty()
-  assert [conflict.kind for conflict in planned.conflicts] == ["foreign_address", "foreign_route"]
+  assert [conflict.kind for conflict in planned.conflicts] == [network.ForeignAddress, network.ForeignRoute]
   assert planned.owned_after == network.empty_owned(IFINDEX)
   let elsewhere = link([{address: ADDRESS, prefix: 16, broadcast: 0}], [], true)
   let moved = network.plan(lease(ADDRESS, ROUTER), METRIC, network.empty_owned(IFINDEX), elsewhere)
-  assert [conflict.kind for conflict in moved.conflicts] == ["address_other_prefix"]
+  assert [conflict.kind for conflict in moved.conflicts] == [network.AddressOtherPrefix]
 }
 
 test test_a_name_is_not_ownership_after_the_interface_is_recreated {
@@ -121,7 +121,7 @@ test test_a_name_is_not_ownership_after_the_interface_is_recreated {
   let observed = link([host(ADDRESS)], [connected(ADDRESS), default_via(ROUTER)], true)
   let planned = network.plan(lease(ADDRESS, ROUTER), METRIC, stale, observed)
   assert planned.operations.is_empty()
-  assert [conflict.kind for conflict in planned.conflicts] == ["foreign_address", "foreign_route"]
+  assert [conflict.kind for conflict in planned.conflicts] == [network.ForeignAddress, network.ForeignRoute]
   let withdrawn = network.plan(null, METRIC, stale, observed)
   assert withdrawn.operations.is_empty()
 }
@@ -462,12 +462,27 @@ test test_a_refused_mtu_is_reported_and_the_lease_still_applies {
   }
   assert journal.mutations == ["+addr 192.168.1.100", "+route 192.168.1.1"]
   assert outcome.settled == .Converged
-  assert [conflict.kind for conflict in outcome.conflicts] == ["mtu_refused"]
+  assert [conflict.kind for conflict in outcome.conflicts] == [network.MtuRefused]
   assert outcome.owned.mtu == null and outcome.owned.addresses == [host(ADDRESS)]
 
   let held = kernel_model.Kernel(observed: configured_link(1460), fail_at: 0, calls: 0)
   let kept = kernel_model.play(sized(9000), METRIC, claiming(LINK_MTU, [1460]), held, false)
   assert kept.outcome?.owned?.mtu == network.MtuClaim(LINK_MTU, [1460]), "the value still in place stays claimed"
+}
+
+test test_an_mtu_change_that_took_despite_a_failed_reply_stays_claimed {
+  let before = link([], [], true)
+  let wanted = sized(1460)
+  var move = network.begin_walk(wanted, METRIC, network.empty_owned(IFINDEX))
+  for feedback in [network.Observed(before), network.Persisted, network.Observed(before), network.MutationFailed("no reply"), network.Mutated, network.Mutated, network.Observed(configured_link(1460)), network.Persisted] {
+    move = network.advance(move.walk, feedback)
+  }
+  if let network.Finished(outcome) = move.action {
+    assert outcome.settled == .Converged and outcome.conflicts.is_empty()
+    assert outcome.owned.mtu == network.MtuClaim(LINK_MTU, [1460])
+  } else {
+    assert false, "the reconciliation did not finish"
+  }
 }
 
 test test_verification_notices_an_mtu_that_did_not_take {

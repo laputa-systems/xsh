@@ -260,8 +260,9 @@ pure lease_of(item: LeaseJson) -> Result[machine.Lease, StoreReject] {
 pure claim_of(item: MtuJson?) -> Result[network.MtuClaim?, StoreReject] {
   guard let claim = item else { return Ok(null) }
   fail .Value("owned mtu") when claim.applied.is_empty() or claim.applied.len() > network.MAX_OWNED
-  for mtu in claim.applied.push(claim.original) {
-    fail .Value("owned mtu") when mtu < 0 or mtu > MAX_LINK_MTU
+  fail .Value("owned mtu") when claim.original < 0 or claim.original > MAX_LINK_MTU
+  for mtu in claim.applied {
+    fail .Value("owned mtu") when mtu < machine.MIN_LINK_MTU or mtu > MAX_LEASE_MTU
   }
   Ok(network.MtuClaim(...claim))
 }

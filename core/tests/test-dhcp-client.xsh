@@ -227,6 +227,29 @@ test test_releasing_the_lease_restores_the_mtu_the_link_had { |ctx|
   assert result.world.kernel.addresses.is_empty() and result.world.kernel.mtu == 1500
 }
 
+test test_a_restart_finishes_an_mtu_change_a_crash_interrupted { |ctx|
+  let h = harness(ctx, "mtu-crash")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 1460)])]
+  let first = play(h, rules, [after(5000, "ask", "stop")])?
+  assert first.world.kernel.mtu == 1460
+  let root = fs.open_root(h.settings.lease_dir)?
+  guard let settled = store.load(root, "eth0")? else {
+    assert false, "the first run left no record"
+    return
+  }
+  guard let lease = settled.lease else {
+    assert false, "the first run left no lease"
+    return
+  }
+  store.save(root, {...settled, lease: {...lease, mtu: 1400}, owned.mtu: network.MtuClaim(1500, [1460, 1400]), reconcile: true})
+  let world = {...fake.world_of(h.link, 6000, [script.always("request", [ack_sized(600, 1400)])], [after(9000, "ask", "stop")]), kernel: first.world.kernel}
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: store.load(root, "eth0")?, observed: fake.observed_in(world), admin_down: false)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  assert fake.load(h.settings)?.kernel.mtu == 1400
+  assert session.record.owned.mtu == network.MtuClaim(1500, [1400]) and ! session.record.reconcile
+}
+
 test test_an_unusable_mtu_never_costs_the_lease { |ctx|
   let small = harness(ctx, "mtu-small")?
   let low = play(small, [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 576)])], [after(5000, "ask", "stop")])?
