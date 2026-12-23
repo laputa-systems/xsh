@@ -1623,6 +1623,43 @@ impl Evaluator {
         Ok(ControlFlow::Continue(value))
     }
 
+    /// Whether `needle` is an item of the list literal `list`, found without
+    /// building the list. None unless every item is a constant, which reading
+    /// or skipping cannot affect.
+    fn constant_list_contains(
+        execution: &FullExecution<'_>,
+        list: u32,
+        slots: &mut [LoweredValue],
+        needle: &LoweredValue,
+        span: Span,
+    ) -> Result<Option<bool>, RuntimeError> {
+        let (tag, payload) = indexed_value(execution.instruction_id(list), span)?;
+        if tag != FullTag::ExprList {
+            return Ok(None);
+        }
+        let ExprView::List(items) = ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? else {
+            unreachable!("list literal tag has a typed list view")
+        };
+        let mut atoms = smallvec::SmallVec::<[_; 16]>::new();
+        for item in items {
+            let (tag, payload) = indexed_value(
+                execution.instruction_id(item.map_err(|error| indexed_error(error, span))?.raw()),
+                span,
+            )?;
+            if !tag.is_eager_atom() || tag == FullTag::ExprParam {
+                return Ok(None);
+            }
+            atoms.push((tag, payload));
+        }
+        for (tag, payload) in atoms {
+            let item = indexed_eager_atom_value(execution, tag, payload, slots, span)?;
+            if crate::runtime::eval::lowered_values_semantically_equal(&item, needle) {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
+    }
+
     fn eval_indexed_expr_inner(
         &mut self,
         execution: &FullExecution<'_>,
@@ -1756,6 +1793,11 @@ impl Evaluator {
                     ControlFlow::Continue(value) => value,
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                 };
+                if matches!(op, BinaryOp::In | BinaryOp::NotIn)
+                    && let Some(found) = Self::constant_list_contains(execution, right.raw(), slots, &left, span)?
+                {
+                    return Ok(ControlFlow::Continue(LoweredValue::Bool(found == (op == BinaryOp::In))));
+                }
                 let right = match self.eval_indexed_expr(execution, right.raw(), slots, span)? {
                     ControlFlow::Continue(value) => value,
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
