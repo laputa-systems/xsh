@@ -601,6 +601,14 @@ then through each directory in `XSH_MODULE_PATH` (separated by
 the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
+`use stdlib.git` is an ordinary dotted import of a library whose source every
+XSH executable carries; `git` is the only one. The search above still runs: a
+file it finds at `stdlib/git.xsh` with other contents is an error that names
+both, so neither replaces the other unnoticed. A byte-identical file passes,
+because XSH's own source tree holds the library there. Every other `stdlib.`
+path is a user module, and `use stdlib.json` is not another spelling of the
+standard module `json` (`check.unknown-module`).
+
 The project module roots are the `module_path` entries of the nearest
 `xsht-config.ini`: the one in the entry script's directory, or else in the
 closest directory above it, up to the filesystem root. The search starts from
