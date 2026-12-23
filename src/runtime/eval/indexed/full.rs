@@ -40153,6 +40153,53 @@ for _ in range(2) {
     }
 
     #[test]
+    fn a_guarded_proc_field_without_a_target_needs_its_own_null_guard() {
+        for (other, current, body) in [
+            (2, 0, r#"var current = disabled
+var other = disabled
+if current.watch != null {
+  other = disabled
+  print f"{current.watch("now")?}"
+}
+print (other.offered)
+"#),
+            (3, 2, r#"proc call(seed: Registry?) [error] -> Result[Int] {
+  var current = seed
+  var other = seed
+  if current != null {
+    if current.watch != null {
+      other = seed
+      return Ok(current.watch("now")?)
+    }
+  }
+  if other == null { return Ok(1) }
+  Ok(0)
+}
+let _ = call(disabled)?
+"#),
+        ] {
+            let program = fixture("unavailable-proc-field.xsh", &format!(r#"type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {{watch: Watcher?, offered: Int}}
+let disabled = Registry(watch: null, offered: 1)
+{body}"#));
+            FullVerifier::verify(&program).unwrap();
+            let rejects = |change: &dyn Fn(&mut FullProgram)| {
+                let mut forged = program.clone();
+                forged.store.in_place.take();
+                change(&mut forged);
+                let error = FullVerifier::verify(&forged).unwrap_err();
+                assert_eq!(error.message, "checked optional field receiver has no non-null branch proof");
+            };
+            let test = program.store.binary_ops.iter().position(|op| *op == BinaryOp::Ne).unwrap();
+            rejects(&|forged| forged.store.binary_ops[test] = BinaryOp::Eq);
+            let write = program.store.tags.iter().position(|tag| *tag == FullTag::StmtAssign).unwrap();
+            let target = payload_start(&program, write);
+            assert_eq!(program.store.extra[target], other);
+            rejects(&|forged| forged.store.extra[target] = current);
+        }
+    }
+
+    #[test]
     fn typed_callable_driver_module_receiver_rejects_a_second_writer() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

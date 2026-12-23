@@ -1539,13 +1539,17 @@ pub(super) enum ProcessWordRole {
 struct ProducerTargets {
     functions: BTreeSet<usize>,
     opaque: bool,
+    absent: bool,
     parameters: BTreeSet<(usize, Vec<FunctionProjection>)>,
 }
 
 impl ProducerTargets {
+    fn is_unresolved(&self) -> bool { self.functions.is_empty() && !self.opaque }
+
     fn absorb(&mut self, other: &ProducerTargets) {
         self.functions.extend(other.functions.iter().copied());
         self.opaque |= other.opaque;
+        self.absent |= other.absent;
         self.parameters.extend(other.parameters.iter().cloned());
     }
 }
@@ -2114,6 +2118,12 @@ impl GroundProducerIndex {
         budget.charge(1)?;
         let Some(prefix) = self.prefix_context(decoder.owner, &decoder.instruction_range)? else { return Ok(false) };
         decoder.checked_guarded_record_read_matches_type_with_prefix(instruction, actual, expected, Some(&prefix), &mut |amount| budget.charge(amount))
+    }
+
+    fn guarded_callee_is_nonnull(&self, decoder: &FullDecoder<'_>, callee: usize, budget: &mut SchemeInstantiationBudget) -> Result<bool, IrVerifyError> {
+        budget.charge(1)?;
+        let Some(prefix) = self.prefix_context(decoder.owner, &decoder.instruction_range)? else { return Ok(false) };
+        prefix.guarded_nonnull_read(decoder, callee, callee, &mut |amount| budget.charge(amount))
     }
 
     pub(super) fn mutable_guard_source_is_snapshot(
@@ -5348,6 +5358,24 @@ impl<'a> ProducerProof<'a> {
     }
 
     fn producer_targets(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose, projection: Vec<FunctionProjection>) -> Result<ProducerTargets, IrVerifyError> {
+        let targets = self.producer_target_query(owner, instruction, purpose, projection)?;
+        if purpose == ProducerTargetPurpose::Callable && targets.is_unresolved() {
+            return Err(IrVerifyError::new("ground callable has no executable function target"));
+        }
+        Ok(targets)
+    }
+
+    fn call_targets(&mut self, decoder: &FullDecoder<'a>, callee: usize) -> Result<ProducerTargets, IrVerifyError> {
+        let targets = self.producer_target_query(decoder.owner, callee, ProducerTargetPurpose::Callable, Vec::new())?;
+        if targets.is_unresolved()
+            && !(targets.absent && self.index.guarded_callee_is_nonnull(decoder, callee, &mut self.budget)?)
+        {
+            return Err(IrVerifyError::new("ground callable has no executable function target"));
+        }
+        Ok(targets)
+    }
+
+    fn producer_target_query(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose, projection: Vec<FunctionProjection>) -> Result<ProducerTargets, IrVerifyError> {
         let already_active = std::mem::replace(&mut self.producer_target_query_active, true);
         let result = self.producer_targets_in_query(owner, instruction, purpose, projection, !already_active);
         self.producer_target_query_active = already_active;
@@ -5397,7 +5425,7 @@ impl<'a> ProducerProof<'a> {
                 // target or contract source.
                 self.budget.charge(summaries.values.len())?;
                 if std::iter::once(&root).chain(summaries.values.values())
-                    .any(|targets| targets.functions.is_empty() && !targets.opaque) {
+                    .any(ProducerTargets::is_unresolved) {
                     return Err(IrVerifyError::new("recursive callable result has no concrete producer"));
                 }
                 return Ok(root);
@@ -5444,6 +5472,7 @@ impl<'a> ProducerProof<'a> {
         let mut parameters = BTreeSet::new();
         let mut targets = BTreeSet::new();
         let mut has_contract_source = false;
+        let mut absent = false;
         // An approximation in the recursive solver is never a reusable proof.
         let memoize = purpose == ProducerTargetPurpose::Callable && summary.is_none() && recursive.is_none();
         let mut total = ProducerTargets::default();
@@ -5452,6 +5481,7 @@ impl<'a> ProducerProof<'a> {
             let expansion = ProducerTargets {
                 functions: std::mem::take(&mut targets),
                 opaque: std::mem::take(&mut has_contract_source),
+                absent: std::mem::take(&mut absent),
                 parameters: std::mem::take(&mut parameters),
             };
             total.absorb(&expansion);
@@ -5474,6 +5504,7 @@ impl<'a> ProducerProof<'a> {
                 targets.extend(known.functions.iter().copied());
                 parameters.extend(known.parameters.iter().cloned());
                 has_contract_source |= known.opaque;
+                absent |= known.absent;
                 continue;
             }
             if !visited.insert((owner, source, path.clone())) {
@@ -5540,7 +5571,7 @@ impl<'a> ProducerProof<'a> {
                 let functions = match decoder.expression_view(instruction)? {
                     schema::ExprView::Call { .. } | schema::ExprView::DirectPureCall { .. } | schema::ExprView::SelfCall { .. } => Some(BTreeSet::from([call_parts(&decoder, instruction)?.0])),
                     schema::ExprView::TypedCall { callee, .. } => {
-                        let result = self.producer_targets(owner, callee.raw() as usize, ProducerTargetPurpose::Callable, Vec::new())?;
+                        let result = self.call_targets(&decoder, callee.raw() as usize)?;
                         has_contract_source |= result.opaque || result.functions.is_empty();
                         Some(result.functions)
                     }
@@ -6008,7 +6039,7 @@ impl<'a> ProducerProof<'a> {
                     pending.push((owner, CallableProducer::Expression(left.raw() as usize), success));
                     pending.push((owner, CallableProducer::Expression(right.raw() as usize), path));
                 }
-                schema::ExprView::Null => {}
+                schema::ExprView::Null => absent = true,
                 schema::ExprView::MatchExpr { mut arms, .. } => { for arm in &mut arms { pending.push((owner, CallableProducer::Expression(arm?.2.raw() as usize), path.clone())); } }
                 schema::ExprView::StrMatchExpr { mut arms, fallback, .. } | schema::ExprView::TagMatchExpr { mut arms, fallback, .. } => {
                     for arm in &mut arms { pending.push((owner, CallableProducer::Expression(arm?.1.raw() as usize), path.clone())); }
@@ -6144,7 +6175,7 @@ impl<'a> ProducerProof<'a> {
                 _ => return Err(IrVerifyError::new(format!("ground callable has no resolved lexical function identity for {:?}", self.store.tags[instruction]))),
             }
         }
-        if purpose == ProducerTargetPurpose::Callable && recursive.is_none() && total.functions.is_empty() && !total.opaque {
+        if purpose == ProducerTargetPurpose::Callable && recursive.is_none() && total.is_unresolved() && !total.absent {
             return Err(IrVerifyError::new("ground callable has no executable function target"));
         }
         Ok(ProducerWalkOutcome::Complete(total))
@@ -6850,7 +6881,7 @@ impl<'a> ProducerProof<'a> {
                 self.verify_native_call(&decoder, instruction, op, None, arguments, &result)
             }
             schema::ExprView::TypedCall { callee, signature, kind, .. } => {
-                let targets = self.function_targets(owner, callee.raw() as usize)?;
+                let targets = self.call_targets(&decoder, callee.raw() as usize)?.functions;
                 let contract = self.contract_type(signature.id)?;
                 let Type::Callable(callable) = contract.as_ref() else { return Err(IrVerifyError::new("typed producer call has no callable contract")) };
                 if callable.kind != kind { return Err(IrVerifyError::new("typed producer call kind disagrees with its contract")); }

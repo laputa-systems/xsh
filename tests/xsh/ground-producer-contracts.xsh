@@ -808,3 +808,25 @@ print f"{missing_guard(enabled, 12)?}"
   let rejected = test.expect(ctx, shared + missing_guard, status: 2)?
   assert "err[check.unknown-method]" in rejected.stderr
 }
+
+test test_guarded_proc_field_calls_load_when_every_producer_is_null { |ctx|
+  let prelude = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+let disabled = Registry(watch: null, offered: {a: 1})
+let missing: Registry? = null
+"""
+  for body in [
+    """if disabled.watch != null { print f"{disabled.watch("now")?}" }
+""",
+    """if missing != null { if missing.watch != null { print f"{missing.watch("now")?}" } }
+""",
+    """proc call(r: Registry) [error] -> Result[Int] {
+  if r.watch == null { return Ok(0) }
+  Ok(r.watch("now")?)
+}
+let _ = call(disabled)?
+""",
+  ] {
+    assert test.expect(ctx, prelude + body + "print \"done\"\n", status: 0)?.stdout == "done\n"
+  }
+}

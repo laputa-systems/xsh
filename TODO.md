@@ -166,15 +166,6 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-579 · P2 · A narrowed proc field still fails to load at top level and through an optional record
-
-- **Area:** Lowering
-- **Where:** `verify_storage` and the `Param` read arm in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** Left over from XSH-563, with `type Registry = {watch: Watcher?, ...}` and `Watcher` a proc type. (1) At top level, `if r.watch != null { print f"{r.watch("x")?}" }` fails with `storage declaration disagrees with its read contract`; `guard`, `assert` and `if ... { exit }` give the same error, passing the whole record on works. (2) With `r: Registry?`, `if r != null { if r.watch != null { return Ok(f(r)) } }` fails with `ground producer parameter disagrees with its signature`, as does the early-exit form. Both failed before the XSH-563 fix too.
-- **Recommendation:** Let both reads use the narrowed-path proof that XSH-563 gave checked facts (`optional_path_is_narrowed`), with forged-IR tests for a write between the test and the read.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-580 · P2 · A loop over modules fails to load inside a top-level block
 
 - **Area:** Lowering
