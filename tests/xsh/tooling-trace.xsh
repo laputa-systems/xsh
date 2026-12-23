@@ -265,7 +265,7 @@ test test_dynamic_module_initializer_obeys_trace_limit { |ctx|
   assert "\"type\":\"trace.incomplete\",\"limit\":3,\"stored_event_count\":3" in lines[3], lines[3]
 }
 
-type RegexObservationSpan = {
+type IndexedRouteTraceSpan = {
   file: Str,
   start_line: Int,
   start_column: Int,
@@ -275,18 +275,36 @@ type RegexObservationSpan = {
   end_offset: Int,
 }
 
-type RegexObservationEvent = {
+type IndexedRouteTraceEvent = {
   kind: Str,
   name: Str?,
   api_id: Str?,
   event_id: Int,
   parent_event_id: Int?,
   depth: Int,
-  source_span: RegexObservationSpan?,
-  definition_span: RegexObservationSpan?,
+  source_span: IndexedRouteTraceSpan?,
+  definition_span: IndexedRouteTraceSpan?,
   payload: Any,
   start_time_us: Int,
   duration_us: Int?,
+}
+
+# Keep every field except the magnitude of wall-clock timestamps and
+# elapsed durations. A non-null duration remains non-null.
+pure stable_indexed_trace_event(event: IndexedRouteTraceEvent) -> IndexedRouteTraceEvent {
+  {
+    kind: event.kind,
+    name: event.name,
+    api_id: event.api_id,
+    event_id: event.event_id,
+    parent_event_id: event.parent_event_id,
+    depth: event.depth,
+    source_span: event.source_span,
+    definition_span: event.definition_span,
+    payload: event.payload,
+    start_time_us: 0,
+    duration_us: if event.duration_us == null { null } else { 0 },
+  }
 }
 
 type RegexObservationLocation = {start: Int, end: Int}
@@ -321,7 +339,7 @@ selected_lines(Path(args[1]))
   input.write("aa\nb\na\n")
   empty.write("")
   let expected_stdout = "aa:miss\naa\na\n"
-  var normal: List[RegexObservationEvent] = []
+  var normal: List[IndexedRouteTraceEvent] = []
 
   for forced in [false, true] {
     let trace = fp"{root}/trace-{forced}.jsonl"
@@ -349,29 +367,12 @@ selected_lines(Path(args[1]))
       assert stdout.read_text()? == expected_stdout
     }
 
-    let events = [json.decode(line)?.require(RegexObservationEvent)? for line in trace.read_lines()?]
+    let events = [json.decode(line)?.require(IndexedRouteTraceEvent)? for line in trace.read_lines()?]
     for event in events {
       assert event.start_time_us >= 0 and (event.duration_us ?? 0) >= 0
     }
 
-    # Keep every trace field except absolute timestamps and elapsed durations,
-    # which differ between runs. A non-null duration remains non-null.
-    let stable: List[RegexObservationEvent] = [
-      {
-        kind: event.kind,
-        name: event.name,
-        api_id: event.api_id,
-        event_id: event.event_id,
-        parent_event_id: event.parent_event_id,
-        depth: event.depth,
-        source_span: event.source_span,
-        definition_span: event.definition_span,
-        payload: event.payload,
-        start_time_us: 0,
-        duration_us: if event.duration_us == null { null } else { 0 },
-      }
-      for event in events
-    ]
+    let stable = [stable_indexed_trace_event(event) for event in events]
     let captures = [event for event in events if event.name == "Regex.captures"]
     assert captures.len() == 10, trace.read_text()?
     for index in range(5) {
@@ -416,6 +417,137 @@ selected_lines(Path(args[1]))
       }
     } else {
       normal = stable
+    }
+  }
+}
+
+type IndexedMapTraceFailure = {kind: Str, message: Str}
+
+type IndexedMapTraceItem = {type: Str, stage: Str, item_index: Int, error: IndexedMapTraceFailure}
+
+type IndexedMapTraceExit = {stage: Str, error: IndexedMapTraceFailure}
+
+test test_scalar_map_trace_attributes_overflow_before_stage_exit { |ctx|
+  let root = test.temp_dir(ctx, name: "scalar-map-overflow-trace")?.resolve()?
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  for fixture in [
+    {
+      name: "value-pipeline",
+      source: r"""let source = [1, 9223372036854775807]
+let values = source |> take(2) |> map . + 1 |> collect()
+print f"{values.len()}"
+""",
+      item: 1,
+      stages: [
+        "collect",
+        "map",
+      ],
+      stdout: "",
+    },
+    {
+      name: "for-pipeline",
+      source: r"""let source = [9223372036854775807]
+for value in source |> map . + 1 { print $value }
+""",
+      item: 0,
+      stages: [
+        "map",
+      ],
+      stdout: "",
+    },
+    {
+      name: "positive-demand",
+      source: r"""let source = [1, 2]
+let values = source |> take(2) |> map . + 1 |> collect()
+print f"{values[0]}:{values[1]}"
+""",
+      item: -1,
+      stages: [],
+      stdout: "2:3\n",
+    },
+    {
+      name: "zero-demand",
+      source: r"""let source = [9223372036854775807]
+let values = source |> map . + 1 |> take(0) |> collect()
+print f"{values.len()}"
+""",
+      item: -1,
+      stages: [],
+      stdout: "0\n",
+    },
+  ] {
+    let script = fp"{root}/{fixture.name}.xsh"
+    script.write(fixture.source)
+    var normal: List[IndexedRouteTraceEvent] = []
+    var normal_diagnostic = ""
+    for forced in [false, true] {
+      let trace = fp"{root}/{fixture.name}-{forced}.jsonl"
+      let stdout = fp"{root}/stdout"
+      let stderr = fp"{root}/stderr"
+      var environment: Map[Str, Bytes] = {HOME: root.bytes(), XSH_PREPARED_CACHE: b"off"}
+      if forced { environment["XSH_INTERNAL_TEST_FORCE_FRAMES"] = b"1" }
+      let plan = process.command_argv(
+        tool,
+        [tool, "trace", "--raw", "--trace-format", "jsonl", "--trace-file", trace, script],
+        cwd: root,
+        stdout:,
+        stderr:,
+        env_clear: true,
+        env: environment,
+      )
+      let status = process.run(plan)?
+      let diagnostic = stderr.read_text()?
+      assert status.exited_with(if fixture.item >= 0 { 3 } else { 0 }), diagnostic
+      assert stdout.read_text()? == fixture.stdout
+      let events = [json.decode(line)?.require(IndexedRouteTraceEvent)? for line in trace.read_lines()?]
+      let failures = [event for event in events if event.kind == "stream.item.error"]
+      if fixture.item >= 0 {
+        let expected = f"stream stage `map` item {fixture.item} failed: integer overflow"
+        assert expected in diagnostic, diagnostic
+        assert failures.len() == 1, trace.read_text()?
+        let failure = failures[0]
+        let parent = events[(failure.parent_event_id ?? 0) - 1]
+        assert parent.kind == "stream.stage.enter" and parent.name == fixture.stages[0], trace.read_text()?
+        assert failure.depth == parent.depth + 1
+        assert failure.name == "map" and failure.duration_us == null
+        let start = failure.source_span?.start_offset ?? 0
+        let end = failure.source_span?.end_offset ?? 0
+        assert fixture.source[start..end] == ". + 1"
+        let payload = failure.payload.require(IndexedMapTraceItem)?
+        assert payload.type == "stream.item" and payload.stage == "map" and payload.item_index == fixture.item
+        assert payload.error.kind == "integer-overflow" and payload.error.message == "integer overflow"
+        let exits = [
+          event
+          for event in events
+          if event.kind == "stream.stage.exit" and (event.name == "collect" or event.name == "map")
+        ]
+        assert exits.len() == fixture.stages.len()
+        for index in range(exits.len()) {
+          let exit = exits[index]
+          assert exit.name == fixture.stages[index] and exit.event_id > failure.event_id
+          let exit_payload = exit.payload.require(IndexedMapTraceExit)?
+          assert exit_payload.stage == fixture.stages[index]
+          assert exit_payload.error.kind == "integer-overflow" and exit_payload.error.message == expected
+        }
+      } else {
+        assert failures.is_empty() and diagnostic == ""
+      }
+
+      for event in events {
+        assert event.start_time_us >= 0 and (event.duration_us ?? 0) >= 0
+      }
+
+      let stable = [stable_indexed_trace_event(event) for event in events]
+      if forced {
+        assert diagnostic == normal_diagnostic
+        assert stable.len() == normal.len(), "trace event count"
+        for index in range(stable.len()) {
+          assert stable[index] == normal[index], f"stable trace event {index + 1}"
+        }
+      } else {
+        normal = stable
+        normal_diagnostic = diagnostic
+      }
     }
   }
 }
