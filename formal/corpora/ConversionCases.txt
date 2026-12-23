@@ -1,0 +1,1465 @@
+# Concrete conversion observations v1
+
+checker	Str-to-Str	-	-	value as Str	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Str }
+
+checker	Str-to-Bytes	-	-	value as Bytes	check.conversion~use `bytes.from_text(text)`, which cannot fail
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Bytes }
+
+checker	Str-to-Int	TextToInt	Int	value as Int	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Int }
+
+checker	Str-to-UInt	TextToUInt	UInt	value as UInt	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as UInt }
+
+checker	Str-to-Float	TextToFloat	Float	value as Float	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Float }
+
+checker	Str-to-Path	TextToPath	Path	value as Path	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Path }
+
+checker	Str-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Bool }
+
+checker	Str-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Any }
+
+checker	Str-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Str? }
+
+checker	Str-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Result[Str] }
+
+checker	Str-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Port }
+
+checker	Str-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as UPort }
+
+checker	Str-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as RelPath }
+
+checker	Str-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as List[Int] }
+
+checker	Str-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Unit { let _ = value as Null }
+
+checker	Bytes-to-Str	BytesToText	Str	value as Str	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Str }
+
+checker	Bytes-to-Bytes	-	-	value as Bytes	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Bytes }
+
+checker	Bytes-to-Int	-	-	value as Int	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Int }
+
+checker	Bytes-to-UInt	-	-	value as UInt	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as UInt }
+
+checker	Bytes-to-Float	-	-	value as Float	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Float }
+
+checker	Bytes-to-Path	BytesToPath	Path	value as Path	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Path }
+
+checker	Bytes-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Bool }
+
+checker	Bytes-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Any }
+
+checker	Bytes-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Str? }
+
+checker	Bytes-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Result[Str] }
+
+checker	Bytes-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Port }
+
+checker	Bytes-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as UPort }
+
+checker	Bytes-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as RelPath }
+
+checker	Bytes-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as List[Int] }
+
+checker	Bytes-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bytes) -> Unit { let _ = value as Null }
+
+checker	Int-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Str }
+
+checker	Int-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Bytes }
+
+checker	Int-to-Int	-	-	value as Int	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Int }
+
+checker	Int-to-UInt	IntToUInt	UInt	value as UInt	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as UInt }
+
+checker	Int-to-Float	-	-	value as Float	check.conversion~use `.float()`, which is exact only up to 9007199254740992
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Float }
+
+checker	Int-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Path }
+
+checker	Int-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Bool }
+
+checker	Int-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Any }
+
+checker	Int-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Str? }
+
+checker	Int-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Result[Str] }
+
+checker	Int-to-Port	IntToBounded	Int range 1..=7	value as Port	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Port }
+
+checker	Int-to-UPort	IntToBounded	UInt range 1..=7	value as UPort	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as UPort }
+
+checker	Int-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as RelPath }
+
+checker	Int-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as List[Int] }
+
+checker	Int-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Int) -> Unit { let _ = value as Null }
+
+checker	UInt-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Str }
+
+checker	UInt-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Bytes }
+
+checker	UInt-to-Int	-	-	value as Int	check.conversion~a `UInt` is already an `Int` wherever one is expected
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Int }
+
+checker	UInt-to-UInt	-	-	value as UInt	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as UInt }
+
+checker	UInt-to-Float	-	-	value as Float	check.conversion~use `.float()`, which is exact only up to 9007199254740992
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Float }
+
+checker	UInt-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Path }
+
+checker	UInt-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Bool }
+
+checker	UInt-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Any }
+
+checker	UInt-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Str? }
+
+checker	UInt-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Result[Str] }
+
+checker	UInt-to-Port	IntToBounded	Int range 1..=7	value as Port	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Port }
+
+checker	UInt-to-UPort	IntToBounded	UInt range 1..=7	value as UPort	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as UPort }
+
+checker	UInt-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as RelPath }
+
+checker	UInt-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as List[Int] }
+
+checker	UInt-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UInt) -> Unit { let _ = value as Null }
+
+checker	Float-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Str }
+
+checker	Float-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Bytes }
+
+checker	Float-to-Int	-	-	value as Int	check.conversion~choose the rounding: `.floor()`, `.ceil()`, or `.round()` return a `Result[Int]`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Int }
+
+checker	Float-to-UInt	-	-	value as UInt	check.conversion~choose the rounding: `.floor()`, `.ceil()`, or `.round()` return a `Result[Int]`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as UInt }
+
+checker	Float-to-Float	-	-	value as Float	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Float }
+
+checker	Float-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Path }
+
+checker	Float-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Bool }
+
+checker	Float-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Any }
+
+checker	Float-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Str? }
+
+checker	Float-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Result[Str] }
+
+checker	Float-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Port }
+
+checker	Float-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as UPort }
+
+checker	Float-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as RelPath }
+
+checker	Float-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as List[Int] }
+
+checker	Float-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Float) -> Unit { let _ = value as Null }
+
+checker	Path-to-Str	-	-	value as Str	check.conversion~use `.display()`, which replaces bytes that are not UTF-8, or `.bytes().utf8()` to fail on them
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Str }
+
+checker	Path-to-Bytes	-	-	value as Bytes	check.conversion~use `.bytes()`, which cannot fail
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Bytes }
+
+checker	Path-to-Int	-	-	value as Int	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Int }
+
+checker	Path-to-UInt	-	-	value as UInt	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as UInt }
+
+checker	Path-to-Float	-	-	value as Float	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Float }
+
+checker	Path-to-Path	-	-	value as Path	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Path }
+
+checker	Path-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Bool }
+
+checker	Path-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Any }
+
+checker	Path-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Str? }
+
+checker	Path-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Result[Str] }
+
+checker	Path-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Port }
+
+checker	Path-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as UPort }
+
+checker	Path-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as RelPath }
+
+checker	Path-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as List[Int] }
+
+checker	Path-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Path) -> Unit { let _ = value as Null }
+
+checker	Bool-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Str }
+
+checker	Bool-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Bytes }
+
+checker	Bool-to-Int	-	-	value as Int	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Int }
+
+checker	Bool-to-UInt	-	-	value as UInt	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as UInt }
+
+checker	Bool-to-Float	-	-	value as Float	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Float }
+
+checker	Bool-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Path }
+
+checker	Bool-to-Bool	-	-	value as Bool	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Bool }
+
+checker	Bool-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Any }
+
+checker	Bool-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Str? }
+
+checker	Bool-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Result[Str] }
+
+checker	Bool-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Port }
+
+checker	Bool-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as UPort }
+
+checker	Bool-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as RelPath }
+
+checker	Bool-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as List[Int] }
+
+checker	Bool-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Bool) -> Unit { let _ = value as Null }
+
+checker	Any-to-Str	-	-	value as Str	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Str }
+
+checker	Any-to-Bytes	-	-	value as Bytes	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Bytes }
+
+checker	Any-to-Int	-	-	value as Int	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Int }
+
+checker	Any-to-UInt	-	-	value as UInt	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as UInt }
+
+checker	Any-to-Float	-	-	value as Float	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Float }
+
+checker	Any-to-Path	-	-	value as Path	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Path }
+
+checker	Any-to-Bool	-	-	value as Bool	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Bool }
+
+checker	Any-to-Any	-	-	value as Any	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Any }
+
+checker	Any-to-Str?	-	-	value as Str?	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Str? }
+
+checker	Any-to-Result[Str]	-	-	value as Result[Str]	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Result[Str] }
+
+checker	Any-to-Port	-	-	value as Port	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Port }
+
+checker	Any-to-UPort	-	-	value as UPort	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as UPort }
+
+checker	Any-to-RelPath	-	-	value as RelPath	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as RelPath }
+
+checker	Any-to-List[Int]	-	-	value as List[Int]	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as List[Int] }
+
+checker	Any-to-Null	-	-	value as Null	check.conversion~validate a dynamic value with `.require(TYPE)`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Any) -> Unit { let _ = value as Null }
+
+checker	Str?-to-Str	-	-	value as Str	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Str }
+
+checker	Str?-to-Bytes	-	-	value as Bytes	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Bytes }
+
+checker	Str?-to-Int	-	-	value as Int	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Int }
+
+checker	Str?-to-UInt	-	-	value as UInt	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as UInt }
+
+checker	Str?-to-Float	-	-	value as Float	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Float }
+
+checker	Str?-to-Path	-	-	value as Path	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Path }
+
+checker	Str?-to-Bool	-	-	value as Bool	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Bool }
+
+checker	Str?-to-Any	-	-	value as Any	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Any }
+
+checker	Str?-to-Str?	-	-	value as Str?	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Str? }
+
+checker	Str?-to-Result[Str]	-	-	value as Result[Str]	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Result[Str] }
+
+checker	Str?-to-Port	-	-	value as Port	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Port }
+
+checker	Str?-to-UPort	-	-	value as UPort	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as UPort }
+
+checker	Str?-to-RelPath	-	-	value as RelPath	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as RelPath }
+
+checker	Str?-to-List[Int]	-	-	value as List[Int]	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as List[Int] }
+
+checker	Str?-to-Null	-	-	value as Null	check.conversion~handle `null` first, with `??`, `if let`, or `guard let`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str?) -> Unit { let _ = value as Null }
+
+checker	Result[Str]-to-Str	-	-	value as Str	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Str }
+
+checker	Result[Str]-to-Bytes	-	-	value as Bytes	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Bytes }
+
+checker	Result[Str]-to-Int	-	-	value as Int	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Int }
+
+checker	Result[Str]-to-UInt	-	-	value as UInt	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as UInt }
+
+checker	Result[Str]-to-Float	-	-	value as Float	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Float }
+
+checker	Result[Str]-to-Path	-	-	value as Path	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Path }
+
+checker	Result[Str]-to-Bool	-	-	value as Bool	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Bool }
+
+checker	Result[Str]-to-Any	-	-	value as Any	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Any }
+
+checker	Result[Str]-to-Str?	-	-	value as Str?	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Str? }
+
+checker	Result[Str]-to-Result[Str]	-	-	value as Result[Str]	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Result[Str] }
+
+checker	Result[Str]-to-Port	-	-	value as Port	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Port }
+
+checker	Result[Str]-to-UPort	-	-	value as UPort	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as UPort }
+
+checker	Result[Str]-to-RelPath	-	-	value as RelPath	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as RelPath }
+
+checker	Result[Str]-to-List[Int]	-	-	value as List[Int]	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as List[Int] }
+
+checker	Result[Str]-to-Null	-	-	value as Null	check.conversion~propagate or handle the `Result` first
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Result[Str]) -> Unit { let _ = value as Null }
+
+checker	Port-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Str }
+
+checker	Port-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Bytes }
+
+checker	Port-to-Int	-	-	value as Int	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Int }
+
+checker	Port-to-UInt	IntToUInt	UInt	value as UInt	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as UInt }
+
+checker	Port-to-Float	-	-	value as Float	check.conversion~use `.float()`, which is exact only up to 9007199254740992
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Float }
+
+checker	Port-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Path }
+
+checker	Port-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Bool }
+
+checker	Port-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Any }
+
+checker	Port-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Str? }
+
+checker	Port-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Result[Str] }
+
+checker	Port-to-Port	IntToBounded	Int range 1..=7	value as Port	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Port }
+
+checker	Port-to-UPort	IntToBounded	UInt range 1..=7	value as UPort	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as UPort }
+
+checker	Port-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as RelPath }
+
+checker	Port-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as List[Int] }
+
+checker	Port-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Port) -> Unit { let _ = value as Null }
+
+checker	UPort-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Str }
+
+checker	UPort-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Bytes }
+
+checker	UPort-to-Int	-	-	value as Int	check.conversion~a `UInt` is already an `Int` wherever one is expected
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Int }
+
+checker	UPort-to-UInt	-	-	value as UInt	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as UInt }
+
+checker	UPort-to-Float	-	-	value as Float	check.conversion~use `.float()`, which is exact only up to 9007199254740992
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Float }
+
+checker	UPort-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Path }
+
+checker	UPort-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Bool }
+
+checker	UPort-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Any }
+
+checker	UPort-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Str? }
+
+checker	UPort-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Result[Str] }
+
+checker	UPort-to-Port	IntToBounded	Int range 1..=7	value as Port	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Port }
+
+checker	UPort-to-UPort	IntToBounded	UInt range 1..=7	value as UPort	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as UPort }
+
+checker	UPort-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as RelPath }
+
+checker	UPort-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as List[Int] }
+
+checker	UPort-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: UPort) -> Unit { let _ = value as Null }
+
+checker	RelPath-to-Str	-	-	value as Str	check.conversion~use `.display()`, which replaces bytes that are not UTF-8, or `.bytes().utf8()` to fail on them
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Str }
+
+checker	RelPath-to-Bytes	-	-	value as Bytes	check.conversion~use `.bytes()`, which cannot fail
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Bytes }
+
+checker	RelPath-to-Int	-	-	value as Int	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Int }
+
+checker	RelPath-to-UInt	-	-	value as UInt	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as UInt }
+
+checker	RelPath-to-Float	-	-	value as Float	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Float }
+
+checker	RelPath-to-Path	-	-	value as Path	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Path }
+
+checker	RelPath-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Bool }
+
+checker	RelPath-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Any }
+
+checker	RelPath-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Str? }
+
+checker	RelPath-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Result[Str] }
+
+checker	RelPath-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Port }
+
+checker	RelPath-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as UPort }
+
+checker	RelPath-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as RelPath }
+
+checker	RelPath-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as List[Int] }
+
+checker	RelPath-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: RelPath) -> Unit { let _ = value as Null }
+
+checker	List[Int]-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Str }
+
+checker	List[Int]-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Bytes }
+
+checker	List[Int]-to-Int	-	-	value as Int	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Int }
+
+checker	List[Int]-to-UInt	-	-	value as UInt	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as UInt }
+
+checker	List[Int]-to-Float	-	-	value as Float	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Float }
+
+checker	List[Int]-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Path }
+
+checker	List[Int]-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Bool }
+
+checker	List[Int]-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Any }
+
+checker	List[Int]-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Str? }
+
+checker	List[Int]-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Result[Str] }
+
+checker	List[Int]-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Port }
+
+checker	List[Int]-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as UPort }
+
+checker	List[Int]-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as RelPath }
+
+checker	List[Int]-to-List[Int]	-	-	value as List[Int]	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as List[Int] }
+
+checker	List[Int]-to-Null	-	-	value as Null	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: List[Int]) -> Unit { let _ = value as Null }
+
+checker	Null-to-Str	-	-	value as Str	check.conversion~format the value with an f-string
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Str }
+
+checker	Null-to-Bytes	-	-	value as Bytes	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Bytes }
+
+checker	Null-to-Int	-	-	value as Int	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Int }
+
+checker	Null-to-UInt	-	-	value as UInt	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as UInt }
+
+checker	Null-to-Float	-	-	value as Float	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Float }
+
+checker	Null-to-Path	-	-	value as Path	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Path }
+
+checker	Null-to-Bool	-	-	value as Bool	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Bool }
+
+checker	Null-to-Any	-	-	value as Any	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Any }
+
+checker	Null-to-Str?	-	-	value as Str?	check.conversion~`T?` is the optional type; a conversion already propagates its failure, so write the plain type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Str? }
+
+checker	Null-to-Result[Str]	-	-	value as Result[Str]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Result[Str] }
+
+checker	Null-to-Port	-	-	value as Port	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Port }
+
+checker	Null-to-UPort	-	-	value as UPort	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as UPort }
+
+checker	Null-to-RelPath	-	-	value as RelPath	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as RelPath }
+
+checker	Null-to-List[Int]	-	-	value as List[Int]	check.conversion~-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as List[Int] }
+
+checker	Null-to-Null	-	-	value as Null	check.conversion~the value already has this type
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Null) -> Unit { let _ = value as Null }
+
+checker	ordinary-pure	TextToInt	Int	value as Int	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+pure probe(value: Str) -> Int { value as Int }
+
+checker	restricted-proc	TextToInt	-	value as Int	check.effect-violation~`as` fails the enclosing function when the conversion fails, as `?` does
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+proc probe(value: Str) [] -> Int { value as Int }
+
+checker	allowed-proc	TextToInt	Int	value as Int	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+proc probe(value: Str) [error] -> Int { value as Int }
+
+checker	capture-restricted	TextToInt	Int	value as Int	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+proc probe(value: Str) [] -> Result[Int] { try { value as Int } }
+
+checker	restricted-invalid-pair	-	-	value as Int	check.conversion~choose the rounding: `.floor()`, `.ceil()`, or `.round()` return a `Result[Int]`
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+proc probe(value: Float) [] -> Int { value as Int }
+
+checker	nominal-result-proc	TextToInt	-	value as Int	check.try-error~`as` fails the enclosing function when the conversion fails, as `?` does
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+error Local = Bad(message: Str)
+proc probe(value: Str) [error] -> Result[Int, Local] { value as Int }
+
+checker	nominal-result-restricted	TextToInt	-	value as Int	check.effect-violation~`as` fails the enclosing function when the conversion fails, as `?` does|check.try-error~`as` fails the enclosing function when the conversion fails, as `?` does
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+error Local = Bad(message: Str)
+proc probe(value: Str) [] -> Result[Int, Local] { value as Int }
+
+checker	general-result-proc	TextToInt	Int	value as Int	-
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+proc probe(value: Str) [error] -> Result[Int] { value as Int }
+
+checker	nominal-result-pure	TextToInt	-	value as Int	check.try-error~`as` fails the enclosing function when the conversion fails, as `?` does
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+error Local = Bad(message: Str)
+pure probe(value: Str) -> Result[Int, Local] { value as Int }
+
+runtime	text-int-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = " -0x10 "
+let converted = try { value as Int }
+let direct = value.parse_int()
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	text-int-overflow
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "9223372036854775808"
+let converted = try { value as Int }
+let direct = value.parse_int()
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	text-int-overflow	Int	value.parse_int()
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "9223372036854775808"
+
+runtime	text-uint-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "007"
+let converted = try { value as UInt }
+let direct = value.parse_uint()
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	text-uint-negative
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "-1"
+let converted = try { value as UInt }
+let direct = value.parse_uint()
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	text-uint-negative	UInt	value.parse_uint()
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "-1"
+
+runtime	text-float-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "1_000.5"
+let converted = try { value as Float }
+let direct = value.parse_float()
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	text-float-invalid
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "not a number"
+let converted = try { value as Float }
+let direct = value.parse_float()
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	text-float-invalid	Float	value.parse_float()
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "not a number"
+
+runtime	text-path-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "a/../b"
+let converted = try { value as Path }
+let direct = Path.parse_bytes(bytes.from_text(value))
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	text-path-nul
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "a\0b"
+let converted = try { value as Path }
+let direct = Path.parse_bytes(bytes.from_text(value))
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	text-path-nul	Path	Path.parse_bytes(bytes.from_text(value))
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Str = "a\0b"
+
+runtime	bytes-text-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Bytes = bytes.from_text("naïve")
+let converted = try { value as Str }
+let direct = value.utf8()
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	bytes-text-invalid
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Bytes = b"\xff"
+let converted = try { value as Str }
+let direct = value.utf8()
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	bytes-text-invalid	Str	value.utf8()
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Bytes = b"\xff"
+
+runtime	bytes-path-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Bytes = b"a/../b"
+let converted = try { value as Path }
+let direct = Path.parse_bytes(value)
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	bytes-path-nul
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Bytes = b"a\0b"
+let converted = try { value as Path }
+let direct = Path.parse_bytes(value)
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	bytes-path-nul	Path	Path.parse_bytes(value)
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Bytes = b"a\0b"
+
+runtime	int-uint-zero
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Int = 0
+let converted = try { value as UInt }
+let direct = value.require(UInt)
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	int-uint-negative
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Int = -1
+let converted = try { value as UInt }
+let direct = value.require(UInt)
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	int-uint-negative	UInt	value.require(UInt)
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Int = -1
+
+runtime	int-bounded-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Int = 7
+let converted = try { value as Port }
+let direct = value.require(Port)
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	int-bounded-failure
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Int = 8
+let converted = try { value as Port }
+let direct = value.require(Port)
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	int-bounded-failure	Port	value.require(Port)
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Int = 8
+
+runtime	uint-bounded-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: UInt = 1
+let converted = try { value as UPort }
+let direct = value.require(UPort)
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	uint-bounded-failure
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: UInt = 0
+let converted = try { value as UPort }
+let direct = value.require(UPort)
+assert converted is Err(_)
+assert direct is Err(_)
+if let Err(problem) = converted {
+  if let Err(reference) = direct {
+    assert problem.message == reference.message
+  } else { assert false }
+} else { assert false }
+
+failure	uint-bounded-failure	UPort	value.require(UPort)
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: UInt = 0
+
+runtime	bounded-uint-success
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Port = 3 as Port
+let converted = try { value as UInt }
+let direct = value.require(UInt)
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	bounded-same-target
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: Port = 3 as Port
+let converted = try { value as Port }
+let direct = value.require(Port)
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct
+
+runtime	bounded-cross-target
+type Port = Int range 1..=7
+type UPort = UInt range 1..=7
+let value: UPort = 3 as UInt as UPort
+let converted = try { value as Port }
+let direct = value.require(Port)
+assert converted is Ok(_)
+assert direct is Ok(_)
+assert converted == direct

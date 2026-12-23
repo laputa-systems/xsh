@@ -937,15 +937,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-353 · P4 · net.download and net.upload cannot truncate an oversize body
-
-- **Area:** Standard library, net
-- **Where:** truncate_body in crates/xsh-net/src/lib.rs (h12_collect_response, h12_write_download_response) and net_download_from_record, net_upload_from_record in src/runtime/eval/modules/net.rs
-- **Problem:** XSH-237 gave net.request, net.request_many and net.start truncate_body, as the owner ruled for the request calls. net.download still fails an over-limit body as net-body-limit and keeps neither status nor headers, and net.upload fails the same way though it returns no body. The download response has no body field to hold a cut body and no truncated field.
-- **Recommendation:** Decide whether net.download should write the first max_body_bytes to the destination and report truncated: true (a partial file under an atomic rename needs a ruling), and whether net.upload needs it at all; add the field to those responses only with the option.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
-
 ### XSH-359 · P4 · PREPARING is process-global, so one embedded preparation can end another thread's run
 
 - **Area:** runner, signals, embedding
