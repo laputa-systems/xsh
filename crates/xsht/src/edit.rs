@@ -168,6 +168,7 @@ pub(crate) fn repair_rejected_spelling(
                 })
             })
             .flat_map(|diagnostic| &diagnostic.fix_hints)
+            .filter(|hint| !hint.dangerous)
             .filter_map(|hint| {
                 let span = hint.span?;
                 Some(SourceEdit {

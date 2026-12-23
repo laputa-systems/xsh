@@ -196,14 +196,16 @@ pub fn lint_files_timed(
 /// with other errors keeps its repairs, and the run then reports the rest.
 fn repair_rejected_files(discovered: &LintDiscovery) -> Result<(), String> {
     for file in &discovered.files {
-        if cancellation_output().is_some() {
-            return Ok(());
-        }
         // An unreadable file is reported when the workspace loads it.
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
-        if let Some(repaired) = repair_rejected_spelling(&text, discovered.only.as_deref()) {
+        let repaired = repair_rejected_spelling(&text, discovered.only.as_deref());
+        // A pending signal ends the command, which then writes no file.
+        if cancellation_output().is_some() {
+            return Ok(());
+        }
+        if let Some(repaired) = repaired {
             fs::write(file, repaired).map_err(|err| format!("failed to write '{file}': {err}"))?;
         }
     }
