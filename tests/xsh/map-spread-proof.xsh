@@ -55,3 +55,11 @@ let ints: Map[Int] = {a: 41}
 if has_values({...ints}) { print "wrong" }
 """, 2, "", "check.type-mismatch")
 }
+
+test test_fresh_map_spread_does_not_validate_signed_values_as_uint { |ctx|
+  expect_spread_routes(ctx, r"""
+pure inspect(items: Map[UInt]) -> Bool { items["a"] > 0 }
+let ints: Map[Int] = {a: -41}
+if inspect({...ints}) { print "positive" } else { print "not positive" }
+""", 2, "", "ground map spread has incompatible entries")
+}
