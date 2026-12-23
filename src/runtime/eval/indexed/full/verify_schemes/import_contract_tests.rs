@@ -321,7 +321,7 @@ fn static_module_materialization_rejects_forged_evidence() {
 #[test]
 fn a_static_module_argument_needs_the_contract_its_parameter_declares() {
     let mut program = module_graph_fixture(
-        "use plugin\nuse other\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\ntype D = module { export pure value(payload: Int, number: Int) -> Int }\npure text(m: C) -> Int { m.value(\"note\", 41) }\npure count(m: D) -> Int { m.value(7, 42) }\npure inner() -> Int { count(other) }\ntype Held = pure(m: C) -> Int\ntype Counted = pure(m: D) -> Int\npure held(call: Held) -> Int { call(plugin) }\npure counted(call: Counted) -> Int { call(other) }\nassert text(plugin) == 41\nassert inner() == 42\nassert held(text) == 41\nassert counted(count) == 42\n",
+        "use plugin\nuse other\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\ntype D = module { export pure value(payload: Int, number: Int) -> Int }\npure text(m: C) -> Int { m.value(\"note\", 41) }\npure shown(m: C) -> Int { m.value(\"note\", 41) }\npure count(m: D) -> Int { m.value(7, 42) }\npure inner() -> Int { count(other) }\ntype Held = pure(m: C) -> Int\ntype Counted = pure(m: D) -> Int\npure held(call: Held) -> Int { call(plugin) }\npure counted(call: Counted) -> Int { call(plugin) }\nassert shown(plugin) == 41\nassert inner() == 42\nassert held(text) == 41\nassert counted(count) == 42\n",
         &[("plugin", STATIC_CONTRACT_MODULE), ("other", STATIC_CONTRACT_MODULE)],
     );
     program.store.in_place.take();
@@ -349,7 +349,7 @@ fn a_static_module_argument_needs_the_contract_its_parameter_declares() {
     let position = |name: &str| program.store.functions.iter()
         .position(|function| program.store.string(function.name).is_ok_and(|found| found == name)).unwrap();
     assert_eq!(forge(&|forged| {
-        forged.store.functions[position("text")].contract = program.store.functions[position("count")].contract;
+        forged.store.functions[position("shown")].contract = program.store.functions[position("count")].contract;
     }), evidence);
     let signature = |name: &str| {
         let owner = program.store.function_instruction_range(position(name)).unwrap();
@@ -358,6 +358,18 @@ fn a_static_module_argument_needs_the_contract_its_parameter_declares() {
     };
     assert_eq!(forge(&|forged| {
         forged.store.extra[signature("held")] = program.store.extra[signature("counted")];
+    }), "typed call signature differs from its callee slot's callable type");
+    let plan = |name: &str| {
+        let owner = program.store.function_instruction_range(position(name)).unwrap();
+        program.store.value_materializations.iter().position(|plan| owner.contains(&(plan.instruction as usize))).unwrap()
+    };
+    assert_eq!(forge(&|forged| {
+        let (held, counted) = (plan("held"), plan("counted"));
+        let plans = &mut forged.store.value_materializations;
+        plans.swap(held, counted);
+        let instruction = plans[held].instruction;
+        plans[held].instruction = plans[counted].instruction;
+        plans[counted].instruction = instruction;
     }), evidence);
 }
 
