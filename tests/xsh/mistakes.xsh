@@ -85,6 +85,40 @@ print $name
       fix: "",
     },
     {
+      name: "inline_record_type_argument",
+      source: r"""let rows: List[{id: Str, tags: List[Str]}] = []
+print ${rows.len()}
+""",
+      code: "parse.expected-ident",
+      cause: "a record type needs a name",
+      fix: "`type Row = {id: Str, tags: List[Str]}`, then write `Row` here",
+    },
+    {
+      name: "inline_record_type_result",
+      source: r"""pure split(line: Str) -> {
+  key: Str,
+  value: Str,
+}? {
+  null
+}
+print ${split("a") == null}
+""",
+      code: "parse.expected-ident",
+      cause: "a record type needs a name",
+      fix: "`type Row = {...}`, then write `Row` here",
+    },
+    {
+      name: "missing_result_type",
+      source: r"""proc greet() -> {
+  print hi
+}
+greet()
+""",
+      code: "parse.expected-ident",
+      cause: "expected type name",
+      fix: "",
+    },
+    {
       name: "retry_on_pattern_without_parentheses",
       source: r"""error FetchError = Busy(message: Str) | Timeout(message: Str)
 let r = retry [1ms] on FetchError.Busy {..} | FetchError.Timeout {..} {
