@@ -121,7 +121,7 @@ proc address_change(add: Bool, word: Str, name: Str, broadcast: Str?) [process, 
   let link = device(state, name)?
   let wanted = parsed_prefix(word)?
   if add {
-    return change(.AddAddress({ifindex: link.ifindex, family: wanted.family, local: wanted.host, prefix: wanted.prefix, peer: null, broadcast, scope: 0, flags: 0}))
+    return change(.AddAddress({ifindex: link.ifindex, family: wanted.family, local: wanted.host, prefix: wanted.prefix, peer: null, broadcast, scope: 0, flags: 0, lifetimes: null}))
   }
   let matches = [item for item in net_state.addresses_of(state, link.ifindex) if item.family == wanted.family and item.local == wanted.host and item.prefix == wanted.prefix]
   fail f"{word} is not an address of {name}" when matches.is_empty()
