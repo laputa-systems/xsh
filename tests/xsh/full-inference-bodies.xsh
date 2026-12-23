@@ -1274,7 +1274,7 @@ print $missing
 test test_full_inference_module_function_overload_over_environment_maps { |ctx|
   let output = test.run_xsh(
     ctx,
-    r"""proc relaunch(words: List[Str], environment) [process] {
+    r"""proc relaunch(words: List[Str], environment) [process, error] {
   let plan = process.command_argv(words[0], words)
   if let variables = environment { unix.exec_env(plan, variables) } else { unix.exec(plan) }
 }

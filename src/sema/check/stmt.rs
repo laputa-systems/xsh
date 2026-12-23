@@ -7554,6 +7554,12 @@ impl Checker {
                             .insert(stmt.span, super::StatementPosition::Statement);
                         self.propagating_statements.insert(stmt.span);
                     }
+                } else if expected.is_none()
+                    && purpose == TailCheckingPurpose::ProcCompletion
+                    && expr_ty_auto_propagates(&ty)
+                    && !tail_stmt_uses_result_context_arena(arena, id)
+                {
+                    self.record_statement_error(&ty, stmt.span);
                 }
                 ty
             }
