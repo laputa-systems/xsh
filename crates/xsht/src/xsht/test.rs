@@ -36,10 +36,8 @@ use xsh::frontend::load::{
 use xsh::frontend::syntax::arena::{ArenaProgram, ArenaRange, ArenaStmtKind, FunctionDefId, StmtId};
 use xsh::process::{cancellation_escalated_signal, cancellation_requested_signal, path_bytes};
 
-#[cfg(target_os = "linux")]
 #[path = "file_isolation.rs"]
 mod file_isolation;
-#[cfg(target_os = "linux")]
 pub(crate) use file_isolation::supervise_test_file;
 
 #[derive(Clone, Debug)]
@@ -50,7 +48,8 @@ pub(crate) struct TestOptions {
     pub(crate) exact: bool,
     pub(crate) exact_ids: Vec<String>,
     pub(crate) isolate_files: bool,
-    pub(crate) worker_socket: Option<PathBuf>,
+    /// The private directory of a file worker's evaluator.
+    pub(crate) worker_directory: Option<PathBuf>,
     pub(crate) exact_ids_file: Option<PathBuf>,
     pub(crate) events_jsonl: Option<std::path::PathBuf>,
     pub(crate) progress: bool,
@@ -204,8 +203,7 @@ enum EventOutput {
     Disabled,
     Open(fs::File),
     Failed(String),
-    #[cfg(target_os = "linux")]
-    Worker(std::os::unix::net::UnixStream),
+    Worker(std::os::unix::net::UnixStream, PathBuf),
 }
 
 struct TestRunLedger {
@@ -271,8 +269,7 @@ impl TestRunLedger {
         if matches!(output, EventOutput::Disabled) { return Ok(()); }
         let record = test_event_record(run_id, event, fields);
         match output {
-            #[cfg(target_os = "linux")]
-            EventOutput::Worker(stream) => file_isolation::write_receipt(stream, &record),
+            EventOutput::Worker(stream, _) => file_isolation::write_receipt(stream, &record),
             EventOutput::Disabled => Ok(()),
             EventOutput::Failed(message) => Err(message.clone()),
             EventOutput::Open(file) => {
@@ -292,8 +289,7 @@ impl TestRunLedger {
         let state = self.cases.get_mut(id).ok_or_else(|| format!("unselected test started: {id}"))?;
         if !matches!(state, CaseLifecycle::Pending) { return Err(format!("test started more than once: {id}")); }
         Self::emit(&mut self.output, &self.run_id, CASE_STARTED, [("case_id", json_string(id)), ("worker", json_number(worker as u64)), ("start_offset_ns", duration_ns(offset)?)])?;
-        #[cfg(target_os = "linux")]
-        if let EventOutput::Worker(stream) = &mut self.output { file_isolation::expect_admission(stream)?; }
+        if let EventOutput::Worker(stream, _) = &mut self.output { file_isolation::expect_admission(stream)?; }
         *state = CaseLifecycle::Running;
         Ok(())
     }
@@ -306,17 +302,14 @@ impl TestRunLedger {
             TestOutcomeKind::TimedOut { .. } => TestTerminal::TimedOut,
             TestOutcomeKind::Cancelled(_) => TestTerminal::Cancelled,
         };
-        #[cfg(target_os = "linux")]
-        if matches!(self.output, EventOutput::Worker(_)) {
-            let mut extra = vec![
-                ("captured_stdout", json_string(file_isolation::bounded_output(&outcome.stdout))),
-                ("captured_stderr", json_string(file_isolation::bounded_output(&outcome.stderr))),
-            ];
+        if let EventOutput::Worker(_, directory) = &self.output {
+            file_isolation::write_outcome(directory, outcome)?;
+            let mut extra = Vec::new();
             if let TestOutcomeKind::TimedOut { limit, .. } = &outcome.kind {
                 extra.push(("limit_seconds", json_number(limit.as_secs())));
                 extra.push(("limit_subsec_nanos", json_number(u64::from(limit.subsec_nanos()))));
             }
-            return self.finish_case_fields(id, terminal, outcome.duration, outcome.kind.reason(), extra);
+            return self.finish_case_fields(id, terminal, outcome.duration, outcome.kind.reason_with(""), extra);
         }
         self.finish_case(id, terminal, outcome.duration, outcome.kind.reason())
     }
@@ -446,18 +439,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if options.list && options.events_jsonl.is_some() {
         return test_input_error("`--events-jsonl` cannot combine with `--list`".into());
     }
-    if options.isolate_files || options.worker_socket.is_some() {
-        if !cfg!(target_os = "linux") {
-            return test_input_error("file isolation requires Linux".into());
-        }
-        if options.exact_ids.is_empty() || options.timeout.is_none() || options.list || options.list_json
-            || options.collect_coverage() || options.fail_fast || options.nocapture || options.keep_temp || options.force_frames
-        {
-            return test_input_error("file isolation requires exact IDs and a finite timeout; listing, coverage, fail-fast, live output, keeping temp files and forced frames are unsupported".into());
-        }
-        if options.worker_socket.is_some() && (options.events_jsonl.is_some() || options.jobs != Some(1)) {
-            return test_input_error("the private file worker requires one job and its own receipt socket".into());
-        }
+    if options.isolate_files && (options.list || options.list_json) {
+        let listing = if options.list { "--list" } else { "--list-json" };
+        return test_input_error(format!("`--isolate-files` cannot combine with `{listing}`, which runs no test"));
     }
     let selection = match NativeTestSelection::new(&options) {
         Ok(selection) => selection,
@@ -481,8 +465,8 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         }
     };
 
-    if route_witness.is_some() && (options.isolate_files || options.worker_socket.is_some()) {
-        return test_input_error("file isolation cannot collect route witness data".into());
+    if route_witness.is_some() && (options.isolate_files || options.worker_directory.is_some()) {
+        return test_input_error("`--isolate-files` cannot collect route witness data".into());
     }
 
     let config = match load_config() {
@@ -499,7 +483,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     };
     let coverage_exclude = config.coverage.exclude.clone();
     let configs = ConfigCache::default();
-    if options.collect_coverage() {
+    // A worker sends its traces to the runner, which reports the coverage.
+    let report_coverage = options.collect_coverage() && options.worker_directory.is_none();
+    if report_coverage {
         match discover_scripts(&[], &config, &configs, DiscoveryFor::Scripts) {
             Ok(files) => coverage_source_files = files,
             Err(message) => {
@@ -618,7 +604,10 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         Ok(ledger) => ledger,
         Err(error) => return test_input_error(error),
     };
-    write_test_output(&format!("running {} tests\n", cases.len()));
+    // A worker shares standard output with the runner, which prints the results.
+    let reports = options.worker_directory.is_none();
+    let write_result = |id: &str, status: &str, duration| if reports { write_test_result(id, status, duration) };
+    if reports { write_test_output(&format!("running {} tests\n", cases.len())); }
     let mut lifecycle_error = None;
     let mut cleanup_error = None;
     let mut coverage_error = None;
@@ -627,8 +616,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     let mut skipped = 0usize;
     let mut failure_details = Vec::new();
     let mut case_failed = false;
-    let mut coverage = options
-        .collect_coverage()
+    let mut coverage = report_coverage
         .then(|| CoverageCollector::with_api_and_excludes(options.api, &coverage_exclude));
     if let Some(collector) = coverage.as_mut() {
         collector.register_source_files(&coverage_source_files);
@@ -666,7 +654,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         let stop = match &outcome.kind {
             TestOutcomeKind::Passed => {
                 passed += 1;
-                write_test_result(&id, "ok", outcome.duration);
+                write_result(&id, "ok", outcome.duration);
                 false
             }
             TestOutcomeKind::Skipped(message) => {
@@ -676,23 +664,23 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
                 } else {
                     format!("skipped: {message}")
                 };
-                write_test_result(&id, &status, outcome.duration);
+                write_result(&id, &status, outcome.duration);
                 false
             }
             TestOutcomeKind::Failed(message) => {
                 failed += 1;
-                write_test_result(&id, "FAILED", outcome.duration);
+                write_result(&id, "FAILED", outcome.duration);
                 failure_details.push((id.clone(), message.clone(), outcome.stdout, outcome.stderr));
                 options.fail_fast
             }
             TestOutcomeKind::Cancelled(message) => {
-                write_test_result(&id, "CANCELLED", outcome.duration);
+                write_result(&id, "CANCELLED", outcome.duration);
                 if options.nocapture && !message.is_empty() { write_test_error(message); }
-                !options.isolate_files
+                true
             }
             TestOutcomeKind::TimedOut { limit, detail } => {
                 failed += 1;
-                write_test_result(&id, "TIMEOUT", outcome.duration);
+                write_result(&id, "TIMEOUT", outcome.duration);
                 let mut message = format!("TIMEOUT after {}\n", format_test_duration(*limit));
                 message.push_str(detail);
                 failure_details.push((id.clone(), message, outcome.stdout, outcome.stderr));
@@ -701,7 +689,6 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         };
         !stop && interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
     };
-    #[cfg(target_os = "linux")]
     let run_result = if options.isolate_files {
         let results = file_isolation::run_files(cases, &options, &mut on_event);
         if let Some(error) = results.cleanup { cleanup_error.get_or_insert(error); }
@@ -709,8 +696,6 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         run_test_cases(cases, &run_id, &options, route_witness.as_ref(), &mut on_event)
     };
-    #[cfg(not(target_os = "linux"))]
-    let run_result = run_test_cases(cases, &run_id, &options, route_witness.as_ref(), &mut on_event);
     terminate_child_groups();
     if let Err(error) = run_result { lifecycle_error.get_or_insert(error); }
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
@@ -787,6 +772,11 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     let mut stderr = stderr;
     if let Some(output) = interrupted { stderr.push_str(&bytes_text_lossy(&output.stderr)); }
     for error in lifecycle_error.into_iter().chain(cleanup_error) { stderr.push_str(&format!("xsht: {error}\n")); }
+    // The runner reports what a worker's receipt already says.
+    if !reports {
+        stdout.clear();
+        stderr.clear();
+    }
     CliOutput {
         status,
         stdout: stdout.into_bytes(),
@@ -801,15 +791,13 @@ fn test_input_error(message: String) -> CliOutput {
 }
 
 fn test_workers(options: &TestOptions, cases: &[TestCase]) -> usize {
-    #[cfg(target_os = "linux")]
     if options.isolate_files { return file_isolation::worker_count(options, cases); }
     test_jobs(options, cases.len())
 }
 
 fn new_test_ledger(run_id: &str, cases: &[TestCase], options: &TestOptions, workers: usize) -> Result<TestRunLedger, String> {
-    #[cfg(target_os = "linux")]
-    if let Some(path) = &options.worker_socket {
-        let output = EventOutput::Worker(file_isolation::connect_worker(path)?);
+    if let Some(directory) = &options.worker_directory {
+        let output = EventOutput::Worker(file_isolation::connect_worker()?, directory.clone());
         let cases = cases.iter().map(|case| (case.id().to_owned(), CaseLifecycle::Pending)).collect();
         return TestRunLedger::with_output(run_id, cases, output, workers);
     }
@@ -1748,7 +1736,7 @@ fn run_native_test_with_timeout(
         })
     };
     let handle = match spawned { Ok(handle) => handle, Err(error) => return test_failure(format!("failed to start test thread: {error}")) };
-    let outcome = wait_native_test(handle, rx, cancellation, options.timeout, stopped);
+    let outcome = wait_native_test(handle, rx, cancellation, options, stopped);
     finish_route_witness(outcome, route_witness_tempdir)
 }
 
@@ -1766,9 +1754,11 @@ fn native_test_outcome_for_publication(mut outcome: TestOutcome, signal: Option<
 
 fn wait_native_test(
     handle: std::thread::JoinHandle<()>, rx: mpsc::Receiver<TestOutcome>, cancellation: TestCancellation,
-    timeout: Option<Duration>, stopped: &AtomicBool,
+    options: &TestOptions, stopped: &AtomicBool,
 ) -> TestOutcome {
+    let timeout = options.timeout;
     let started = Instant::now();
+    let mut reported_limit = None;
     let interrupted = loop {
         match rx.try_recv() {
             Ok(outcome) => {
@@ -1783,6 +1773,13 @@ fn wait_native_test(
         }
         if cancellation_escalated_signal().is_some() { unsafe { libc::_exit(130) }; }
         if stopped.load(Ordering::Acquire) || cancellation_requested_signal().is_some() { break TestInterruption::Cancelled; }
+        if let Some(directory) = &options.worker_directory
+            && let requested @ Some(limit) = cancellation.requested_timeout()
+            && requested != reported_limit
+        {
+            file_isolation::write_limit(directory, limit);
+            reported_limit = requested;
+        }
         let remaining = timeout.map(|run_limit| cancellation.requested_timeout().unwrap_or(run_limit).saturating_sub(started.elapsed()));
         if remaining.is_some_and(|remaining| remaining.is_zero()) {
             break TestInterruption::Timeout(cancellation.requested_timeout().unwrap_or(timeout.unwrap()));
@@ -2183,13 +2180,24 @@ fn run_native_test_in_directory(
 }
 
 impl TestOutcomeKind {
+    fn detail(&self) -> &str {
+        match self {
+            Self::Passed => "",
+            Self::Failed(detail) | Self::Skipped(detail) | Self::Cancelled(detail) | Self::TimedOut { detail, .. } => detail,
+        }
+    }
+
     fn reason(&self) -> xsh::host::json::Value {
+        self.reason_with(self.detail())
+    }
+
+    fn reason_with(&self, detail: &str) -> xsh::host::json::Value {
         match self {
             Self::Passed => xsh::host::json::Value::null(),
-            Self::Failed(detail) => json_fields([("kind", json_string("test_failure")), ("detail", json_string(detail))]),
-            Self::Skipped(detail) => json_fields([("kind", json_string("test_skip")), ("detail", json_string(detail))]),
-            Self::Cancelled(detail) => json_fields([("kind", json_string("cancellation")), ("detail", json_string(detail))]),
-            Self::TimedOut { limit, detail } => json_fields([("kind", json_string("timeout")), ("limit", json_string(format_test_duration(*limit))), ("detail", json_string(detail))]),
+            Self::Failed(_) => json_fields([("kind", json_string("test_failure")), ("detail", json_string(detail))]),
+            Self::Skipped(_) => json_fields([("kind", json_string("test_skip")), ("detail", json_string(detail))]),
+            Self::Cancelled(_) => json_fields([("kind", json_string("cancellation")), ("detail", json_string(detail))]),
+            Self::TimedOut { limit, .. } => json_fields([("kind", json_string("timeout")), ("limit", json_string(format_test_duration(*limit))), ("detail", json_string(detail))]),
         }
     }
 }
@@ -2871,7 +2879,7 @@ mod tests {
     }
 
     fn runner_options() -> super::TestOptions {
-        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), isolate_files: false, worker_socket: None, exact_ids_file: None, events_jsonl: None,
+        super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), isolate_files: false, worker_directory: None, exact_ids_file: None, events_jsonl: None,
             progress: false, nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }
@@ -3045,7 +3053,7 @@ mod tests {
         });
         finished_rx.recv().unwrap();
         let stopped = std::sync::atomic::AtomicBool::new(true);
-        let outcome = super::wait_native_test(worker, rx, xsh::execution::evaluator::TestCancellation::default(), None, &stopped);
+        let outcome = super::wait_native_test(worker, rx, xsh::execution::evaluator::TestCancellation::default(), &runner_options(), &stopped);
         assert!(matches!(outcome.kind, super::TestOutcomeKind::Passed));
         assert!(outcome.cleanup_error.is_none());
     }
@@ -3062,7 +3070,7 @@ mod tests {
             });
             finished_rx.recv().unwrap();
             let stopped = std::sync::atomic::AtomicBool::new(true);
-            let outcome = super::wait_native_test(worker, rx, xsh::execution::evaluator::TestCancellation::default(), None, &stopped);
+            let outcome = super::wait_native_test(worker, rx, xsh::execution::evaluator::TestCancellation::default(), &runner_options(), &stopped);
             let expected = if signal.is_some() { super::TestTerminal::Cancelled } else { super::TestTerminal::Failed };
             let mut ledger = super::TestRunLedger::new("publication", ["case".to_owned()], None, 1).unwrap();
             ledger.start("case", 0, Duration::ZERO).unwrap();

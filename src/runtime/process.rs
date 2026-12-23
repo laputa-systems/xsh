@@ -3822,6 +3822,34 @@ fn group_has_live_member(pgid: libc::pid_t) -> bool {
     false
 }
 
+/// Lists the processes that `kind` and `argument` select in `proc_listpids`.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_list_pids(kind: u32, argument: u32) -> io::Result<Vec<libc::pid_t>> {
+    // SAFETY: a null buffer of size zero asks proc_listpids only for the byte count.
+    let needed = unsafe { libc::proc_listpids(kind, argument, std::ptr::null_mut(), 0) };
+    let needed = usize::try_from(needed).map_err(|_| io::Error::last_os_error())?;
+    let mut pids = vec![0i32; needed / size_of::<i32>() + 64];
+    let capacity = i32::try_from(pids.len() * size_of::<i32>()).unwrap_or(i32::MAX);
+    // SAFETY: `pids` owns at least `capacity` writable bytes.
+    let returned = unsafe {
+        libc::proc_listpids(kind, argument, pids.as_mut_ptr().cast::<std::ffi::c_void>(), capacity)
+    };
+    let returned = usize::try_from(returned).map_err(|_| io::Error::last_os_error())?;
+    pids.truncate(returned / size_of::<i32>());
+    pids.retain(|pid| *pid > 0);
+    Ok(pids)
+}
+
+/// Lists the live processes in `session`, its leader included.
+#[cfg(target_os = "macos")]
+pub fn session_members(session: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
+    const PROC_ALL_PIDS: u32 = 1;
+    let mut pids = macos_list_pids(PROC_ALL_PIDS, 0)?;
+    // SAFETY: getsid takes a process ID by value and touches no memory of ours.
+    pids.retain(|pid| unsafe { libc::getsid(*pid) } == session);
+    Ok(pids)
+}
+
 #[cfg(target_os = "macos")]
 fn group_has_live_member(pgid: libc::pid_t) -> bool {
     use std::ffi::c_void;
@@ -3830,21 +3858,10 @@ fn group_has_live_member(pgid: libc::pid_t) -> bool {
     let Ok(group) = u32::try_from(pgid) else {
         return true;
     };
-    // SAFETY: a null buffer of size zero asks proc_listpids only for the byte count.
-    let needed = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, std::ptr::null_mut(), 0) };
-    let Ok(needed) = usize::try_from(needed) else {
+    let Ok(pids) = macos_list_pids(PROC_PGRP_ONLY, group) else {
         return true;
     };
-    let mut pids = vec![0i32; needed / size_of::<i32>() + 16];
-    let capacity = i32::try_from(pids.len() * size_of::<i32>()).unwrap_or(i32::MAX);
-    // SAFETY: `pids` owns at least `capacity` writable bytes.
-    let returned = unsafe {
-        libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast::<c_void>(), capacity)
-    };
-    let Ok(returned) = usize::try_from(returned) else {
-        return true;
-    };
-    pids.iter().take(returned / size_of::<i32>()).filter(|pid| **pid > 0).any(|&pid| {
+    pids.into_iter().any(|pid| {
         // SAFETY: proc_bsdinfo is a plain C struct for which all-zero bytes are valid.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = size_of::<libc::proc_bsdinfo>() as i32;

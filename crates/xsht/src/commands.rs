@@ -656,7 +656,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 names: &["--isolate-files"],
                 arg: OptionArg::Flag,
                 repeatable: false,
-                description: "Run each exact-selected test file in its own Linux worker",
+                description: "Run each test file in its own process, so a test that aborts fails alone (cannot combine with --list or --list-json)",
             },
             OptionSpec {
                 names: &["--progress"],
