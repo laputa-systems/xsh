@@ -54,7 +54,7 @@ export const PILOT_CALL_TIMEOUT_S = 900
 ## The commit whose tour the baseline context is built from.
 export const LANE_BASE = "ded677340"
 ## The revision the frozen toolchain is built from.
-export const TOOLCHAIN_REVISION = "e5f24f65022171410e375b6353622608fc9285c5"
+export const TOOLCHAIN_REVISION = "1a5cd081e0d2d141c4d6713353e9e4febf8a8c87"
 ## The revision of the SX clean-room guide work.
 export const SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
 
@@ -102,8 +102,8 @@ export pure toolchain_sha256(arch: Arch) -> ToolchainPins {
       xsht: "b8a3f8ce679e93498d47321bb3e9501ca5d9cc4c438b0bafa9b38aa840dad101",
     )
     Aarch64 => ToolchainPins(
-      xsh: "abdbea6d67500b451a30463daf7d56353e1b3b161d05fc696989ba4edbe729b7",
-      xsht: "ad6a8f947126495b0c45f35e4f6c30d9e57c4a512a33b08f9c922a79471160ea",
+      xsh: "4579a7f5a044d43fc0c3ffda50db9dfe44a40c605ac96186eafca972582c3b98",
+      xsht: "fd9e0d6fcb8e6e36c5dec2cb5896d9a2c8c2f595f3f621fbf15306da980b210c",
     )
   }
 }

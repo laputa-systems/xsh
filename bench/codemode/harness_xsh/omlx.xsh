@@ -6,6 +6,9 @@ use model
 ## Requested effort. The endpoint does not report effective effort.
 export const EFFORT = "low"
 
+## The model to request and the loopback origin that serves it.
+export type Server = {model: Str, origin: Str}
+
 type Message = {role: Str, content: Str}
 type Completion = {model: Str, choices: List[Any], usage: Any}
 
@@ -39,15 +42,16 @@ export pure parse_reply(raw: Str, wall: Float) -> Result[model.Reply, Error] {
 }
 
 ## Each attempt sends only the system instruction and the harness's current prompt.
-export proc ask(id: Str, prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[model.Authored, Error] {
+export proc ask(server: Server, prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[model.Authored, Error] {
   let messages = [Message(role: "system", content: config.SYSTEM_PROMPT), Message(role: "user", content: prompt)]
   let request = fp"{room}/request.json"
-  request.write(json.encode({model: id, messages, max_tokens: config.LUNA_OUTPUT_TOKEN_LIMIT, stream: false,
+  request.write(json.encode({model: server.model, messages, max_tokens: config.LUNA_OUTPUT_TOKEN_LIMIT, stream: false,
     temperature: 1.0, top_p: 0.95, top_k: 20, chat_template_kwargs: {reasoning_effort: EFFORT, enable_thinking: true}})?)
   let deadline = config.LUNA_AUTHOR_TIMEOUT_S
   let start = time.monotonic()?
   let payload = f"@{request}"
-  let result = run.capture --text curl --disable --noproxy "*" --max-time $deadline --fail --silent --show-error --max-filesize 8388608 -H "Content-Type: application/json" --data-binary $payload http://127.0.0.1:8000/v1/chat/completions
+  let url = f"{server.origin}/v1/chat/completions"
+  let result = run.capture --text curl --disable --noproxy "*" --max-time $deadline --fail --silent --show-error --max-filesize 8388608 -H "Content-Type: application/json" --data-binary $payload $url
   let wall = (time.monotonic()? - start).float() / 1000000000.0
   events.write(result.stdout + "\n")
   if !result.status.ok {

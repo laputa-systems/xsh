@@ -8,15 +8,19 @@ XSH with TypeScript on the same tasks. [DESIGN.md](DESIGN.md) explains the harne
 ## Local development trials
 
 With the frozen toolchain and judge images qualified below, start a trusted oMLX
-server on 127.0.0.1 port 8000. From the repository root, pass a fresh output
-directory, the exact served model ID and one or more development task IDs.
+server on 127.0.0.1 port 8000, or name another origin in `CODEMODE_OMLX`. From the
+repository root, pass a fresh output directory, the exact served model ID, a task
+split and a directory of guides, one `NAME.md` each. Task IDs select part of the
+split. The held-out split is refused.
 
 ```sh
-bench/codemode/codemode omlx .work/codemode-runs/local-a "$MODEL" dev-audit-errors
+bench/codemode/codemode omlx .work/codemode-runs/local-a "$MODEL" dev guides dev-audit-errors
 xsht test bench/codemode/harness_xsh/tests
 ```
 
-Each selected XSH cell gets one sample with up to three stateless programs.
+Each task gets one XSH sample per guide, with up to three stateless programs. The
+guide order reverses on alternate tasks. The run records the digests of its guides,
+toolchain and judge images in `inputs.json`.
 The adapter uses curl with no credentials, proxy or redirects. It requests low
 effort. The response verifies the model and token counts, leaving actual effort
 unknown. Keep raw replies private. Compare the trial records and inputs across

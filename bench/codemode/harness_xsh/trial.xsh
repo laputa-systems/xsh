@@ -40,7 +40,7 @@ export type LiveAuthor = {caller: model.Caller, backoff: model.Backoff}
 export type PilotAuthor = {pi: Path, backoff: model.Backoff}
 
 ## Who writes the programs: the live provider, fixed replies replayed as the smoke's synthetic author, or the pilot route.
-export enum Author { Live(LiveAuthor), Replay(List[Str]), Pilot(PilotAuthor), Local(Str) }
+export enum Author { Live(LiveAuthor), Replay(List[Str]), Pilot(PilotAuthor), Local(omlx.Server) }
 
 type Identity = {schema: Str, model: Str, thinking: Str}
 
@@ -105,9 +105,9 @@ proc replay(replies: List[Str], index: Int, arm: luna.Arm, room: Path) [fs, erro
 proc author_call(author: Author, prompt: Str, index: Int, cell: Cell, directory: Path) [fs, io, process, time, error] -> Result[Called, Error] {
   let events = fp"{directory}/events-{index}.jsonl"
   match author {
-    Local(id) => {
+    Local(server) => {
       let authored = tempdir room {
-        omlx.ask(id, prompt, room, events)?
+        omlx.ask(server, prompt, room, events)?
       }?
       Ok(Called(authored:, interruptions: []))
     }
@@ -142,8 +142,8 @@ export pure route_of(author: Author) -> config.AuthorRoute? {
 }
 
 pure identity_of(author: Author) -> Identity {
-  if let Local(id) = author {
-    return Identity(schema: "codemode-omlx-trial/1", model: f"omlx/{id}", thinking: omlx.EFFORT)
+  if let Local(server) = author {
+    return Identity(schema: "codemode-omlx-trial/1", model: f"omlx/{server.model}", thinking: omlx.EFFORT)
   }
   if let route = route_of(author) {
     let wanted = model.requested(route)
@@ -161,8 +161,8 @@ pure same_route(record: luna.TrialRecord, digest: Str?, wanted: Identity) -> Boo
 }
 
 pure attest(author: Author, reply: model.Reply, source: model.Source, synthetic: Bool) -> model.Evidence? {
-  if let Local(id) = author {
-    let wanted = model.Route(provider: "omlx", model: id, reasoning: omlx.EFFORT)
+  if let Local(server) = author {
+    let wanted = model.Route(provider: "omlx", model: server.model, reasoning: omlx.EFFORT)
     return model.attest_reply(wanted, null, reply, source, .Loopback, synthetic)
   }
   if let route = route_of(author) { model.attestation(route, reply, source, synthetic) } else { null }
