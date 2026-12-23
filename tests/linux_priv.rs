@@ -319,6 +319,55 @@ let target = Path({})
     assert!(!target.exists(), "mount test root was not removed");
 }
 
+// A read-only remount of a bind mount has to leave the filesystem it shows
+// writable through its other mounts.
+#[test]
+#[ignore = "requires root; run by the privileged test stage"]
+fn linux_priv_bind_remount_changes_only_the_bind_mount() {
+    if !is_root() {
+        eprintln!("skipped: private mount namespace requires root and CAP_SYS_ADMIN");
+        return;
+    }
+    let root = tempfile::Builder::new()
+        .prefix("xsh-linux-priv-remount-")
+        .tempdir()
+        .expect("create remount test root");
+    let source_dir = root.path().join("source");
+    let target = root.path().join("target");
+    std::fs::create_dir_all(&source_dir).expect("create source");
+    std::fs::create_dir_all(&target).expect("create target");
+    let source = format!(
+        "\
+let source = Path({})
+let target = Path({})
+linux.mount(b\"none\", source, fstype: \"tmpfs\", options: [\"size=4m\"])?
+linux.mount(source.bytes(), target, options: [\"bind\"])?
+linux.mount(source.bytes(), target, options: [\"remount\", \"bind\", \"ro\"])?
+let refused = fp\"{{target}}/refused\".write(\"x\") is Err(_)
+fp\"{{source}}/written\".write(\"x\")?
+let seen = fp\"{{target}}/written\".exists()?
+print ${{refused}} ${{seen}}
+",
+        xsh_string_literal(source_dir.to_str().unwrap()),
+        xsh_string_literal(target.to_str().unwrap())
+    );
+
+    let output = match run_script_in_private_mount_namespace(&source, root.path(), None) {
+        Ok(output) => output,
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            eprintln!("skipped: CAP_SYS_ADMIN is required to create a private mount namespace");
+            return;
+        }
+        Err(error) => panic!("start remount test: {error}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "true true\n");
+}
+
 // The failing calls run after private mount propagation is established in the
 // child. TempDir removes the fixture even if an assertion fails.
 #[test]

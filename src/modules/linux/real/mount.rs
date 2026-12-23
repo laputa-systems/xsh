@@ -144,7 +144,13 @@ fn mount_one(
     // turn precedes an ordinary new mount. rustix exposes each operation as its
     // own call, so we mirror that priority here.
     let result = if spec.remount {
-        mount_remount(target, spec.flags, data.unwrap_or(""))
+        // With MS_BIND the flags change this mount alone, not its filesystem.
+        let scope = if spec.bind {
+            MountFlags::BIND
+        } else {
+            MountFlags::empty()
+        };
+        mount_remount(target, spec.flags | scope, data.unwrap_or(""))
     } else if spec.bind {
         if spec.recursive {
             mount_bind_recursive(source, target)
