@@ -5455,7 +5455,7 @@ impl Evaluator {
 
     #[cold]
     fn shutdown_abort_error(&self, span: Span) -> RuntimeError {
-        RuntimeError::abort(
+        RuntimeError::shutdown_abort(
             self.signal_state.shutdown_status.unwrap_or(3),
             self.signal_state.shutdown_force,
         )
@@ -6231,6 +6231,9 @@ impl Evaluator {
     }
 
     pub(super) fn report_cleanup_error(&mut self, error: &RuntimeError, fallback: Span) {
+        if self.signal_state.escalated_traced && error.abort.is_some_and(|signal| signal.shutdown) {
+            return;
+        }
         let contextual =
             self.cleanup_error_contexts
                 .iter()

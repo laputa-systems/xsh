@@ -110,6 +110,96 @@ let sig = args[0]
 let zero = args[1] as Int
 """
 
+const SELF_ESCALATION = r"""on USR1 [io] {
+  print "hook"
+}
+let me = process.current_pid()?
+let zero = args[0] as Int
+proc escalate(pid: Int) [process, time, error] {
+  process.kill(pid, signal: "TERM")?
+  time.sleep(5s)
+}
+proc interrupted(pid: Int) [process, time, error] {
+  process.kill(pid, signal: "USR1")?
+  time.sleep(5s)
+}
+"""
+
+type EscalatedCleanup = {name: Str, body: Str, failures: List[Str]}
+
+const ESCALATED_CLEANUPS: List[EscalatedCleanup] = [
+  {
+    name: "a statement of a called proc",
+    body: r"""defer { escalate(me)? }
+interrupted(me)?
+""",
+    failures: [],
+  },
+  {
+    name: "a later operand of the sending expression",
+    body: r"""defer { escalate(me)? }
+let record = {sent: process.kill(me, signal: "USR1") is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+""",
+    failures: [],
+  },
+  {
+    name: "cleanup owned by the interrupted proc",
+    body: r"""proc body(pid: Int) [process, time, error] {
+  defer { escalate(pid)? }
+  interrupted(pid)?
+}
+body(me)?
+""",
+    failures: [],
+  },
+  {
+    name: "two deferred waits after a top-level statement",
+    body: r"""defer { time.sleep(5s) }
+defer { escalate(me)? }
+process.kill(me, signal: "USR1")?
+""",
+    failures: [],
+  },
+  {
+    name: "a descriptor poll",
+    body: r"""defer {
+  process.kill(me, signal: "TERM")?
+  let _ = unix.poll_fds([], 5s)?
+}
+interrupted(me)?
+""",
+    failures: [],
+  },
+  {
+    name: "a deferred exit",
+    body: r"""defer { exit 9 }
+defer { escalate(me)? }
+interrupted(me)?
+""",
+    failures: ["script aborted with status 9"],
+  },
+  {
+    name: "a deferred failure",
+    body: r"""defer { print (8 / zero) }
+defer { escalate(me)? }
+interrupted(me)?
+""",
+    failures: ["division by zero"],
+  },
+  {
+    name: "a deferred failure of the interrupted proc",
+    body: r"""proc body(pid: Int, zero: Int) [io, process, time, error] {
+  defer { print (8 / zero) }
+  defer { escalate(pid)? }
+  interrupted(pid)?
+}
+body(me, zero)?
+""",
+    failures: ["division by zero"],
+  },
+]
+
 pure fixture(body: Str) -> Str {
   HOOKED + body + "print \"after\"\n"
 }
@@ -281,4 +371,26 @@ match invalid {
   )?
   assert invalid.stdout == "unknown signal\n", invalid.stdout
   assert invalid.stderr.is_empty(), invalid.stderr
+}
+
+test test_an_escalated_shutdown_reports_only_the_failures_of_deferred_actions { |ctx|
+  let xsh = ctx.xsh_bin
+  let status = 128 + process.signal("USR1")?.number
+  for {name, body, failures} in ESCALATED_CLEANUPS {
+    let script = test.temp_file(ctx, name: "escalated.xsh", contents: bytes.from_text(SELF_ESCALATION + body))?
+    let direct = run.capture --text --timeout=20s XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script 0
+    let frames = run.capture --text --timeout=20s XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script 0
+    for output in [direct, frames] {
+      let context = f"{name}: {output.stdout}{output.stderr}"
+      assert output.status.exited_with(status), context
+      assert output.stdout == "hook\n", context
+      let lines = output.stderr.trim_end().split("\n")
+      assert lines[0] == "signal TERM escalated cleanup after USR1", context
+      assert lines.len() == 1 + failures.len(), context
+      for i in range(failures.len()) {
+        assert lines[i + 1].starts_with("cleanup error ["), context
+        assert lines[i + 1].ends_with(failures[i]), context
+      }
+    }
+  }
 }

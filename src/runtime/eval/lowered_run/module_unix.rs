@@ -547,7 +547,7 @@ impl Evaluator {
             self.service_pending_signal(span)?;
             if self.shutting_down() || (crate::runtime::process::cancellation_escalated_signal().is_some() && self.signal_state.shutdown_complete) {
                 return Err(match self.signal_state.shutdown_status {
-                    Some(status) => RuntimeError::abort(status, self.signal_state.shutdown_force),
+                    Some(status) => RuntimeError::shutdown_abort(status, self.signal_state.shutdown_force),
                     None => RuntimeError::new("canceled", "unix.connect_stream was canceled by shutdown"),
                 }.with_span(span));
             }
@@ -570,7 +570,7 @@ impl Evaluator {
                         self.service_pending_signal(span)?;
                         if self.shutting_down() || (crate::runtime::process::cancellation_escalated_signal().is_some() && self.signal_state.shutdown_complete) {
                             return Err(match self.signal_state.shutdown_status {
-                                Some(status) => RuntimeError::abort(status, self.signal_state.shutdown_force),
+                                Some(status) => RuntimeError::shutdown_abort(status, self.signal_state.shutdown_force),
                                 None => RuntimeError::new("canceled", "unix.connect_stream was canceled by shutdown"),
                             }.with_span(span));
                         }
@@ -638,7 +638,7 @@ impl Evaluator {
                 && self.signal_state.shutdown_complete;
             if escalated || self.shutting_down() {
                 return Err(match self.signal_state.shutdown_status {
-                    Some(status) => RuntimeError::abort(status, self.signal_state.shutdown_force),
+                    Some(status) => RuntimeError::shutdown_abort(status, self.signal_state.shutdown_force),
                     None => RuntimeError::new("canceled", "unix.poll_fds was canceled by shutdown"),
                 }.with_span(span));
             }
