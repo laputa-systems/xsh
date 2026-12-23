@@ -269,7 +269,24 @@ proc count_record(state: CountState, line: Bytes, key: Key, select: Selection, m
   {line: line, compare: compare, count: 1, printed: printed, active: true}
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
+proc source_for(name: Bytes) -> Result[tio.Source, Error] {
+  if let Ok(text) = name.utf8() { return tio.open_source(text) }
+  let target = (name as Path).resolve()?
+  tio.source_of(target.display(), target)
+}
+
+proc read_operand(name: Bytes) -> Result[Bytes, Error] {
+  if let Ok(text) = name.utf8() { return gnu.read_operand(text) }
+  (name as Path).read_bytes()
+}
+
+proc name_error(name: Bytes, failure: Error) {
+  if let Ok(text) = name.utf8() { gnu.name_error(text, failure) } else { gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}") }
+}
+
+proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(raw_argv)
+  let argv = prepared.text
   if let option = invalid_obsolete_short(argv) {
     gnu.error(f"invalid option -- '{option.byte_slice(1)}'")
     gnu.try_help()
@@ -308,7 +325,8 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
 
   if opts.files.len() > 2 {
-    gnu.extra_operand(opts.files[2])
+    let extra = gnu.argument_bytes(opts.files[2], prepared.raw)
+    if let Ok(text) = extra.utf8() { gnu.extra_operand(text) } else { gnu.usage_error(f"extra operand {gnu.quote_value_bytes(extra)}") }
   }
 
   let dups = opts.all_dups or opts.all_repeated != ""
@@ -365,14 +383,14 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     counts: opts.count,
   )
 
-  let input_name = opts.files.get(0) ?? "-"
-  let output_name = opts.files.get(1) ?? "-"
+  let input_name = gnu.argument_bytes(opts.files.get(0) ?? "-", prepared.raw)
+  let output_name = gnu.argument_bytes(opts.files.get(1) ?? "-", prepared.raw)
   let sep = if opts.zero { 0 } else { 10 }
   let mark = bytes.from_ints([sep])?
 
-  if opts.count and output_name == "-" {
-    guard let source = tio.open_source(input_name) else { |failure|
-      gnu.name_error(input_name, failure)
+  if opts.count and output_name == b"-" {
+    guard let source = source_for(input_name) else { |failure|
+      name_error(input_name, failure)
       exit 1
     }
 
@@ -382,7 +400,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
 
     loop {
       guard let chunk = tio.read_chunk(source, offset) else { |failure|
-        gnu.name_error(input_name, failure)
+        name_error(input_name, failure)
         exit 1
       }
 
@@ -445,8 +463,8 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     return
   }
 
-  guard let data = gnu.read_operand(input_name) else { |failure|
-    gnu.name_error(input_name, failure)
+  guard let data = read_operand(input_name) else { |failure|
+    name_error(input_name, failure)
     exit 1
   }
 
@@ -515,13 +533,13 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
 
   let result = bytes.concat(out)
 
-  if output_name == "-" {
+  if output_name == b"-" {
     gnu.write_bytes(result)
     return
   }
 
-  if let Err(failure) = fp"{output_name}".write(result) {
-    gnu.name_error(output_name, failure)
+  if let Err(failure) = (output_name as Path).write(result) {
+    name_error(output_name, failure)
     exit 1
   }
 }
