@@ -13,7 +13,7 @@ test test_combined_coverage_report_includes_standard_api_hits { |ctx|
   let root = test.temp_dir(ctx, name: "combined-coverage")?.resolve()?
   let tests = fp"{root}/tests/xsh"
   tests.mkdir()
-  fp"{tests}/smoke.xsh".write("""test test_cpu_count [error] { test.ok(cpu.count() > 0)? }
+  fp"{tests}/smoke.xsh".write("""test test_cpu_count [error, env] { test.ok(cpu.count() > 0)? }
 """)
 
   let out_dir = fp"{root}/coverage"
