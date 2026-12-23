@@ -743,9 +743,7 @@ if current.watch != null {
 }
 
 test test_optional_record_parameter_keeps_its_signature_under_proc_field_narrowing { |ctx|
-  let output = test.expect(
-    ctx,
-    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+  let source = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
 type Registry = {watch: Watcher?, offered: Map[Any]}
 proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
 pure offers(registry: Registry) -> Int { registry.offered.len() }
@@ -757,7 +755,7 @@ proc nested(r: Registry?) [error] -> Result[Int] {
   Ok(0)
 }
 
-proc early(r: Registry? = null) [error] -> Result[Int] {
+proc early(r: Registry?) [error] -> Result[Int] {
   if r == null { return Ok(0) }
   if r.watch == null { return Ok(0) }
   Ok(r.watch("now")? + offers(r))
@@ -766,11 +764,13 @@ proc early(r: Registry? = null) [error] -> Result[Int] {
 let enabled = Registry(watch: tick, offered: {a: 1})
 let disabled = Registry(watch: null, offered: {a: 1})
 print f"{nested(enabled)?} {nested(disabled)?} {nested(null)?}"
-print f"{early(enabled)?} {early(disabled)?} {early(null)?} {early()?}"
-""",
-    status: 0,
-  )?
-  assert output.stdout == "1 0 0\n8 0 0 0\n"
+print f"{early(enabled)?} {early(disabled)?} {early(null)?}"
+"""
+  assert test.expect(ctx, source, status: 0)?.stdout == "1 0 0\n8 0 0\n"
+
+  let defaulted = source.replace("proc early(r: Registry?)", with: "proc early(r: Registry? = null)") + r"""print f"{early()?}"
+"""
+  assert test.expect(ctx, defaulted, status: 0)?.stdout == "1 0 0\n8 0 0\n0\n"
 }
 
 test test_scheme_record_field_still_requires_its_own_guard { |ctx|
