@@ -4953,7 +4953,7 @@ impl Evaluator {
     }
 
     /// Runs one scalar call on `plan` under observation. Under coverage a
-    /// plan whose branches or calls need their own events declines, and a
+    /// plan whose branches or calls lack their own events declines, and a
     /// kept result counts each of the plan's statements once, as the frame
     /// route does for a call that completes.
     #[inline(never)]
@@ -4986,7 +4986,7 @@ impl Evaluator {
         evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
-        let result = recorder.observe_call(site, evaluate);
+        let result = recorder.observe_call(site, self.coverage.is_some(), evaluate);
         let trace_unwind = self.replay_scalar_calls(&mut recorder, sources, 0);
         debug_assert!(trace_unwind.is_empty());
         result
@@ -5047,6 +5047,27 @@ impl Evaluator {
                             self.trace_exit_at(TraceKind::MethodResult, Some(method.span), Some(&name), at);
                         }
                     },
+                }
+            }
+        }
+        if let Some(coverage) = &self.coverage {
+            for &event in recorder.coverage_events() {
+                match event {
+                    profile::ScalarCoverageEvent::Bool(span, Some(taken)) =>
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 1),
+                    profile::ScalarCoverageEvent::Bool(span, None) => {
+                        for taken in [false, true] {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 0);
+                        }
+                    }
+                    profile::ScalarCoverageEvent::IfSelection { span, branches, selected } => {
+                        for ordinal in 0..branches {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::IfArm(usize::from(ordinal))), u64::from(selected == ordinal));
+                        }
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::IfElse), u64::from(selected == branches));
+                    }
+                    profile::ScalarCoverageEvent::Statement(span) =>
+                        coverage_count(coverage, sources, span, None, 1),
                 }
             }
         }
