@@ -5606,6 +5606,18 @@ impl Checker {
                 DiagnosticCode::CheckDestructureType,
             );
         }
+        // An immutable annotated alias may still name this exact import.
+        // The contract remains the type of the binding; the import key is
+        // used only when selecting an exact callable instance for a call.
+        let static_contract_source = if !mutable && ty.is_some()
+            && let Some(Type::Module(contract)) = expected.as_ref()
+            && matches!(contract.origin, crate::sema::types::ModuleOrigin::Contract(_))
+            && let Type::Module(module) = &actual
+            && let crate::sema::types::ModuleOrigin::Static(key) = module.origin
+            && let ArenaExprOrRun::Expr(expression) = initializer
+            && matches!(arena.arena.expr_kind(expression), ArenaExprKind::Ident(_))
+            && self.lookup_value_binding_for_expr(arena, expression).binding().is_some_and(|binding| binding.static_namespace)
+        { Some(key) } else { None };
         let final_ty = if ty.is_none() {
             self.infer_local_binding(arena, target, initializer, mutable, span, actual)
         } else {
@@ -5689,6 +5701,7 @@ impl Checker {
             && let Some(binding) = self.current_scope_mut().get_mut(&name)
         {
             binding.boolean_proof = boolean_proof;
+            binding.static_contract_source = static_contract_source;
             binding.latent_stream_error = latent_stream_error;
             binding.stream_origins = stream_origins;
         }
