@@ -559,6 +559,17 @@ test test_admin_down_records_carrier_without_acting_until_up {
   }
 }
 
+test test_admin_down_carrier_observation_survives_clock_regression {
+  let down = feed(begin(fast()), .OnAdminDown, T0 + 20)
+  let lost = feed(down, .OnLinkDown, T0 + 30)
+  let returned = feed(lost, .OnLinkUp(false), T0 + 10)
+  assert state_of(returned) == "admin_down" and returned.machine.carrier
+  assert returned.note == "clock_regression" and returned.effects.is_empty()
+  assert returned.machine.wake_at == null
+  let up = feed(returned, .OnAdminUp, T0 + 11)
+  assert state_of(up) == "selecting" and only_actions(up.effects) == ["send:discover"]
+}
+
 test test_shutdown_keeps_the_lease_unless_asked_to_release {
   let ses = bound_ses(fast())?
   let kept = feed(ses, .OnShutdown(false), ses.now + 1)

@@ -872,6 +872,7 @@ pure offer_of_held(machine: Machine) -> Offer? {
 }
 
 pure revalidate_after_regression(machine: Machine, now: Int) -> Step {
+  return step_of(machine, [], "clock_regression") when machine.state == AdminDown
   guard let offer = machine.offer else { return begin_discovery(machine, now) }
   if machine.state == InitReboot {
     let rebooting = begin_reboot(machine, offer, now)
