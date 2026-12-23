@@ -686,3 +686,21 @@ if true {
         assert_eq!(refusal(&forged), expected, "read {read} of the slot of {from}");
     }
 }
+
+#[test]
+fn a_payload_is_read_from_its_own_program_under_any_execution() {
+    let held = checked_program("payload-store.xsh", "let greeting = \"held\"\n");
+    let other = checked_program("payload-store.xsh", "let farewell = \"other\"\n");
+    let literal = only(&held, FullTag::ExprStr) as u32;
+    let (step, foreign_step) = (held.driver_step_view(0).unwrap(), other.driver_step_view(0).unwrap());
+    let (execution, foreign) = (step.execution().unwrap(), foreign_step.execution().unwrap());
+
+    let (tag, payload) = execution.instruction_id(literal).unwrap();
+    let schema::ExprView::Str(text) = schema::ExprView::decode(&foreign, tag, payload).unwrap() else { panic!("string literal") };
+    assert_eq!(text, "held");
+    let schema::DriverPayloadView::Let { target, .. } = step.decode_payload(&foreign, step.payload().unwrap()).unwrap() else { panic!("let step") };
+    assert_eq!(target.as_str(), "greeting");
+
+    let unproved = FullPayload { store: &held.store, cursor: FullCursor::new(&[u32::MAX]) };
+    assert!(schema::ExprView::decode(&execution, FullTag::ExprStr, unproved).is_err(), "a payload no proof covers stays checked");
+}
