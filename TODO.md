@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 592
+Next: 593
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-592 · P2 · The signal-storm oracle conflates cleanup registration with readiness
+
+- **Area:** CI reliability · signal lifecycle
+- **Where:** `tests/runtime/signal_storm.rs` (`run_seed`, `check_cleanup_sequence`, `SpawnSetup`)
+- **Problem:** [ARM64 Rust shard 158225817643](https://github.com/laputa-systems/xsh/actions/runs/51222404810/job/158225817643) of #1187's merge tree 6290dfe recorded seed 70, a single TERM during `SpawnSetup`, status 3, readiness absent, and just `outer`. The oracle checks a prefix of the fully registered `[outer-err,outer]` sequence even before readiness, when only `defer outer` may have registered. On checksum-verified local x86-64 XSH, real INT/TERM after explicit startup gates before, between, and after the two registrations give exactly `[]`, `[outer]`, and `[outer-err,outer]` respectively, all before readiness. The historical registration phase is unobserved; this does not establish a runtime cleanup bug.
+- **Recommendation:** Gate randomized fixture signals on an explicit acknowledgement after both registrations but before scenario operations; start each first delay from the observed gate and any escalation delay from the actual first send; preserve timing variation and the existing strict order, timeout, bystander, and no-orphan checks. Exercise the earlier phases separately with bounded, owned-process handshakes, including a post-registration/pre-readiness control that rejects a missing `outer-err`. Never accept an arbitrary suffix merely because readiness is absent. Qualify on the native ARM64 verification build that observed the failure.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-585 · P3 · tee rejects raw-byte output filenames
 
