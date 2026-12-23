@@ -12677,11 +12677,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn finish_deferred_call(&mut self, index: usize, flow: StmtFlow) -> Result<(), RuntimeError> {
         let defers = std::mem::take(&mut self.calls[index].defers);
         let leaves_with_error = self.checked_flow_leaves_with_error(index, &flow)?;
-        if index == 0 && !leaves_with_error
+        if index == 0
             && let FrameOwner::Function(key, _) = self.calls[index].owner
             && self.evaluator.signal_state.run_outcome_call == Some(key)
         {
-            self.evaluator.signal_state.outcome_decided = true;
+            if leaves_with_error {
+                self.evaluator.decide_failure_cleanup();
+            } else {
+                self.evaluator.signal_state.outcome_decided = true;
+            }
         }
         let released = match &flow {
             StmtFlow::Propagate(value) => {
@@ -12711,6 +12715,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn finish_error_deferred_call(&mut self, index: usize) -> Result<(), RuntimeError> {
         let defers = std::mem::take(&mut self.calls[index].defers);
         let leaves_with_error = !self.unwinding_successful_exit();
+        if index == 0
+            && leaves_with_error
+            && self.pending_error.as_ref().is_some_and(|error| error.abort.is_none())
+            && let FrameOwner::Function(key, _) = self.calls[index].owner
+            && self.evaluator.signal_state.run_outcome_call == Some(key)
+        {
+            self.evaluator.decide_failure_cleanup();
+        }
         if let Some(error) = self.pending_error.as_ref()
             && error.abort.is_none()
             && error.propagated
