@@ -1893,7 +1893,7 @@ fn resolve_library(
                 if let Some(probes) = probes.as_deref_mut() { probes.uncacheable = true; }
             }
             Ok(_) => return Err(format!(
-                "`stdlib.{}` is a library that XSH ships, and `{}` is another module of that name; rename the file",
+                "`stdlib.{0}` is `stdlib/{0}.xsh` inside this XSH executable, and `{1}` is another module of that name; rename the file",
                 library.name, candidate.display(),
             )),
             Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {

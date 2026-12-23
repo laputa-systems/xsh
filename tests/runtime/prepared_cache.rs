@@ -717,7 +717,8 @@ fn shipped_library_imports_are_cached_and_refuse_another_module_of_their_name() 
         let refused = xsh(&script, &[], cache);
         assert_eq!(refused.status.code(), Some(2));
         let message = String::from_utf8_lossy(&refused.stderr).into_owned();
-        assert!(message.contains("`stdlib.git` is a library that XSH ships") && message.contains("rename the file"), "{message}");
+        let clash = local.join("git.xsh");
+        assert!(message.contains("`stdlib/git.xsh` inside this XSH executable") && message.contains(clash.to_str().expect("UTF-8 path")), "{message}");
         std::fs::write(local.join("git.xsh"), include_str!("../../stdlib/git.xsh")).expect("write the shipped source");
         assert_same_run("the shipped source on the search path", &expected, &xsh(&script, &[], cache));
         std::fs::remove_file(local.join("git.xsh")).expect("remove the module");
