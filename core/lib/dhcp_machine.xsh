@@ -9,6 +9,10 @@ use dhcp_wire as wire
 ## The most effects one transition may return.
 export const MAX_EFFECTS = 8
 
+## The smallest interface MTU a lease may set. The kernel turns IPv6 off on a
+## link whose MTU is below 1280, so a server cannot ask for less.
+export const MIN_LINK_MTU = 1280
+
 const FAR_FUTURE = 4611686018427387904
 const MAX_ATTEMPT_SHIFT = 20
 const MAX_SECS = 65535
@@ -120,6 +124,7 @@ export type Lease = {
   broadcast: Int,
   routers: List[Int],
   classless: List[wire.ClasslessRoute],
+  mtu: Int?,
   dns: List[Int],
   domain: Str?,
   server: Int,
@@ -304,7 +309,10 @@ pure usable_classless(routes: List[wire.ClasslessRoute], address: Int, mask: Int
 ## it answers was first sent, which is when the lease starts. A lease of zero
 ## or under `min_lease_secs` seconds, or an address the mask makes a network or
 ## broadcast address, is rejected. A missing mask falls back to the classful
-## one, and only routers on the leased subnet are kept. Classless static routes
+## one, and only routers on the leased subnet are kept, except that a prefix of
+## 32 has no subnet to be on, so its routers are kept and reached over the link.
+## An interface MTU below `MIN_LINK_MTU` is ignored and the lease is still used.
+## Classless static routes
 ## (RFC 3442) replace the routers entirely when the message carries any, and
 ## only those whose router is the link itself, lies on the leased subnet or
 ## inside an on-link route's destination are kept, because the kernel refuses
@@ -321,7 +329,8 @@ export pure lease_from_ack(message: wire.Message, anchor: Int, timing: Timing) -
   fail .BadAddress() when prefix < 31 and (host == 0 or host == host_bits)
   fail .BadAddress() when prefix == 0
   let classless = usable_classless(message.classless_routes, message.yiaddr, mask)
-  let routers = if message.classless_routes.is_empty() { [router for router in message.routers if router != message.yiaddr and on_subnet(router, message.yiaddr, mask)] } else { [] }
+  let routers = if message.classless_routes.is_empty() { [router for router in message.routers if router != message.yiaddr and (prefix == 32 or on_subnet(router, message.yiaddr, mask))] } else { [] }
+  let mtu = if let offered = message.interface_mtu { if offered < MIN_LINK_MTU { null } else { offered } } else { null }
   let broadcast = message.yiaddr - host + host_bits
   if infinite {
     return Ok(
@@ -331,6 +340,7 @@ export pure lease_from_ack(message: wire.Message, anchor: Int, timing: Timing) -
         broadcast:,
         routers:,
         classless:,
+        mtu:,
         dns: message.dns,
         domain: message.domain,
         server: message.server_id ?? 0,
@@ -351,6 +361,7 @@ export pure lease_from_ack(message: wire.Message, anchor: Int, timing: Timing) -
       broadcast:,
       routers:,
       classless:,
+      mtu:,
       dns: message.dns,
       domain: message.domain,
       server: message.server_id ?? 0,
@@ -519,7 +530,7 @@ pure accept_lease(machine: Machine, lease: Lease, now: Int) -> Step {
 }
 
 pure renew_in_place(machine: Machine, current: Lease, lease: Lease) -> Step {
-  let changed = current.prefix != lease.prefix or current.routers != lease.routers or current.classless != lease.classless or current.dns != lease.dns or current.domain != lease.domain or current.broadcast != lease.broadcast
+  let changed = current.prefix != lease.prefix or current.routers != lease.routers or current.classless != lease.classless or current.mtu != lease.mtu or current.dns != lease.dns or current.domain != lease.domain or current.broadcast != lease.broadcast
   let bound = {...machine, state: Bound, lease: lease, candidate: null, offer: null, attempt: 0, probes_sent: 0, announces_left: 0, retry_at: null}
   let configure: List[Effect] = if changed { [Configure(lease)] } else { [] }
   step_of(bound, configure.push(Persist(lease)), if changed { "options_changed" } else { "" })

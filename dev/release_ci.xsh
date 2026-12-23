@@ -1,4 +1,9 @@
 ##! Require canonical Test and Lint of the exact release commit.
+##!
+##!     release_ci.xsh -- REPOSITORY SHA BRANCH EVENT WORKFLOW ATTEMPTS PAUSE_SECONDS
+##!
+##! An automatic release starts when Test passes and holds the release slot, so it waits here for
+##! that commit's Lint: it looks up to ATTEMPTS times, PAUSE_SECONDS apart.
 
 type Repo = {full_name: Str}
 type Run = {
@@ -50,13 +55,9 @@ proc require_other_manual_checks(repository: Str, sha: Str, workflow: Str) {
   }
 }
 
-proc main(...arguments: List[Str]) [process, error, io] {
-  guard arguments.len() == 5 else { fail "expected repository, SHA, branch, event and workflow" }
-  let repository = arguments[0]
-  let sha = arguments[1]
-  let branch = arguments[2]
-  let event = arguments[3]
-  guard event in ["workflow_dispatch", "workflow_run"] else { fail "invalid release event" }
+# The names of the required workflows that have not finished; one that finished otherwise than
+# with success is an error.
+proc unfinished(repository: Str, sha: Str, branch: Str) -> Result[List[Str]] {
   let runs = exact_runs(repository, sha, branch)?
   var pending = []
   for item in [{name: "Test", path: ".github/workflows/ci.yml"}, {name: "Lint", path: ".github/workflows/lint.yml"}] {
@@ -70,12 +71,25 @@ proc main(...arguments: List[Str]) [process, error, io] {
       guard current.conclusion == "success" else { fail f"{item.name} did not pass at {sha}: {current.conclusion ?? "missing conclusion"}" }
     }
   }
-  if ! pending.is_empty() {
-    let message = pending.join(", ")
-    guard event == "workflow_run" else { fail f"waiting for required CI at {sha}: {message}" }
-    print "pending"
-    return
+  pending
+}
+
+proc main(...arguments: List[Str]) [process, error, io, time] {
+  guard arguments.len() == 7 else { fail "expected repository, SHA, branch, event, workflow, attempts and pause in seconds" }
+  let repository = arguments[0]
+  let sha = arguments[1]
+  let branch = arguments[2]
+  let event = arguments[3]
+  guard event in ["workflow_dispatch", "workflow_run"] else { fail "invalid release event" }
+  var attempts = if event == "workflow_run" { arguments[5] as Int } else { 1 }
+  let pause = arguments[6] as Int
+  var pending = unfinished(repository, sha, branch)?
+  while ! pending.is_empty() and attempts > 1 {
+    time.sleep(1s * pause)
+    attempts -= 1
+    pending = unfinished(repository, sha, branch)?
   }
+  guard pending.is_empty() else { fail f"waiting for required CI at {sha}: {pending.join(", ")}" }
   require_other_manual_checks(repository, sha, arguments[4]) when event == "workflow_dispatch"
   print "green"
 }

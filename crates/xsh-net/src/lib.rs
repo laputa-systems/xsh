@@ -41,7 +41,7 @@ mod request_head;
 mod response_stream;
 mod rooted_download;
 mod runtime;
-mod tls_server;
+mod tls_stream;
 mod trust;
 
 pub use request_head::{RequestHead, parse_request_head};
@@ -50,7 +50,9 @@ pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,
     NetRuntimeState, receive_any,
 };
-pub use tls_server::{TlsServerCredentials, TlsServerStream, TlsStep, TlsVersion};
+pub use tls_stream::{
+    TlsClientTrust, TlsServerCredentials, TlsStep, TlsStream, TlsVersion, client_handshake_error, tls_connect,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetError {
@@ -924,6 +926,9 @@ async fn async_connect_resolved_tcp(
         };
         let socket = rnet::socket_with(family, rnet::SocketType::STREAM, tcp_socket_flags(), None)?;
         configure_tcp_socket(&socket)?;
+        // Without this a request over a new TLS session waits for the server to
+        // acknowledge the handshake, which it may delay by about 40 ms.
+        rnet::sockopt::set_tcp_nodelay(&socket, true)?;
         match rnet::connect(&socket, &addr) {
             Ok(()) => match Async::new(std::net::TcpStream::from(socket)) {
                 Ok(stream) => return Ok(stream),

@@ -10,15 +10,19 @@ corpora_dir="$repo_root/formal/corpora"
 corpora=(
   ApplicationProvenanceCases
   ArithCases
+  AuthoredCallableCases
+  AuthoredTailCases
   CleanupOrderCases
   CleanupPolicyCases
   ContextualResultCases
   DeadlinePolicyCases
+  DefaultParameterCases
   EffectCases
   EffectSolverCases
   EffectPredicateCases
   FiniteIterationCases
   GuardControlCases
+  GuardedPostfixCases
   MembershipCases
   MembershipPreparedCases
   OrdinaryInvocationCases
@@ -30,6 +34,7 @@ corpora=(
   QuantifiedRowCases
   ResultControlCases
   ResultDiagnosticsCases
+  ReturnDomainCases
   StatementCases
   StatementPositionCases
   StatusConditionCases

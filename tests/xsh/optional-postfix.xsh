@@ -333,3 +333,239 @@ test test_optional_postfix_rejects_guessed_wrappers_and_unguarded_nullable_hops 
     test.expect(ctx, source, status: 2, stderr: ["[check."])?
   }
 }
+
+test test_guarded_result_named_method_receiver_precedes_arguments { |ctx|
+  let prefix = r"""
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+"""
+  let cases = [
+    {name: "method-result-success", trace: "1234\n", body: r"""
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+}
+let outcome=selected(true)
+assert outcome==Ok("y")
+print $trace
+"""},
+    {name: "method-result-error", trace: "1\n", body: r"""
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+"""},
+    {name: "method-result-auto-error", trace: "1\n", body: r"""
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag).replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+"""},
+    {name: "method-optional-null", trace: "14\n", body: r"""
+let observed=textOptional(false)?.replace(from:textArg(2),with:textArg(3))
+let _=mark(4)
+assert observed==null
+print $trace
+"""},
+    {name: "method-optional-present", trace: "1234\n", body: r"""
+let observed=textOptional(true)?.replace(from:textArg(2),with:textArg(3))
+let _=mark(4)
+assert observed=="y"
+print $trace
+"""},
+    {name: "method-argument-fails", trace: "12\n", body: r"""
+proc selected()->Result[Str,Local] {
+ let value=textResult(true)?.replace(from:failArg()?,with:textArg(3))
+ let _=mark(4)
+ value
+}
+let outcome=selected()
+assert outcome is Err(Local.Bad)
+if let Err(problem)=outcome { assert problem.message=="argument failed" } else { assert false }
+print $trace
+"""},
+    {name: "owned-method-on-error", trace: "124\n", body: r"""
+let input=textResult(false)
+let selected=input.context(textArg(2))
+let _=mark(4)
+assert selected is Err(Local.Bad)
+print $trace
+"""},
+    {name: "nearest-try", trace: "15\n", body: r"""
+proc selected()->Result[Str] {
+ let captured=try {
+   let value=textResult(false)?.replace(from:textArg(2),with:textArg(3))
+   let _=mark(4)
+   value
+ }
+ assert captured is Err(Local.Bad)
+ let _=mark(5)
+ "after"
+}
+assert selected()==Ok("after")
+print $trace
+"""},
+    {name: "plain-call-unwinds-through-result", trace: "1\n", body: r"""
+proc plain()->Str {
+ textResult(false)?.replace(from:textArg(2),with:textArg(3))
+}
+proc caller()->Result[Str] { plain() }
+let captured=try {
+ let value=caller()
+ let _=mark(4)
+ value
+}
+assert captured is Err(Local.Bad)
+print $trace
+"""},
+    {name: "result-return-data-in-capture", trace: "14\n", body: r"""
+proc selected()->Result[Str,Local] {
+ textResult(false)?.replace(from:textArg(2),with:textArg(3))
+}
+let captured=try {
+ let value=selected()
+ let _=mark(4)
+ value
+}
+assert captured is Ok(Err(Local.Bad))
+print $trace
+"""},
+    {name: "nearest-retry", trace: "15\n", body: r"""
+proc selected()->Result[Str] {
+ let captured=retry [] {
+  let value=textResult(false)?.replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+ }
+ assert captured is Err(Local.Bad)
+ let _=mark(5)
+ "after"
+}
+assert selected()==Ok("after")
+print $trace
+"""},
+    {name: "named-reordered-success", trace: "1324\n", body: r"""
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(with:textArg(3),from:textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(true)
+assert outcome==Ok("y")
+print $trace
+"""},
+    {name: "named-reordered-error", trace: "1\n", body: r"""
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(with:textArg(3),from:textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+"""},
+    {name: "positional-success", trace: "124\n", body: r"""
+proc selected(flag:Bool)->Result[Bool,Local] {
+  let value=textResult(flag)?.starts_with(textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(true)
+assert outcome ==Ok(true)
+print $trace
+"""},
+    {name: "positional-error", trace: "1\n", body: r"""
+proc selected(flag:Bool)->Result[Bool,Local] {
+  let value=textResult(flag)?.starts_with(textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+"""},
+    {name: "receiver-error-before-failing-argument", trace: "1\n", body: r"""
+proc selected()->Result[Str,Local] {
+ let value=textResult(false)?.replace(from:failArg()?,with:textArg(3))
+ let _=mark(4)
+ value
+}
+let outcome=selected()
+assert outcome is Err(Local.Bad)
+if let Err(problem)=outcome { assert problem.message=="base failed" } else { assert false }
+print $trace
+"""},
+    {name: "path-named", trace: "124\n1\n", body: r"""
+proc pathResult(flag:Bool)->Result[Path,Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; p"." }
+proc arg()->Bool { let _=mark(2); false }
+proc selected(flag:Bool)->Result[Bool] { let v=pathResult(flag)?.exists(follow_symlinks:arg())?; let _=mark(4); v }
+assert selected(true)==Ok(true)
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace
+"""},
+    {name: "bytes-named", trace: "1204\n1\n", body: r"""
+proc bytesResult(flag:Bool)->Result[Bytes,Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; b"xyz" }
+proc selected(flag:Bool)->Result[Bytes,Local] { let v=bytesResult(flag)?.slice(length:mark(2),offset:mark(0)); let _=mark(4); v }
+assert selected(true)==Ok(b"xy")
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace
+"""},
+    {name: "int-named", trace: "124\n1\n", body: r"""
+proc intResult(flag:Bool)->Result[Int,Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; 7 }
+proc selected(flag:Bool)->Result[Int,Local] { let v=intResult(flag)?.bit_and(mask:mark(2)); let _=mark(4); v }
+assert selected(true)==Ok(2)
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace
+"""},
+  ]
+  for row in cases {
+    let output = test.expect(ctx, prefix + row.body, status: 0)?
+    assert output.stdout == row.trace, row.name
+  }
+}
+
+test test_guarded_result_method_named_spread_requires_checked_signature { |ctx|
+  let output = test.expect(ctx, r"""
+type Options = {from: Str, with: Str}
+proc receiver() -> Result[Str] { Ok("x") }
+proc options() -> Options { {from: "x", with: "y"} }
+let observed = receiver()?.replace(...options())
+""", status: 2)?
+  assert "check.named-spread" in output.stderr
+}

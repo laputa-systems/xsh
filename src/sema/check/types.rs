@@ -540,6 +540,19 @@ impl Checker {
                 conflict.contribution,
                 format!("expected {}, found {}", conflict.expected, conflict.actual),
             ));
+        if let (Type::Callable(expected), Type::Callable(actual)) = (&conflict.expected, &conflict.actual)
+            && expected.kind == actual.kind
+            && expected.sig.params.len() == actual.sig.params.len()
+            && let Some((index, (expected_param, actual_param))) = expected.sig.params.iter()
+                .zip(&actual.sig.params)
+                .enumerate()
+                .find(|(_, (expected, actual))| expected.name != actual.name)
+        {
+            diagnostic = diagnostic.with_note(format!(
+                "parameter {} is named `{}`, expected `{}`",
+                index + 1, actual_param.name, expected_param.name,
+            ));
+        }
         if let Some(origin) = conflict.initializer {
             diagnostic =
                 diagnostic.with_label(Label::secondary(origin, "type inference started here"));

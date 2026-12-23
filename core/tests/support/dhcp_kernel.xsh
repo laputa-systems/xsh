@@ -1,7 +1,8 @@
 ##! Test support: a model of one interface's IPv4 state that applies the
 ##! operations of a reconciliation the way the kernel does: an address brings
-##! its connected route and takes it away, a route that finds its slot taken
-##! is refused, and bringing a link up restores its carrier. It lets tests
+##! its connected route, unless its prefix is 32, and takes it away, a route
+##! that finds its slot taken is refused, and bringing a link up restores its
+##! carrier. It lets tests
 ##! drive the pure reconciliation, and the in-process fake world, through
 ##! failures at chosen operations without a real link.
 use lib.dhcp_machine as machine
@@ -9,7 +10,7 @@ use lib.dhcp_net as network
 use lib.dhcp_wire as wire
 
 ## The modelled link, how many operations it has performed and which operation
-## index fails (-1 for none).
+## index fails (-1 for none). A failed operation counts as performed.
 export type Kernel = {observed: network.Observation, fail_at: Int, calls: Int}
 
 ## What a reconciliation did to the model.
@@ -24,6 +25,7 @@ export type Played = {
 export pure operation_name(operation: network.Operation) -> Str {
   match operation {
     network.BringUp => "up"
+    network.SetMtu(mtu) => f"mtu {mtu}"
     network.AddAddress(item) => f"+addr {wire.ip_text(item.address)}"
     network.RemoveAddress(item) => f"-addr {wire.ip_text(item.address)}"
     network.AddRoute(item) => f"+route {wire.ip_text(item.gateway)}"
@@ -36,8 +38,9 @@ pure subnet_of(address: network.Address) -> Int {
   address.address - address.address % size
 }
 
-pure connected(address: network.Address) -> network.Route {
-  {destination: subnet_of(address), prefix: address.prefix, gateway: 0, table: 254, tos: 0, priority: 0, protocol: 2}
+pure connected(address: network.Address) -> List[network.Route] {
+  return [] when address.prefix == 32
+  [{destination: subnet_of(address), prefix: address.prefix, gateway: 0, table: 254, tos: 0, priority: 0, protocol: 2}]
 }
 
 pure drop_connected(routes: List[network.Route], address: network.Address) -> List[network.Route] {
@@ -49,7 +52,8 @@ export pure simulate(kernel: Kernel, operation: network.Operation) -> Kernel {
   let state = kernel.observed
   let next = match operation {
     network.BringUp => {...state, up: true, carrier: true}
-    network.AddAddress(item) => {...state, addresses: state.addresses.push(item), routes: state.routes.push(connected(item))}
+    network.SetMtu(mtu) => {...state, mtu: mtu}
+    network.AddAddress(item) => {...state, addresses: state.addresses.push(item), routes: state.routes.extend(connected(item))}
     network.RemoveAddress(item) => {...state, addresses: [held for held in state.addresses if held != item], routes: drop_connected(state.routes, item)}
     network.AddRoute(item) => {...state, routes: state.routes.push(item)}
     network.RemoveRoute(item) => {...state, routes: [held for held in state.routes if held != item]}
@@ -84,6 +88,7 @@ export pure play(desired: machine.Lease?, metric: Int, owned: network.Owned, ker
       }
       network.DoMutate(operation) => {
         if state.fail_at == state.calls {
+          state = {...state, calls: state.calls + 1}
           move = network.advance(move.walk, .MutationFailed(f"injected failure at {operation_name(operation)}"))
         } else {
           mutations += [operation_name(operation)]

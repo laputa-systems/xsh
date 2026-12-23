@@ -120,7 +120,80 @@ private def runtimeCases : IO Unit := do
     (runtimePrelude ++ "  let value: Result[Int, LookupFailure] = Ok(17)\n  value.context(\"ignored\", \"success\")\n}")
     (resultContext "ignored" (some "success") (.ok (.scalar (.integer ⟨17, by decide⟩))))
 
+private structure AssertionSite where
+  label : String
+  condition : String
+  tree : ReachedCondition
+  detail : Option String := none
+  flag : Option Bool := none
+
+private def AssertionSite.source (site : AssertionSite) : String :=
+  let statement := "assert " ++ site.condition ++ (site.detail.map (fun text => ", " ++ reprStr text)).getD ""
+  match site.flag with
+  | none => "pure observed() -> Result[Unit, AssertionError] { " ++ statement ++ " }"
+  | some flag =>
+    "pure inspect(flag: Bool) -> Result[Unit, AssertionError] { " ++ statement ++ " }\n" ++
+    "pure observed() -> Result[Unit, AssertionError] { inspect(" ++ toString flag ++ ") }"
+
+private def messageHex (text : String) : String :=
+  text.toUTF8.data.toList.foldl (fun result byte =>
+    let digits := Nat.toDigits 16 byte.toNat
+    result ++ String.ofList (if digits.length < 2 then '0' :: digits else digits)) ""
+
+private def assertionCases : IO Unit := do
+  let no : ReachedCondition := .boolean false
+  let yes : ReachedCondition := .boolean true
+  let low : ReachedCondition := .comparison .gt "1" "2" false
+  let high : ReachedCondition := .comparison .gt "3" "4" false
+  let last : ReachedCondition := .comparison .gt "5" "6" false
+  let passing : ReachedCondition := .comparison .lt "1" "2" true
+  let longPreview := String.ofList (List.replicate 161 'é')
+  let longCondition := String.ofList (List.replicate 520 'é')
+  let longContext := String.ofList (List.replicate 1025 'é')
+  let sites : List AssertionSite := [
+    ⟨"plain-false", "false", no, none, none⟩,
+    ⟨"plain-false-message", "false", no, some "entrée", none⟩,
+    ⟨"plain-false-empty-message", "false", no, some "", none⟩,
+    ⟨"and-left-fails", "1 > 2 and 3 > 4", .conjunction low high, none, none⟩,
+    ⟨"and-right-fails", "1 < 2 and 3 > 4", .conjunction passing high, none, none⟩,
+    ⟨"or-both-fail", "1 > 2 or 3 > 4", .disjunction low high, none, none⟩,
+    ⟨"or-plain-left", "false or 3 > 4", .disjunction no high, none, none⟩,
+    ⟨"or-plain-right", "1 > 2 or false", .disjunction low no, none, none⟩,
+    ⟨"or-with-nested-and", "1 > 2 or (3 > 4 and 5 > 6)",
+      .disjunction low (.conjunction high last), none, none⟩,
+    ⟨"and-with-nested-or", "(1 > 2 or 3 > 4) and 5 > 6",
+      .conjunction (.disjunction low high) last, none, none⟩,
+    ⟨"and-plain-right", "1 < 2 and false", .conjunction passing no, none, none⟩,
+    ⟨"and-with-message", "1 > 2 and false", .conjunction low no, some "why", none⟩,
+    ⟨"or-equality", "1 == 2 or 3 == 4",
+      .disjunction (.comparison .eq "1" "2" false) (.comparison .eq "3" "4" false), none, none⟩,
+    ⟨"and-not-equal", "1 != 1 and 3 == 4",
+      .conjunction (.comparison .ne "1" "1" false) (.comparison .eq "3" "4" false), none, none⟩,
+    ⟨"membership", "5 in [1, 2] and true",
+      .conjunction (.comparison .member "5" "[1, 2]" false) yes, none, none⟩,
+    ⟨"or-succeeds", "1 > 2 or true", .disjunction low yes, none, none⟩,
+    ⟨"and-plain-left", "flag and flag", .conjunction no no, none, some false⟩,
+    ⟨"or-two-plain", "flag or flag", .disjunction no no, none, some false⟩,
+    ⟨"and-unreached-division", "flag and 1 / 0 == 0",
+      .conjunction no (.comparison .eq "unreached" "0" false), none, some false⟩,
+    ⟨"or-unreached-division", "flag or 1 / 0 == 0",
+      .disjunction yes (.comparison .eq "unreached" "0" false), none, some true⟩,
+    ⟨"unicode-operand-bound", reprStr longPreview ++ " == \"other\" and false",
+      .conjunction (.comparison .eq longPreview "other" false) no, none, none⟩,
+    ⟨"unicode-source-bound", reprStr longCondition ++ " == \"other\" and false",
+      .conjunction (.comparison .eq longCondition "other" false) no, none, none⟩,
+    ⟨"unicode-message-bound", "false", no, some longContext, none⟩
+  ]
+  for site in sites do
+    let expected := reachedAssertionMessage site.condition site.detail (observeReached site.tree)
+    let row := match expected with
+      | none => "ok"
+      | some message => "err\t" ++ messageHex message
+    IO.println s!"\nassertion\t{site.label}\t{row}"
+    IO.println site.source
+
 def main : IO Unit := do
   IO.println "# Result diagnostic observations v1"
   signatureCases
   runtimeCases
+  assertionCases
