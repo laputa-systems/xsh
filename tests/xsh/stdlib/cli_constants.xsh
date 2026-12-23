@@ -52,6 +52,40 @@ let _ = cli.parse([], schema)
   assert "unsupported option type `Nope`" in rejected.stderr
 }
 
+test cli_literal_schemas_reject_positionals_out_of_binding_order { |ctx|
+  for call in [
+    "cli.parse(argv, {source: {form: \"SRC\"}, dest: {form: \"DST\"}})?",
+    "cli.parse(argv, {source: {positional: true}, dest: {positional: true}})?",
+    "cli.parse_full(argv, {name: {form: \"NAME\"}, files: {form: \"...FILES\"}})?",
+    "cli.applet(argv, {source: {form: \"SRC\", default: argv[0]}, dest: {form: \"DST\"}})?",
+  ] {
+    let rejected = test.run_script(ctx, "proc main(...argv: List[Str]) [error] {\n  let _ = " + call + "\n}\n", ["one", "two"])?
+    assert rejected.success == false, call
+    assert "check.cli-descriptor" in rejected.stderr, rejected.stderr
+    assert "takes the earlier argument" in rejected.stderr, rejected.stderr
+  }
+}
+
+test cli_shared_schema_reports_its_positional_order_once { |ctx|
+  let rejected = test.run_script(ctx, r"""
+const schema = {source: {form: "SRC"}, dest: {form: "DST"}}
+let first = cli.parse(["one", "two"], schema)?
+let second = cli.parse(["one", "two"], schema)?
+""")?
+  assert rejected.success == false
+  assert rejected.stderr.split("check.cli-descriptor").len() == 2, rejected.stderr
+}
+
+test cli_literal_schemas_accept_positionals_in_binding_order {
+  let argv = ["one", "two"]
+  let named = cli.parse(argv, {dest: {form: "DST"}, source: {form: "SRC"}})?
+  assert named.dest == "one"
+  assert named.source == "two"
+  let mixed = cli.parse(["one", "--jobs", "2"], {source: {form: "SRC"}, jobs: {form: "--jobs N", default: 1}})?
+  assert mixed.source == "one"
+  assert mixed.jobs == 2
+}
+
 test cli_constants_import_projection_and_composition_keep_types { |ctx|
   let root = test.temp_dir(ctx, name: "cli-constant-module")?
   fp"{root}/config.xsh".write_atomic(r"""##! CLI configuration.

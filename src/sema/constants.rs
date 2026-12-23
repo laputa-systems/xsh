@@ -2881,6 +2881,56 @@ impl PreparedConstants {
         }
     }
 
+    /// The first two positional fields that a literal schema writes in another
+    /// order than the parser binds them, which is field-name order.
+    pub(crate) fn cli_misordered_positionals(
+        &self,
+        arena: &AstArena,
+        schema: ExprId,
+    ) -> Option<[(Name, crate::source::Span); 2]> {
+        let ArenaExprKind::Record(fields) =
+            arena.expr_kind(self.cli_descriptor_origin(arena, schema, 0))
+        else {
+            return None;
+        };
+        let mut previous: Option<(Name, crate::source::Span)> = None;
+        for field in arena.record_fields(fields) {
+            let ArenaRecordFieldKind::Named { name, value, .. } = field.kind else {
+                continue;
+            };
+            let descriptor = self.cli_descriptor_origin(arena, value, 0);
+            if !self.cli_descriptor_is_positional(arena, descriptor) {
+                continue;
+            }
+            let current = (name, arena.expr_span(descriptor));
+            if let Some(previous) = previous
+                && *name.as_str() < *previous.0.as_str()
+            {
+                return Some([previous, current]);
+            }
+            previous = Some(current);
+        }
+        None
+    }
+
+    fn cli_descriptor_is_positional(&self, arena: &AstArena, descriptor: ExprId) -> bool {
+        let ArenaExprKind::Record(fields) = arena.expr_kind(descriptor) else {
+            return false;
+        };
+        arena.record_fields(fields).iter().any(|field| {
+            let ArenaRecordFieldKind::Named { name, value, .. } = field.kind else {
+                return false;
+            };
+            match (&*name.as_str(), self.analyze_expression(arena, value)) {
+                ("positional", Some(LiteralConstant::Bool(positional))) => positional,
+                ("form" | "use", Some(LiteralConstant::Str(form))) => {
+                    crate::modules::cli::form_is_positional(&form)
+                }
+                _ => false,
+            }
+        })
+    }
+
     pub(crate) fn cli_descriptor_plan(
         &self,
         arena: &AstArena,
