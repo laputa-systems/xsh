@@ -374,3 +374,49 @@ assert concrete.inc(4) == 5
     env: {XSH_MODULE_PATH: root},
   )?
 }
+
+test test_static_contract_calls_an_exact_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-exact-generic")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Static generic exports.
+## Generic payload with a fixed parameter.
+export pure value(payload, number: Int) -> Int { let _ = payload; number }
+""")
+  fp"{root}/other.xsh".write("""##! A second import with the same contract.
+let offset = 2
+## The export captures the initialized offset from its own module.
+export pure value(payload, number: Int) -> Int { let _ = payload; number + offset }
+""")
+  let prelude = """use plugin
+use other
+type C = module { export pure value(payload: Str, number: Int) -> Int }
+"""
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let args = [f"{plugin}"]
+
+  let controls = test.expect(ctx, prelude + r"""let held: pure(payload: Str, number: Int) -> Int = plugin.value
+let loaded = module.load(Path(args[0]))?.require(C)?
+print (plugin.value("note", 41))
+print (held("note", 41))
+print (loaded.value("note", 41))
+""", status: 0, env:, args:)?
+  assert controls.stdout == "41\n41\n41\n", controls.stdout
+  assert controls.stderr == "", controls.stderr
+
+  let wrong = test.expect(ctx, prelude + r"""let m: C = plugin
+print (m.value("note", "not an Int"))
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+  assert "compact.indexed-build" not in wrong.stderr, wrong.stderr
+
+  let exact = test.expect(ctx, prelude + r"""let m: C = plugin
+print (m.value("note", 41))
+if true {
+  let m: C = other
+  print (m.value("note", 41))
+}
+print (m.value("note", 41))
+""", status: 0, env:)?
+  assert exact.stdout == "41\n43\n41\n", exact.stdout
+  assert exact.stderr == "", exact.stderr
+}

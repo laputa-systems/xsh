@@ -5,7 +5,7 @@ use crate::sema::types::Type;
 use crate::sema::wire_enums::PreparedWireEnums;
 use crate::sema::schemes::{CallableMonotype, SchemeRowParameterId,
     SchemeRowTail, SchemeType, SchemeTypeParameterId, SchemeEffectParameterId, TypeScheme};
-use crate::symbol::SymbolOwner;
+use crate::symbol::{Name, SymbolOwner};
 use crate::syntax::arena::{ArenaProgram, ArenaTypeDefBody, TypeDefId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::cell::RefCell;
@@ -331,6 +331,33 @@ impl Checker {
         let identities = schema_identities(program, &self.record_constructors, &self.wire_enums, definitions);
         let requirements = module_requirement_contracts(&contract, &context, &identities, program.symbol_owner());
         Some((contract, context, identities, requirements))
+    }
+
+    /// Materialize an exact pure export of a known static import. Leave
+    /// widened signatures and retained schema boundaries on their normal
+    /// module path; selecting a direct target must not bypass either.
+    pub(super) fn exact_static_contract_call(
+        &self, program: &ArenaProgram, definition: TypeDefId, key: Name, name: Name,
+        expected: &crate::sema::types::TypedCallable,
+    ) -> Option<(super::CheckedFunctionTarget, crate::sema::schemes::CallInstantiation)> {
+        let module = self.user_modules.get(key.as_str().as_str())?;
+        let Some((Type::Module(exports), _)) = module.module_type.get() else { return None; };
+        if !exports.exact || !matches!(exports.get(&name), Some(crate::sema::types::ModuleExportType::GenericCallable {
+            kind: crate::sema::types::CallableKind::Pure, optional: false,
+        })) { return None; }
+        let signature = module.pures.get(&name)?;
+        if !signature.scheme().callable().is_quantified() { return None; }
+        let (_, context, identities, mut requirements) = self.module_contract_requirements(program, definition)?;
+        let path = [SchemaComponent::Field(name)];
+        let requirement = requirements.remove(path.as_slice()).or_else(|| {
+            let field = context.children.get(&path[0]).cloned().unwrap_or_default();
+            CheckedCallableContract::module_requirement(expected, &field, identities, program.symbol_owner().clone())
+        })?;
+        let declaration = self.scheme_value_contract(program, signature);
+        if requirement.keeps_schemas_of(Some(&declaration)) { return None; }
+        let instance = requirement.instance_evidence(&declaration).ok()??;
+        let instantiation = instance.constraints.resolve_call_instantiation(instance.scheme.callable(), &instance.instance).ok()?;
+        Some((signature.definition_target()?, instantiation))
     }
 
     fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>)> {
