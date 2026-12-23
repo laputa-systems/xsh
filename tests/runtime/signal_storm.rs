@@ -18,12 +18,16 @@ const PRELUDE: &str = r#"proc mark(dir: Path, name: Str) [fs, error] {
 proc ready(dir: Path) [fs, error] {
   fp"{dir}/ready".write("")?
 }
+proc registration_gate(dir: Path) [fs, error] {
+  fp"{dir}/registered".write("")?
+}
 "#;
 
 const HANDLES_AND_PIPELINE: &str = r#"proc main(...argv: List[Str]) [fs, process, time, error] {
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registration_gate(dir)?
   let a = spawn run sleep 0.6 ?
   let b = spawn run sh -c "sleep 0.6 & wait" ?
   ready(dir)?
@@ -35,6 +39,7 @@ const LIVE_STREAM: &str = r#"proc main(...argv: List[Str]) [fs, process, time, e
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registration_gate(dir)?
   let rows = run.stream --text sh -c "while :; do echo row; sleep 0.01; done"
   ready(dir)?
   var n = 0
@@ -49,6 +54,7 @@ const PIPELINE_STATUS: &str = r#"proc main(...argv: List[Str]) [fs, process, tim
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registration_gate(dir)?
   ready(dir)?
   let failing = run.status sh -c "sleep 0.2; exit 7" | run sh -c "cat >/dev/null"
   let broken_pipe = run.status yes | run head -n 3
@@ -63,6 +69,7 @@ const PTY_STDIN: &str = r#"proc main(...argv: List[Str]) [fs, process, time, err
   defer { unix.close_fd(pty.master)? }
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registration_gate(dir)?
   ready(dir)?
   let replica = Path(pty.name)
   run sleep 0.6 < $replica
@@ -74,6 +81,7 @@ on INT --pre-cancel=0ms [fs, error] { mark(dir, "hook")? }
 on TERM --pre-cancel=0ms [fs, error] { mark(dir, "hook")? }
 defer { mark(dir, "outer")? }
 errdefer { mark(dir, "outer-err")? }
+registration_gate(dir)?
 ready(dir)?
 run sleep 0.6
 "#;
@@ -82,6 +90,7 @@ const CLOSED_STDOUT: &str = r#"proc main(...argv: List[Str]) [fs, io, process, t
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registration_gate(dir)?
   let rows = run.stream --text sh -c "while :; do echo row; sleep 0.005; done"
   ready(dir)?
   var n = 0
@@ -98,6 +107,7 @@ const SPAWN_SETUP: &str = r#"proc main(...argv: List[Str]) [fs, process, time, e
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registration_gate(dir)?
   ready(dir)?
   for i in range(60) {
     let h = spawn run sleep 0.4 ?
@@ -372,6 +382,10 @@ fn execute(plan: &Plan, body: &str) -> Outcome {
 }
 
 fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
+    execute_with_signal_gate(plan, body, liveness, false)
+}
+
+fn execute_with_signal_gate(plan: &Plan, body: &str, liveness: Liveness, gated: bool) -> Outcome {
     let dir = PathBuf::from(format!(".work/tmp/storm-{}-{}", std::process::id(), plan.seed));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create marker directory");
@@ -435,10 +449,15 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
     if let Some(first) = plan.first {
         pending.push(first);
         if let Some(second) = plan.second {
-            pending.push(Injection { signal: second.signal, after: first.after + second.after });
+            // The ungated callers retain elapsed-from-launch scheduling.
+            // A gated storm schedules escalation from the actual first send.
+            let after = if gated { second.after } else { first.after + second.after };
+            pending.push(Injection { signal: second.signal, after });
         }
     }
     let mut signaled_at = None;
+    let registered = markers_dir.join("registered");
+    let mut injection_origin = (!gated).then_some(Duration::ZERO);
     let mut observed = progress(&stdout_bytes, &markers_dir, &tag);
     let mut last_progress = started;
     let mut next_sample = started + PROGRESS_INTERVAL;
@@ -469,12 +488,25 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
                 plan.seed, plan.scenario, liveness.stall, liveness.cap
             );
         }
-        if let Some(position) = pending.iter().position(|injection| elapsed >= injection.after) {
-            let injection = pending.remove(position);
+        // The first gated delay starts when the registration acknowledgement
+        // is observed. Later due times cannot overtake the first injection.
+        if injection_origin.is_none() && !pending.is_empty() && registered.exists() {
+            injection_origin = Some(started.elapsed());
+        }
+        if let Some(origin) = injection_origin
+            && pending.first().is_some_and(|injection| elapsed.saturating_sub(origin) >= injection.after)
+        {
+            let injection = pending.remove(0);
             unsafe {
                 libc::kill(pid, injection.signal);
             }
-            signaled_at.get_or_insert(elapsed);
+            if gated {
+                let sent = started.elapsed();
+                signaled_at.get_or_insert(sent);
+                injection_origin = Some(sent);
+            } else {
+                signaled_at.get_or_insert(elapsed);
+            }
         }
         std::thread::sleep(Duration::from_micros(500));
     };
@@ -609,7 +641,7 @@ fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Byst
 fn run_seed(seed: u64) {
     let plan = Plan::from_seed(seed);
     let mut bystander = Bystander::start();
-    let outcome = execute(&plan, plan.scenario.body());
+    let outcome = execute_with_signal_gate(&plan, plan.scenario.body(), STORM_LIVENESS, true);
     let verdict = check_outcome(&plan, &tag_for(seed), &outcome, &mut bystander);
     let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(seed)));
     if let Err(reason) = verdict {
@@ -621,6 +653,55 @@ fn run_seed(seed: u64) {
 fn signal_storm_leaves_no_orphans_and_runs_cleanup_once_in_order() {
     for seed in FIXED_SEEDS {
         run_seed(seed);
+    }
+}
+
+const REGISTRATION_PHASES: &str = r#"proc main(...argv: List[Str]) [fs, time, error] {
+  let dir = Path(argv[0])
+  GATE_BEFORE
+  defer { mark(dir, "outer")? }
+  GATE_BETWEEN
+  errdefer { mark(dir, "outer-err")? }
+  GATE_AFTER
+  ready(dir)?
+}
+"#;
+
+#[test]
+fn signal_storm_checks_cleanup_at_each_registration_phase() {
+    let cases: [(&str, &[&str]); 3] = [
+        ("GATE_BEFORE", &[]),
+        ("GATE_BETWEEN", &["outer"]),
+        ("GATE_AFTER", &["outer-err", "outer"]),
+    ];
+    for (index, (phase, expected)) in cases.iter().copied().enumerate() {
+        let mut body = REGISTRATION_PHASES.to_owned();
+        for (slot, _) in cases {
+            // This phase cannot advance to the next registration or publish
+            // readiness while the parent is deciding when to send the signal.
+            let replacement = if phase == slot { "registration_gate(dir)?\n  time.sleep(1h)?" } else { "" };
+            body = body.replace(slot, replacement);
+        }
+        for (offset, signal) in [libc::SIGINT, libc::SIGTERM].into_iter().enumerate() {
+            let plan = Plan {
+                seed: 9_000_700 + (index * 2 + offset) as u64,
+                scenario: Scenario::SpawnSetup,
+                first: Some(Injection { signal, after: Duration::ZERO }),
+                second: None,
+                close_stdout_after: None,
+            };
+            let mut bystander = Bystander::start();
+            let outcome = execute_with_signal_gate(&plan, &body, STORM_LIVENESS, true);
+            let tag = tag_for(plan.seed);
+            let _ = fs::remove_dir_all(format!(".work/tmp/storm-{tag}"));
+            assert!(outcome.signaled_at.is_some(), "{phase}: {outcome:?}");
+            assert_eq!(outcome.exit.code(), Some(3), "{phase}: {outcome:?}");
+            assert!(!outcome.ready, "{phase}: {outcome:?}");
+            assert!(outcome.stdout.is_empty() && outcome.stderr.is_empty(), "{phase}: {outcome:?}");
+            assert!(outcome.markers.iter().map(String::as_str).eq(expected.iter().copied()), "{phase}: {outcome:?}");
+            assert!(live_tagged_processes(&tag).is_empty(), "{phase}: {outcome:?}");
+            assert!(bystander.alive(), "{phase} signalled the bystander");
+        }
     }
 }
 
