@@ -797,7 +797,7 @@ impl Evaluator {
         } else {
             None
         };
-        let process = match crate::runtime::process::ProcessStream::start(invocation) {
+        let process = match crate::runtime::process::ProcessStream::start(invocation, self) {
             Ok(process) => process,
             Err(error) => {
                 self.profile_opaque("external-stream", span, profile_start, true);
@@ -812,6 +812,7 @@ impl Evaluator {
                         error: Some(error.clone()),
                     },
                 );
+                self.launch_abort(&error, span)?;
                 return Ok(super::lowered_process_run_error(error.with_span(span)));
             }
         };

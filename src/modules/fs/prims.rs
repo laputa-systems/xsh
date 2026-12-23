@@ -688,7 +688,7 @@ pub(crate) fn copy_file(
 // poll, but gets no event when an idle writer connects. Bound those two
 // probes by the signal wake pipe instead of sleeping through cancellation.
 #[cfg(target_os = "linux")]
-fn wait_copy_peer<T>(
+pub(crate) fn wait_fifo_peer<T>(
     canceled: &mut dyn FnMut() -> Option<i32>,
     mut probe: impl FnMut() -> std::io::Result<Option<T>>,
 ) -> std::io::Result<T> {
@@ -713,14 +713,14 @@ fn wait_copy_peer<T>(
 }
 
 #[cfg(target_os = "linux")]
-fn wait_copy_writer(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
+pub(crate) fn wait_fifo_writer(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
     use rustix::event::{PollFd, PollFlags, poll};
     use rustix::pipe::{PipeFlags, SpliceFlags, pipe_with, tee};
     // Probe without consuming any source bytes. An idle writer returns
     // EAGAIN, a writer with data duplicates a byte, and no writer returns
     // zero. POLLHUP distinguishes an empty completed stream from no peer yet.
     let (_reader, probe) = pipe_with(PipeFlags::CLOEXEC)?;
-    wait_copy_peer(canceled, || match tee(input, &probe, 1, SpliceFlags::NONBLOCK) {
+    wait_fifo_peer(canceled, || match tee(input, &probe, 1, SpliceFlags::NONBLOCK) {
         Ok(0) => {
             let mut descriptors = [PollFd::new(input, PollFlags::IN)];
             poll(&mut descriptors, Some(&rustix::time::Timespec::default()))?;
@@ -732,7 +732,7 @@ fn wait_copy_writer(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> 
 }
 
 #[cfg(target_os = "linux")]
-fn restore_blocking(file: &File) -> std::io::Result<()> {
+pub(crate) fn restore_blocking(file: &File) -> std::io::Result<()> {
     rfs::fcntl_setfl(file, rfs::fcntl_getfl(file)? - rfs::OFlags::NONBLOCK)?;
     Ok(())
 }
@@ -806,7 +806,7 @@ fn copy_file_unnamed(
     }
     #[cfg(target_os = "linux")]
     if opened_kind.is_fifo() && options.reflink != Policy::Always {
-        wait_copy_writer(&input, canceled)
+        wait_fifo_writer(&input, canceled)
             .and_then(|()| restore_blocking(&input))
             .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)).with_span(span))?;
     }
@@ -833,7 +833,7 @@ fn copy_file_unnamed(
     {
         // No reader is not an open failure that force should turn into an
         // unlink. Neither is a canceled wait. Only retry the same FIFO.
-        let file = wait_copy_peer(canceled, || {
+        let file = wait_fifo_peer(canceled, || {
             let current = std::fs::metadata(&dest)?;
             if (current.dev(), current.ino()) != identity || !current.file_type().is_fifo() {
                 return Err(std::io::Error::other("destination FIFO changed while waiting"));
@@ -1282,8 +1282,15 @@ fn wait_readable_or_canceled(input: &File, canceled: &mut dyn FnMut() -> Option<
 }
 
 fn canceled_copy(error: &std::io::Error) -> Option<RuntimeError> {
+    canceled_signal(error).map(|signal| {
+        RuntimeError::new("canceled", format!("fs.copy_file was canceled by signal {signal}"))
+    })
+}
+
+/// The recorded signal that ended a FIFO wait, if one did.
+pub(crate) fn canceled_signal(error: &std::io::Error) -> Option<i32> {
     let CanceledBy(signal) = error.get_ref()?.downcast_ref::<CanceledBy>()?;
-    Some(RuntimeError::new("canceled", format!("fs.copy_file was canceled by signal {signal}")))
+    Some(*signal)
 }
 
 /// A fixed buffer bounds memory for devices and FIFOs. Zero blocks become
