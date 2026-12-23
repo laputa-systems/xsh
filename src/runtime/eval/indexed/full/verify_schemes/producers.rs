@@ -2312,7 +2312,7 @@ impl GroundProducerIndex {
             let decoder = self.published_owner_decoder(owner, evidence, store, tables)?;
             decoder.verify_checked_expression_facts_with_producers(
                 &mut |instruction, slot, expected| proof.borrow_mut().stream_read_matches_type(&decoder, instruction, slot, expected),
-                &mut |instruction| proof.borrow_mut().queue_receiver_type(&decoder, instruction),
+                &mut |instruction| proof.borrow_mut().method_receiver_type(&decoder, instruction),
             )?;
             for &instruction in &evidence.typed_calls {
                 evidence.work.borrow_mut().charge(1)?;
@@ -3594,18 +3594,16 @@ impl<'a> ProducerProof<'a> {
         proof
     }
 
-    fn queue_receiver_type(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        if !matches!(self.store.tags.get(instruction), Some(FullTag::ExprListComp | FullTag::ExprParam)) {
+    fn method_receiver_type(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
+        if !matches!(self.store.tags.get(instruction), Some(FullTag::ExprListComp | FullTag::ExprParam | FullTag::ExprField)) {
             return Ok(None);
         }
         let remaining = self.budget.remaining;
-        // Derive the element from the physical projection and lexical writers,
-        // not from the queue's claimed return type. Discharge their proof
+        // Derive the receiver from the physical projection and lexical writers,
+        // not from the method's claimed return type. Discharge their proof
         // before the caller resolves the exact result in the registry.
         let (actual, fact) = self.operand_context(decoder, instruction)?.into_parts();
-        let actual = if let Some(actual) = actual
-            && matches!(actual.unvalidated(), Type::List(_))
-        {
+        let actual = if let Some(actual) = actual {
             self.expression_with_fact(decoder.owner, instruction, Arc::clone(&actual), false, fact);
             self.finish()?;
             self.budget.charge_clone(&actual)?;
