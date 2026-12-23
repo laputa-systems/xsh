@@ -2155,7 +2155,7 @@ impl RuntimeError {
             enclosing_result: false,
             root_refresh_fault: false,
             cause: None,
-            abort: Some(AbortSignal { status, force }),
+            abort: Some(AbortSignal { status, force, shutdown: false }),
             within: None,
             family_name: Name::ERROR,
             family_identity: Name::ERROR,
@@ -2163,6 +2163,12 @@ impl RuntimeError {
             _symbols: symbols,
             stream_item_attribution: None,
         })
+    }
+
+    pub(crate) fn shutdown_abort(status: u8, force: bool) -> Self {
+        let mut error = Self::abort(status, force);
+        error.abort = Some(AbortSignal { status, force, shutdown: true });
+        error
     }
 
     pub fn family_name(&self) -> Name {
@@ -2192,6 +2198,7 @@ impl RuntimeError {
 pub struct AbortSignal {
     pub status: u8,
     pub force: bool,
+    pub(crate) shutdown: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1894,6 +1894,9 @@ impl Checker {
         };
         let mut inferred = expected_item.cloned().unwrap_or(Type::Unknown);
         for (index, item) in arena.arena.list_elements(range).enumerate() {
+            if index != 0 && index & 255 == 0 {
+                crate::runtime::process::preparation_checkpoint();
+            }
             let context = item_contexts
                 .as_ref()
                 .and_then(|contexts| contexts.get(index));

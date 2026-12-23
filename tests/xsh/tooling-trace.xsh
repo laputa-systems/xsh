@@ -264,3 +264,158 @@ test test_dynamic_module_initializer_obeys_trace_limit { |ctx|
   assert "\"name\":\"calculate\"" in lines[2], lines[2]
   assert "\"type\":\"trace.incomplete\",\"limit\":3,\"stored_event_count\":3" in lines[3], lines[3]
 }
+
+type RegexObservationSpan = {
+  file: Str,
+  start_line: Int,
+  start_column: Int,
+  start_offset: Int,
+  end_line: Int,
+  end_column: Int,
+  end_offset: Int,
+}
+
+type RegexObservationEvent = {
+  kind: Str,
+  name: Str?,
+  api_id: Str?,
+  event_id: Int,
+  parent_event_id: Int?,
+  depth: Int,
+  source_span: RegexObservationSpan?,
+  definition_span: RegexObservationSpan?,
+  payload: Any,
+  start_time_us: Int,
+  duration_us: Int?,
+}
+
+type RegexObservationLocation = {start: Int, end: Int}
+type RegexObservationSite = {kind: Str, name: Str, calls: Int, call_site_span: RegexObservationLocation?}
+type RegexObservationProfile = {complete: Bool, sites: List[RegexObservationSite], edges: List[InitializerProfileEdge]}
+
+test test_fast_regex_patterns_keep_trace_and_profile_sites { |ctx|
+  let root = test.temp_dir(ctx, name: "regex-observation")?.resolve()?
+  let script = fp"{root}/probe.xsh"
+  let input = fp"{root}/lines.txt"
+  let empty = fp"{root}/empty.txt"
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let source = r"""pure extract(text: Str) -> Str {
+  var selected = "miss"
+  if let [_, captured] = rx"^(a+)$".captures(text) {
+    selected = captured
+  }
+  selected
+}
+proc selected_lines(path: Path) [fs, error, io] {
+  for line in path.lines()? {
+    if let [_, captured] = rx"^(a+)$".captures(line) {
+      print $captured
+    }
+  }
+}
+print f"{extract("aa")}:{extract("b")}"
+selected_lines(Path(args[0]))
+selected_lines(Path(args[1]))
+"""
+  script.write(source)
+  input.write("aa\nb\na\n")
+  empty.write("")
+  let expected_stdout = "aa:miss\naa\na\n"
+  var normal: List[RegexObservationEvent] = []
+
+  for forced in [false, true] {
+    let trace = fp"{root}/trace-{forced}.jsonl"
+    let report = fp"{root}/profile-{forced}.json"
+    let stdout = fp"{root}/stdout-{forced}"
+    let stderr = fp"{root}/stderr-{forced}"
+    var environment: Map[Str, Bytes] = {HOME: root.bytes(), XSH_PREPARED_CACHE: b"off"}
+    if forced { environment["XSH_INTERNAL_TEST_FORCE_FRAMES"] = b"1" }
+    for arguments in [
+      ["trace", "--raw", "--trace-format", "jsonl", "--trace-file", trace.display()],
+      ["profile", "--quiet", "--json", report.display()],
+    ] {
+      let plan = process.command_argv(
+        tool,
+        [tool, @arguments, script, input, empty],
+        cwd: root,
+        stdout:,
+        stderr:,
+        env_clear: true,
+        env: environment,
+      )
+      let status = process.run(plan)?
+      assert status.exited_with(0), stderr.read_text()?
+      assert stderr.read_text()? == ""
+      assert stdout.read_text()? == expected_stdout
+    }
+
+    let events = [json.decode(line)?.require(RegexObservationEvent)? for line in trace.read_lines()?]
+    for event in events {
+      assert event.start_time_us >= 0 and (event.duration_us ?? 0) >= 0
+    }
+
+    # Keep every trace field except absolute timestamps and elapsed durations,
+    # which differ between runs. A non-null duration remains non-null.
+    let stable: List[RegexObservationEvent] = [
+      {
+        kind: event.kind,
+        name: event.name,
+        api_id: event.api_id,
+        event_id: event.event_id,
+        parent_event_id: event.parent_event_id,
+        depth: event.depth,
+        source_span: event.source_span,
+        definition_span: event.definition_span,
+        payload: event.payload,
+        start_time_us: 0,
+        duration_us: if event.duration_us == null { null } else { 0 },
+      }
+      for event in events
+    ]
+    let captures = [event for event in events if event.name == "Regex.captures"]
+    assert captures.len() == 10, trace.read_text()?
+    for index in range(5) {
+      let call = captures[2 * index]
+      let result = captures[2 * index + 1]
+      let parent = events[(call.parent_event_id ?? 0) - 1]
+      assert call.kind == "method.call" and result.kind == "method.result"
+      assert call.api_id == "method.Regex.captures" and result.api_id == call.api_id
+      assert result.parent_event_id == call.event_id and result.depth == call.depth
+      assert parent.name == (if index < 2 { "extract" } else { "selected_lines" })
+      let start = call.source_span?.start_offset ?? 0
+      let end = call.source_span?.end_offset ?? 0
+      let expected = if index < 2 { r"""rx"^(a+)$".captures(text)""" } else { r"""rx"^(a+)$".captures(line)""" }
+      assert source[start..end] == expected and result.source_span == call.source_span
+    }
+
+    let profile = json.read(report)?.require(RegexObservationProfile)?
+    assert profile.complete
+    let counts = [site.calls for site in profile.sites if site.kind == "method" and site.name == "captures"]
+    assert counts == [2, 3], report.read_text()?
+    var observed_edges = 0
+    for edge in profile.edges {
+      let caller = profile.sites[edge.caller]
+      let callee = profile.sites[edge.callee]
+      if callee.kind == "method" and callee.name == "captures" {
+        observed_edges += edge.calls
+        let start = callee.call_site_span?.start ?? 0
+        let end = callee.call_site_span?.end ?? 0
+        if caller.name == "extract" {
+          assert source[start..end] == r"""rx"^(a+)$".captures(text)""" and edge.calls == 1
+        } else {
+          assert caller.name == "selected_lines" and edge.calls == 3
+          assert source[start..end] == r"""rx"^(a+)$".captures(line)"""
+        }
+      }
+    }
+    assert observed_edges == 5, report.read_text()?
+    if forced {
+      assert normal.len() == stable.len(), "trace event count"
+      for index in range(stable.len()) {
+        assert normal[index] == stable[index], f"stable trace event {index + 1}"
+      }
+    } else {
+      normal = stable
+    }
+  }
+}

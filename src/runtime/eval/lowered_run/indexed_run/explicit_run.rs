@@ -14987,7 +14987,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             _ => return Ok(false),
         };
         let mut locs = regex.capture_locations();
-        let matched = regex.captures_read(&mut locs, &text).is_some() && locs.len() == plan.pattern_slots.len();
+        let mut captures = || regex.captures_read(&mut locs, &text).is_some() && locs.len() == plan.pattern_slots.len();
+        let matched = if self.evaluator.trace_enabled || self.evaluator.profile.is_some() {
+            self.evaluator.observe_fast_regex_captures(plan.method_span, captures)
+        } else {
+            captures()
+        };
         if self.evaluator.coverage.is_some() {
             // The ordinary route also records the match synthesized for the
             // pattern condition, including its wildcard miss arm.
@@ -15076,26 +15081,30 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let expected_groups = plan.pattern_slots.len();
         let mut ranges: [Option<(usize, usize)>; 16] = [None; 16];
         loop {
-            let step = match self.calls[index].work.last() {
-                Some(FrameWork::ForStream(state)) => state.stream.scan_lines_matching(
-                    span,
-                    1024,
-                    &mut |line| {
-                        if regex.captures_read(&mut locs, line).is_some()
-                            && locs.len() == expected_groups
-                        {
-                            for (i, slot) in plan.pattern_slots.iter().enumerate() {
-                                if slot.is_some() {
-                                    ranges[i] = locs.get(i);
-                                }
-                            }
-                            true
-                        } else {
-                            false
+            let mut captures = |line: &str| {
+                if regex.captures_read(&mut locs, line).is_some()
+                    && locs.len() == expected_groups
+                {
+                    for (i, slot) in plan.pattern_slots.iter().enumerate() {
+                        if slot.is_some() {
+                            ranges[i] = locs.get(i);
                         }
-                    },
-                ),
-                _ => unreachable!("stream loop work is on top"),
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            let evaluator = &mut *self.evaluator;
+            let Some(FrameWork::ForStream(state)) = self.calls[index].work.last() else {
+                unreachable!("stream loop work is on top");
+            };
+            let step = if evaluator.trace_enabled || evaluator.profile.is_some() {
+                state.stream.scan_lines_matching(span, 1024, &mut |line| {
+                    evaluator.observe_fast_regex_captures(plan.method_span, || captures(line))
+                })
+            } else {
+                state.stream.scan_lines_matching(span, 1024, &mut captures)
             };
             let Some(result) = step else {
                 return Ok(None);

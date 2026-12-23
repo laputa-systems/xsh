@@ -1305,6 +1305,55 @@ test nested_empty_list_does_not_supply_a_contract_for_an_unproved_field { |ctx|
   }
 }
 
+test top_level_empty_list_sibling_preserves_the_typed_list { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""let row = {inert: [[]], typed: [1]}
+print f"{row.typed.len()}"
+if true {
+  let row = {inert: [], typed: ["inner", "second"]}
+  print f"{row.typed.join(",")}"
+}
+if true { print f"{row.typed.len()}" }
+let last = {typed: ["shadowed"], ...{typed: [1, 2, 3]}, inert: []}
+print f"{last.typed.len()}"
+var changed = {inert: [], typed: [1]}
+changed = {inert: [], typed: [1, 2]}
+print f"{changed.typed.len()}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "1\ninner,second\n1\n3\n2\n", output.stdout
+  assert output.stderr == "", output.stderr
+}
+
+test top_level_empty_list_sibling_preserves_diagnostics { |ctx|
+  for item in [
+    {
+      source: r"""let row = {inert: [], typed: [1]}
+print f"{row.inert.len()}"
+""",
+      code: "check.local-inference",
+    },
+    {
+      source: r"""let row = {typed: [1], ...{typed: ["new"]}, inert: []}
+let _: List[Int] = row.typed
+""",
+      code: "check.type-mismatch",
+    },
+    {
+      source: r"""let row = {inert: [], typed: [1]}
+row = {inert: [], typed: [1, 2]}
+""",
+      code: "check.assign-let",
+    },
+  ] {
+    let output = test.expect(ctx, item.source, status: 2)?
+    assert item.code in output.stderr, output.stderr
+    assert ! ("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
 test literal_empty_list_queries_keep_specific_errors { |ctx|
   for item in [
     {source: r"""if true { [].len(); print "unused" }
@@ -1318,4 +1367,42 @@ test literal_empty_list_queries_keep_specific_errors { |ctx|
     assert item.code in output.stderr, output.stderr
     assert !("check.local-inference" in output.stderr), output.stderr
   }
+}
+
+
+test script_loop_items_name_the_missing_empty_list_type { |ctx|
+  for source in [
+    r"""for row in [[]] { print f"{row.len()}" }
+""",
+    r"""for row in [[], []] { let alias = row; print f"{alias.is_empty()}" }
+""",
+    r"""if true { for row in [[]] { print f"{row.join(",")}" } }
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "no unique concrete type is established for this initializer" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert ! ("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
+test script_loop_items_preserve_typed_shadowed_and_inert_values { |ctx|
+  let output = test.expect(ctx, r"""let typed: List[List[Int]] = [[], [1]]
+for row in typed { print f"{row.len()}" }
+for row in [[]] { let _ = row; print "inert" }
+for row in [[]] { let row = [1, 2, 3]; print f"{row.len()}" }
+for row in [] { print "unreachable" }
+if true {
+  let inferred = [[], [1]]
+  print f"{inferred[0].len()}:{inferred[1].len()}"
+}
+""", status: 0)?
+  assert output.stdout == "0\n1\ninert\n3\n0:1\n", output.stdout
+  assert output.stderr == ""
+
+  let invalid = test.expect(ctx, r"""for row in [[]] { print f"{row.join(13)}" }
+""", status: 2)?
+  assert "check.type-mismatch" in invalid.stderr, invalid.stderr
+  assert ! ("check.local-inference" in invalid.stderr), invalid.stderr
 }

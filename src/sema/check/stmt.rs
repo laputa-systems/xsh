@@ -4524,6 +4524,7 @@ impl Checker {
         self.push_scope();
         let item_origin = self.stream_iteration_origin(arena, iter, &iter_ty);
         self.define_binding_target_arena(arena, target, &item_ty, false, span, &item_origin);
+        self.record_script_empty_list_iteration(arena, target, iter, &item_ty);
         self.enter_stream_loop(arena, block, super::stream_origins::StreamLoopKind::For(iter));
         self.boundary.loop_depth += 1;
         self.check_block_arena(arena, source, block);

@@ -26,6 +26,19 @@ test test_template_fields_and_dot {
   assert template.render("{{.a}}{{.b}}", typed)? == "12"
 }
 
+test test_template_integer_literals_keep_the_complete_signed_range {
+  let integers = "{{-9223372036854775808}} {{-9223372036854775807}} {{0}} {{-0}} {{9223372036854775807}}"
+  assert template.render(integers, {})? == "-9223372036854775808 -9223372036854775807 0 0 9223372036854775807"
+  assert template.render("{{eq -0 0}} {{- 4}}", {})? == "true4"
+  for invalid in ["-9223372036854775809", "9223372036854775808", "-00", "01"] {
+    let source = "{{" + invalid + "}}"
+    assert render_outcome(template.render(source, {})) == f"template:1:3: invalid number `{invalid}`"
+  }
+  for invalid in ["{{+1}}", "{{1_0}}", "{{0x10}}", "{{-  -}}"] {
+    test.error_kind(template.render(invalid, {}), "template-syntax")
+  }
+}
+
 test test_template_if_truthiness_and_else_chains {
   let no_items: List[Any] = []
   let falsy = {f: false, n: null, zero: 0, real: 0.0, text: "", list: no_items, map: {}}

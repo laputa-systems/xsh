@@ -380,6 +380,62 @@ let result = not_pulled(refused)
   assert "compact.indexed-build" not in invalid.stderr, invalid.stderr
 }
 
+test test_inferred_zero_take_keeps_narrow_capture_without_pulling { |ctx|
+  let prelude = INFERRED_STREAM_ERRORS + r"""
+proc no_pull(source) -> Result[Int, Narrow] {
+  try { source |> take(0) |> count() }
+}
+proc no_pull_named(source) -> Result[Int, Narrow] {
+  try { source |> take(count: 0) |> count() }
+}
+"""
+  let accepted = test.expect(ctx, prelude + r"""
+assert no_pull([1, 2]) == Ok(0)
+let wrapped: Result[List[Int], Narrow] = Ok([1, 2])
+assert no_pull(wrapped) == Ok(0)
+assert no_pull_named(bad_input()) == Ok(0)
+assert no_pull_named(steady_input()) == Ok(0)
+print "accepted"
+""", status: 0)?
+  assert accepted.stdout == "accepted\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
+
+  let refused = test.expect(ctx, prelude + r"""
+let refused: Result[List[Int], OtherInput] = Err(OtherInput.Unreadable("input refused"))
+let _ = no_pull(refused)
+""", status: 3, stderr: ["input refused"])?
+  assert refused.stdout == ""
+}
+
+test test_inferred_take_checks_and_evaluates_nonliteral_counts { |ctx|
+  let accepted = test.expect(ctx, INFERRED_STREAM_ERRORS + r"""
+proc limit(value: Int) [io] -> Int {
+  print "count evaluated"
+  value
+}
+proc take_two(source) -> Result[Int, Error] {
+  try { source |> take(2) |> count() }
+}
+proc dynamic_take(source, value: Int) [io] -> Result[Int, Error] {
+  try { source |> take(limit(value)) |> count() }
+}
+assert take_two([1, 2, 3]) == Ok(2)
+assert take_two(bad_input()) is Err(OtherInput.Unreadable)
+assert dynamic_take(bad_input(), 0) == Ok(0)
+assert dynamic_take(bad_input(), 2) is Err(OtherInput.Unreadable)
+""", status: 0)?
+  assert accepted.stdout == "count evaluated\ncount evaluated\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
+
+  let refused = test.expect(ctx, r"""
+proc invalid_take(source) -> Result[Int, Error] {
+  try { source |> take("zero") |> count() }
+}
+let _ = invalid_take([1])
+""", status: 2, stderr: ["check.type-mismatch", "expected Int, found Str"])?
+  assert "compact.indexed-build" not in refused.stderr, refused.stderr
+}
+
 test test_try_captures_only_latent_errors_admitted_by_an_inferred_head { |ctx|
   let narrow = r"""
 error Narrow = Late
@@ -418,4 +474,106 @@ match failed {
 """, status: 0)?
   assert broad.stdout == "original input failure\n", broad.stdout
   assert broad.stderr == "", broad.stderr
+}
+
+test test_optional_result_constructor_retains_checked_any_list_context { |ctx|
+  let if_form = r"""
+proc note(value: Int) [io] -> Int { print "seen"; value }
+proc optional_list(flag: Bool) [io] -> Result[List[Any]]? {
+  if flag { Ok([note(7)]) } else { null }
+}
+"""
+  let match_form = r"""
+proc optional_list(flag: Bool) -> Result[List[Any]]? {
+  match flag { true => Ok([11]), false => null }
+}
+"""
+  let return_form = r"""
+proc optional_list(flag: Bool) -> Result[List[Any]]? {
+  if flag { return Ok([13]) }
+  return null
+}
+"""
+  let exercise = r"""
+let value = optional_list(true)
+let result: Result[List[Any]] = value ?? Ok([])
+print ${result?.len()}
+let missing = optional_list(false)
+print ${missing == null}
+"""
+  for fixture in [
+    {definition: if_form, stdout: "seen\n1\ntrue\n"},
+    {definition: match_form, stdout: "1\ntrue\n"},
+    {definition: return_form, stdout: "1\ntrue\n"},
+  ] {
+    let accepted = test.expect(ctx, fixture.definition + exercise, status: 0)?
+    assert accepted.stdout == fixture.stdout, accepted.stdout
+    assert accepted.stderr == "", accepted.stderr
+  }
+}
+
+test test_optional_result_constructor_preserves_other_payload_contracts { |ctx|
+  let typed = test.expect(
+    ctx,
+    r"""
+proc typed(flag: Bool) -> Result[List[Int]]? {
+  if flag { Ok([7]) } else { null }
+}
+print ${typed(false) == null}
+""",
+    status: 0,
+    stdout: ["true\n"],
+  )?
+  assert typed.stderr == "", typed.stderr
+
+  let pretyped = test.expect(
+    ctx,
+    r"""
+proc pretyped(flag: Bool) -> Result[List[Any]]? {
+  if flag { let items: List[Any] = [8]; Ok(items) } else { null }
+}
+let value = pretyped(true)
+let result: Result[List[Any]] = value ?? Ok([])
+print ${result?.len()}
+print ${pretyped(false) == null}
+""",
+    status: 0,
+    stdout: ["1\ntrue\n"],
+  )?
+  assert pretyped.stderr == "", pretyped.stderr
+
+  let required = test.expect(
+    ctx,
+    r"""
+proc required() -> Result[List[Any]] { Ok([9]) }
+print ${required()?.len()}
+""",
+    status: 0,
+    stdout: ["1\n"],
+  )?
+  assert required.stderr == "", required.stderr
+
+  let scalar = test.expect(
+    ctx,
+    r"""
+proc scalar(flag: Bool) -> Result[Any]? {
+  if flag { Ok(11) } else { null }
+}
+print ${scalar(false) == null}
+""",
+    status: 0,
+    stdout: ["true\n"],
+  )?
+  assert scalar.stderr == "", scalar.stderr
+
+  let refused = test.expect(
+    ctx,
+    r"""
+proc wrong() -> Result[List[Any]] { Ok("wrong") }
+let _ = wrong()
+""",
+    status: 2,
+    stderr: ["check.type-mismatch"],
+  )?
+  assert "compact.indexed-build" not in refused.stderr, refused.stderr
 }

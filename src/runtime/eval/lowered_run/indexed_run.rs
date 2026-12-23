@@ -1532,19 +1532,42 @@ impl Evaluator {
         span: Span,
         call_plan: Option<&crate::runtime::eval::call_plan::ModuleCallPlan>,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
-        let cli_descriptor = call_plan.and_then(ModuleCallPlan::cli_descriptor);
+        let mut result = if op == RuntimeOp::ProcessKill && matches!(values.len(), 1 | 2) {
+            let (value, queued_self_hook) = self.observe_indexed_module_call(op, span, |evaluator| {
+                evaluator.eval_lowered_process_kill_values(values, span)
+            })?;
+            if queued_self_hook {
+                // A signal sent to this script's armed hook was recorded
+                // synchronously. Finish observing the send, then service it
+                // before a later operand can fail in the same expression.
+                self.service_pending_signal(span)?;
+                self.shutdown_abort(span)?;
+            }
+            ControlFlow::Continue(value)
+        } else {
+            let cli_descriptor = call_plan.and_then(ModuleCallPlan::cli_descriptor);
+            self.observe_indexed_module_call(op, span, |evaluator| {
+                evaluator.eval_lowered_module_call_values(op, values, span, cli_descriptor)
+            })?
+        };
+        self.register_returned_lowered_streams(&mut result, span)?;
+        Ok(result)
+    }
+
+    fn observe_indexed_module_call<T>(
+        &mut self,
+        op: RuntimeOp,
+        span: Span,
+        invoke: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
         if self.profile.is_some() && !self.trace_enabled && op != RuntimeOp::ModuleLoad {
             self.profile_enter(crate::runtime::eval::SiteKind::NativeOperation(op), None, Some(span));
-            let result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor);
+            let result = invoke(self);
             self.profile_exit();
-            let mut result = result?;
-            self.register_returned_lowered_streams(&mut result, span)?;
-            return Ok(result);
+            return result;
         }
         if !self.trace_enabled {
-            let mut result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor)?;
-            self.register_returned_lowered_streams(&mut result, span)?;
-            return Ok(result);
+            return invoke(self);
         }
         let trace_name = crate::modules::signature::api_spec()
             .op_trace_name(op)
@@ -1562,7 +1585,7 @@ impl Evaluator {
             trace_name.as_deref(),
             TracePayload::None,
         );
-        let result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor);
+        let result = invoke(self);
         self.trace_exit(
             if rooted {
                 TraceKind::MethodResult
@@ -1573,9 +1596,7 @@ impl Evaluator {
             trace_name.as_deref(),
             TracePayload::None,
         );
-        let mut result = result?;
-        self.register_returned_lowered_streams(&mut result, span)?;
-        Ok(result)
+        result
     }
 
     fn eval_indexed_value_operation(

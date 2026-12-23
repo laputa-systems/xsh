@@ -3969,10 +3969,10 @@ pub struct Evaluator {
     lowered_slot_pool: Vec<Vec<LoweredValue>>,
     tag_variants: FxHashMap<Name, usize>,
     error_families: FxHashMap<Name, RuntimeErrorFamily>,
-    module_value_cache: Arc<FxHashMap<String, lowered_run::CachedModule>>,
+    module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
-    active_modules: Vec<String>,
+    active_modules: Vec<OsString>,
     /// Extra `use` search roots for modules loaded by `module.load`, so a
     /// loaded module resolves imports like the program that loads it.
     module_roots: Arc<[PathBuf]>,
@@ -4396,10 +4396,10 @@ struct LoweredSharedState {
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
     tag_variants: FxHashMap<Name, usize>,
     error_families: FxHashMap<Name, RuntimeErrorFamily>,
-    module_value_cache: Arc<FxHashMap<String, lowered_run::CachedModule>>,
+    module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
-    active_modules: Vec<String>,
+    active_modules: Vec<OsString>,
     module_roots: Arc<[PathBuf]>,
     cwd: PathBuf,
     env: RuntimeEnv,
@@ -5464,7 +5464,7 @@ impl Evaluator {
 
     #[cold]
     fn shutdown_abort_error(&self, span: Span) -> RuntimeError {
-        RuntimeError::abort(
+        RuntimeError::shutdown_abort(
             self.signal_state.shutdown_status.unwrap_or(3),
             self.signal_state.shutdown_force,
         )
@@ -6234,6 +6234,9 @@ impl Evaluator {
     }
 
     pub(super) fn report_cleanup_error(&mut self, error: &RuntimeError, fallback: Span) {
+        if self.signal_state.escalated_traced && error.abort.is_some_and(|signal| signal.shutdown) {
+            return;
+        }
         let contextual =
             self.cleanup_error_contexts
                 .iter()
