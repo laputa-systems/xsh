@@ -7033,7 +7033,25 @@ impl<'a> ProducerProof<'a> {
                         self.expression(owner, key.raw() as usize, Arc::new((**key_type).clone()), false);
                         self.expression(owner, value.raw() as usize, Arc::new((**value_type).clone()), false);
                     } else {
-                        self.expression(owner, value.raw() as usize, Arc::clone(&expected), false);
+                        let value = value.raw() as usize;
+                        // A fresh map copies entries, not the source's whole map contract.
+                        let source = if matches!(expected.as_ref(), Type::Map(_, _))
+                            && let Some(actual) = self.need_context(&decoder, value)?
+                            && let Type::Map(actual_key, actual_value) = actual.as_ref()
+                            && !actual.matches_expected(&expected)
+                        {
+                            // Spreading does not convert keys or validate copied values.
+                            if actual_key != key_type
+                                || !decoder.checked_type_fits(actual_value, value_type)
+                                || !super::initializer_type_matches_annotation(actual_value, value_type, &mut self.budget, 0)?
+                            {
+                                return Err(IrVerifyError::new("ground map spread has incompatible entries"));
+                            }
+                            actual
+                        } else {
+                            Arc::clone(&expected)
+                        };
+                        self.expression(owner, value, source, false);
                     }
                 }
                 Ok(())
