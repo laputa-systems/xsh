@@ -1453,12 +1453,10 @@ impl Checker {
                 }
             }
         };
-        self.error_with_note(
-            span,
-            &message,
-            DiagnosticCode::CheckMatchValueExhaustive,
-            note.as_deref(),
-        );
+        match note {
+            Some(note) => self.error_with_note(span, &message, DiagnosticCode::CheckMatchValueExhaustive, note),
+            None => self.error(span, &message, DiagnosticCode::CheckMatchValueExhaustive),
+        }
     }
 }
 
