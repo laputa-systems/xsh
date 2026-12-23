@@ -11,15 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-592 · P2 · The signal-storm oracle conflates cleanup registration with readiness
-
-- **Area:** CI reliability · signal lifecycle
-- **Where:** `tests/runtime/signal_storm.rs` (`run_seed`, `check_cleanup_sequence`, `SpawnSetup`)
-- **Problem:** [ARM64 Rust shard 158225817643](https://github.com/laputa-systems/xsh/actions/runs/51222404810/job/158225817643) of #1187's merge tree 6290dfe recorded seed 70, a single TERM during `SpawnSetup`, status 3, readiness absent, and just `outer`. The oracle checks a prefix of the fully registered `[outer-err,outer]` sequence even before readiness, when only `defer outer` may have registered. On checksum-verified local x86-64 XSH, real INT/TERM after explicit startup gates before, between, and after the two registrations give exactly `[]`, `[outer]`, and `[outer-err,outer]` respectively, all before readiness. The historical registration phase is unobserved; this does not establish a runtime cleanup bug.
-- **Recommendation:** Gate randomized fixture signals on an explicit acknowledgement after both registrations but before scenario operations; start each first delay from the observed gate and any escalation delay from the actual first send; preserve timing variation and the existing strict order, timeout, bystander, and no-orphan checks. Exercise the earlier phases separately with bounded, owned-process handshakes, including a post-registration/pre-readiness control that rejects a missing `outer-err`. Never accept an arbitrary suffix merely because readiness is absent. Qualify on the native ARM64 verification build that observed the failure.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-585 · P3 · tee rejects raw-byte output filenames
 
 - **Area:** Core applets · GNU compatibility
@@ -202,33 +193,6 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-576 · P2 · `test.mock` does not reach `par-map` workers, so a mocked call goes to the real host
-
-- **Area:** Testing, effects
-- **Where:** `src/runtime/eval.rs`, the evaluator built from shared state for a worker (`test_mocks: FxHashMap::default()`, `test_calls: Vec::new()`)
-- **Problem:** A native test that mocks `net.request` and runs the call inside `par-map(jobs: 2)` over two items performs the real request. The worker starts with an empty mock table, and an operation without mocks reaches the host. With `jobs: 1` the mock is used. A test meant to be offline can therefore write to a real service, and `test.calls` misses the call. Reproduced on release e9147045 and master ef855dfc3 with a mock whose matcher is `{}` and a request without `method`: the worker fails with the host's `missing \`method\`` instead of the mocked error.
-- **Recommendation:** Share one mock table and call log, with their `times` counts, between a test and the workers it starts, `spawn` included. Until then fail closed: a worker of a test that has mocks refuses the mockable operations. Test `par-map` with two or more jobs and items, and `spawn`.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-577 · P2 · A signal hook's exit status is lost while a byte pipeline runs
-
-- **Area:** Runtime, signals
-- **Where:** `run_pipeline_inherit_with_policy` in `src/runtime/process.rs` and its caller in `src/runtime/eval.rs`, against the single-command path
-- **Problem:** `on INT [process] { exit 9 }` followed by `run sh -c r"kill -INT $PPID; wait" | run cat` exits 3 with `canceled`. The same script without `| run cat` exits 9. QUIT behaves the same. Seen on release 88bad0d5 and master cfd1eb9e8, macOS arm64.
-- **Recommendation:** Give the pipeline wait the outcome handling of the single command. Test both forms with INT and QUIT.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-581 · P2 · Successful timed-out stream reaper handoff reports a false cleanup error
-
-- **Area:** Process streams
-- **Where:** `src/runtime/process.rs` (`reap_timeout_child`, `reap_canceled_stream`, `CANCELLATION_GRACE`)
-- **Problem:** The primary error remains Timeout, but a successful bounded background reap handoff attaches a synthetic IO cleanup error. The deterministic hook passed on [exact hosted source](https://github.com/laputa-systems/xsh/actions/runs/51217788989/job/158204482700), with byte-identical current process.rs.
-- **Recommendation:** Preserve the original Timeout and include status only when observed; a successful handoff is not a cleanup failure. Preserve actual cleanup causes, bounded grace and eventual owned reaping. Candidate [#1195](https://github.com/laputa-systems/xsh/pull/1195).
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
 
 - **Area:** IR verifier
@@ -265,12 +229,12 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-575 · P2 · A host operation that is missing from the effect table counts as free of effects
+### XSH-575 · P2 · A test without declared effects reads as free of them, and top-level bindings are not counted
 
 - **Area:** Effects
-- **Where:** `module_call_effects` in `src/syntax/effects.rs`, which answers an empty list for a call without a row
-- **Problem:** Tests declared with an empty effect list pass `xsht check` while they read the CPU count (`cpu.count()`), the working directory (`path.absolute()`; only `path.resolve` has a row) or start a process (`test.run_script`). A top-level `let x = time.now()` that a test reads is not counted either. A test without an effect list is not limited at all, by design, but it reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
-- **Recommendation:** Fail closed: every host operation in the registry names its effects or is listed as having none, checked by a test over the registry. Add the missing rows and count effects of top-level bindings a body reads. Branch `fix/effect-rows` has the test and the rows, but keeps them beside the table: they belong in `formal/Xsh/Effects/ApiClassification.lean`, which generates it. The rows also make callers of `cpu.count()` and `path.absolute()` that list their effects fail `xsht check` (Laputa's `planner_jobs` is `pure`), so fix the consumers first; an older XSH accepts the extra effect.
+- **Where:** effect inference for a body that reads a top-level binding; the `test` declaration
+- **Problem:** Every host operation in the registry now has a row in `formal/Xsh/Effects/ApiClassification.lean`, and one without a row is refused. A top-level `let x = time.now()` that a test reads is still not counted. A test without an effect list is not limited at all, by design, but it reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
+- **Recommendation:** Count the effects of the top-level bindings a body reads, and have the checker say when a test has no declared limit.
 - **Fix with:** root-cause
 - **Effort:** M
 
@@ -418,12 +382,12 @@ if true {
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-522 · P2 · Managed cancellation and escalation can miss regrouped children
+### XSH-522 · P2 · Cancelling a pipeline, a stream or a timed capture can miss a regrouped child
 
 - **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
-- **Problem:** Managed cancellation and ordinary escalation signal only the process group, so a regrouped child can stay alive and delay cleanup indefinitely. This precedes XSH-256 and is unproven in a live run.
-- **Recommendation:** Test regrouped children for both cancellation paths. Signal the verified direct child as well and bound synchronous cleanup without losing the wait.
+- **Where:** `src/runtime/process.rs`, the cancellation targets of pipelines, streams and timed captures
+- **Problem:** Managed and foreground single commands now follow a verified direct child that leaves its process group ([#1186](https://github.com/laputa-systems/xsh/pull/1186)). Pipelines, streams and timed captures still signal only the group, so a regrouped child can stay alive and delay cleanup.
+- **Recommendation:** Give the three forms the same verified direct-child target and a bounded synchronous cleanup, with a live test for each.
 - **Fix with:** root-cause
 - **Effort:** M
 

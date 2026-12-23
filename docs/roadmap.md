@@ -17,11 +17,12 @@ effect handlers, generational references and a query-based compiler. Approved, i
    user CPU and from 4.32 to 2.53 GB. XSH-572 and XSH-574 hold the rest. A query engine is not
    justified. Reusing the results of tests without host
    effects is dropped: in Stuff, 574 such tests take 24.5 of 3,646 seconds of test time (0.7%). The
-   profile found host operations that the effect table does not know: XSH-575.
+   profile found host operations missing from the effect table. Each now has a row or is refused;
+   XSH-575 holds the rest.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
    rewriting real Stuff tests with them saved too little.
 
-The same work found XSH-569 to XSH-571 and XSH-576.
+The same work found XSH-569 to XSH-571, all fixed since, and a mock table that did not reach workers.
 
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
