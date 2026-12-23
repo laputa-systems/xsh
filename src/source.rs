@@ -123,6 +123,7 @@ impl std::error::Error for SourceLoadError {}
 pub struct SourceFile {
     id: SourceId,
     contents: Arc<SourceContents>,
+    origin: Option<Arc<std::path::PathBuf>>,
 }
 
 #[derive(Debug)]
@@ -150,6 +151,7 @@ impl SourceFile {
     pub fn new(id: SourceId, name: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             id,
+            origin: None,
             contents: Arc::new(SourceContents { name: name.into(), text: text.into(), line_starts: OnceLock::new() }),
         }
     }
@@ -164,6 +166,11 @@ impl SourceFile {
 
     pub fn id(&self) -> SourceId {
         self.id
+    }
+
+    /// Physical file supplying this source, not its diagnostic display name.
+    pub fn origin(&self) -> Option<&std::path::Path> {
+        self.origin.as_deref().map(std::path::PathBuf::as_path)
     }
 
     pub fn name(&self) -> &str {
@@ -328,6 +335,13 @@ impl SourceMap {
         let file = SourceFile::from_utf8(id, resolved, bytes)?;
         self.insert(file);
         Ok(id)
+    }
+
+    /// Record a native path only at a filesystem source-loading boundary.
+    pub(crate) fn record_origin(&mut self, id: SourceId, canonical: std::path::PathBuf) {
+        debug_assert!(canonical.is_absolute());
+        let index = self.files.binary_search_by_key(&id, SourceFile::id).expect("loaded source");
+        Arc::make_mut(&mut self.files)[index].origin = Some(Arc::new(canonical));
     }
 
     /// The files of this map named by `ids`, keeping their ids.

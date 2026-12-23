@@ -198,6 +198,14 @@ enum StatementMatchCursor {
     },
 }
 
+enum MatchExprCursor {
+    Linear(MatchExprPosition),
+    Indexed {
+        plan: Arc<IndexedStatementMatch>,
+        offset: usize,
+    },
+}
+
 #[derive(Clone, Copy)]
 enum CallArgumentMode {
     Single,
@@ -1258,7 +1266,7 @@ struct CallArgumentsState {
 
 struct MatchExprGuardState {
         instruction: u32,
-        arms: MatchExprPosition,
+        arms: MatchExprCursor,
         value: LoweredValue,
         body: u32,
         span: Span,
@@ -1417,7 +1425,7 @@ struct ExprPatternIfState {
 
 struct MatchExprValueState {
         instruction: u32,
-        arms: MatchExprPosition,
+        arms: MatchExprCursor,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -7225,7 +7233,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut arms,
                 span: value_span,
             } => {
-                let plan = self.calls[index].execution.indexed_statement_match(instruction, arms.len());
+                let plan = self.calls[index].execution.indexed_match(instruction, arms.len());
                 let position = match plan {
                     Some(plan) => StatementMatchCursor::Indexed { plan, offset: 0 },
                     None => {
@@ -8538,13 +8546,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 )?;
             }
             ExprViewKind::MatchExpr => {
-                let (value, arms, value_span) = decode_match_expr(
-                    execution,
-                    tag,
-                    payload,
-                    span,
-                )?;
-                let arms_position = arms.position();
+                let ExprView::MatchExpr { value, mut arms, span: value_span } =
+                    ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("match-expression tag has a matching borrowed expression view")
+                };
+                let value = value.raw();
+                let arms_position = match execution.indexed_match(instruction, arms.len()) {
+                    Some(plan) => MatchExprCursor::Indexed { plan, offset: 0 },
+                    None => {
+                        arms.preflight().map_err(|error| indexed_error(error, value_span))?;
+                        MatchExprCursor::Linear(arms.position())
+                    }
+                };
                 if self.evaluator.pending_value_block_flow.is_none() {
                     match self.eval_inline_expr(index, value, value_span, 4)? {
                         InlineOperand::Value(matched_value) => {
@@ -14392,21 +14406,29 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         instruction: u32,
-        mut arms: MatchExprPosition,
+        mut arms: MatchExprCursor,
         value: LoweredValue,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         loop {
-            let Some(((pattern, guard, body), position)) = match_expr_arm_at(
-                &self.calls[index].execution,
-                instruction,
-                arms,
-                span,
-            )? else {
+            let arm = match &mut arms {
+                MatchExprCursor::Linear(position) => {
+                    let arm = match_expr_arm_at(&self.calls[index].execution, instruction, *position, span)?;
+                    arm.map(|(arm, next)| {
+                        *position = next;
+                        arm
+                    })
+                }
+                MatchExprCursor::Indexed { plan, offset } => {
+                    let arm = plan.arm_at(&value, *offset);
+                    *offset += 1;
+                    arm.map(|arm| (arm.pattern, arm.guard, arm.body))
+                }
+            };
+            let Some((pattern, guard, body)) = arm else {
                 return Err(lowered_match_no_arm(span));
             };
-            arms = position;
             let matches = {
                 let call = &mut self.calls[index];
                 Evaluator::indexed_pattern_matches(
@@ -14460,8 +14482,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameContinuation::MatchExprValue(ref state) => {
                     let execution = &self.calls[index].execution;
-                    if let Some(((pattern, None, body), _)) =
-                        match_expr_arm_at(execution, state.instruction, state.arms, state.span)?
+                    if let MatchExprCursor::Linear(arms) = state.arms
+                        && let Some(((pattern, None, body), _)) =
+                            match_expr_arm_at(execution, state.instruction, arms, state.span)?
                     {
                         let (tag, payload) = execution.pattern(pattern).map_err(|error| indexed_error(error, state.span))?;
                         if let PatternView::ResultOk { slot, unit_only } =

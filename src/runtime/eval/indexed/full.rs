@@ -519,6 +519,9 @@ struct TemporarySlotWriters {
     /// names the slot, proven or not. It only rules out a second writer of a
     /// structurally initialized slot; it never counts as a writer's proof.
     other: usize,
+    /// The physical `StmtFor` writer, usable only when it is the sole
+    /// counted writer of a statement-local module slot.
+    for_writer: Option<usize>,
     /// The `MatchExpr` or match statement of each `other` write that is an
     /// arm pattern capture, one entry per counted write.
     pattern_matches: Vec<usize>,
@@ -2533,15 +2536,15 @@ impl FullProgram {
         })
     }
 
-    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+    /// The checked declaration contract of a function this program owns,
+    /// built from the verified signature and schema expectations of its
+    /// ground function.
+    pub(in crate::runtime::eval) fn owned_schema_contract(
         &self, target: usize, invocation: &PreparedInvocationBindings,
-        expected: &crate::sema::types::TypedCallable,
-        requirement: &crate::sema::check::CheckedCallableContract,
-    ) -> Result<bool, IrVerifyError> {
+    ) -> Result<Option<crate::sema::check::CheckedCallableContract>, IrVerifyError> {
         self.symbols.with_current(|| {
             use crate::sema::constants::{SchemaComponent, SchemaExpectation};
             let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
-            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
             let parameters = verify_schemes::invocation_parameter_schemas(&self.store, target, &invocation.substitution)?;
             if parameters.len() != signature.ty.sig.params.len() { return Err(IrVerifyError::new("owned callable parameter schema count differs")); }
             let mut context = SchemaExpectation::default();
@@ -2551,9 +2554,21 @@ impl FullProgram {
             if let Some(schema) = verify_schemes::invocation_return_schema(&self.store, target, &invocation.substitution)? {
                 context.insert_child(SchemaComponent::CallableReturn, schema);
             }
-            let Some(actual) = crate::sema::check::CheckedCallableContract::module_requirement(
+            Ok(crate::sema::check::CheckedCallableContract::module_requirement(
                 &signature.ty, &context, Arc::new(self.store.schema_identities.clone()), self.symbols.clone(),
-            ) else { return Ok(false); };
+            ))
+        })
+    }
+
+    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+        expected: &crate::sema::types::TypedCallable,
+        requirement: &crate::sema::check::CheckedCallableContract,
+    ) -> Result<bool, IrVerifyError> {
+        self.symbols.with_current(|| {
+            let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
+            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
+            let Some(actual) = self.owned_schema_contract(target, invocation)? else { return Ok(false); };
             Ok(requirement.module_generalized_by(&actual).unwrap_or(false))
         })
     }
@@ -8450,7 +8465,7 @@ impl<'p> FullExecution<'p> {
         for argument in encoded_arguments {
             arguments.push(verify_schemes::instantiate_bound_type(self.store(), *argument, &invocation.substitution, &mut budget, 0)?);
         }
-        match crate::modules::api_spec().select_method_requirement(method.kind, &receiver, slots, &arguments) {
+        match crate::sema::constraints::select_method_family(method.kind, &receiver, slots, &arguments) {
             crate::modules::signature::MethodFamilySelection::Selected(method) => Ok(Some(method)),
             crate::modules::signature::MethodFamilySelection::Unsupported => Err(IrVerifyError::new("verified method family has no canonical runtime member")),
             crate::modules::signature::MethodFamilySelection::Ambiguous => Err(IrVerifyError::new("verified method family has ambiguous runtime members")),
@@ -12159,6 +12174,11 @@ impl<'a> FullDecoder<'a> {
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
+                    if let Some(writer) = writes.and_then(|writes| writes.for_writer)
+                        && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected)?
+                    {
+                        continue;
+                    }
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
                     })?
@@ -12328,6 +12348,57 @@ impl<'a> FullDecoder<'a> {
             }
             _ => Ok(false),
         }
+    }
+
+    /// A driver's sole root statement may bind a list item for its own loop
+    /// body. The checked driver payload and instruction ownership make that
+    /// body the only part of the owner outside the iterable expression.
+    fn verify_driver_module_for_writer(
+        &self,
+        owner: usize,
+        writer: usize,
+        slot: usize,
+        expected: &Type,
+    ) -> Result<bool, IrVerifyError> {
+        let step = self.store.driver_steps[owner];
+        if step.tag != FullDriverTag::Stmt {
+            return Ok(false);
+        }
+        let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+        let root = payload.raw()? as usize;
+        payload.finish()?;
+        if root != writer {
+            return Ok(false);
+        }
+        let schema::StmtView::For { slot: bound, iter, .. } = self.statement_view(writer)? else {
+            return Err(IrVerifyError::new("temporary module loop writer is not a for statement"));
+        };
+        if bound != slot {
+            return Err(IrVerifyError::new("temporary module loop writer binds another slot"));
+        }
+        let iter = iter.raw();
+        // Direct module contracts are not the typed-callable storage class.
+        // Prove the exact list item from its physical source instead of a
+        // typed-callable writer marker or a contextual expression fact.
+        let iterable = match self.expression_view(iter as usize)? {
+            schema::ExprView::Param(source) => self.checked_slot_type(source)?
+                .map(|id| self.semantic_type(id)).transpose()?,
+            schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
+            _ => return Ok(false),
+        };
+        if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
+            return Ok(false);
+        }
+        // Re-use the structural slot verifier on the actual iterable input:
+        // reading the loop binder here would precede assignment of an item.
+        let mut input = verify_schemes::decoder_for_driver_step(self.store, owner)?;
+        input.unavailable_slot = Some(slot);
+        input.instruction_states = Some(RefCell::new(vec![0; input.instruction_range.len()]));
+        let words = [iter];
+        let mut cursor = FullCursor::new(&words);
+        BuildExprId::verify(&input, &mut cursor)?;
+        cursor.finish()?;
+        Ok(true)
     }
 
     fn module_pattern_subject(&self, instruction: usize) -> Result<usize, IrVerifyError> {
@@ -12556,7 +12627,11 @@ impl<'a> FullDecoder<'a> {
             for slot in written.drain(..) {
                 charge(1)?;
                 if temporaries.contains(&slot) {
-                    writers.entry(slot).or_default().other += 1;
+                    let entry = writers.entry(slot).or_default();
+                    entry.other += 1;
+                    if tag == FullTag::StmtFor {
+                        entry.for_writer = Some(instruction);
+                    }
                 }
             }
             for slot in pattern_written.drain(..) {
@@ -17875,7 +17950,10 @@ impl<'a> FullDecoder<'a> {
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
         self.checked_declared_type_matches_narrowed_fact_with_optional_proof(binding, declared, checked,
-            &mut |binding, payload, charge| self.checked_binding_path_is_narrowed(instruction, binding, payload, charge), charge)
+            &mut |binding, payload, charge| match &self.producer_prefix {
+                Some(prefix) => prefix.optional_path_is_narrowed(self, instruction, binding, payload, charge),
+                None => self.checked_binding_path_is_narrowed(instruction, binding, payload, charge),
+            }, charge)
     }
 
     fn checked_declared_type_matches_narrowed_fact_with_optional_proof(
@@ -18303,7 +18381,8 @@ impl<'a> FullDecoder<'a> {
         match &mut view {
             schema::ExprView::ListPipeline { input, .. } => {
                 operand!(*input);
-                return Err(IrVerifyError::new("checked guard path crosses an unproved pipeline stage prefix"));
+                // Stages interleave per item, so a write in any stage can run before the read in this one.
+                return self.checked_expression_preserves_binding_path(parent, target, charge);
             }
             schema::ExprView::IfExpr { branches, .. } => {
                 for branch in branches {

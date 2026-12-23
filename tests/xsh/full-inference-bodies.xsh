@@ -642,6 +642,42 @@ print $fallback
   assert output.stdout == "none\nsome\nb\nz\n"
 }
 
+test test_full_inference_emptiness_and_length_settle_from_the_container { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""type State = {left: Int, inner: Any}
+proc empty(starts) -> Bool { starts.is_empty() }
+proc count(starts) -> Int { starts.len() }
+let states: List[State] = [{left: 0, inner: 1}]
+assert !empty(states)
+assert count(states) == 1
+let none: List[State] = []
+assert empty(none)
+assert count(none) == 0
+print "states"
+""",
+  )?
+  assert output.success, output.stderr
+  assert output.stdout == "states\n"
+  let maps = test.run_xsh(
+    ctx,
+    r"""type State = {left: Int, inner: Map[Any]}
+proc empty(starts) -> Bool { starts.is_empty() }
+proc count(starts) -> Int { starts.len() }
+proc table_empty(table: Map[Any]) -> Bool { empty(table) }
+proc table_count(table: Map[Any]) -> Int { count(table) }
+let states: List[State] = [{left: 0, inner: {a: 1}}]
+assert !empty(states)
+assert count(states) == 1
+assert !table_empty({a: 1})
+assert table_count({a: 1}) == 1
+print "maps"
+""",
+  )?
+  assert maps.success, maps.stderr
+  assert maps.stdout == "maps\n"
+}
+
 test test_full_inference_optional_method_result_in_a_producer_checked_generic_body { |ctx|
   let output = test.run_xsh(
     ctx,

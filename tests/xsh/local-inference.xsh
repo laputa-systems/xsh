@@ -1027,3 +1027,130 @@ test nested_script_empty_list_preserves_other_method_diagnostics { |ctx|
     assert !("check.local-inference" in output.stderr), output.stderr
   }
 }
+
+test nested_script_empty_list_queries_need_an_initializer_annotation { |ctx|
+  for source in [
+    r"""if true { var values = []; if values.is_empty() { print yes } }
+""",
+    r"""for i in [1] { let values = []; print f"{values.is_empty()}" }
+""",
+    r"""let text = if true { let values = []; values.join() } else { "else" }
+print $text
+""",
+    r"""if true { let values = []; print f"joined:{values.join(",")}" }
+""",
+    r"""if true { let values = []; print f"joined:{values.join(separator: ",")}" }
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "local type needs an annotation" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert !("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
+test nested_script_empty_list_queries_preserve_typed_and_shadowed_uses { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""if true {
+  let unused = []
+  let inert = unused
+  let values = []
+  if true {
+    let values = ["a", "b"]
+    print f"shadow:{values.is_empty()}:{values.join(",")}"
+  }
+  let typed: List[Str] = []
+  let dynamic: List[Any] = []
+  print f"typed:{typed.is_empty()}:{typed.join(separator: ",")}"
+  print f"dynamic:{dynamic.is_empty()}"
+}
+pure collect_text() -> Str {
+  var values = []
+  values += ["a", "b"]
+  f"{values.is_empty()}:{values.join(",")}"
+}
+var root = []
+print f"root:{root.is_empty()}"
+root += ["a"]
+print f"root:{root.is_empty()}"
+print (collect_text())
+""",
+    status: 0,
+  )?
+  assert output.stdout == """shadow:false:a,b
+typed:true:
+dynamic:true
+root:true
+root:false
+false:a,b
+"""
+}
+
+test nested_script_empty_list_queries_preserve_other_diagnostics { |ctx|
+  for item in [
+    {source: r"""if true { var values = []; print f"{values.is_empty(1)}" }
+""", code: "check.arity"},
+    {source: r"""if true { var values = []; values.is_empty(); print unused }
+""", code: "check.bool-statement"},
+    {source: r"""if true { var values = []; print f"{values.join(",", ":")}" }
+""", code: "check.arity"},
+    {source: r"""if true { var values = []; print f"{values.join(13)}" }
+""", code: "check.type-mismatch"},
+    {source: r"""if true { var values = []; print f"{values.join(delimiter: ",")}" }
+""", code: "check.named-arg"},
+    {source: r"""if true { var values = []; values.join(","); print unused }
+""", code: "check.ignored-result"},
+  ] {
+    let output = test.expect(ctx, item.source, status: 2)?
+    assert item.code in output.stderr, output.stderr
+    assert !("check.local-inference" in output.stderr), output.stderr
+  }
+}
+
+test nested_script_empty_list_alias_queries_preserve_initializer_origin { |ctx|
+  for source in [
+    r"""if true { let values = []; let alias = values; print f"{alias.len()}" }
+""",
+    r"""if true { var values = []; let first = values; var second = first; print f"{second.is_empty()}" }
+""",
+    r"""if true { let values = []; if true { let alias = values; print f"{alias.join(",")}" } }
+""",
+    r"""let n = if true { let values = []; let alias = values; alias.len() } else { 1 }
+print $n
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "local type needs an annotation" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert !("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
+test nested_script_empty_list_aliases_preserve_typed_inert_and_shadowed_uses { |ctx|
+  let output = test.expect(ctx, r"""if true {
+  let values = []
+  let inert = values
+  let typed: List[Int] = []
+  let typed_alias = typed
+  print f"typed:{typed_alias.len()}"
+  if true {
+    let values = ["one", "two"]
+    let alias = values
+    print f"shadow:{alias.join(",")}"
+  }
+}
+var global = []
+global += [7]
+if true {
+  let alias = global
+  print f"global:{alias.len()}"
+}
+""", status: 0)?
+  assert output.stdout == """typed:0
+shadow:one,two
+global:1
+"""
+}
