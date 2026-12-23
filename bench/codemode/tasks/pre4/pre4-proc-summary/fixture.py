@@ -55,6 +55,35 @@ PLANS = {
         "dirs": [],
         "links": {},
     },
+    "no-args": {
+        "files": {"101": "Name:\tweb\nUser:\talice\nVmRSS:\t2048 kB\n"},
+        "dirs": [],
+        "links": {},
+        "argv": [],
+        "error": True,
+    },
+    "extra-args": {
+        "files": {"101": "Name:\tweb\nUser:\talice\nVmRSS:\t2048 kB\n"},
+        "dirs": [],
+        "links": {},
+        "argv": ["/work/proc", "/work/extra"],
+        "error": True,
+    },
+    "missing-dir": {
+        "files": {"101": "Name:\tweb\nUser:\talice\nVmRSS:\t2048 kB\n"},
+        "dirs": [],
+        "links": {},
+        "argv": ["/work/missing"],
+        "error": True,
+    },
+    "file-dir": {
+        "files": {"101": "Name:\tweb\nUser:\talice\nVmRSS:\t2048 kB\n"},
+        "dirs": [],
+        "links": {},
+        "argv": ["/work/notdir"],
+        "error": True,
+        "outside": {"notdir": "not a directory\n"},
+    },
 }
 
 
@@ -147,10 +176,23 @@ def setup(variant: str, work: Path) -> Setup:
         (work / "proc" / name).mkdir(parents=True, exist_ok=True)
     for name, target in plan["links"].items():
         symlink(work, f"proc/{name}", target)
-    return Setup(argv=["/work/proc"])
+    for path, content in plan.get("outside", {}).items():
+        write(work, path, content)
+    return Setup(argv=list(plan.get("argv", ["/work/proc"])))
 
 
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
+    plan = PLANS[variant]
+    if plan.get("error", False):
+        if outcome.after != outcome.before:
+            return Verdict.wrong("the file system changed after an invalid invocation")
+        if outcome.exit != 2:
+            return Verdict.wrong(f"exit status {outcome.exit}, expected 2")
+        if outcome.stdout != "":
+            return Verdict.wrong("an invalid invocation printed to standard output")
+        if not outcome.stderr.strip():
+            return Verdict.wrong("an invalid invocation printed nothing to standard error")
+        return Verdict.ok()
     wanted = expected(variant)
     if outcome.exit != 0:
         return Verdict.wrong(f"exit status {outcome.exit}, expected 0")

@@ -14,7 +14,11 @@
     "skips",
     "ties",
     "fields",
-    "empty"
+    "empty",
+    "no-args",
+    "extra-args",
+    "missing-dir",
+    "file-dir"
   ],
   "exit_codes": [
     0,
