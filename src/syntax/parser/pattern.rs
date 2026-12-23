@@ -147,7 +147,7 @@ impl<'a> Parser<'a> {
             (pattern, ArenaArmSpelling::Pattern)
         };
         let foreign_guard = self.at_keyword(Keyword::When);
-        if foreign_guard {
+        if foreign_guard && spelling == ArenaArmSpelling::Pattern {
             let span = self.current_span();
             self.diagnostics.push(
                 crate::diagnostic::Diagnostic::error("a match guard is written `if`, not `when`")

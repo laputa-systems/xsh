@@ -674,7 +674,7 @@ impl Checker {
             }
             if general_error {
                 diagnostic = diagnostic.with_note(
-                    "the `e` of an `Err(e)` arm is a general `Error`; take it as `Error` and end the match on it with an `else` arm",
+                    "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family; take it as `Error` and end the match on it with an `else` arm",
                 );
             }
             if unhandled_items {
@@ -1198,10 +1198,15 @@ impl Checker {
         self.type_from_body(name, body, span)
     }
 
-    /// Reports a name qualified by `module`, and says so when no module has
-    /// that name in this file.
+    /// Reports a name qualified by `module`, and says so when nothing in this
+    /// file has that name.
     pub(super) fn report_in_module(&mut self, module: &str, span: Span, message: &str, code: DiagnosticCode) {
-        if self.type_namespaces.contains_key(&Name::from(module)) || api_spec().is_standard_module(module) {
+        let name = Name::from(module);
+        if self.type_namespaces.contains_key(&name)
+            || self.type_defs.contains_key(&name)
+            || self.error_families.contains_key(&name)
+            || api_spec().is_standard_module(module)
+        {
             self.error(span, message, code);
             return;
         }
@@ -1209,7 +1214,9 @@ impl Checker {
             span,
             message,
             code,
-            format!("no module is loaded as `{module}`; a file loads one with `use {module}` at its top"),
+            format!(
+                "no module is loaded as `{module}`; load it with `use {module}` at the top of the file, or write the name that its `use` gives it"
+            ),
         );
     }
 

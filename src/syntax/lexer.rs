@@ -32,11 +32,6 @@ pub struct Lexer<'a> {
 
 pub(crate) const RAW_QUOTE_NOTE: &str = "a raw literal has no escapes, so it ends at its first `\"`; to put a quote inside it, use three quotes on each side, as in `rx\"\"\"a\"b\"\"\"`";
 
-/// Whether `text` ends in a backslash that no other backslash escapes.
-pub(crate) fn ends_in_open_escape(text: &str) -> bool {
-    text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1
-}
-
 /// How the tokens after an f-string `{` end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InterpolationEnd {
@@ -675,9 +670,12 @@ impl<'a> Lexer<'a> {
     }
 
     /// Whether an earlier raw literal on this line stopped at a `\"` that
-    /// its author meant as a quote inside the literal.
+    /// its author meant as a quote inside the literal, which leaves the quote
+    /// meant to end it unpaired on the rest of the line.
     fn follows_escaped_raw_quote(&self, start: usize) -> bool {
+        let bytes = self.source.as_bytes();
         let line = self.source[..start].rfind('\n').map_or(0, |newline| newline + 1);
+        let line_end = self.source[start..].find('\n').map_or(bytes.len(), |newline| start + newline);
         self.quoted
             .iter()
             .rev()
@@ -685,7 +683,12 @@ impl<'a> Lexer<'a> {
             .any(|(_, literal)| {
                 literal.raw
                     && literal.delimiter_len == 1
-                    && ends_in_open_escape(&self.source[literal.content_start..literal.content_end])
+                    && literal::is_escaped(bytes, literal.content_end)
+                    && (literal.end..line_end)
+                        .filter(|offset| bytes[*offset] == b'"' && !literal::is_escaped(bytes, *offset))
+                        .count()
+                        % 2
+                        == 1
             })
     }
 

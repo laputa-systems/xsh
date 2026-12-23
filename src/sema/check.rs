@@ -9,7 +9,8 @@ pub(crate) use crate::sema::types::{CallableParamType, CallableType, ModuleExpor
 pub(crate) use crate::source::Span;
 use crate::source::{SourceId, SourceMap};
 pub(crate) use crate::symbol::{Name, QualifiedName};
-use crate::syntax::lexer::{RAW_QUOTE_NOTE, ends_in_open_escape};
+use crate::syntax::lexer::RAW_QUOTE_NOTE;
+use crate::syntax::literal::is_escaped;
 use crate::syntax::arena::{ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaRange, ArenaStmtKind, ArenaUserModule, ExprId, StmtId, TypeExprId};
 pub(crate) use crate::syntax::node::{BinaryOp, CoreCommand, Effect, RunKind, UnaryOp};
 
@@ -2235,7 +2236,9 @@ impl Checker {
                         let diagnostic = Diagnostic::error(format!("invalid regex literal: {message}"))
                             .with_code(DiagnosticCode::CheckRegexLiteral)
                             .with_label(Label::primary(literal.span, "invalid regular expression"));
-                        if ends_in_open_escape(&literal.pattern) {
+                        let pattern = literal.pattern.as_bytes();
+                        let one_quote = literal.span.end() - literal.span.start() == pattern.len() + r#"rx"""#.len();
+                        if one_quote && is_escaped(pattern, pattern.len()) {
                             diagnostic.with_note(RAW_QUOTE_NOTE)
                         } else {
                             diagnostic

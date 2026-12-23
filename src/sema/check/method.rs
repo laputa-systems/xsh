@@ -8,6 +8,8 @@ use super::{
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::check::{ApiArgCheck, MethodSig, ModuleFnSig};
 use crate::syntax::arena::{ArenaCallArg, ArenaCallArgKind, ArenaProgram};
+use crate::syntax::grouping;
+use crate::syntax::node::BinaryOp;
 
 mod host_obligations;
 pub(super) use host_obligations::HostObligations;
@@ -127,23 +129,38 @@ impl Checker {
                 })
         {
             self.membership_migration_spans.insert(span);
-            let text = |span: Span| source.get(span.range()).filter(|text| !text.contains('\n'));
+            let message = "standard membership method was removed; use `in` or `not in`";
+            let operand = |value, slot, follow| {
+                let text = source
+                    .get(arena.arena.expr_span(value).range())
+                    .filter(|text| !text.contains('\n'))?;
+                let context = grouping::Context { slot, ..grouping::Context::open(follow) };
+                Some(if grouping::needs_parens(&arena.arena, source, value, context) {
+                    format!("({text})")
+                } else {
+                    text.to_string()
+                })
+            };
             let item = args.first().and_then(|arg| match arg.kind {
-                ArenaCallArgKind::Positional(value) => Some(arena.arena.expr_span(value)),
+                ArenaCallArgKind::Positional(value) => operand(
+                    value,
+                    grouping::Slot::Left(BinaryOp::In),
+                    grouping::Follow::spaced(grouping::FollowToken::WordOperator),
+                ),
                 _ => None,
             });
-            let note = match (item.and_then(text), text(arena.arena.expr_span(base))) {
+            let container = operand(base, grouping::Slot::Right(BinaryOp::In), grouping::Follow::END);
+            let note = match (item, container) {
                 (Some(item), Some(container)) => {
                     format!("write `{item} in {container}`, or `{item} not in {container}` for the opposite test")
                 }
                 _ => "write `ITEM in CONTAINER`, or `ITEM not in CONTAINER` for the opposite test".to_string(),
             };
-            self.error_with_note(
-                span,
-                "standard membership method was removed; use `in` or `not in`",
-                DiagnosticCode::CheckRemovedMembership,
-                note,
-            );
+            if matches!(base_ty, Type::Module(_)) {
+                self.error(span, message, DiagnosticCode::CheckRemovedMembership);
+            } else {
+                self.error_with_note(span, message, DiagnosticCode::CheckRemovedMembership, note);
+            }
             let key_ty = match &base_ty {
                 Type::Map(key, _) => Some(key.as_ref()),
                 _ => None,

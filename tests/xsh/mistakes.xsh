@@ -1392,6 +1392,7 @@ test test_no_edit_where_it_would_not_check { |ctx|
     {name: "pattern_on_unknown_type", source: "proc read_page() -> Result[nosuch.Page] { return 1 }\nlet answer = match read_page() {\n  Ok(answer) => answer\n  Err(error) => { exit 4 }\n}\nprint \${answer.pages}\n", code: "check.pattern-type", help: null},
     {name: "fallback_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  let q = read_page() ?? 0\n  q\n}\n", code: "check.result-fallback", help: null},
     {name: "null_safe_field_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  print \${read_page()?.x}\n  1\n}\n", code: "check.null-safe-field", help: null},
+    {name: "foreign_guard_on_an_else_arm", source: "match 1 {\n  else when true => print 1\n}\n", code: "parse.match-else-arm", help: null},
     {name: "dollar_before_reserved_word", source: "let kinds = [$type]\nprint $kinds\n", code: "parse.dollar-name", help: null},
     {name: "ok_pattern_on_optional", source: "let n: Int? = null\nmatch n {\n  Ok(v) => print $v\n  null => print none\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
   ]
@@ -1468,6 +1469,54 @@ print $quoted
       source: "let word = \"abc\"\nif word.contains(\"b\") { print yes }\n",
       code: "check.removed-membership",
       note: "write `\"b\" in word`, or `\"b\" not in word` for the opposite test",
+    },
+    {
+      name: "raw_text_ending_in_a_backslash_before_another_mistake",
+      source: "let s = r\"a\\\" ^\nprint $s\n",
+      code: "lex.unexpected-character",
+      note: null,
+    },
+    {
+      name: "tripled_regex_ending_in_a_backslash",
+      source: "let q = rx\"\"\"a\\\"\"\"\nprint $q\n",
+      code: "check.regex-literal",
+      note: null,
+    },
+    {
+      name: "type_qualified_by_a_local_type",
+      source: "enum Color { Red }\nproc show(color: Color.Red) { print a }\nshow(Red)\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "type_of_a_renamed_module",
+      source: "use store as shop\nproc show(order: store.Order) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: "or write the name that its `use` gives it",
+    },
+    {
+      name: "general_error_from_a_parameter",
+      source: "error Store = Closed\npure show(e: Store) -> Str {\n  match e { Store.Closed => \"closed\" }\n}\npure caller(e: Error) -> Str { show(e) }\nprint \${caller(error(\"x\"))}\n",
+      code: "check.type-mismatch",
+      note: "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family",
+    },
+    {
+      name: "membership_method_of_a_module",
+      source: "use store\nprint \${store.has(\"Order\")}\n",
+      code: "check.removed-membership",
+      note: null,
+    },
+    {
+      name: "removed_membership_method_with_a_fallback",
+      source: "let word = \"abc\"\nlet part: Str? = null\nif word.contains(part ?? \"b\") { print yes }\n",
+      code: "check.removed-membership",
+      note: "write `(part ?? \"b\") in word`, or `(part ?? \"b\") not in word` for the opposite test",
+    },
+    {
+      name: "removed_membership_method_with_a_joined_text",
+      source: "let word = \"abc\"\nif (word + \"d\").contains(\"c\" + \"d\") { print yes }\n",
+      code: "check.removed-membership",
+      note: "write `\"c\" + \"d\" in word + \"d\"`, or `\"c\" + \"d\" not in word + \"d\"` for the opposite test",
     },
     {
       name: "imported_type_without_its_module",
