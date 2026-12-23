@@ -59351,6 +59351,58 @@ if args.len() == 2 {{
     }
 
     #[test]
+    fn optional_module_field_of_a_mutated_record_needs_every_writer_to_fit() {
+        let program = fixture("optional-module-field.xsh", r#"type A = module {
+  export pure plain(n: Int) -> Int
+}
+type X = module {
+  export pure plain(n: Int) -> Str
+}
+type Holder = {held: A?, other: X?}
+let a = module.load(Path(args[0]))?.require(A)?
+let xm = module.load(Path(args[1]))?.require(X)?
+if args.len() == 2 {
+  var holder: Holder = {held: a, other: xm}
+  holder.other = xm
+  holder.held = a
+  print ${holder.held?.plain(4) ?? -1}
+}
+"#);
+        FullVerifier::verify(&program).unwrap();
+        let (decoder, range) = (0..program.store.driver_steps.len())
+            .map(|step| (driver_decoder(&program, step), program.store.driver_instruction_range(step).unwrap()))
+            .find(|(_, range)| range.clone().any(|instruction| program.store.tags[instruction] == FullTag::StmtAssignField))
+            .expect("the block mutates the holder");
+        let writes = range.clone().filter_map(|instruction| match decoder.statement_view(instruction) {
+            Ok(schema::StmtView::AssignField { slot, field, value, .. }) if program.store.tags[instruction] == FullTag::StmtAssignField =>
+                Some((instruction, slot, field, value.raw() as usize)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let [(other_write, holder, other, foreign), (_, _, held, exact)] = writes[..] else { panic!("two field writes: {writes:?}") };
+        assert!(other == "other" && held == "held");
+        let word = |instruction| payload_start(&program, instruction);
+        let foreign_slot = program.store.extra[word(foreign)];
+        let exact_slot = program.store.extra[word(exact)];
+        assert_ne!(foreign_slot, exact_slot);
+        let declared = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprParam
+            && program.store.extra[word(instruction)] == exact_slot && instruction != exact)
+            .expect("the literal holds the module");
+
+        let forge = |payload: usize, value: u32| {
+            let mut forged = program.clone();
+            forged.store.extra[payload] = value;
+            FullVerifier::verify(&forged).expect_err("a writer of the field holds another value").message.clone()
+        };
+        let refused = [
+            forge(word(exact), foreign_slot),
+            forge(word(exact), u32::try_from(holder).unwrap()),
+            forge(word(declared), foreign_slot),
+            forge(word(other_write) + 1, owned_field_symbol(&program, "held")),
+        ];
+        assert_eq!(refused, ["temporary module receiver has no checked source type"; 4]);
+    }
+
+    #[test]
     fn guarded_dynamic_require_keeps_its_checked_contract() {
         const HEADER: &str = r#"type A = module {
   export pure boxed(n: Int) -> Any
