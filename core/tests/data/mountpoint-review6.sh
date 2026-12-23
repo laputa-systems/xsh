@@ -3,9 +3,10 @@ mode=$1
 root=$2
 xsh=$3
 core=$4
+reference=$5
 compare() {
   set +e
-  /bin/mountpoint "$@" > "$root/ref.out" 2> "$root/ref.err"
+  "$reference" "$@" > "$root/ref.out" 2> "$root/ref.err"
   ref=$?
   "$xsh" "$core/mountpoint.xsh" -- "$@" > "$root/cand.out" 2> "$root/cand.err"
   cand=$?
@@ -25,7 +26,7 @@ if [ "$mode" = chroot ]; then
   mount --bind "$core" "$root/r$core"
   touch "$root/r$xsh"
   mount --bind "$xsh" "$root/r$xsh"
-  PATH="$PATH:/usr/sbin:/sbin" chroot "$root/r" /bin/sh "$core/tests/data/mountpoint-review6.sh" inside /tmp "$xsh" "$core"
+  PATH="$PATH:/usr/sbin:/sbin" chroot "$root/r" /bin/sh "$core/tests/data/mountpoint-review6.sh" inside /tmp "$xsh" "$core" "$reference"
 elif [ "$mode" = inside ]; then
   for path in / /plain /tmp /usr; do
     compare "$path"
