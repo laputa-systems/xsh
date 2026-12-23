@@ -60,6 +60,7 @@ import Xsh.Results.AuthoredTail
 import Xsh.Results.Diagnostics
 import Xsh.Results.Fallback
 import Xsh.Results.OrdinaryJoins
+import Xsh.Results.ReturnDomain
 import Xsh.Results.Propagation
 import Xsh.Control.OptionalAccess
 import Xsh.Json.Path

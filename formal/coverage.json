@@ -16597,6 +16597,114 @@
       "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
     },
     {
+      "id": "fragment.Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Null-only return is a closed inferred type.",
+      "boundary": "Ground ordinary return admission; optional payload inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An empty structural record return is a closed inferred type.",
+      "boundary": "Ground ordinary structural return admission, not record schema construction."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any element nested inside a record's list field is not a concrete inferred return.",
+      "boundary": "Finite nested record/list ground return evidence."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A List return domain depends on its element type, not runtime contents.",
+      "boundary": "Ground ordinary List domain; constraint solver excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An entry proc's value completion requires an explicit return even when the type is underdetermined.",
+      "boundary": "Ordinary entry completion classification is supplied."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unresolved ordinary pure return needs a return annotation.",
+      "boundary": "Already selected ordinary return evidence; recursive inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked explicit Any return is admitted without inferring its domain.",
+      "boundary": "The ordinary authored return must have already passed its own type check."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An inferred proc with no value completion has Result[Unit, Error].",
+      "boundary": "Ordinary empty completion list and no separately propagated errors."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A sole failure-only completion supplies an error domain and Unit success.",
+      "boundary": "Ordinary ground nominal error; normalization separate."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failure-only completion does not constrain a separate Int success.",
+      "boundary": "Finite ordinary nominal failure and scalar success completion pair."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Incompatible Int and Str success completions do not produce a common proc result.",
+      "boundary": "Finite ground scalar completion mismatch; general type solving excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result inside an authored optional return stays data, not an automatic failure or nested wrapper.",
+      "boundary": "Ordinary authored Optional Result completion classification using the existing value projection."
+    },
+    {
       "id": "fragment.Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
       "module": "Xsh.Calls.VariadicLayout",
       "declaration": "Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
