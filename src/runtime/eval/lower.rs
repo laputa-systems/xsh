@@ -3972,8 +3972,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 lowered_types.insert(value, SchemeType::Ground(Type::Unit));
                 Some(value)
             }
-            ArenaStmtKind::For { .. } | ArenaStmtKind::While { .. } | ArenaStmtKind::Loop { .. } | ArenaStmtKind::If { else_block: None, .. }
-                if facts.scheme().kind() == CallableKind::Proc => {
+            ArenaStmtKind::For { .. } | ArenaStmtKind::While { .. } | ArenaStmtKind::Loop { .. } | ArenaStmtKind::If { else_block: None, .. } => {
                 self.lower_scheme_statement(statement, slots, current_function, facts, visited, lowered_types, body)?;
                 let value = push_build_row!(self, expr, BuildExprRow::Unit);
                 lowered_types.insert(value, SchemeType::Ground(Type::Unit));
@@ -4066,7 +4065,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 lowered_types.insert(value, join);
                 Some(value)
             }
-            ArenaStmtKind::Use(..) | ArenaStmtKind::Export(..) | ArenaStmtKind::TypeDef(..) | ArenaStmtKind::ErrorDef(..) | ArenaStmtKind::Const { .. } | ArenaStmtKind::ProcDef(..) | ArenaStmtKind::CliMain(..) | ArenaStmtKind::PureDef(..) | ArenaStmtKind::StreamDef(..) | ArenaStmtKind::SignalHook(..) | ArenaStmtKind::Return(..) | ArenaStmtKind::Yield(..) | ArenaStmtKind::YieldDelegate(..) | ArenaStmtKind::Defer(..) | ArenaStmtKind::If { .. } | ArenaStmtKind::While { .. } | ArenaStmtKind::For { .. } | ArenaStmtKind::Loop { .. } | ArenaStmtKind::Guard { .. } | ArenaStmtKind::Sugar { .. } | ArenaStmtKind::Assert { .. } | ArenaStmtKind::Break { .. } | ArenaStmtKind::Continue | ArenaStmtKind::Exit(..) | ArenaStmtKind::Command(..) => None,
+            ArenaStmtKind::Use(..) | ArenaStmtKind::Export(..) | ArenaStmtKind::TypeDef(..) | ArenaStmtKind::ErrorDef(..) | ArenaStmtKind::Const { .. } | ArenaStmtKind::ProcDef(..) | ArenaStmtKind::CliMain(..) | ArenaStmtKind::PureDef(..) | ArenaStmtKind::StreamDef(..) | ArenaStmtKind::SignalHook(..) | ArenaStmtKind::Return(..) | ArenaStmtKind::Yield(..) | ArenaStmtKind::YieldDelegate(..) | ArenaStmtKind::Defer(..) | ArenaStmtKind::Guard { .. } | ArenaStmtKind::Sugar { .. } | ArenaStmtKind::Assert { .. } | ArenaStmtKind::Break { .. } | ArenaStmtKind::Continue | ArenaStmtKind::Exit(..) | ArenaStmtKind::Command(..) => None,
         }
     }
 

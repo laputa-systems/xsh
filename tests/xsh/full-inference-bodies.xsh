@@ -3286,12 +3286,26 @@ print ${spin(1)} ${spin(2)}
     {source: r"""proc spin(n) [io] -> Int { if n == 1 { while true { return 4 } } else { 2 } }
 print ${spin(1)} ${spin(2)}
 """, expect: "4 2\n"},
+    {source: r"""pure check(text) -> Result[Unit] { return Err(error.failure("empty")) when text == "" }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+    {source: r"""pure check(text) -> Result[Unit] { if text == "" { return Err(error.failure("empty")) } }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+    {source: r"""pure check(text) -> Result[Unit] { while text == "" { return Err(error.failure("empty")) } }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
   ]
   for {source, expect} in cases {
     let output = test.run_xsh(ctx, source)?
     assert output.success, f"{source}: {output.stderr}"
     assert output.stdout == expect, source
   }
+  let no_value = test.run_xsh(ctx, r"""pure grade(n) -> Int { if n == 1 { return 1 } }
+print ${grade(1)}
+""")?
+  assert no_value.success == false
+  assert "function can fall through without returning its declared type" in no_value.stderr, no_value.stderr
   let falls_through = test.run_xsh(ctx, r"""pure grade(n) -> Int { loop { if n == 1 { return 1 }; break } }
 print ${grade(1)}
 """)?
