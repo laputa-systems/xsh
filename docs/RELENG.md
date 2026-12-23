@@ -352,9 +352,9 @@ The build and test logs include CPU time and peak resident memory.
 The Darwin checkout has no Git LFS objects. If that changes, provision
 Git LFS on the guest before enabling LFS checkout.
 
-`.github/workflows/release.yml` checks when Test or Lint finishes on a push to
-master. Publication requires the latest exact-commit push run of both workflows
-to pass. A commit that already has its release is skipped. So is a commit whose
+`.github/workflows/release.yml` starts when Test finishes on a push to master and
+waits up to 90 minutes for that commit's Lint. Publication requires the latest
+exact-commit push run of both workflows to pass. A commit that already has its release is skipped. So is a commit whose
 changes since the newest published release touch only paths that
 `dev/ci-changed-paths.txt` skips (tickets, the roadmap and dated records): its
 shipped bytes cannot differ, and the run reports a `Release skipped` notice

@@ -404,6 +404,8 @@ mod method;
 pub(crate) use method::nearest_name;
 #[path = "check/conversion.rs"]
 mod conversion;
+#[cfg(test)]
+mod conversion_cases_tests;
 #[path = "check/path_literal.rs"]
 mod path_literal;
 #[path = "check/pattern.rs"]
@@ -427,6 +429,8 @@ mod producer_callback_tests;
 mod ordinary_iteration_tests;
 #[cfg(test)]
 mod result_control_tests;
+#[cfg(test)]
+mod return_domain_tests;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;

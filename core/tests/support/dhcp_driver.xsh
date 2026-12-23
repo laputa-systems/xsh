@@ -38,7 +38,7 @@ proc wait_for(target: Path, needle: Str, timeout_ms: Int) [fs, time, error] {
 }
 
 proc write_snapshot(target: Path, dump: LinuxNetworkDump) {
-  target.write(json.encode({state: dump.state, links: [{name: link.name, ifindex: link.ifindex, flags: link.flags} for link in dump.links], addresses: [{ifindex: item.ifindex, address: item.local ?? item.address ?? "", prefix: item.prefix_length, label: item.label} for item in dump.addresses if item.family == "inet"], routes: [{destination: route.destination, prefix: route.destination_prefix_length, gateway: route.gateway, ifindex: route.output_ifindex, table: route.table, tos: route.tos, priority: route.priority, protocol: route.protocol, scope: route.scope} for route in dump.routes if route.family == "inet"]})?)
+  target.write(json.encode({state: dump.state, links: [{name: link.name, ifindex: link.ifindex, flags: link.flags, mtu: link.mtu} for link in dump.links], addresses: [{ifindex: item.ifindex, address: item.local ?? item.address ?? "", prefix: item.prefix_length, label: item.label} for item in dump.addresses if item.family == "inet"], routes: [{destination: route.destination, prefix: route.destination_prefix_length, gateway: route.gateway, ifindex: route.output_ifindex, table: route.table, tos: route.tos, priority: route.priority, protocol: route.protocol, scope: route.scope} for route in dump.routes if route.family == "inet"]})?)
 }
 proc snapshot(target: Path) [fs, process, net, error] {
   write_snapshot(target, linux.network_dump()?)

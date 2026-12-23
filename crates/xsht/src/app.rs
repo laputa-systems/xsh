@@ -735,18 +735,26 @@ fn parse_trace(args: &[String]) -> Result<Command, String> {
     })
 }
 
+/// The `--only` name for every code whose fix is exact.
+const EXACT_REPAIRS: &str = "exact";
+
 fn parse_lint(args: &[String]) -> Result<Command, String> {
     parse_command("lint", args, |parsed| {
         let mut only: Option<Vec<DiagnosticCode>> = None;
         for selection in parsed.values("--only") {
             for name in selection.split(',') {
+                if name == EXACT_REPAIRS {
+                    let exact = DiagnosticCode::ALL.iter().copied().filter(|code| code.exact());
+                    only.get_or_insert_with(Vec::new).extend(exact);
+                    continue;
+                }
                 let code = DiagnosticCode::from_name(name)
                     .filter(|code| code.lint_selectable())
                     .ok_or_else(|| {
                         let unknown = format!("unknown lint rule '{name}' for `xsht lint --only`");
                         match DiagnosticCode::nearest(name, lint_selectable_codes()) {
                             Some(nearby) => format!("{unknown}; did you mean '{nearby}'?"),
-                            None => unknown,
+                            None => format!("{unknown}; '{EXACT_REPAIRS}' selects every repair with one meaning"),
                         }
                     })?;
                 only.get_or_insert_with(Vec::new).push(code);
@@ -986,6 +994,28 @@ mod tests {
                 .contains("--force-frames")
         );
         assert!(parse_test(&["--force-frames", "--force-frames"].map(str::to_string)).is_err());
+    }
+
+    #[test]
+    fn lint_only_exact_selects_no_repair_that_chooses_for_the_author() {
+        let selected = |only: &str| {
+            let args = ["--fix", "--only", only].map(str::to_string);
+            let Ok(Command::Lint { only: Some(codes), .. }) = parse_lint(&args) else {
+                panic!("--only {only} is a valid selection");
+            };
+            codes.iter().map(|code| code.name()).collect::<Vec<_>>()
+        };
+        let exact = selected("exact");
+        assert!(exact.contains(&"parse.detached-else"));
+        assert!(exact.contains(&"check.redundant-parens"));
+        for judged in ["check.bool-statement", "check.dynamic-boundary", "check.ignored-result"] {
+            assert!(!exact.contains(&judged), "{judged}");
+        }
+        assert!(exact.iter().all(|name| !name.starts_with("lint.")));
+
+        let widened = selected("exact,lint.prefer-in");
+        assert_eq!(widened.len(), exact.len() + 1);
+        assert!(widened.contains(&"lint.prefer-in"));
     }
 
     #[test]

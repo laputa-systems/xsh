@@ -23,8 +23,17 @@ export type Link = {
   lower_ifindex: Int?,
 }
 
+## How long the kernel keeps an address, or keeps preferring it. `Seconds(0)`
+## has already run out, which for a preferred lifetime means deprecated.
+export enum Lifetime { Forever, Seconds(Int) }
+
+## The two lifetimes of an address (RFC 4862): new connections use it as a
+## source while `preferred` runs, and the kernel removes it when `valid` ends.
+export type Lifetimes = {preferred: Lifetime, valid: Lifetime}
+
 ## One interface address. `peer` is the far end of a point-to-point address
-## and null otherwise; `flags` holds the kernel's IFA_F_* bits.
+## and null otherwise; `flags` holds the kernel's IFA_F_* bits. `lifetimes` is
+## what remained when the address was observed, and null when none were given.
 export type Address = {
   ifindex: Int,
   family: Family,
@@ -34,6 +43,7 @@ export type Address = {
   broadcast: Str?,
   scope: Int,
   flags: Int,
+  lifetimes: Lifetimes?,
 }
 
 ## One next hop of a route. A blackhole or unreachable route has one hop
@@ -85,6 +95,7 @@ export enum Change {
   LinkUp(Int),
   LinkDown(Int),
   AddAddress(Address),
+  ReplaceAddress(Address),
   RemoveAddress(Address),
   AddRoute(Route),
   RemoveRoute(Route),
@@ -94,9 +105,11 @@ export enum Change {
 export type Request = {message_type: Int, flags: Int, payload: Bytes}
 
 ## Why a change was not made. `Refused` carries the kernel's errno; the
-## others mean the request never reached a kernel verdict.
+## others mean the request never reached a kernel verdict. `BadLifetimes` names
+## an address lifetime the kernel cannot hold.
 export error ChangeFailure =
   Refused(errno: Int, message: Str) |
+  BadLifetimes(message: Str) |
   Unencodable(message: Str) |
   Transport(message: Str)
 
@@ -109,11 +122,14 @@ export enum Notices {
 
 ## The main routing table.
 export const TABLE_MAIN = 254
+## The address flag that keeps the kernel from adding a route to the prefix.
+export const IFA_F_NOPREFIXROUTE = 512
 ## The longest a change waits for the kernel's acknowledgement, in milliseconds.
 export const CHANGE_TIMEOUT_MS = 3000
 
 const OBSERVED_OBJECTS = ["socket", "link", "address", "route"]
 const MODELED_ROUTE_ATTRIBUTES = [1, 2, 4, 5, 6, 7, 9, 15]
+const LIFETIME_FOREVER = 4294967295
 const RTA_SRC = 2
 const RTM_F_CLONED = 512
 const ENOBUFS = 105
@@ -244,11 +260,21 @@ pure link_record(entry: LinuxNetworkLink) -> Result[Link, ObserveFailure] {
   })
 }
 
+pure lifetime_of(seconds: Int) -> Lifetime {
+  if seconds == LIFETIME_FOREVER { Forever } else { Seconds(seconds) }
+}
+
+pure observed_lifetimes(entry: LinuxNetworkAddress) -> Lifetimes? {
+  guard let preferred = entry.preferred_lifetime_seconds else { return null }
+  guard let valid = entry.valid_lifetime_seconds else { return null }
+  {preferred: lifetime_of(preferred), valid: lifetime_of(valid)}
+}
+
 pure address_record(entry: LinuxNetworkAddress, family: Family) -> Result[Address, ObserveFailure] {
   let primary: Str? = if entry.local != null { entry.local } else { entry.address }
   guard let local = primary else { fail .Malformed(object: "address", message: f"address on link {entry.ifindex} has neither a local nor a peer address") }
   let peer = if entry.local != null and entry.address != null and entry.address != entry.local { entry.address } else { null }
-  Ok({ifindex: entry.ifindex, family, local, prefix: entry.prefix_length, peer, broadcast: entry.broadcast, scope: entry.scope, flags: entry.flags})
+  Ok({ifindex: entry.ifindex, family, local, prefix: entry.prefix_length, peer, broadcast: entry.broadcast, scope: entry.scope, flags: entry.flags, lifetimes: observed_lifetimes(entry)})
 }
 
 pure route_record(entry: LinuxNetworkRoute, family: Family) -> Route {
@@ -354,6 +380,37 @@ pure link_request(ifindex: Int, up: Bool) -> Result[Request, Error] {
   Ok({message_type: c.RTM_NEWLINK, flags: c.NLM_F_REQUEST.bit_or(c.NLM_F_ACK), payload})
 }
 
+pure lifetime_seconds(lifetime: Lifetime) -> Int {
+  match lifetime {
+    Forever => LIFETIME_FOREVER
+    Seconds(count) => count
+  }
+}
+
+pure check_lifetimes(lifetimes: Lifetimes) -> Result[Unit, ChangeFailure] {
+  for named in [{name: "preferred", lifetime: lifetimes.preferred}, {name: "valid", lifetime: lifetimes.valid}] {
+    if let Seconds(count) = named.lifetime {
+      fail .BadLifetimes(f"{named.name} lifetime {count} is outside 0 to {LIFETIME_FOREVER - 1} seconds") when count < 0 or count >= LIFETIME_FOREVER
+    }
+  }
+  fail .BadLifetimes("an address cannot be added with a valid lifetime of 0") when lifetime_seconds(lifetimes.valid) == 0
+  fail .BadLifetimes("the preferred lifetime exceeds the valid lifetime") when lifetime_seconds(lifetimes.preferred) > lifetime_seconds(lifetimes.valid)
+  Ok()
+}
+
+pure address_options(item: Address) -> Result[Bytes, Error] {
+  let c = linux.net_constants()
+  let kept = if item.flags.bit_and(IFA_F_NOPREFIXROUTE) != 0 { int_attribute(c.IFA_FLAGS, IFA_F_NOPREFIXROUTE)? } else { b"" }
+  guard let lifetimes = item.lifetimes else { return Ok(kept) }
+  let info = bytes.concat([bytes.pack_le(lifetime_seconds(lifetimes.preferred), 4)?, bytes.pack_le(lifetime_seconds(lifetimes.valid), 4)?, bytes.zero(8)?])
+  Ok(bytes.concat([kept, attribute(c.IFA_CACHEINFO, info)?]))
+}
+
+pure address_addition(item: Address, disposition: Int) -> Result[Request, Error] {
+  let base = address_request(item, true)?
+  Ok({...base, flags: base.flags.bit_or(disposition), payload: bytes.concat([base.payload, address_options(item)?])})
+}
+
 pure address_request(item: Address, add: Bool) -> Result[Request, Error] {
   let c = linux.net_constants()
   let header = bytes.concat([bytes.from_ints([family_number(item.family), item.prefix, 0, item.scope])?, bytes.pack_le(item.ifindex, 4)?])
@@ -366,7 +423,7 @@ pure address_request(item: Address, add: Bool) -> Result[Request, Error] {
   let base = c.NLM_F_REQUEST.bit_or(c.NLM_F_ACK)
   Ok({
     message_type: if add { c.RTM_NEWADDR } else { c.RTM_DELADDR },
-    flags: if add { base.bit_or(c.NLM_F_CREATE).bit_or(c.NLM_F_EXCL) } else { base },
+    flags: if add { base.bit_or(c.NLM_F_CREATE) } else { base },
     payload: bytes.concat([header, peer, local, announced]),
   })
 }
@@ -408,16 +465,25 @@ pure route_request(item: Route, add: Bool) -> Result[Request, Error] {
 }
 
 ## The route-netlink request for one change. An address addition sends its
-## broadcast address when it has one; `scope` is sent and `flags` are not.
+## broadcast address when it has one, its `scope`, its `lifetimes` when they are
+## not null, and of `flags` only IFA_F_NOPREFIXROUTE; without lifetimes the
+## kernel keeps the address until it is removed. A removal sends neither
+## `lifetimes` nor `flags`.
 ## A route change sends the destination, source selector, preferred source,
 ## its single hop, a non-zero priority and the table, with the record's
 ## protocol, scope and type, so a removal deletes exactly the observed route.
-## An addition is exclusive and fails with EEXIST when the object exists.
+## An addition is exclusive and fails with EEXIST when the object exists, while
+## `ReplaceAddress` also renews the lifetimes of an address that is there.
 export pure request(change: Change) -> Result[Request, ChangeFailure] {
+  let c = linux.net_constants()
+  if let AddAddress(item) | ReplaceAddress(item) = change {
+    if let lifetimes = item.lifetimes { check_lifetimes(lifetimes) }
+  }
   let encoded = match change {
     LinkUp(ifindex) => link_request(ifindex, true)
     LinkDown(ifindex) => link_request(ifindex, false)
-    AddAddress(item) => address_request(item, true)
+    AddAddress(item) => address_addition(item, c.NLM_F_EXCL)
+    ReplaceAddress(item) => address_addition(item, c.NLM_F_REPLACE)
     RemoveAddress(item) => address_request(item, false)
     AddRoute(item) => route_request(item, true)
     RemoveRoute(item) => route_request(item, false)
