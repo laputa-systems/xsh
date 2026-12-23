@@ -2,8 +2,8 @@ use super::{
     Arc, BTreeMap, ControlFlow, DEFAULT_PAR_MAP_WORKERS, Evaluator, FullExecution,
     FullStageTag, FullTag,
     LoweredValue, Name, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
-    TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys,
-    indexed_allocation_error, indexed_error, indexed_range_values, indexed_range_values_with_deadline, indexed_value,
+    TracePayload, ReduceByOp, btree_map, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys,
+    indexed_allocation_error, indexed_error, indexed_range_values, indexed_value,
     lowered_bytes_value, lowered_count_key, lowered_nonnegative_count, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list,
     lowered_reduce_fields_owned, lowered_reduce_group_insert, lowered_reduce_key_value_owned,
@@ -68,9 +68,7 @@ fn indexed_sum_value(
     poll: impl FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>,
 ) -> Result<i64, RuntimeError> {
     // A shared list otherwise copies every row before the first sum poll.
-    if !evaluator.within_deadlines.is_empty()
-        && let Some(rows) = indexed_shared_sum_input(&input)
-    {
+    if let Some(rows) = indexed_shared_sum_input(&input) {
         let mut rows = rows.iter().cloned();
         return indexed_sum_rows(evaluator, span, |_, _| Ok(rows.next()), poll);
     }
@@ -127,30 +125,132 @@ fn indexed_shuffle_index(state: &mut u64, index: usize) -> usize {
     (*state as usize) % (index + 1)
 }
 
-// Keep the original range when no deadline is active. Its loop never dispatches a poll.
-#[inline(always)]
 fn indexed_shuffle_items<T>(
     items: &mut [T],
     seed: u64,
-    check_deadline: Option<&mut dyn FnMut() -> Result<(), RuntimeError>>,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
     let mut state = seed ^ (items.len() as u64).wrapping_mul(0x9e3779b97f4a7c15);
-    if let Some(check_deadline) = check_deadline {
-        let mut end = items.len();
-        while end > 1 {
-            check_deadline()?;
-            let first = end.saturating_sub(1024).max(1);
-            for index in (first..end).rev() {
-                items.swap(index, indexed_shuffle_index(&mut state, index));
-            }
-            end = first;
-        }
-    } else {
-        for index in (1..items.len()).rev() {
+    let mut end = items.len();
+    while end > 1 {
+        poll()?;
+        let first = end.saturating_sub(1024).max(1);
+        for index in (first..end).rev() {
             items.swap(index, indexed_shuffle_index(&mut state, index));
         }
+        end = first;
     }
     Ok(())
+}
+
+/// The items sorted between two polls while something can interrupt the sort.
+const SORT_RUN: usize = 1 << 13;
+
+/// The same where nothing but a signal the script does not handle can: large
+/// enough that ordinary lists take the library sort, whose cost for repeated
+/// keys and ordered input the merge does not match.
+const UNINTERRUPTED_SORT_RUN: usize = 1 << 20;
+
+fn sort_stage_items<T>(
+    evaluator: &mut Evaluator,
+    items: Vec<T>,
+    compare: impl FnMut(&T, &T) -> std::cmp::Ordering,
+    span: Span,
+) -> Result<Vec<T>, RuntimeError> {
+    let run = if evaluator.expects_interruption() { SORT_RUN } else { UNINTERRUPTED_SORT_RUN };
+    sort_with_poll(items, run, compare, || evaluator.stage_checkpoint(span))
+}
+
+/// Sorts stably with a poll between bounded amounts of work: runs of
+/// `run_length` items are sorted in place and then merged pairwise.
+fn sort_with_poll<T>(
+    mut items: Vec<T>,
+    run_length: usize,
+    mut compare: impl FnMut(&T, &T) -> std::cmp::Ordering,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<Vec<T>, RuntimeError> {
+    if items.len() <= run_length {
+        items.sort_by(compare);
+        return Ok(items);
+    }
+    for run in items.chunks_mut(run_length) {
+        poll()?;
+        run.sort_by(&mut compare);
+    }
+    let ordered = (run_length..items.len())
+        .step_by(run_length)
+        .all(|start| compare(&items[start - 1], &items[start]) != std::cmp::Ordering::Greater);
+    if ordered {
+        return Ok(items);
+    }
+    let mut runs = Vec::with_capacity(items.len().div_ceil(run_length));
+    let mut rest = items.into_iter();
+    while rest.len() != 0 {
+        poll()?;
+        runs.push(rest.by_ref().take(run_length).collect::<Vec<T>>());
+    }
+    while runs.len() > 1 {
+        let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
+        let mut pairs = runs.into_iter();
+        while let Some(left) = pairs.next() {
+            merged.push(match pairs.next() {
+                Some(right) => merge_sorted_runs(left, right, &mut compare, &mut poll)?,
+                None => left,
+            });
+        }
+        runs = merged;
+    }
+    Ok(runs.pop().unwrap_or_default())
+}
+
+fn merge_sorted_runs<T>(
+    mut left: Vec<T>,
+    mut right: Vec<T>,
+    mut compare: impl FnMut(&T, &T) -> std::cmp::Ordering,
+    mut poll: impl FnMut() -> Result<(), RuntimeError>,
+) -> Result<Vec<T>, RuntimeError> {
+    use std::cmp::Ordering;
+    let (Some(first), Some(last)) = (left.first(), left.last()) else { return Ok(right) };
+    let (Some(right_first), Some(right_last)) = (right.first(), right.last()) else { return Ok(left) };
+    if compare(last, right_first) != Ordering::Greater {
+        poll()?;
+        left.append(&mut right);
+        return Ok(left);
+    }
+    if compare(right_last, first) == Ordering::Less {
+        poll()?;
+        right.append(&mut left);
+        return Ok(right);
+    }
+    let mut merged = Vec::with_capacity(left.len() + right.len());
+    let mut left = left.into_iter();
+    let mut right = right.into_iter();
+    loop {
+        poll()?;
+        for _ in 0..1024 {
+            let (Some(next_left), Some(next_right)) = (left.as_slice().first(), right.as_slice().first()) else {
+                merged.extend(left);
+                merged.extend(right);
+                return Ok(merged);
+            };
+            let next = if compare(next_left, next_right) == Ordering::Greater { right.next() } else { left.next() };
+            merged.extend(next);
+        }
+    }
+}
+
+/// Passes `items` on with a checkpoint before every 1024th.
+fn checkpointed_items<T>(
+    evaluator: &mut Evaluator,
+    span: Span,
+    items: impl Iterator<Item = T>,
+) -> impl Iterator<Item = Result<T, RuntimeError>> {
+    items.enumerate().map(move |(index, item)| {
+        if index & 1023 == 0 {
+            evaluator.stage_checkpoint(span)?;
+        }
+        Ok(item)
+    })
 }
 
 // Poll inside a single repetition as well as between repetitions.
@@ -423,13 +523,13 @@ mod deadline_tests {
         let mut items = original.clone();
         let mut polls = 0;
         let mut deadline = None;
-        let error = indexed_shuffle_items(&mut items, 7, Some(&mut || {
+        let error = indexed_shuffle_items(&mut items, 7, || {
             polls += 1;
             if polls == 2 {
                 deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
             }
             evaluator.check_within_deadline(span)
-        }))
+        })
         .unwrap_err();
         assert_eq!(polls, 2);
         assert_eq!(error.within, deadline);
@@ -439,10 +539,10 @@ mod deadline_tests {
 
         let mut complete = original.clone();
         let mut polls = 0;
-        indexed_shuffle_items(&mut complete, 7, Some(&mut || {
+        indexed_shuffle_items(&mut complete, 7, || {
             polls += 1;
             evaluator.check_within_deadline(span)
-        }))
+        })
         .unwrap();
         assert_eq!(polls, 3);
         assert_ne!(items, complete, "the interrupted shuffle did not finish");
@@ -453,24 +553,59 @@ mod deadline_tests {
     #[test]
     fn materialized_shuffle_preserves_seeded_order() {
         let mut items = [1, 2, 3, 4];
-        indexed_shuffle_items(&mut items, 7, None).unwrap();
+        indexed_shuffle_items(&mut items, 7, || Ok(())).unwrap();
         assert_eq!(items, [2, 4, 3, 1]);
 
         for size in [0usize, 1, 4, 1023, 1024, 1025, 1026, 2050] {
             for seed in [0, 7, u64::MAX] {
                 let mut untimed: Vec<_> = (0..size).collect();
                 let mut timed = untimed.clone();
-                indexed_shuffle_items(&mut untimed, seed, None).unwrap();
+                let mut state = seed ^ (size as u64).wrapping_mul(0x9e3779b97f4a7c15);
+                for index in (1..size).rev() {
+                    untimed.swap(index, indexed_shuffle_index(&mut state, index));
+                }
                 let mut polls = 0;
-                indexed_shuffle_items(&mut timed, seed, Some(&mut || {
+                indexed_shuffle_items(&mut timed, seed, || {
                     polls += 1;
                     Ok(())
-                }))
+                })
                 .unwrap();
                 assert_eq!(timed, untimed, "size {size}, seed {seed}");
                 assert_eq!(polls, size.saturating_sub(1).div_ceil(1024));
             }
         }
+    }
+
+    #[test]
+    fn polled_sort_matches_a_stable_sort_and_bounds_the_work_between_polls() {
+        let mut state = 7u64;
+        let size = SORT_RUN * 5 + 3;
+        let shuffled: Vec<(usize, usize)> = (0..size).map(|index| (indexed_shuffle_index(&mut state, 499), index)).collect();
+        let ascending: Vec<_> = (0..size).map(|index| (index / 3, index)).collect();
+        let descending: Vec<_> = (0..size).map(|index| ((size - index) / 3, index)).collect();
+        for input in [shuffled, ascending, descending, Vec::new(), vec![(2, 0), (1, 1), (2, 2)]] {
+            let mut expected = input.clone();
+            expected.sort_by_key(|(key, _)| *key);
+            let compared = std::cell::Cell::new(0usize);
+            let mut most = 0;
+            let sorted = sort_with_poll(input, SORT_RUN, |left, right| {
+                compared.set(compared.get() + 1);
+                left.0.cmp(&right.0)
+            }, || {
+                most = most.max(compared.replace(0));
+                Ok(())
+            }).unwrap();
+            assert_eq!(sorted, expected);
+            assert!(most <= SORT_RUN * 16, "{most} comparisons between polls");
+        }
+
+        let input = (0..size).map(|_| indexed_shuffle_index(&mut state, size)).collect();
+        let mut polls = 0;
+        let error = sort_with_poll(input, SORT_RUN, usize::cmp, || {
+            polls += 1;
+            if polls == 14 { Err(RuntimeError::new("stop", "stop")) } else { Ok(()) }
+        }).unwrap_err();
+        assert_eq!((error.kind.as_str(), polls), ("stop", 14), "a poll after the runs are sorted stops the merge");
     }
 
     #[test]
@@ -613,7 +748,7 @@ mod deadline_tests {
                 let mut polls = 0;
                 let mut deadline = None;
                 let result = indexed_text_lines(text.clone(), 0, text.len(), |bytes, cursor, end| {
-                    indexed_text_newline_with_deadline(bytes, cursor, end, &mut remaining, || {
+                    indexed_text_newline_with_poll(bytes, cursor, end, &mut remaining, || {
                         polls += 1;
                         if polls == stop_at {
                             deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
@@ -637,7 +772,7 @@ mod deadline_tests {
         let mut remaining = 0;
         let mut polls = 0;
         let rows = indexed_text_lines(text.clone(), 2, end, |bytes, cursor, end| {
-            indexed_text_newline_with_deadline(bytes, cursor, end, &mut remaining, || {
+            indexed_text_newline_with_poll(bytes, cursor, end, &mut remaining, || {
                 polls += 1;
                 Ok(())
             })
@@ -658,16 +793,16 @@ mod deadline_tests {
                 let mut polls = 0;
                 let mut filled = 0;
                 let mut deadline = None;
-                let result = indexed_range_values_with_deadline(start, end, span, |value| {
+                let result = indexed_range_values(start, end, span, |value| {
                     filled += 1;
                     value
-                }, Some(&mut || {
+                }, || {
                     polls += 1;
                     if polls == stop_at {
                         deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
                     }
                     evaluator.check_within_deadline(span)
-                }));
+                });
                 let Err(error) = result else { panic!("range completed after a deadline") };
                 assert_eq!(polls, stop_at);
                 assert_eq!(filled, count);
@@ -683,18 +818,18 @@ mod deadline_tests {
         let span = Span::at(crate::source::SourceId::new(0), 0);
         for (start, end) in [(0, 0), (0, 4), (4, 0), (0, 2049), (2049, 0), (i64::MIN, i64::MIN + 3), (i64::MAX, i64::MAX - 3)] {
             let mut polls = 0;
-            let plain = indexed_range_values(start, end, span, |value| value).unwrap();
-            let timed = indexed_range_values_with_deadline(start, end, span, |value| value, Some(&mut || {
+            let plain: Vec<i64> = if start <= end { (start..end).collect() } else { (end + 1..=start).rev().collect() };
+            let timed = indexed_range_values(start, end, span, |value| value, || {
                 polls += 1;
                 Ok(())
-            })).unwrap();
+            }).unwrap();
             assert_eq!(timed, plain);
             assert_eq!(polls, plain.len().div_ceil(1024));
         }
 
-        let result = indexed_range_values_with_deadline(i64::MIN, i64::MAX, span, |value| value, Some(&mut || {
+        let result = indexed_range_values(i64::MIN, i64::MAX, span, |value| value, || {
             panic!("capacity overflow must precede the first deadline poll")
-        }));
+        });
         let Err(error) = result else { panic!("an oversized range was allocated") };
         assert_eq!(error.span, Some(span));
         assert!(error.propagated);
@@ -790,7 +925,7 @@ mod deadline_tests {
                 }
                 evaluator.check_within_deadline(span)
             };
-            let result = indexed_batch_items(&mut evaluator, &mut items, Some(7), None, None, span, Some(&mut poll));
+            let result = indexed_batch_items(&mut evaluator, &mut items, Some(7), None, None, span, &mut poll);
             let Err(error) = result else { panic!("batch completed after a deadline") };
             let deadline = deadline.expect("poll established a deadline");
             assert_eq!(polls, stop_at);
@@ -952,7 +1087,7 @@ fn indexed_batch_items(
     max_bytes: Option<usize>,
     max_argv: Option<usize>,
     span: Span,
-    mut poll: Option<&mut dyn FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>>,
+    mut poll: impl FnMut(&mut Evaluator, Span) -> Result<(), RuntimeError>,
 ) -> Result<Vec<LoweredValue>, RuntimeError> {
     let mut batches = Vec::new();
     let mut batch = Vec::new();
@@ -960,7 +1095,7 @@ fn indexed_batch_items(
     let mut argv_bytes = 0usize;
     let mut completed = 0usize;
     loop {
-        if completed & 1023 == 0 && let Some(poll) = poll.as_deref_mut() {
+        if completed & 1023 == 0 {
             poll(evaluator, span)?;
         }
         let Some(item) = items.next(evaluator, span)? else { break };
@@ -1025,7 +1160,7 @@ fn indexed_text_lines(
     Ok(lines)
 }
 
-fn indexed_text_newline_with_deadline(
+fn indexed_text_newline_with_poll(
     bytes: &[u8],
     mut cursor: usize,
     end: usize,
@@ -1038,7 +1173,7 @@ fn indexed_text_newline_with_deadline(
             *remaining = 1024;
         }
         let scanned = (end - cursor).min(*remaining);
-        if let Some(offset) = bytes[cursor..cursor + scanned].iter().position(|byte| *byte == b'\n') {
+        if let Some(offset) = memchr::memchr(b'\n', &bytes[cursor..cursor + scanned]) {
             *remaining -= offset + 1;
             return Ok(Some(cursor + offset));
         }
@@ -1098,13 +1233,7 @@ fn indexed_batch_rows(
     span: Span,
 ) -> Result<Vec<LoweredValue>, RuntimeError> {
     let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-    let poll_materialized =
-        matches!(&items, IndexedPipelineItems::Materialized(_)) && !evaluator.within_deadlines.is_empty();
-    let mut poll = |evaluator: &mut Evaluator, span: Span| evaluator.check_within_deadline(span);
-    let driven = indexed_batch_items(
-        evaluator, &mut items, count, max_bytes, max_argv, span,
-        if poll_materialized { Some(&mut poll) } else { None },
-    );
+    let driven = indexed_batch_items(evaluator, &mut items, count, max_bytes, max_argv, span, Evaluator::stage_checkpoint);
     let close = items.cancel(evaluator, span);
     match driven {
         Ok(batches) => {
@@ -1130,6 +1259,20 @@ pub(super) struct IndexedLiveSerialStage {
 }
 
 const SCALAR_BURST: u32 = 256;
+
+/// The stage position of a pending entry that is no item: the checkpoint
+/// between the rows of a long `flat-map` expansion.
+const POLL_MARK: usize = usize::MAX;
+
+#[inline(never)]
+fn push_expansion(pending: &mut SmallVec<[(usize, LoweredValue); 4]>, stage: usize, rows: Vec<LoweredValue>) {
+    let mut rows = rows.into_iter().rev();
+    while rows.len() > 1024 {
+        let mark = std::iter::once((POLL_MARK, LoweredValue::Unit));
+        pending.extend(rows.by_ref().take(1024).map(|row| (stage, row)).chain(mark));
+    }
+    pending.extend(rows.map(|row| (stage, row)));
+}
 
 #[derive(Clone, Copy)]
 enum IndexedSerialState {
@@ -1468,10 +1611,10 @@ impl IndexedKeyedStage {
         Ok(())
     }
 
-    fn into_value(self, span: Span) -> Result<LoweredValue, RuntimeError> {
+    fn into_value(self, evaluator: &mut Evaluator, span: Span) -> Result<LoweredValue, RuntimeError> {
         match self {
             Self::Sort {
-                mut values,
+                values,
                 descending,
                 ..
             } => {
@@ -1489,23 +1632,26 @@ impl IndexedKeyedStage {
                     )
                     .with_span(span));
                 }
-                values.sort_by(|(left, _), (right, _)| {
-                    compare_lowered_sort_direction(left, right, descending)
-                });
+                let values = sort_stage_items(
+                    evaluator,
+                    values,
+                    |(left, _), (right, _)| compare_lowered_sort_direction(left, right, descending),
+                    span,
+                )?;
                 Ok(LoweredValue::List(
                     values.into_iter().map(|(_, item)| item).collect(),
                 ))
             }
             Self::Group { groups, .. } => Ok(LoweredValue::List(
-                groups
-                    .into_iter()
-                    .map(|(key, items)| {
-                        LoweredValue::Record(Arc::new(btree_map(vec![
+                checkpointed_items(evaluator, span, groups.into_iter())
+                    .map(|group| {
+                        let (key, items) = group?;
+                        Ok(LoweredValue::Record(Arc::new(btree_map(vec![
                             (Arc::from("items"), LoweredValue::List(items)),
                             (Arc::from("key"), key),
-                        ])))
+                        ]))))
                     })
-                    .collect(),
+                    .collect::<Result<_, RuntimeError>>()?,
             )),
             Self::Count { counts, .. } => Ok(LoweredValue::Map(Arc::new(
                 counts
@@ -1998,7 +2144,7 @@ impl IndexedMaterializedStage {
         evaluator: &mut Evaluator,
         slots: &mut [LoweredValue],
     ) -> Result<IndexedMaterializedStep, RuntimeError> {
-        self.next_keyed_with_poll(evaluator, slots, Evaluator::check_within_deadline)
+        self.next_keyed_with_poll(evaluator, slots, Evaluator::stage_checkpoint)
     }
 
     fn next_keyed_with_poll(
@@ -2032,15 +2178,12 @@ impl IndexedMaterializedStage {
             let input = self.input.take().expect("keyed stage input is evaluated once");
             self.items = Some(IndexedPipelineItems::new(evaluator, input, self.span)?);
         }
-        // A borrowed group key avoids an expression continuation, so one
-        // frame can otherwise process the entire materialized input.
-        let poll_projected_groups = self.tag == FullStageTag::GroupBy
-            && self.key_projection.is_some()
-            && matches!(&self.items, Some(IndexedPipelineItems::Materialized(_)))
-            && !evaluator.within_deadlines.is_empty();
+        // A projected key avoids an expression continuation, so one frame can
+        // otherwise process the entire input.
+        let poll_projected = self.key_projection.is_some();
         let mut projected = 0usize;
         loop {
-            if poll_projected_groups && projected & 1023 == 0 {
+            if poll_projected && projected & 1023 == 0 {
                 poll(evaluator, self.span)?;
             }
             let next = self
@@ -2053,7 +2196,7 @@ impl IndexedMaterializedStage {
                 items.cancel(evaluator, self.span)?;
                 let keyed = self.keyed.take().expect("keyed accumulator remains active");
                 return Ok(IndexedMaterializedStep::Done(
-                    keyed.into_value(self.span)?,
+                    keyed.into_value(evaluator, self.span)?,
                 ));
             };
             let (slot, key) = self
@@ -2069,7 +2212,7 @@ impl IndexedMaterializedStage {
                     .as_mut()
                     .expect("keyed stage remains active")
                     .add(key_value, item, self.span)?;
-                projected += usize::from(poll_projected_groups);
+                projected += 1;
                 continue;
             }
             slots[slot] = item;
@@ -2491,18 +2634,12 @@ impl IndexedMaterializedStage {
                     )
                     .with_span(span));
                 };
-                let lines = if evaluator.within_deadlines.is_empty() {
-                    indexed_text_lines(text, start, end, |bytes, cursor, end| {
-                        Ok(bytes[cursor..end].iter().position(|byte| *byte == b'\n').map(|offset| cursor + offset))
-                    })?
-                } else {
-                    let mut remaining = 0;
-                    indexed_text_lines(text, start, end, |bytes, cursor, end| {
-                        indexed_text_newline_with_deadline(bytes, cursor, end, &mut remaining, || {
-                            evaluator.check_within_deadline(span)
-                        })
-                    })?
-                };
+                let mut remaining = 0;
+                let lines = indexed_text_lines(text, start, end, |bytes, cursor, end| {
+                    indexed_text_newline_with_poll(bytes, cursor, end, &mut remaining, || {
+                        evaluator.stage_checkpoint(span)
+                    })
+                })?;
                 Ok(LoweredValue::List(lines))
             }
             FullStageTag::JsonLines => {
@@ -2513,13 +2650,9 @@ impl IndexedMaterializedStage {
                     )
                     .with_span(span));
                 };
-                let values = if evaluator.within_deadlines.is_empty() {
-                    crate::modules::json::parse_json_lines(text, span)?
-                } else {
-                    crate::modules::json::parse_json_lines_with_poll(text, span, || {
-                        evaluator.check_within_deadline(span)
-                    })?
-                };
+                let values = crate::modules::json::parse_json_lines_with_poll(text, span, || {
+                    evaluator.stage_checkpoint(span)
+                })?;
                 Ok(LoweredValue::List(values))
             }
             FullStageTag::BytesChunks => {
@@ -2539,24 +2672,8 @@ impl IndexedMaterializedStage {
                 }
                 let bytes = lowered_bytes_value(&input)
                     .expect("bytes.chunks input type checked before its argument");
-                if !evaluator.within_deadlines.is_empty() {
-                    return indexed_bytes_chunks_with_poll(bytes, *size as usize, || {
-                        evaluator.check_within_deadline(span)
-                    }).map(LoweredValue::List);
-                }
-                let chunks = bytes_module::chunks(bytes.to_vec(), *size, span)?;
-                let mut lowered = Vec::with_capacity(chunks.len());
-                for chunk in chunks {
-                    let Some(chunk) = lowered_value_from_runtime_any(&chunk) else {
-                        return Err(RuntimeError::new(
-                            "type-error",
-                            format!("bytes.chunks produced unsupported {}", chunk.type_name()),
-                        )
-                        .with_span(span));
-                    };
-                    lowered.push(chunk);
-                }
-                Ok(LoweredValue::List(lowered))
+                indexed_bytes_chunks_with_poll(bytes, *size as usize, || evaluator.stage_checkpoint(span))
+                    .map(LoweredValue::List)
             }
             FullStageTag::Zip => {
                 let other = std::mem::replace(
@@ -2565,15 +2682,7 @@ impl IndexedMaterializedStage {
                 );
                 let right = evaluator.lowered_pipeline_input_items(other, span)?;
                 let mut left = IndexedPipelineItems::new(evaluator, input, span)?;
-                let driven = if matches!(&left, IndexedPipelineItems::Materialized(_))
-                    && !evaluator.within_deadlines.is_empty()
-                {
-                    indexed_zip_items(evaluator, &mut left, right, span, |evaluator, span| {
-                        evaluator.check_within_deadline(span)
-                    })
-                } else {
-                    indexed_zip_items(evaluator, &mut left, right, span, |_, _| Ok(()))
-                };
+                let driven = indexed_zip_items(evaluator, &mut left, right, span, Evaluator::stage_checkpoint);
                 let close = left.cancel(evaluator, span);
                 match driven {
                     Ok(pairs) => {
@@ -2718,10 +2827,13 @@ impl IndexedMaterializedStage {
                     })
                     .transpose()?
                     .unwrap_or(false);
-                let mut items = evaluator.lowered_pipeline_input_items(input, span)?;
-                items.sort_by(|left, right| {
-                    compare_lowered_sort_direction(left, right, descending)
-                });
+                let items = evaluator.lowered_pipeline_input_items(input, span)?;
+                let items = sort_stage_items(
+                    evaluator,
+                    items,
+                    |left, right| compare_lowered_sort_direction(left, right, descending),
+                    span,
+                )?;
                 Ok(LoweredValue::List(items))
             }
             FullStageTag::Shuffle => {
@@ -2737,11 +2849,7 @@ impl IndexedMaterializedStage {
                     }
                 };
                 let mut items = evaluator.lowered_pipeline_input_items(input, span)?;
-                if evaluator.within_deadlines.is_empty() {
-                    indexed_shuffle_items(&mut items, seed, None)?;
-                } else {
-                    indexed_shuffle_items(&mut items, seed, Some(&mut || evaluator.check_within_deadline(span)))?;
-                }
+                indexed_shuffle_items(&mut items, seed, || evaluator.stage_checkpoint(span))?;
                 Ok(LoweredValue::List(items))
             }
             FullStageTag::Repeat => {
@@ -2764,9 +2872,7 @@ impl IndexedMaterializedStage {
                 repeated
                     .try_reserve_exact(capacity)
                     .map_err(|_| indexed_allocation_error("repeat", span))?;
-                indexed_repeat_items(&items, count, &mut repeated, || {
-                    evaluator.check_within_deadline(span)
-                })?;
+                indexed_repeat_items(&items, count, &mut repeated, || evaluator.stage_checkpoint(span))?;
                 Ok(LoweredValue::List(repeated))
             }
             FullStageTag::Range => {
@@ -2788,22 +2894,16 @@ impl IndexedMaterializedStage {
                     )
                     .with_span(span));
                 };
-                let values = if evaluator.within_deadlines.is_empty() {
-                    indexed_range_values(*start, *end, span, LoweredValue::Int)?
-                } else {
-                    indexed_range_values_with_deadline(*start, *end, span, LoweredValue::Int, Some(&mut || {
-                        evaluator.check_within_deadline(span)
-                    }))?
-                };
+                let values = indexed_range_values(*start, *end, span, LoweredValue::Int, || {
+                    evaluator.stage_checkpoint(span)
+                })?;
                 Ok(LoweredValue::List(values))
             }
-            FullStageTag::Sum => indexed_sum_value(evaluator, input, span, Evaluator::check_within_deadline)
+            FullStageTag::Sum => indexed_sum_value(evaluator, input, span, Evaluator::stage_checkpoint)
                 .map(LoweredValue::Int),
             FullStageTag::Last | FullStageTag::Min | FullStageTag::Max => {
                 let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-                let selected = indexed_select_items(evaluator, &mut items, self.tag, span, |evaluator, span| {
-                    evaluator.check_within_deadline(span)
-                });
+                let selected = indexed_select_items(evaluator, &mut items, self.tag, span, Evaluator::stage_checkpoint);
                 let close = items.cancel(evaluator, span);
                 match selected {
                     Ok(Some(value)) => {
@@ -2886,16 +2986,17 @@ pub(super) fn indexed_table_print(
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let mut items = IndexedPipelineItems::new(evaluator, input, span)?;
-    let poll_materialized = matches!(&items, IndexedPipelineItems::Materialized(_))
-        && !evaluator.within_deadlines.is_empty();
     let collected = match &mut items {
-        IndexedPipelineItems::Materialized(input) if poll_materialized => {
-            indexed_collect_materialized_table_rows(input, || evaluator.check_within_deadline(span))
+        IndexedPipelineItems::Materialized(input) => {
+            indexed_collect_materialized_table_rows(input, || evaluator.stage_checkpoint(span))
         }
         _ => (|| -> Result<Vec<LoweredValue>, RuntimeError> {
             let mut records = Vec::new();
             while let Some(item) = items.next(evaluator, span)? {
                 records.push(item);
+                if records.len() & 1023 == 0 {
+                    evaluator.stage_checkpoint(span)?;
+                }
             }
             Ok(records)
         })(),
@@ -2911,9 +3012,7 @@ pub(super) fn indexed_table_print(
             return Err(error);
         }
     };
-    if poll_materialized {
-        evaluator.check_within_deadline(span)?;
-    }
+    evaluator.stage_checkpoint(span)?;
     let records = lowered_pipeline_record_list(&LoweredValue::List(collected), span)?;
     let columns = columns.unwrap_or_else(|| {
         let mut seen = std::collections::BTreeSet::new();
@@ -2943,10 +3042,10 @@ pub(super) fn indexed_table_print(
             crate::terminal::table::TextTableColumn::new(name.clone(), 0, 80, align)
         })
         .collect::<Vec<_>>();
-    let rows = records
-        .iter()
+    let rows = checkpointed_items(evaluator, span, records.iter())
         .map(|record| {
-            columns
+            let record = record?;
+            Ok(columns
                 .iter()
                 .map(|column| {
                     let value = record
@@ -2955,18 +3054,14 @@ pub(super) fn indexed_table_print(
                         .unwrap_or(LoweredValue::Null);
                     crate::terminal::table::sanitize_table_text(&lowered_table_print_value(&value))
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>())
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
     let mut output = String::new();
     let width = crate::terminal::table::terminal_table_width_for_stdout(20, 120);
-    if poll_materialized {
-        evaluator.check_within_deadline(span)?;
-    }
+    evaluator.stage_checkpoint(span)?;
     crate::terminal::table::render_text_table(&table_columns, &rows, width, &mut output);
-    if poll_materialized {
-        evaluator.check_within_deadline(span)?;
-    }
+    evaluator.stage_checkpoint(span)?;
     evaluator.stdout.extend_from_slice(output.as_bytes());
     Ok(LoweredValue::Unit)
 }
@@ -3201,11 +3296,7 @@ impl IndexedSerialPipeline {
                                         return Err(error);
                                     }
                                 };
-                                self.pending.extend(
-                                    rows.into_iter()
-                                        .rev()
-                                        .map(|row| (awaiting.stage_index + 1, row)),
-                                );
+                                push_expansion(&mut self.pending, awaiting.stage_index + 1, rows);
                             } else {
                                 self.pending.push((awaiting.stage_index + 1, value));
                             }
@@ -3224,8 +3315,14 @@ impl IndexedSerialPipeline {
         }
 
         let span = self.span;
+        let mut advanced = None;
         while !self.stopped && self.emitted < self.limit {
-            if self.pending.is_empty() {
+            let (stage_index, value) = if let Some(entry) = advanced.take().or_else(|| self.pending.pop()) {
+                entry
+            } else {
+                if self.source_index & 1023 == 1023 {
+                    evaluator.stage_checkpoint(span)?;
+                }
                 let Some(item) = self
                     .items
                     .as_mut()
@@ -3234,11 +3331,14 @@ impl IndexedSerialPipeline {
                 else {
                     return Ok(IndexedSerialStep::Item(None));
                 };
-                self.pending.push((0, item));
                 self.source_index += 1;
-            }
-            let (stage_index, value) = self.pending.pop().expect("pending pipeline item");
-            if stage_index == self.stages.len() {
+                (0, item)
+            };
+            if stage_index >= self.stages.len() {
+                if stage_index == POLL_MARK {
+                    evaluator.stage_checkpoint(span)?;
+                    continue;
+                }
                 self.emitted += 1;
                 return Ok(IndexedSerialStep::Item(Some(value)));
             }
@@ -3265,10 +3365,10 @@ impl IndexedSerialPipeline {
                     };
                     self.scalar_burst -= 1;
                     match (stage.tag, result) {
-                        (FullStageTag::Map, result) => self.pending.push((stage_index + 1, result.into_value())),
+                        (FullStageTag::Map, result) => advanced = Some((stage_index + 1, result.into_value())),
                         (FullStageTag::Where, IndexedScalarResult::Bool(keep)) => {
                             if keep {
-                                self.pending.push((stage_index + 1, value));
+                                advanced = Some((stage_index + 1, value));
                             }
                         }
                         _ => unreachable!("prepared scalar stage"),
@@ -3281,7 +3381,7 @@ impl IndexedSerialPipeline {
                     if *seen < *count {
                         *seen += 1;
                     } else {
-                        self.pending.push((stage_index + 1, value));
+                        advanced = Some((stage_index + 1, value));
                     }
                     continue;
                 }
@@ -3291,7 +3391,7 @@ impl IndexedSerialPipeline {
                         (Arc::from("value"), value),
                     ])));
                     *index += 1;
-                    self.pending.push((stage_index + 1, row));
+                    advanced = Some((stage_index + 1, row));
                     continue;
                 }
                 IndexedSerialState::Take { .. } => {

@@ -9,6 +9,7 @@ inductive Check where
   | retryCompletion (attemptError tail : Ty)
   | captureCompletion (boundaryError tail : Ty)
   | retrySelection (selector : Xsh.Syntax.Pattern)
+  | implicitCondition (context : Context) (root : ConditionPosition) (path : List ConditionChild) (operand : Ty)
 
 def Check.judgment : Check → Judgment
   | .assertion context condition message => checkAssert context condition message
@@ -17,10 +18,12 @@ def Check.judgment : Check → Judgment
   | .retryCompletion attemptError tail => ⟨some (retryResultType attemptError tail), []⟩
   | .captureCompletion boundaryError tail => ⟨some (captureResultType boundaryError tail), []⟩
   | .retrySelection selector => ⟨none, retrySelectionDiagnostics selector⟩
+  | .implicitCondition context root path operand => checkImplicitCondition context (root.descend path) operand
 
 inductive Observation where
   | expression (text : String)
   | handlerParameter (text : String)
+  | conditionUse (text : String)
 
 structure Case where
   label : String
@@ -190,6 +193,53 @@ private def unitFallbackCases : List Case :=
       "pure data() -> Result[Result[Unit]] { Ok(Ok()) }\nlet selected = data() ?? { |_| Ok() }", none⟩
   ]
 
+private def implicitConditionCases : List Case :=
+  let bool : Ty := .primitive .boolean
+  let int : Ty := .primitive .integer
+  let error : Ty := .primitive .error
+  let resultBool : Ty := .result bool error
+  let denied := Context.procedure false none
+  let allowed := Context.procedure true none
+  [ ⟨"condition-implicit-result-bool", .implicitCondition allowed .control [] resultBool,
+      "proc inspect(value: Result[Bool]) [error] -> Unit { if value { let _ = 1 } }",
+      some (.conditionUse "value")⟩,
+    ⟨"condition-implicit-missing-effect", .implicitCondition denied .control [] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Unit { if value { let _ = 1 } }",
+      none⟩,
+    ⟨"condition-implicit-while-missing-effect", .implicitCondition denied .control [] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Unit { while value { break } }",
+      none⟩,
+    ⟨"condition-implicit-logical-not", .implicitCondition denied .control [.logical] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Unit { if !value { let _ = 1 } }",
+      none⟩,
+    ⟨"condition-implicit-logical-and", .implicitCondition denied .control [.logical] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Unit { if false and value { let _ = 1 } }",
+      none⟩,
+    ⟨"condition-implicit-logical-or", .implicitCondition denied .control [.logical] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Unit { if true or value { let _ = 1 } }",
+      none⟩,
+    ⟨"condition-implicit-logical-nested", .implicitCondition allowed .control [.logical, .logical] resultBool,
+      "proc inspect(value: Result[Bool]) [error] -> Unit { if !value or !value { let _ = 1 } }",
+      some (.conditionUse "value")⟩,
+    ⟨"condition-implicit-capture", .implicitCondition .capture .control [] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Result[Int] { try { if value { let _ = 1 }; 7 } }",
+      some (.conditionUse "value")⟩,
+    ⟨"condition-value-bound-result", .implicitCondition denied .value [] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Unit { let stored = value; let _ = stored }",
+      some (.conditionUse "value")⟩,
+    ⟨"condition-value-call-argument", .implicitCondition denied .control [.ordinary] resultBool,
+      "pure examine(data: Result[Bool]) -> Bool { data is Ok(_) }\nproc inspect(value: Result[Bool]) [] -> Unit { if examine(value) { let _ = 1 } }",
+      some (.conditionUse "value")⟩,
+    ⟨"condition-value-nested-call-argument", .implicitCondition denied .control [.logical, .ordinary] resultBool,
+      "pure examine(data: Result[Bool]) -> Bool { data is Ok(_) }\nproc inspect(value: Result[Bool]) [] -> Unit { if !examine(value) { let _ = 1 } }",
+      some (.conditionUse "value")⟩,
+    ⟨"condition-value-pattern-subject", .implicitCondition denied .control [.ordinary] resultBool,
+      "proc inspect(value: Result[Bool]) [] -> Unit { if value is Err(_) { let _ = 1 } }",
+      some (.conditionUse "value")⟩,
+    ⟨"condition-value-result-int", .implicitCondition denied .value [] (.result int error),
+      "proc inspect(value: Result[Int]) [] -> Unit { let stored = value; let _ = stored }",
+      some (.conditionUse "value")⟩ ]
+
 def spelling : Ty → Option String
   | .primitive .integer => some "Int"
   | .primitive .boolean => some "Bool"
@@ -208,17 +258,22 @@ def observed (c : Case) : Option (String × Option Ty) :=
   | some (.expression text), check => some (text, check.judgment.value)
   | some (.handlerParameter text), .fallback left (.handler _ _) => some (text, handlerInput left)
   | some (.handlerParameter text), _ => some (text, none)
+  | some (.conditionUse _), _ => none
 
 def main : IO Unit := do
-  IO.println "# case, checker errors, observed expression, checked type"
-  for c in cases ++ retryCases ++ retrySelectionCases ++ captureCases ++ unitFallbackCases do
+  IO.println "# case, checker errors, observed expression, checked type or condition use"
+  for c in cases ++ retryCases ++ retrySelectionCases ++ captureCases ++ unitFallbackCases ++ implicitConditionCases do
     let errors := c.check.judgment.diagnostics.map Diagnostic.code
-    let (expression, type) ← match observed c with
-      | none => pure ("-", "-")
-      | some (text, ty) =>
-        match ty.bind spelling with
-        | some name => pure (text, name)
-        | none => throw (IO.userError s!"{c.label}: no spelling for the observed type")
+    let (expression, type) ← match c.observe, c.check with
+      | some (.conditionUse text), .implicitCondition _ position path operand =>
+        pure (text, if conditionPropagates (position.descend path) operand then "condition-propagates" else "condition-data")
+      | _, _ =>
+        match observed c with
+        | none => pure ("-", "-")
+        | some (text, ty) =>
+          match ty.bind spelling with
+          | some name => pure (text, name)
+          | none => throw (IO.userError s!"{c.label}: no spelling for the observed type")
     let codes := if errors.isEmpty then "-" else String.intercalate "," errors
     IO.println s!"\n{c.label}\t{codes}\t{expression}\t{type}"
     IO.println c.source

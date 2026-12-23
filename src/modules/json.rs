@@ -12,10 +12,6 @@ fn btree_map<K: Ord, V>(entries: impl IntoIterator<Item = (K, V)>) -> BTreeMap<K
 
 
 #[allow(clippy::single_call_fn)]
-pub(crate) fn parse_json_lines<T: crate::modules::codec::DecodeValue>(text: &str, span: Span) -> Result<Vec<T>, RuntimeError> {
-    parse_json_lines_with_poll(text, span, || Ok(()))
-}
-
 pub(crate) fn parse_json_lines_with_poll<T: crate::modules::codec::DecodeValue>(
     text: &str,
     span: Span,

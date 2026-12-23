@@ -229,6 +229,22 @@ print f"root {word(model.node(tree, model.ROOT).state)}"
   assert lines[2] == "root Incomplete", ran.stdout
 }
 
+pure fixture_mount_refused(ran: Ran) -> Bool {
+  ran.status == 90 and ran.stdout == "fdu mount refused\n" and ran.stderr == ""
+}
+
+test test_fdu_mount_skip_requires_typed_child_receipt { |ctx|
+  let root = test.temp_dir(ctx, name: "fdu-mount-receipt")?
+  let unrelated = program(ctx, "unrelated.xsh", "proc fail() -> Result[Unit] { Err(error.failure(\"Operation not permitted\")) }\nfail()?\n", root)
+  let failed = run_argv(ctx, [unrelated.display()])?
+  assert failed.status == 3 and "Operation not permitted" in failed.stderr, failed.stderr
+  assert ! fixture_mount_refused(failed)
+  let status_only = program(ctx, "status.xsh", "exit 90\n", root)
+  assert ! fixture_mount_refused(run_argv(ctx, [status_only.display()])?)
+  let marker_only = program(ctx, "marker.xsh", "print \"fdu mount refused\"\n", root)
+  assert ! fixture_mount_refused(run_argv(ctx, [marker_only.display()])?)
+}
+
 test test_fdu_scan_excludes_mounted_filesystems_and_bind_mounts { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("the probe mounts in a Linux mount namespace"); return }
   let temp = test.temp_dir(ctx, name: "fdu-mounts")?
@@ -241,20 +257,38 @@ test test_fdu_scan_excludes_mounted_filesystems_and_bind_mounts { |ctx|
 pure word(state: model.State) -> Str {
   if state == .Complete { "Complete" } else if state == .Incomplete { "Incomplete" } else if state == .Mount { "Mount" } else if state == .Alias { "Alias" } else { "Other" }
 }
-linux.mount(b"none", p"TREE/sub", fstype: "tmpfs")?
+proc mount_or_refuse(mounted: Result[Unit]) -> Result[Unit] {
+  if let Err(failure) = mounted {
+    if failure.errno == 1 {
+      print "fdu mount refused"
+      exit 90
+    }
+    return Err(failure)
+  }
+  Ok()
+}
+mount_or_refuse(linux.mount(b"none", p"TREE/sub", fstype: "tmpfs"))?
 p"TREE/sub/inside.txt".write("inside")
-linux.mount(b"TREE", p"TREE/loop", options: ["bind"])?
+mount_or_refuse(linux.mount(b"TREE", p"TREE/loop", options: ["bind"]))?
 let tree = fs.scan(p"TREE")?
 for node in model.nodes(tree, tree.children(model.ROOT, by: "name")) {
   print f"{node.name.utf8() ?? ""} {word(node.state)} {tree.children(node.id, by: "name").len()}"
 }
 """, root)
   let ran = run_argv(ctx, [fp"{ctx.core_dir}/unshare.xsh".display(), "-r", "-m", ctx.xsh_bin.display(), probe.display()])?
-  if ran.status == 1 and ran.stderr.trim() == "unshare: write failed /proc/self/setgroups: Permission denied" {
+  # Namespace launch still reports errors as text; accept only the known
+  # permission refusals from that outer applet, not arbitrary setup failures.
+  if ran.status == 1 and ran.stdout == "" and ran.stderr in [
+    "unshare: write failed /proc/self/setgroups: Permission denied\n",
+    "unshare: unshare failed: Operation not permitted\n",
+    "unshare: unshare failed: Permission denied\n",
+  ] {
     test.skip("the kernel refuses a private mount namespace")
     return
   }
-  if ran.status != 0 and ("unshare failed" in ran.stderr or "Operation not permitted" in ran.stderr) {
+  # The child emits this receipt only for an actual EPERM on a fixture mount.
+  # Errors from fs.scan or another operation must fail, even with the same text.
+  if fixture_mount_refused(ran) {
     test.skip("the kernel refuses a private mount namespace")
     return
   }

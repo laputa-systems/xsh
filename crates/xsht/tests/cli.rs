@@ -1795,6 +1795,37 @@ test h_pass { assert true }
     }
 
     #[test]
+    fn isolation_without_workers_preserves_discovery_results() {
+        for (source, status) in [
+            ("", 0),
+            ("test never { let n: Int = \"text\" }\n", 1),
+        ] {
+            let root = fixture(&[("tests/one.xsh", source)]);
+            let ordinary = untimed(&run(root.path(), false, &["--jobs", "1"]));
+            assert_eq!(ordinary.0, Some(status), "{ordinary:?}");
+            assert_eq!(untimed(&run(root.path(), true, &["--jobs", "1"])), ordinary);
+            // Neither an empty selection nor a discovery failure starts a worker.
+            assert_no_leftovers(root.path());
+        }
+        let root = fixture(&[
+            ("tests/broken.xsh", "test never { let n: Int = \"text\" }\n"),
+            ("tests/peer.xsh", "test peer { assert true }\n"),
+        ]);
+        let events = root.path().join("events.jsonl");
+        let args = [
+            "--exact-id", "tests/broken.xsh::never",
+            "--exact-id", "tests/peer.xsh::peer",
+            "--events-jsonl", events.to_str().unwrap(),
+        ];
+        let ordinary = untimed(&run(root.path(), false, &args));
+        assert_eq!(ordinary.0, Some(2), "{ordinary:?}");
+        assert!(ordinary.2.contains("invalid selected native test module tests/broken.xsh"));
+        assert_eq!(untimed(&run(root.path(), true, &args)), ordinary);
+        assert!(!events.exists(), "invalid exact selection opened the event ledger");
+        assert_no_leftovers(root.path());
+    }
+
+    #[test]
     fn isolated_output_and_failure_details_are_whole() {
         let root = fixture(&[("tests/large.xsh", r#"test a_large {
   for _ in range(30000) { print "0123456789012345678901234567890123456789" }

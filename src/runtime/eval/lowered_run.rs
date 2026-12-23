@@ -5262,9 +5262,23 @@ impl Evaluator {
                     .with_span(span));
                 };
                 lowered.push(item);
+                if lowered.len() & 1023 == 0 {
+                    self.stage_checkpoint(span)?;
+                }
             }
         }
         Ok(lowered)
+    }
+
+    fn clone_shared_items(&mut self, items: &[LoweredValue], span: Span) -> Result<Vec<LoweredValue>, RuntimeError> {
+        let mut cloned = Vec::with_capacity(items.len());
+        for (index, chunk) in items.chunks(4096).enumerate() {
+            if index != 0 {
+                self.stage_checkpoint(span)?;
+            }
+            cloned.extend_from_slice(chunk);
+        }
+        Ok(cloned)
     }
 
     fn lowered_list_items(
@@ -5277,7 +5291,7 @@ impl Evaluator {
             LoweredValue::List(items) => Ok(items),
             LoweredValue::SharedList(items) => match Arc::try_unwrap(items) {
                 Ok(items) => Ok(items),
-                Err(items) => Ok(items.as_ref().clone()),
+                Err(items) => self.clone_shared_items(&items, span),
             },
             LoweredValue::Stream(stream) => self.collect_lowered_stream_values(*stream, span),
             // A set is iterated as its elements in key order.

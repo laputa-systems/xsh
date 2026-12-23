@@ -75,6 +75,49 @@ test test_enum_payload_resolves_later_record_in_entry_and_module { |ctx|
   expect_codes(check(ctx, header + tree + branch + "let tree = Children([1])\n")?, ["check.type-mismatch"])
 }
 
+test test_module_signatures_use_types_declared_later { |ctx|
+  let checked = check_with_modules(ctx, {
+    "people.xsh": r"""##! People.
+
+## Finds a person.
+export proc find(name: Str) [error] -> Result[Person, LookupError] {
+  if name == "" { return Err(LookupError.Unnamed()) }
+  greet({name})
+}
+
+proc greet(person: Person) [] -> Person { person }
+
+## Names a person.
+export pure title(person: Person) -> Str { person.name }
+
+## A person.
+export type Person = {name: Str}
+
+## Lookup failures.
+export error LookupError = Unnamed | Unknown
+""",
+    "main.xsh": r"""use people
+proc main() [io, error] {
+  match people.find("ann") {
+    Ok(person) => print ${people.title(person)}
+    Err(people.LookupError.Unnamed) => print unnamed
+    Err(people.LookupError.Unknown) => print unknown
+  }
+}
+""",
+  })?
+  assert checked.status.ok, checked.stderr
+}
+
+test test_an_imported_module_may_not_name_an_error_like_a_builtin_type { |ctx|
+  let checked = check_with_modules(ctx, {
+    "fails.xsh": "##! Fails.\n## Failures.\nexport error Command = Gone | Lost\n",
+    "main.xsh": "use fails\nprint x\n",
+  })?
+  expect_codes(checked, ["check.duplicate-name"])
+  assert "error family name conflicts with a built-in type" in checked.stderr, checked.stderr
+}
+
 test test_checker_reads_methods_through_a_binding_named_like_a_module { |ctx|
   let checked = check(
     ctx,

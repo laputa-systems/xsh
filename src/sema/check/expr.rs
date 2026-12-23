@@ -4067,6 +4067,56 @@ impl Checker {
         }
     }
 
+    /// The error family that `base` names, as `Family` or `module.Family`.
+    pub(super) fn error_family_qualifier(&self, arena: &ArenaProgram, base: ExprId) -> Option<Name> {
+        let family = match arena.arena.expr_kind(base) {
+            ArenaExprKind::Ident(family)
+                if self.lookup_value_binding_for_expr(arena, base).binding().is_none() =>
+            {
+                family
+            }
+            ArenaExprKind::Field { base: module, name } => match arena.arena.expr_kind(module) {
+                ArenaExprKind::Ident(namespace) => Name::dotted(namespace, name),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.error_families.contains_key(&family).then_some(family)
+    }
+
+    fn reject_uncalled_error_variant(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        family: Name,
+        variant: Name,
+        span: Span,
+    ) -> Type {
+        let Some(info) = self
+            .error_families
+            .get(&family)
+            .and_then(|family| family.variants.get(&variant))
+            .cloned()
+        else {
+            return self.check_error_variant_constructor_arena(arena, source, family, variant, &[], span);
+        };
+        let written = format!("{family}.{variant}");
+        let diagnostic = Diagnostic::error(format!("error variant `{written}` must be called"))
+            .with_code(DiagnosticCode::CheckErrorConstructor)
+            .with_label(Label::primary(span, "a variant is a constructor, not a value"));
+        self.diagnostics.push(if info.implicit_message {
+            diagnostic.with_fix_hint(super::FixHint::replacement(
+                span,
+                "call the variant",
+                format!("{written}()"),
+            ))
+        } else {
+            let fields = info.fields.keys().map(|field| format!("{field}: …")).collect::<Vec<_>>();
+            diagnostic.with_note(format!("write `{written}({})`", fields.join(", ")))
+        });
+        Type::ErrorVariant { family: self.canonical_error_family(family), variant }
+    }
+
     fn check_field_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -4143,6 +4193,9 @@ impl Checker {
                     )),
             );
             return Type::Unknown;
+        }
+        if let Some(family) = self.error_family_qualifier(arena, base) {
+            return self.reject_uncalled_error_variant(arena, source, family, name, span);
         }
         if let Some(qualifier) = self.enum_qualifier(arena, base)
             && let Some(ty) = self.reject_enum_qualifier(source, qualifier, name, span)
