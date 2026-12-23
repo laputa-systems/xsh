@@ -391,15 +391,6 @@ if true {
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-524 · P2 · Reaper backlog has no capacity or admission policy
-
-- **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `StreamReaper`, `release_stream_to_reaper` and its worker loop
-- **Problem:** The singleton stream reaper worker bounds thread growth, but its pending vector has no corresponding bound or admission policy. Repeated cancellations of children that remain in kernel waits accumulate identities, and every 10 ms the worker scans the entire backlog while holding the queue mutex. This can increase memory use and delay subsequent handoffs. The final completed worker also remains unjoined until another handoff, although this retains at most one handle. This was finding 4 of the XSH-256 round 2 review.
-- **Recommendation:** Define a capacity and backpressure policy that preserves outstanding wait ownership, and retire completed worker state without waiting for another handoff.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-533 · P2 · An `on SIGTERM` hook reads a top-level `var` as of its definition, not its current value
 
 - **Area:** Language design, signals

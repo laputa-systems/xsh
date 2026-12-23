@@ -1913,7 +1913,7 @@ fn run_capture_stdio(
         ProcessGroupConfig::NewRoot,
         1 | if capture_stderr { 0 } else { 4 },
     )?;
-    let reservation = invocation.timeout.map(|_| CaptureReaperReservation::acquire()).transpose()?;
+    let _reservation = invocation.timeout.map(|_| CaptureReaperReservation::acquire()).transpose()?;
     let timed = invocation.timeout.is_some();
     let mut launch_authority = if timed {
         begin_waitable_child_launch()
@@ -2019,8 +2019,8 @@ fn run_capture_stdio(
                 Ok(None) => {}
                 Err(cleanup) => error = with_cleanup_error(error, cleanup),
             }
-            if !consumed {
-                reservation.as_ref().expect("timed capture reserved reaping").hand_off(&identity);
+            if !consumed && let Err(cleanup) = finish_stream_reap(&identity) {
+                error = with_cleanup_error(error, cleanup);
             }
             return Err(error);
         }
@@ -3093,8 +3093,8 @@ fn wait_stream_exit(
     let mut exit_fd = None;
     loop {
         let remaining = deadline.map_or(WAIT_POLL, |end| end.saturating_duration_since(Instant::now()));
-        if deadline.is_some() && remaining.is_zero() {
-            release_stream_to_reaper(identity)?;
+        let overdue = deadline.is_some() && remaining.is_zero();
+        if overdue && release_stream_to_reaper(identity)? {
             return Ok(StreamWaitOutcome::HandedToReaper);
         }
         match identity.poll_wait(rprocess::WaitOptions::NOHANG)? {
@@ -3110,7 +3110,7 @@ fn wait_stream_exit(
             ChildWait::Running | ChildWait::Event(_) => {}
         }
         let fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(identity.pid));
-        await_child_exit(fd.iter(), remaining.min(WAIT_POLL));
+        await_child_exit(fd.iter(), if overdue { WAIT_POLL } else { remaining.min(WAIT_POLL) });
     }
 }
 
@@ -3458,7 +3458,7 @@ impl ProcessStream {
 }
 
 fn finish_stream_reap(identity: &TimedChildIdentity) -> Result<(), RunError> {
-    if let Err(error) = release_stream_to_reaper(identity) {
+    if let Err(error) = wait_stream_exit(identity, Some(Instant::now())) {
         return Err(match wait_stream_exit(identity, None) {
             Ok(_) => error,
             Err(cleanup) => with_cleanup_error(error, cleanup),
@@ -3873,16 +3873,23 @@ pub fn release_to_reaper(mut child: ManagedChild) {
     });
 }
 
+/// How many children the reaper owns at once. A handoff past it is refused, so
+/// the caller keeps the wait until its child exits or a place opens. That bounds
+/// the reaper's memory and descriptors without dropping an owned child.
+const REAPER_CAPACITY: usize = 64;
+
 struct StreamReaper {
-    pending: Vec<TimedChildIdentity>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    /// Children handed over that the worker has not collected yet.
+    arrivals: Vec<TimedChildIdentity>,
+    /// Children the reaper owns: the arrivals and those the worker holds.
+    owned: usize,
     running: bool,
     capture_reservations: usize,
 }
 
 static REAPER: Mutex<StreamReaper> = Mutex::new(StreamReaper {
-    pending: Vec::new(),
-    worker: None,
+    arrivals: Vec::new(),
+    owned: 0,
     running: false,
     capture_reservations: 0,
 });
@@ -3893,45 +3900,50 @@ impl StreamReaper {
         if self.running {
             return Ok(());
         }
-        if let Some(finished) = self.worker.take() {
-            finished.join().expect("stream reaper panicked");
-        }
         #[cfg(test)]
         if FAIL_STREAM_REAPER_START.with(|hook| hook.replace(false)) {
             return Err(map_wait_error(io::Error::other(
                 "injected stream reaper worker start failure",
             )));
         }
-        let worker = std::thread::Builder::new().spawn(reaper_worker).map_err(map_wait_error)?;
-        self.worker = Some(worker);
+        // Dropping the handle detaches the worker, so its exit frees everything
+        // it held. `running` is the only record of it.
+        std::thread::Builder::new().spawn(reaper_worker).map_err(map_wait_error)?;
         self.running = true;
         Ok(())
     }
 }
 
 fn reaper_worker() {
+    let mut children: Vec<(TimedChildIdentity, Option<OwnedFd>)> = Vec::new();
+    let mut retired = 0;
     loop {
-        {
+        let arrivals = {
             let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
-            // A timed capture has pre-admitted the worker but may never need
-            // to hand off a child. Park instead of polling an empty backlog.
-            while reaper.pending.is_empty() && reaper.capture_reservations != 0 {
+            reaper.owned -= retired;
+            while children.is_empty() && reaper.arrivals.is_empty() {
+                if reaper.capture_reservations == 0 {
+                    reaper.running = false;
+                    return;
+                }
                 reaper = REAPER_WAKE.wait(reaper).unwrap_or_else(|error| error.into_inner());
             }
-            reaper.pending.retain(|child| match child.poll_wait(rprocess::WaitOptions::NOHANG) {
-                Ok(ChildWait::Running) => true,
-                Ok(ChildWait::Event(event)) => {
-                    !wifexited(event.status) && !wifsignaled(event.status)
-                }
-                Ok(ChildWait::OwnershipLost) => false,
-                Err(_) => true,
-            });
-            if reaper.pending.is_empty() && reaper.capture_reservations == 0 {
-                reaper.running = false;
-                return;
-            }
-        }
-        std::thread::sleep(WAIT_POLL);
+            std::mem::take(&mut reaper.arrivals)
+        };
+        children.extend(arrivals.into_iter().map(|identity| {
+            let exit_fd = open_child_exit_fd(identity.pid);
+            (identity, exit_fd)
+        }));
+        // The limit bounds how long an arrival, or a child without an exit
+        // descriptor, waits to be noticed.
+        await_child_exit(children.iter().filter_map(|(_, fd)| fd.as_ref()), IDLE_WAIT_POLL);
+        let held = children.len();
+        children.retain(|(identity, _)| match identity.poll_managed_wait(rprocess::WaitOptions::NOHANG) {
+            Ok(ChildWait::Running) | Err(_) => true,
+            Ok(ChildWait::Event(event)) => !wifexited(event.status) && !wifsignaled(event.status),
+            Ok(ChildWait::OwnershipLost) => false,
+        });
+        retired = held - children.len();
     }
 }
 
@@ -3949,11 +3961,6 @@ impl CaptureReaperReservation {
         Ok(Self)
     }
 
-    fn hand_off(&self, identity: &TimedChildIdentity) {
-        let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
-        reaper.pending.push(identity.clone());
-        REAPER_WAKE.notify_one();
-    }
 }
 
 impl Drop for CaptureReaperReservation {
@@ -3964,12 +3971,18 @@ impl Drop for CaptureReaperReservation {
     }
 }
 
-fn release_stream_to_reaper(identity: &TimedChildIdentity) -> Result<(), RunError> {
+/// Returns whether the reaper took the wait. At capacity it does not, and the
+/// caller still owns the child.
+fn release_stream_to_reaper(identity: &TimedChildIdentity) -> Result<bool, RunError> {
     let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+    if reaper.owned == REAPER_CAPACITY {
+        return Ok(false);
+    }
     reaper.ensure_worker()?;
-    reaper.pending.push(identity.clone());
+    reaper.arrivals.push(identity.clone());
+    reaper.owned += 1;
     REAPER_WAKE.notify_one();
-    Ok(())
+    Ok(true)
 }
 
 struct StartedChild {
@@ -5782,6 +5795,73 @@ mod tests {
         assert!(!identity.is_valid());
     }
 
+    /// Serializes the tests that use the process-wide reaper, each from a
+    /// state in which its worker has retired.
+    fn idle_reaper() -> MutexGuard<'static, ()> {
+        let serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        wait_for_reaper(|reaper| !reaper.running);
+        serial
+    }
+
+    fn wait_for_reaper(reached: impl Fn(&StreamReaper) -> bool) {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !reached(&REAPER.lock().unwrap_or_else(|error| error.into_inner())) {
+            assert!(Instant::now() < limit, "the reaper did not reach the expected state");
+            std::thread::sleep(WAIT_POLL);
+        }
+    }
+
+    #[test]
+    fn full_reaper_leaves_the_wait_with_the_caller_and_retires_when_drained() {
+        let _serial = idle_reaper();
+        let mut children = (0..=REAPER_CAPACITY)
+            .map(|_| spawn_managed(
+                &sleep_invocation(), SpawnManagedOptions::inherited_process_group(),
+            ).unwrap())
+            .collect::<Vec<_>>();
+        let kept = children.pop().unwrap();
+        for child in &children {
+            assert!(release_stream_to_reaper(&child.identity).unwrap());
+        }
+        assert!(!release_stream_to_reaper(&kept.identity).unwrap(), "the reaper exceeded its capacity");
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| wait_stream_exit(&kept.identity, Some(Instant::now())));
+            assert!(kept.identity.signal_for_cancellation(kept.process_group(), libc::SIGKILL));
+            assert!(
+                matches!(waiting.join().unwrap(), Ok(StreamWaitOutcome::Reaped(_))),
+                "the refused caller lost its wait",
+            );
+        });
+
+        let next = spawn_managed(
+            &sleep_invocation(), SpawnManagedOptions::inherited_process_group(),
+        ).unwrap();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| wait_stream_exit(&next.identity, Some(Instant::now())));
+            let retired = children.swap_remove(0);
+            retired.identity.signal_for_cancellation(retired.process_group(), libc::SIGKILL);
+            assert!(
+                matches!(waiting.join().unwrap(), Ok(StreamWaitOutcome::HandedToReaper)),
+                "a retired child did not make room for the waiting caller",
+            );
+        });
+        children.push(next);
+
+        for child in &children {
+            assert!(child.identity.signal_for_cancellation(child.process_group(), libc::SIGKILL));
+        }
+        wait_for_reaper(|reaper| !reaper.running);
+        assert_eq!(REAPER.lock().unwrap().owned, 0);
+        for child in &children {
+            let pid = rprocess::Pid::from_raw(child.pid as i32).unwrap();
+            assert_eq!(
+                rprocess::waitpid(Some(pid), rprocess::WaitOptions::NOHANG).map(|_| ()),
+                Err(rio::Errno::CHILD),
+                "a drained reaper left a child unreaped",
+            );
+        }
+    }
+
     fn wait_until_reaped(pid: rprocess::Pid) {
         let limit = Instant::now() + Duration::from_secs(3);
         loop {
@@ -5806,7 +5886,7 @@ mod tests {
 
     #[test]
     fn managed_timeout_hands_off_reap_without_losing_timeout() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let mut invocation = sleep_invocation();
         invocation.argv = vec![b"1".to_vec()];
         let mut child = spawn_managed(
@@ -5823,7 +5903,7 @@ mod tests {
 
     #[test]
     fn stopped_pipeline_hands_off_stages_that_outlast_the_deadline() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let invocations = [sleep_invocation(), sleep_invocation()];
         let mut started = start_pipeline(
             &invocations, false, None, StageFailure::Halt, &mut DefaultCancellationPolicy,
@@ -5864,6 +5944,7 @@ mod tests {
 
     #[test]
     fn capture_reaper_admission_failure_does_not_launch_child() {
+        let _serial = idle_reaper();
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("started");
         let mut invocation = sleep_invocation();
@@ -5884,7 +5965,7 @@ mod tests {
 
     #[test]
     fn capture_timeout_missed_deadline_transfers_reap_to_background() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let mut invocation = sleep_invocation();
         invocation.timeout = Some(Duration::from_millis(20));
         DIRECT_SIGNAL.with(|hook| hook.set(None));
@@ -5929,7 +6010,7 @@ mod tests {
 
     #[test]
     fn stream_timeout_missed_deadline_transfers_reap_to_background() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let mut invocation = sleep_invocation();
         invocation.timeout = Some(Duration::from_millis(20));
         let mut stream = ProcessStream::start(&invocation).unwrap();
@@ -5949,7 +6030,7 @@ mod tests {
 
     #[test]
     fn stream_timeout_preserves_observed_sigkill_status() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let mut invocation = sleep_invocation();
         invocation.timeout = Some(Duration::from_millis(20));
         let mut stream = ProcessStream::start(&invocation).unwrap();
@@ -5993,7 +6074,7 @@ mod tests {
 
     #[test]
     fn stream_cancel_missed_deadline_transfers_reap_to_background() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let mut stream = ProcessStream::start(&sleep_invocation()).unwrap();
         let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
         EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
@@ -6006,7 +6087,7 @@ mod tests {
 
     #[test]
     fn wait_stream_exit_reaps_after_late_exit() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let stream = ProcessStream::start(&sleep_invocation()).unwrap();
         let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
         let outcome = wait_stream_exit(&stream.identity, Some(Instant::now())).unwrap();
@@ -6025,7 +6106,7 @@ mod tests {
 
     #[test]
     fn failed_reaper_start_during_stream_construction_still_collects_child() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let (child, mut watch, identity) = spawn_stream_managed(
             &sleep_invocation(),
             SpawnManagedOptions::inherited_process_group(),
@@ -6049,7 +6130,7 @@ mod tests {
 
     #[test]
     fn failed_reaper_start_keeps_stream_ownership() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = idle_reaper();
         let mut stream = ProcessStream::start(&sleep_invocation()).unwrap();
         let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
         EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
