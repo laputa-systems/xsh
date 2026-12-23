@@ -102,10 +102,17 @@ test test_gnu_stat_stat_mount_log { |ctx|
 test test_gnu_stat_stat_nanoseconds_log { |ctx|
   let s = uu.scene(ctx)?
   let vars = {TZ: "UTC0"}
+  uu.touch(s, "mtime-probe")
+  let probe = uu.at(s, "mtime-probe")
+  let expected_mtime = 67413023456789
+  fs.set_times(probe, mtime_ns: expected_mtime)
+  let stored_mtime = fs.stat(probe)?.mtime_ns
+  uu.remove(s, "mtime-probe")
+  if stored_mtime != expected_mtime { test.skip("filesystem does not retain subsecond timestamps") }
   uu.succeeds(uu.invoke(s, "touch", ["-d", "1970-01-01 18:43:33.023456789", "k"], vars:)?)
   let listing = uu.invoke(s, "ls", ["--full-time"], vars:)?
   uu.succeeds(listing)
-  if "18:43:33.023456789" not in listing.stdout as Str { test.skip("filesystem does not retain subsecond timestamps") }
+  assert "18:43:33.023456789" in listing.stdout as Str, listing.stdout as Str
   for item in [
     {format: "%Y", output: "67413"},
     {format: "%.Y", output: "67413.023456789"},
