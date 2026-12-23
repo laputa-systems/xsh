@@ -216,7 +216,7 @@ impl Evaluator {
     fn net_http_read(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
         let max_bytes = max_bytes_arg(values.get(1), "read", span)?;
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("read", span));
+            return Ok(self.unusable_socket(values.first(), "read", span));
         };
         let deadline = deadline(values.get(2), "read", span)?;
         let read = self.wait_socket(deadline, span, |evaluator, slice| match evaluator.socket(index)? {
@@ -240,7 +240,7 @@ impl Evaluator {
     fn net_tcp_recv(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
         let max_bytes = max_bytes_arg(values.get(1), "recv", span)?;
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("recv", span));
+            return Ok(self.unusable_socket(values.first(), "recv", span));
         };
         let deadline = deadline(values.get(2), "recv", span)?;
         let mut buffer = vec![0; max_bytes];
@@ -263,7 +263,7 @@ impl Evaluator {
             None => return Err(RuntimeError::new("arity", "send expected data").with_span(span)),
         };
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("send", span));
+            return Ok(self.unusable_socket(values.first(), "send", span));
         };
         let deadline = deadline(values.get(2), "send", span)?;
         let mut sent = 0;
@@ -291,7 +291,7 @@ impl Evaluator {
             Some(_) => return Err(RuntimeError::new("type-error", "shutdown expected net.Shutdown").with_span(span)),
         };
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("shutdown", span));
+            return Ok(self.unusable_socket(values.first(), "shutdown", span));
         };
         let ended = match self.connection(index).and_then(|connection| connection.shutdown(how)) {
             Ok(Step::Done(())) => Waited::Ready(()),
@@ -327,7 +327,7 @@ impl Evaluator {
             Some(_) => return Err(RuntimeError::new("type-error", "tls_accept expected net.TlsVersion").with_span(span)),
         };
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("tls_accept", span));
+            return Ok(self.unusable_socket(values.first(), "tls_accept", span));
         };
         let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key, version) {
             Ok(credentials) => credentials,
@@ -406,7 +406,7 @@ impl Evaluator {
         let host = lowered_str_arg_owned(values.get(2).cloned(), "", "send_to", span)?;
         let port = port(values.get(3).cloned(), "send_to", span)?;
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("send_to", span));
+            return Ok(self.unusable_socket(values.first(), "send_to", span));
         };
         let addresses = match net_socket::resolve(&host, port) {
             Ok(addresses) => addresses,
@@ -440,7 +440,7 @@ impl Evaluator {
 
     fn net_udp_recv_from(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
         let Some(index) = self.socket_index(values.first()) else {
-            return Ok(closed("recv_from", span));
+            return Ok(self.unusable_socket(values.first(), "recv_from", span));
         };
         let deadline = deadline(values.get(1), "recv_from", span)?;
         let mut buffer = vec![0; MAX_DATAGRAM];
@@ -519,6 +519,17 @@ impl Evaluator {
         }
         let index = usize::try_from(handle.id.checked_sub(1)?).ok()?;
         self.socket(index).is_ok().then_some(index)
+    }
+
+    /// Reports a socket this evaluator cannot use: one it closed, or one that
+    /// another evaluator opened, as a `par-map` worker sees a captured socket.
+    fn unusable_socket(&self, value: Option<&LoweredValue>, operation: &str, span: Span) -> LoweredValue {
+        match value {
+            Some(LoweredValue::NetSocket(handle)) if !Arc::ptr_eq(&handle.owner, &self.resource_owner) => failed(
+                operation, SocketFailure::Closed, "the socket belongs to the worker or script that opened it", span,
+            ),
+            _ => closed(operation, span),
+        }
     }
 
     fn socket(&self, index: usize) -> io::Result<&NetSocket> {
