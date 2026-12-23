@@ -3315,8 +3315,9 @@ impl IndexedSerialPipeline {
         }
 
         let span = self.span;
+        let mut advanced = None;
         while !self.stopped && self.emitted < self.limit {
-            let (stage_index, value) = if let Some(entry) = self.pending.pop() {
+            let (stage_index, value) = if let Some(entry) = advanced.take().or_else(|| self.pending.pop()) {
                 entry
             } else {
                 if self.source_index & 1023 == 1023 {
@@ -3364,10 +3365,10 @@ impl IndexedSerialPipeline {
                     };
                     self.scalar_burst -= 1;
                     match (stage.tag, result) {
-                        (FullStageTag::Map, result) => self.pending.push((stage_index + 1, result.into_value())),
+                        (FullStageTag::Map, result) => advanced = Some((stage_index + 1, result.into_value())),
                         (FullStageTag::Where, IndexedScalarResult::Bool(keep)) => {
                             if keep {
-                                self.pending.push((stage_index + 1, value));
+                                advanced = Some((stage_index + 1, value));
                             }
                         }
                         _ => unreachable!("prepared scalar stage"),
@@ -3380,7 +3381,7 @@ impl IndexedSerialPipeline {
                     if *seen < *count {
                         *seen += 1;
                     } else {
-                        self.pending.push((stage_index + 1, value));
+                        advanced = Some((stage_index + 1, value));
                     }
                     continue;
                 }
@@ -3390,7 +3391,7 @@ impl IndexedSerialPipeline {
                         (Arc::from("value"), value),
                     ])));
                     *index += 1;
-                    self.pending.push((stage_index + 1, row));
+                    advanced = Some((stage_index + 1, row));
                     continue;
                 }
                 IndexedSerialState::Take { .. } => {

@@ -1,6 +1,6 @@
 # A deadline or a signal ends a long stage or comprehension while it runs. Every
-# expression here would run for at least ten times the deadline, and for a
-# second or more where a signal ends it, so a stage that reaches its end instead
+# expression here would run for at least ten times the deadline, and for several
+# times the delay before a signal, so a stage that reaches its end instead
 # is a missed checkpoint and not a slow host.
 
 type Long = {name: Str, setup: Str, expr: Str, limit: Str}
@@ -30,16 +30,22 @@ const DEADLINES: List[Long] = [
 ]
 
 const SIGNALS: List[Long] = [
-  {name: "sum", setup: "", expr: "range(300000000) |> sum()", limit: ""},
-  {name: "max", setup: "", expr: "range(300000000) |> max()", limit: ""},
-  {name: "count", setup: "", expr: "range(300000000) |> count()", limit: ""},
-  {name: "collect", setup: "", expr: "range(50000000) |> collect()", limit: ""},
-  {name: "repeat", setup: "", expr: "[0] |> repeat(100000000)", limit: ""},
-  {name: "sort of a live source", setup: "", expr: "range(50000000) |> sort()", limit: ""},
-  {name: "group-by of a field", setup: "", expr: "range(10000000) |> enumerate() |> group-by .value", limit: ""},
+  {name: "sum", setup: "", expr: "range(100000000) |> sum()", limit: ""},
+  {name: "max", setup: "", expr: "range(100000000) |> max()", limit: ""},
+  {name: "count", setup: "", expr: "range(100000000) |> count()", limit: ""},
+  {name: "collect", setup: "", expr: "range(20000000) |> collect()", limit: ""},
+  {name: "repeat", setup: "", expr: "[0] |> repeat(40000000)", limit: ""},
+  {name: "sort of a live source", setup: "", expr: "range(20000000) |> sort()", limit: ""},
+  {name: "group-by of a field", setup: "", expr: "range(1000000) |> enumerate() |> group-by .value", limit: ""},
   {name: "comprehension", setup: "let xs = range(5000000) |> collect()\n", expr: "[x + 1 for x in xs]", limit: ""},
-  {name: "bytes.chunks", setup: "let digits = [\"0123456789\"] |> repeat(2000000)\nlet raw = bytes.from_text(digits.join(\"\"))\n", expr: "raw |> bytes.chunks(1) |> count()", limit: ""},
+  {name: "bytes.chunks", setup: "let digits = [\"0123456789\"] |> repeat(1000000)\nlet raw = bytes.from_text(digits.join(\"\"))\n", expr: "raw |> bytes.chunks(1) |> count()", limit: ""},
 ]
+
+# The later operand divides by zero: a signal that waits for the stage to end
+# would let that failure win.
+const LATER_FAULT = r"""let me = process.current_pid()?
+let zero = args.len()
+"""
 
 type Outcome = {route: Str, status: Status, stdout: Str, stderr: Str}
 
@@ -48,10 +54,10 @@ proc both_routes(ctx: TestContext, source: Str, name: Str) [fs, process, error] 
   let script = test.temp_file(ctx, name: "stage.xsh", contents: bytes.from_text(source))?
   let direct = run.capture --text --timeout=60s XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
   let frames = run.capture --text --timeout=60s XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
-  return Ok([
+  [
     {route: f"{name}, default route", status: direct.status, stdout: direct.stdout, stderr: direct.stderr},
     {route: f"{name}, forced frames", status: frames.status, stdout: frames.stdout, stderr: frames.stderr},
-  ])
+  ]
 }
 
 test test_a_deadline_ends_a_stage_that_is_still_running { |ctx|
@@ -65,12 +71,6 @@ test test_a_deadline_ends_a_stage_that_is_still_running { |ctx|
   }
   assert failures.is_empty(), failures.join("\n")
 }
-
-# The later operand divides by zero: a signal that waits for the stage to end
-# would let that failure win.
-const LATER_FAULT = r"""let me = process.current_pid()?
-let zero = args.len()
-"""
 
 pure signalled(item: Long, signal: Str) -> Str {
   LATER_FAULT + item.setup + f"run sh -c \"(sleep 0.05; kill -{signal} $1) > /dev/null 2>&1 &\" sh (me)\n" + f"let record = {{value: {item.expr}, fault: 8 / zero}}\nprint f\"after {{record.fault}}\"\n"
