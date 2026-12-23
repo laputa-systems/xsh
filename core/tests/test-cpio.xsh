@@ -558,8 +558,7 @@ test test_cpio_sparse_extraction_and_symlink_targets { |ctx|
   assert ran.status == 0
   assert fp"{out}/holey".read_bytes()? == fp"{root}/holey".read_bytes()?
   let probe = fp"{out}/sparse-probe"
-  probe.write(b"head")
-  let _ = bytes.write_at(probe, 1048580, b"tail")?
+  let _ = fs.copy_file(fp"{root}/holey", probe, sparse: "always")?
   let probe_meta = probe.metadata()?
   let sparse_supported = probe_meta.blocks_512 * 512 < probe_meta.size
   # A leading "./" is dropped from a symbolic link target when archiving.
@@ -567,7 +566,7 @@ test test_cpio_sparse_extraction_and_symlink_targets { |ctx|
   let dereferenced = cpio(ctx, root, ["-o", "-L", "-H", "newc", "--quiet"], b"dotted\n")?
   let listed = cpio(ctx, root, ["-itvn", "--quiet"], dereferenced.stdout)?
   assert listed.stdout.utf8()?.starts_with("-rw")
-  if ! sparse_supported { test.skip("the filesystem materializes holes in closed data-bearing files"); return }
+  if ! sparse_supported { test.skip("the filesystem allocates the holes of a sparse copy"); return }
   assert fs.stat(fp"{out}/holey")?.blocks_512 < 100
 }
 
