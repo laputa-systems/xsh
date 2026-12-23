@@ -17,6 +17,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `core/tee.xsh` argument and descriptor path handling
 - **Problem:** On aa98a06d, distinct raw-byte filenames are refused before stdin is copied. GNU writes both files without lossy conversion. Reproduced in [#1172](https://github.com/laputa-systems/xsh/issues/1172).
 - **Recommendation:** Preserve byte argv, destination identity, append and diagnostic behavior. Probe actual filesystem support instead of skipping platform-wide. Candidate: [#1175](https://github.com/laputa-systems/xsh/pull/1175).
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-586 · P3 · mkdir and rmdir reject raw-byte directory paths
@@ -25,6 +26,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `core/mkdir.xsh`, `core/rmdir.xsh`
 - **Problem:** On aa98a06d, `mkdir -pv` and `rmdir -pv` refuse non-UTF-8 parent and leaf operands. GNU creates/removes exact byte paths and quotes ancestors correctly. Reproduced in [#1176](https://github.com/laputa-systems/xsh/issues/1176).
 - **Recommendation:** Preserve raw argv and byte-safe lexical parent/slash handling, without changing permissions, modes or symlink safety. Qualify exact diagnostics and directory state against GNU in both routes.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-587 · P3 · Port xsht lint and fmt interruption atomicity tests to native XSH
@@ -33,6 +35,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `crates/xsht/tests/cli.rs` (`lint_fix_cancellation_writes_no_file`, `fmt_cancellation_during_one_large_file_is_prompt_and_writes_no_file`)
 - **Problem:** These two Rust CLI tests exercise real signal delivery and atomic edit behavior that native tooling tests do not yet cover. Coordination in [#1178](https://github.com/laputa-systems/xsh/issues/1178).
 - **Recommendation:** Preserve the original 96 × 1,000 lint and 100,000-function fmt workloads, real TERM and INT, exact normal status 128+signal, stdout/stderr, original timing bounds, and unchanged input bytes. Use existing owned process and bounded test primitives. Keep Rust originals until same verification products pass on Linux and Darwin.
+- **Fix with:** none
 - **Effort:** M
 
 ### XSH-588 · P3 · wc rejects raw file operands and NUL-list filenames
@@ -41,6 +44,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `core/wc.xsh` argv and `--files0-from` file/stream readers
 - **Problem:** On aa98a06d, raw filename argv and NUL-list records are refused. GNU counts the files and prints lossless labels or total-only output; the standard `find -print0 | wc --files0-from=-` path is incomplete. Reproduced in [#1183](https://github.com/laputa-systems/xsh/issues/1183).
 - **Recommendation:** Keep raw argv and NUL-list records through file access and byte output; preserve ordinary ASCII/count fast paths and GNU status/diagnostics. Differentially verify both file and stdin lists.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-589 · P3 · Port initially closed descriptor startup tests to native XSH
@@ -49,6 +53,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `tests/core_compat_extra/startup.rs` (five portable GNU and descriptor reopen/exec tests)
 - **Problem:** The existing Rust tests cover real initially absent stdio, including reopening and exec inheritance, not yet fully covered by native suites. Coordination in [#1184](https://github.com/laputa-systems/xsh/issues/1184).
 - **Recommendation:** Use existing fixed test-only POSIX exec redirections to establish actual kernel descriptor absence; keep assertions, cases and byte oracles native XSH. Preserve exact status, GNU vectors, reopening and exec behavior. Keep Linux RLIMIT_NPROC/drop-root in Rust; retire other originals only with matched Linux and Darwin receipts.
+- **Fix with:** none
 - **Effort:** M
 
 ### XSH-590 · P2 · xargs waits for additional input after a full -n batch
@@ -57,6 +62,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `core/xargs.xsh` completed batch dispatch
 - **Problem:** On aa98a06d, a producer keeping a pipe open after sending one newline (or NUL with `-0`) to `xargs -n1 printf` receives no output until another item or EOF. GNU executes the full batch immediately. This can deadlock a producer/consumer handshake. Reproduced in [#1199](https://github.com/laputa-systems/xsh/issues/1199).
 - **Recommendation:** Dispatch completed `-n` batches immediately, keeping cap, overflow, status 255, process lifecycle and delimiter semantics. Require bounded actual open-pipe handshake regression in ordinary and forced frames.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-591 · P3 · Retire five qualified Rust DNS and network black-box duplicates
@@ -65,6 +71,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `tests/runtime/modules.rs`; existing `tests/xsh/stdlib/dns.xsh` and native network wrappers
 - **Problem:** The explicit DNS A+AAAA, concurrent network-job progress, atomic download limit/redirect, and two H2-only loopback batch cases have exact native replacements. Named native and Rust tests passed on the same Linux ARM64 and Darwin builds; relevant fixture/source blobs unchanged. Coordination in [#1200](https://github.com/laputa-systems/xsh/issues/1200).
 - **Recommendation:** Retire only these five Rust equivalents. Preserve actual host servers/native wrappers, TLS version and other cases with distinct wire assertions, and quantitative Rust-only profile tests.
+- **Fix with:** none
 - **Effort:** S
 
 ### XSH-568 · P2 · The native syscall helper-count test intermittently times out on hosted Linux
@@ -82,6 +89,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `dev/targets.xsh` (`aarch64-unknown-linux-musl`: `target-cpu=neoverse-n2`, `-sve,-sve2`); Graviola's `low/aarch64/cpu.rs` `dit::maybe_enable`
 - **Problem:** The aarch64 Linux release is compiled for Neoverse N2, so `is_aarch64_feature_detected!("dit")` and other N2 features are compile-time true. The released `xsht` executes `mrs`/`msr DIT` (offset 0x5475c0) with no runtime check, and the compiler may emit other Armv8.2+ instructions anywhere. An Armv8-A CPU with AES, PMULL and SHA2 but no DIT (Neoverse N1/Graviton2, Cortex-A72-class boards) gets SIGILL at the first TLS handshake or earlier, with no message. The arm64emu-user fork hit this and implemented FEAT_DIT; its guest profile is the fleet's Armv8-A-with-crypto floor. Unproven on real N1 hardware.
 - **Recommendation:** Decide the aarch64 Linux floor. Either document N2 as the release floor and fail at startup with a clear message on older CPUs, or build for the Armv8-A-plus-crypto floor and keep faster paths behind runtime detection. Measure the cost of the lower target on m1-max before choosing.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-553 · P3 · The consolidation harness termination-signal test fails intermittently
@@ -147,6 +155,7 @@ print f"{s.n}"
 ```
 
 - **Recommendation:** Extend the hand-over to script-level slots once XSH-225 has one binding representation. `tests/xsh/state-hand-over.xsh` holds the aliasing cases any extension has to keep.
+- **Fix with:** make-it-fast
 - **Effort:** M
 
 ### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
@@ -164,6 +173,7 @@ if true {
 
   The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
@@ -316,6 +326,7 @@ if true {
 - **Where:** A grounded call consumes a fresh map spread, e.g. `pure has_values(items: Map[Any]) -> Bool { !items.is_empty() }` followed by `has_values({...ints})` where `ints: Map[Int]`; ground producer proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`.
 - **Problem:** Bare annotated assignment now succeeds on aa98a06d. A demanded fresh spread, including extra/overwritten entries, still fails ordinary and forced execution with `compact.indexed-build` / ground producer contract disagreement. Candidate [#1194](https://github.com/laputa-systems/xsh/pull/1194).
 - **Recommendation:** Prove a spread entry by relating the operand's key and item types to the literal's, as a named entry's value already is, rather than requiring the operand to have the literal's own type.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
@@ -638,8 +649,7 @@ if true {
 
 - **Area:** sema
 - **Where:** `check_host_callable_arguments` in `src/sema/check/method.rs`; inferred callable parameters at their callers
-- **Done:** `273b73fb` added the generic-callable check for the value-pipeline `_` argument. The stdlib regressions cover a generic function and its alias being rejected, and a concrete piped callable succeeding.
-- **Remaining:** An inferred parameter forwarded to `utils.cache`, as in `proc k(f) { utils.cache(f, [1]) }`, must carry the requirement for a checked invocation instance to its callers. The reported `k(render)` case with an uninstantiated generic function is separate from the direct pipe fix.
+- **Problem:** `273b73fb` added the generic-callable check for the value-pipeline `_` argument. The stdlib regressions cover a generic function and its alias being rejected, and a concrete piped callable succeeding. The remaining issue: An inferred parameter forwarded to `utils.cache`, as in `proc k(f) { utils.cache(f, [1]) }`, must carry the requirement for a checked invocation instance to its callers. The reported `k(render)` case with an uninstantiated generic function is separate from the direct pipe fix.
 - **Recommendation:** Pin the inferred-wrapper failure and a concrete-callable control, then diagnose the unsupported generic at the wrapper call without changing direct or piped callable behavior.
 - **Fix with:** none
 - **Effort:** M
