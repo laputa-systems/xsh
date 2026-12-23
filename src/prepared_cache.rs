@@ -453,13 +453,16 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
                     return None;
                 }
                 if let Some(reads) = reads {
-                    let content = reads.read_opened_regular(path, file, &actual)?;
                     if kind == b'f' {
+                        let content = reads.with_opened_regular_bytes(path, file, &actual, <[u8]>::to_vec)?;
                         let id = sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
                         sources.record_origin(id, canonical.to_owned());
                         if module_files.insert(canonical, id).is_some() { return None; }
-                    } else if sources.get(*module_files.get(canonical)?)?.text().as_bytes() != content {
-                        return None;
+                    } else {
+                        let matches = reads.with_opened_regular_bytes(path, file, &actual, |content| {
+                            Some(sources.get(*module_files.get(canonical)?)?.text().as_bytes() == content)
+                        })??;
+                        if !matches { return None; }
                     }
                 } else if kind == b'f' {
                     let mut content = Vec::new();

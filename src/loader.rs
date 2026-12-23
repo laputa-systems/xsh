@@ -920,17 +920,20 @@ pub(crate) struct ModuleSourceReads {
 }
 
 impl ModuleSourceReads {
-    pub(crate) fn read_opened_regular(&self, path: &Path, mut file: fs::File, metadata: &fs::Metadata) -> Option<Vec<u8>> {
+    /// Visit the bytes after the same opened-file freshness check, without
+    /// copying a memoized source merely to compare it with an earlier row.
+    pub(crate) fn with_opened_regular_bytes<T>(&self, path: &Path, mut file: fs::File, metadata: &fs::Metadata, visit: impl FnOnce(&[u8]) -> T) -> Option<T> {
         let identity = SourceIdentity::of(metadata);
         if let Some(read) = self.reads.borrow().get(path) {
             let previous = read.as_ref().ok()?;
-            return (previous.identity == identity).then(|| previous.bytes.clone());
+            return (previous.identity == identity).then(|| visit(&previous.bytes));
         }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
         if SourceIdentity::of(&file.metadata().ok()?) != identity { return None; }
-        self.reads.borrow_mut().insert(path.to_owned(), Ok(SourceRead { identity, bytes: bytes.clone() }));
-        Some(bytes)
+        let mut reads = self.reads.borrow_mut();
+        let stored = reads.entry(path.to_owned()).insert_entry(Ok(SourceRead { identity, bytes }));
+        Some(visit(&stored.get().as_ref().ok()?.bytes))
     }
 
     fn read(&self, path: &Path) -> Result<SourceRead, SourceReadFailure> {
@@ -1943,6 +1946,35 @@ fn module_path_from_base(base: &Path, path: &[Name]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_open_visits_the_stored_bytes_and_rejects_changed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.xsh");
+        fs::write(&path, b"first").unwrap();
+        let reads = ModuleSourceReads::default();
+        let visit = |bytes: &[u8]| {
+            assert_eq!(bytes, b"first");
+            bytes.as_ptr()
+        };
+        let opened = fs::File::open(&path).unwrap();
+        let metadata = opened.metadata().unwrap();
+        let first = reads.with_opened_regular_bytes(&path, opened, &metadata, visit).unwrap();
+        let stored = reads.reads.borrow().get(&path).unwrap().as_ref().ok().unwrap().bytes.as_ptr();
+        assert_eq!(first, stored, "the visitor did not see the stored source buffer");
+        let opened = fs::File::open(&path).unwrap();
+        let metadata = opened.metadata().unwrap();
+        let again = reads.with_opened_regular_bytes(&path, opened, &metadata, visit).unwrap();
+        assert_eq!(again, stored, "the second visit copied the source bytes");
+
+        let replacement = dir.path().join("replacement.xsh");
+        fs::write(&replacement, b"other").unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        let opened = fs::File::open(&path).unwrap();
+        let replacement_metadata = opened.metadata().unwrap();
+        assert!(SourceIdentity::of(&metadata) != SourceIdentity::of(&replacement_metadata));
+        assert!(reads.with_opened_regular_bytes::<()>(&path, opened, &replacement_metadata, |_| panic!("visited changed source")).is_none());
+    }
 
     #[test]
     fn same_name_project_import_stays_valid_in_the_workspace_snapshot() {
