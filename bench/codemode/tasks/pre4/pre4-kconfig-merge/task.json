@@ -1,0 +1,41 @@
+{
+  "id": "pre4-kconfig-merge",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "configuration-update",
+    "small-reusable-script"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Merge kernel-style configuration fragments. The program takes one or more arguments, each the path of a fragment file; zero arguments is a usage error: print a message to standard error, print nothing to standard output, and exit with status 2.\n\nEach fragment is text read from the given path in argument order. If a fragment cannot be read, print a message to standard error, print nothing to standard output, and exit with status 2. Split a fragment's text at line feeds (`\\n`). Trim spaces and tabs from both ends of each line, then handle the line by the first rule that applies:\n\n1. An empty line is ignored.\n2. A line of exactly the form `# NAME is not set` (with single spaces and a valid option name `NAME`) assigns the option `NAME` the value `n`.\n3. A line starting with `#` is ignored.\n4. A line containing `=` whose text before the first `=` is a valid option name assigns that option the text after the first `=` (which may be empty and may contain further `=` characters).\n5. Any other line is ignored.\n\nA valid option name is nonempty, starts with an ASCII uppercase letter, and continues with ASCII uppercase letters, digits, or `_`.\n\nAn assignment sets the option to its value. If the option already has a value (from an earlier line, in the same fragment or an earlier one), the previous value is replaced and the event `{\"key\": NAME, \"before\": OLD, \"after\": NEW}` is appended to the overrides list; replacing a value with the same text is still an override.\n\n`/work/requested.txt` is text that always exists. Split it at line feeds, trim spaces and tabs from both ends of each line, and ignore empty lines. Each remaining line requests an option name. An option is missing when the final merged configuration has no value for it (an option assigned `n` by rule 2 is present). Report each missing requested name once, in the order of its first occurrence in the file.\n\nPrint one line to standard output: a JSON object with three fields: `config`, an object mapping every option in the final configuration to its value; `overridden`, the list of override events in the order they happened; and `missing`, the list of missing requested option names in the order described. Print nothing to standard error. Change nothing on disk. Exit with status 0.",
+  "variants": [
+    "public",
+    "unset",
+    "repeat",
+    "requested",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Regex.matches",
+    "language:core.regex-literals",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "method:Str.starts_with",
+    "method:Path.read_text",
+    "method:Map.get",
+    "method:Map.set",
+    "language:core.membership",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
