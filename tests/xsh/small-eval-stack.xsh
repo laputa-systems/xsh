@@ -27,6 +27,17 @@ pure nested_arithmetic() -> Str {
   "let value = " + opens + "1 + 1" + closes + "\n" + r"""print ${value}""" + "\n"
 }
 
+test test_a_script_is_prepared_under_a_small_main_stack_limit { |ctx|
+  let script = test.temp_file(ctx, name: "nested.xsh", contents: bytes.from_text(nested_arithmetic()))?
+  let cache = test.temp_dir(ctx, name: "cold-cache")?
+  let wrapper = r"""ulimit -S -s 256 || exit 99; exec "$@" """
+  env ({XDG_CACHE_HOME: cache}) {
+    let out = run.capture --text /bin/sh -c $wrapper small-stack ${ctx.xsh_bin} $script
+    assert out.status.ok, out.stderr
+    assert out.stdout == "41\n", out.stdout
+  }?
+}
+
 # One native case preserves the serial stress lane of the original Rust
 # harness. Each script runs in a fresh child with its own small evaluator stack.
 test test_small_evaluator_stack_preserves_cli_workloads { |ctx|
