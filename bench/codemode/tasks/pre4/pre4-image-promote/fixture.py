@@ -19,7 +19,7 @@ PLANS = {
         "tag": "edge",
         "from": "testing",
         "to": "stable",
-        "arches": ["amd64", "arm64", "riscv64"],
+        "arches": ["riscv64", "amd64", "arm64"],
         "source": [
             ("riscv64", "sha256:r"),
             ("arm64", "sha256:b"),
@@ -27,7 +27,7 @@ PLANS = {
         ],
         "target": [],
         "source_tag": "sha256:idx-multi",
-        "target_tag": "sha256:old",
+        "target_tag": None,
     },
     "already": {
         "image": "worker",
@@ -35,8 +35,16 @@ PLANS = {
         "from": "testing",
         "to": "stable",
         "arches": ["amd64", "arm64"],
-        "source": [("amd64", "sha256:a"), ("arm64", "sha256:b")],
-        "target": [("amd64", "sha256:a"), ("arm64", "sha256:oldarm")],
+        "source": [
+            ("amd64", "sha256:a"),
+            ("arm64", "sha256:b"),
+            ("s390x", "sha256:s390-new"),
+        ],
+        "target": [
+            ("amd64", "sha256:a"),
+            ("arm64", "sha256:oldarm"),
+            ("s390x", "sha256:s390-old"),
+        ],
         "source_tag": "sha256:idx-worker",
         "target_tag": "sha256:oldtag",
     },
@@ -56,7 +64,7 @@ PLANS = {
         "tag": "latest",
         "from": "testing",
         "to": "stable",
-        "arches": ["amd64", "arm64", "s390x"],
+        "arches": ["s390x", "amd64", "ppc64le", "arm64"],
         "source": [("amd64", "sha256:a"), ("arm64", "sha256:b")],
         "target": [("amd64", "sha256:old")],
         "source_tag": "sha256:idx-db",
@@ -139,6 +147,8 @@ def setup(variant: str, work: Path) -> Setup:
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     if outcome.after != outcome.before:
         return Verdict.wrong("files changed")
+    if outcome.stderr != "":
+        return Verdict.wrong("standard error was not empty")
     if rejected_inputs(outcome):
         return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
     if duplicate_writes(outcome):
