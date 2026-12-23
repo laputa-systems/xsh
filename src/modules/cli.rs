@@ -1494,6 +1494,11 @@ fn infer_value_type(value: &Value) -> Option<ArgValueType> {
     }
 }
 
+/// A form declares a positional argument when it does not begin with an option name.
+pub(crate) fn form_is_positional(form: &str) -> bool {
+    form.split_whitespace().next().is_some_and(|token| !token.starts_with('-'))
+}
+
 fn parse_form_descriptor(
     name: &str,
     fields: &RecordMap,
@@ -1514,6 +1519,7 @@ fn parse_form_descriptor(
     };
     let mut parsed = FormSpec {
         raw: Some(form.to_string()),
+        positional: form_is_positional(form),
         ..FormSpec::default()
     };
     let mut has_option = false;
@@ -1543,7 +1549,6 @@ fn parse_form_descriptor(
             }
             has_option = true;
         } else if !has_option {
-            parsed.positional = true;
             parsed.repeated = token.starts_with("...");
         }
     }
