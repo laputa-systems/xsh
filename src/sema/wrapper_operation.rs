@@ -277,6 +277,14 @@ pub(crate) fn guarded_field_projection(
     })
 }
 
+/// The type of `source ?? null` for a `Result` whose value cannot itself be
+/// null: the value, or null in place of the error.
+pub(crate) fn null_fallback_type(source: &Type, fallback: &Type) -> Option<Type> {
+    let (Type::Result(value, _), Type::Null) = (source.unvalidated(), fallback) else { return None };
+    if value.contains_recovery() || value.contains_inference() || matches!(value.unvalidated(), Type::Optional(_) | Type::Null | Type::Any) { return None; }
+    Some(Type::Optional(value.clone()))
+}
+
 pub(crate) fn fallback_projection(source: &Type, kind: FallbackKind) -> Result<WrapperProjection<Type>, WrapperProjectionError> {
     Ok(match source_projection(source)? {
         WrapperProjection::Optional(_) if kind == FallbackKind::Handler => return Err(WrapperProjectionError::HandlerNeedsResult),

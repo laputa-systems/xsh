@@ -920,3 +920,17 @@ fn a_proc_field_read_in_a_pipeline_stage_needs_every_stage_to_leave_the_record_u
     forged.store.extra[slot] = registry;
     assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
 }
+
+#[test]
+fn null_fallback_is_optional_in_the_verified_contract() {
+    let program = checked_program(
+        "null-fallback.xsh",
+        "pure port(ports: Map[Int], name: Str) -> Int? { ports.get(name) ?? null }\n\
+         let ports: Map[Int] = {web: 80}\n\
+         assert port(ports, \"web\") == 80\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "port");
+    let forged = reissued(&program, owner, |callable| *callable.return_ty = Type::Int);
+    assert!(FullVerifier::verify(&forged).is_err());
+}

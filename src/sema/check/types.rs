@@ -870,7 +870,14 @@ impl Checker {
         let diagnostic = Diagnostic::error(header)
             .with_code(DiagnosticCode::CheckTypeMismatch)
             .with_label(Label::primary(span, label));
-        self.diagnostics.push(Self::with_result_unwrap_help(diagnostic, nested.as_ref(), text, ok));
+        let mut diagnostic = Self::with_result_unwrap_help(diagnostic, nested.as_ref(), text, ok);
+        if against_null && nested.is_none() && crate::sema::wrapper_operation::null_fallback_type(result_ty, &Type::Null).is_some() {
+            diagnostic = diagnostic.with_fix_hint(FixHint::new(format!(
+                "for a value that is null in place of the error, bind `{} ?? null`",
+                text.unwrap_or("VALUE")
+            )));
+        }
+        self.diagnostics.push(diagnostic);
         true
     }
 
@@ -1813,31 +1820,21 @@ impl Checker {
         Some(Type::Bool)
     }
 
-    /// `check.type-mismatch`: `x ?? null`, where the result of `??` is never
-    /// null. Reports whether `value` leaves no room for a null fallback.
-    pub(super) fn reject_null_fallback(&mut self, source: &str, subject: &Type, value: &Type, left: Span, right: Span) -> bool {
-        if value.contains_recovery() || matches!(value, Type::Optional(_) | Type::Null | Type::Any | Type::Inference(_)) {
-            return false;
-        }
-        let mut diagnostic = Diagnostic::error("`??` cannot fall back to `null`")
-            .with_code(DiagnosticCode::CheckTypeMismatch)
-            .with_label(Label::primary(right, format!("expected {value}, found Null")));
+    /// `check.type-mismatch`: `x ?? null` where `x` is an Optional or a plain
+    /// value, so the fallback adds nothing.
+    pub(super) fn reject_null_fallback(&mut self, source: &str, left: Span, right: Span) {
         let fallback = Span::new(left.source_id, left.end(), right.end());
-        let written = source.get(left.range()).filter(|text| !text.contains('\n')).unwrap_or("VALUE");
-        diagnostic = if subject.optional_inner().is_some() {
-            let hint = "drop the `?? null`; the value is already null when it is missing";
+        let hint = "drop the `?? null`; the value is already null when it is missing";
+        let diagnostic = Diagnostic::error("`??` cannot fall back to `null`")
+            .with_code(DiagnosticCode::CheckTypeMismatch)
+            .with_label(Label::primary(right, "the value on the left is not a Result"));
+        self.diagnostics.push(
             if source.get(fallback.range()).is_some_and(|text| text.split_whitespace().eq(["??", "null"])) {
                 diagnostic.with_edit(source, FixHint::deletion(fallback, hint))
             } else {
                 diagnostic.with_fix_hint(FixHint::new(hint))
-            }
-        } else {
-            diagnostic.with_fix_hint(FixHint::new(format!(
-                "where an optional is expected, write `if let Ok(value) = {written} {{ value }} else {{ null }}`"
-            )))
-        };
-        self.diagnostics.push(diagnostic);
-        true
+            },
+        );
     }
 
     /// `check.null-safe-field`: `?.` after a value of type `ty`, which is

@@ -145,11 +145,17 @@ def checkFallback (left : Ty) (tail : FallbackTail) : Judgment :=
     if fits "ProcessError" actual payload then [] else [.typeMismatch]
   match tail with
   | .expression right =>
-    match left with
-    | .result payload _ | .optional payload => ⟨some payload, compare payload right⟩
-    | .primitive .any | .primitive .null => ⟨none, [.resultFallback]⟩
+    match left, right with
+    -- `source ?? null` keeps the value and puts null in place of the error,
+    -- unless the value could already be null.
+    | .result payload _, .primitive .null =>
+      match payload with
+      | .optional _ | .primitive .null | .primitive .any => ⟨some payload, compare payload right⟩
+      | present => ⟨some (.optional present), []⟩
+    | .result payload _, _ | .optional payload, _ => ⟨some payload, compare payload right⟩
+    | .primitive .any, _ | .primitive .null, _ => ⟨none, [.resultFallback]⟩
     -- A plain value is the value; the fallback is checked but never evaluated.
-    | plain => ⟨some plain, compare plain right⟩
+    | plain, _ => ⟨some plain, compare plain right⟩
   | .handler parameter body =>
     let params := if parameter.accepted then [] else [Diagnostic.fallbackBlockParams]
     -- A projected handler checks a concrete tail expectation and then the
@@ -193,6 +199,16 @@ theorem plain_value_is_its_own_success :
     checkFallback (.primitive .integer) (.handler (.explicit 1) (.primitive .integer)) =
       ⟨some (.primitive .integer), []⟩ ∧
     (checkQuestion .script (.optional (.primitive .integer))).diagnostics = [.tryResult] := by decide +kernel
+
+/-- `source ?? null` is the value or null, and never loses a null that the
+    value already had. -/
+theorem null_fallback_keeps_the_value (error : Ty) :
+    checkFallback (.result (.primitive .integer) error) (.expression (.primitive .null)) =
+      ⟨some (.optional (.primitive .integer)), []⟩ ∧
+    (checkFallback (.result (.optional (.primitive .integer)) error) (.expression (.primitive .null))).value =
+      some (.optional (.primitive .integer)) ∧
+    (checkFallback (.optional (.primitive .integer)) (.expression (.primitive .null))).diagnostics =
+      [.typeMismatch] := ⟨rfl, rfl, by decide +kernel⟩
 
 theorem capture_uses_payload (payload error : Ty) :
     checkQuestion .capture (.result payload error) = ⟨some payload, []⟩ := rfl

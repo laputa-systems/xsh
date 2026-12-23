@@ -52,6 +52,17 @@ pure retrieve(data: Int?) -> Int { data ?? 2 }
 fallback-fitting-right	-	data ?? default	Int
 pure retrieve(data: Result[Int], default: UInt) -> Int { data ?? default }
 
+fallback-null-result	-	data() ?? null	Int?
+pure data() -> Result[Int] { Ok(1) }
+let selected = data() ?? null
+
+fallback-null-result-optional	-	data() ?? null	Int?
+pure data() -> Result[Int?] { Ok(1) }
+let selected = data() ?? null
+
+fallback-null-bare	check.type-mismatch	-	-
+let selected = 1 ?? null
+
 fallback-bare	-	1 ?? 2	Int
 let selected = 1 ?? 2
 

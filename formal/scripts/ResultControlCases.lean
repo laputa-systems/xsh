@@ -72,6 +72,13 @@ def cases : List Case :=
     ⟨"fallback-fitting-right", .fallback (result int) (.expression uint),
       "pure retrieve(data: Result[Int], default: UInt) -> Int { data ?? default }",
       some (.expression "data ?? default")⟩,
+    ⟨"fallback-null-result", .fallback (result int) (.expression (.primitive .null)),
+      "pure data() -> Result[Int] { Ok(1) }\nlet selected = data() ?? null",
+      some (.expression "data() ?? null")⟩,
+    ⟨"fallback-null-result-optional", .fallback (result (.optional int)) (.expression (.primitive .null)),
+      "pure data() -> Result[Int?] { Ok(1) }\nlet selected = data() ?? null",
+      some (.expression "data() ?? null")⟩,
+    ⟨"fallback-null-bare", .fallback int (.expression (.primitive .null)), "let selected = 1 ?? null", none⟩,
     ⟨"fallback-bare", .fallback int (.expression int), "let selected = 1 ?? 2", some (.expression "1 ?? 2")⟩,
     ⟨"fallback-bare-mismatch", .fallback int (.expression str), "let selected = 1 ?? \"bad\"", none⟩,
     ⟨"handler-plain", .fallback int (.handler (.explicit 1) int),
@@ -246,6 +253,9 @@ def spelling : Ty → Option String
   | .primitive .string => some "Str"
   | .primitive .error => some "Error"
   | .errorFamily name => some name
+  | .optional payload => do
+    let payload ← spelling payload
+    pure s!"{payload}?"
   | .result success failure => do
     let success ← spelling success
     let failure ← spelling failure

@@ -15320,8 +15320,9 @@ impl<'a> FullDecoder<'a> {
             }
             schema::ExprView::ResultFallback { left, right } => {
                 let Some(left) = self.derive_checked_expression_type(left.raw() as usize)? else { return Ok(None) };
-                let payload = match left.into_unvalidated() { Type::Optional(value) | Type::Result(value, _) => *value, _ => return Ok(None) };
                 let Some(right) = self.derive_checked_expression_type(right.raw() as usize)? else { return Ok(None) };
+                if let Some(ty) = crate::sema::wrapper_operation::null_fallback_type(&left, &right) { return Ok(Some(ty)); }
+                let payload = match left.into_unvalidated() { Type::Optional(value) | Type::Result(value, _) => *value, _ => return Ok(None) };
                 if right.matches_expected(&payload) { Ok(Some(payload)) }
                 else if payload.matches_expected(&right) { Ok(Some(right)) }
                 else { Ok(None) }
@@ -16244,7 +16245,9 @@ impl<'a> FullDecoder<'a> {
                     ));
                 };
                 let left_type = self.semantic_type(left_type)?;
+                let null = matches!(self.expression_view(right.raw() as usize)?, schema::ExprView::Null);
                 let fallback_type = match left_type {
+                    ref source if null && let Some(ty) = crate::sema::wrapper_operation::null_fallback_type(source, &Type::Null) => ty,
                     Type::Optional(value) | Type::Result(value, _) => *value,
                     Type::Validated(value) => match value.base() {
                         Type::Optional(inner) | Type::Result(inner, _) => inner.as_ref().clone(),

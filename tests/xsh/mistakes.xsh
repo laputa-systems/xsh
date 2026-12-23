@@ -620,14 +620,33 @@ if x > 0:
 test test_xsh_typing_mistakes_name_the_real_cause { |ctx|
   for mistake in [
     {
-      name: "null_fallback_on_result",
-      source: r"""let ports = {web: 80}
-let port: Int? = ports.get("web") ?? null
+      name: "null_fallback_bound_as_plain_value",
+      source: r"""let ports: Map[Int] = {web: 80}
+let port: Int = ports.get("web") ?? null
+print $port
+""",
+      code: "check.type-mismatch",
+      cause: "expected Int, found Int?",
+      fix: "",
+    },
+    {
+      name: "null_fallback_on_plain_value",
+      source: r"""let port = 80 ?? null
 print ${port == null}
 """,
       code: "check.type-mismatch",
-      cause: "expected Int, found Null",
-      fix: "write `if let Ok(value) = ports.get(\"web\") { value } else { null }`",
+      cause: "the value on the left is not a Result",
+      fix: "drop the `?? null`",
+    },
+    {
+      name: "result_of_lookup_compared_with_null",
+      source: r"""let ports: Map[Int] = {web: 80}
+let port = ports.get("web")
+if port == null { print missing }
+""",
+      code: "check.type-mismatch",
+      cause: "`port` is a Result[Int, Error], not an optional",
+      fix: "for a value that is null in place of the error, bind `port ?? null`",
     },
     {
       name: "null_fallback_on_optional",
