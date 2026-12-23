@@ -208,80 +208,67 @@ pub fn check_paths_timed(
     } else {
         vec![false; files.len()]
     };
-    let work_indices = (0..files.len())
-        .filter(|&index| !skipped[index])
-        .collect::<Vec<_>>();
-    // Annotation rewrites files that later entries import, so each entry must
-    // finish before the next one loads.
-    let worker_count = if annotation_selection.is_some() {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1)
-            .min(work_indices.len().max(1))
+    let check_entries = |indices: &[usize]| {
+        // Annotation rewrites files that later entries import, so each entry must
+        // finish before the next one loads.
+        let worker_count = if annotation_selection.is_some() {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1)
+                .min(indices.len().max(1))
+        };
+        let next_index = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let (report_tx, report_rx) = crossbeam_channel::unbounded();
+            for _ in 0..worker_count {
+                let report_tx = report_tx.clone();
+                let (files, next_index) = (&files, &next_index);
+                let shared_workspace = shared_workspace.as_ref();
+                std::thread::Builder::new()
+                    .name("xsht-check".to_string())
+                    .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        loop {
+                            if cancellation_output().is_some() {
+                                break;
+                            }
+                            let position = next_index.fetch_add(1, Ordering::Relaxed);
+                            let Some(&file_index) = indices.get(position) else {
+                                break;
+                            };
+                            let report = check_entry(
+                                &files[file_index].to_string_lossy(),
+                                annotation_selection,
+                                timings,
+                                shared_workspace,
+                            );
+                            if report_tx.send((file_index, report)).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .expect("spawn checker worker");
+            }
+            drop(report_tx);
+            report_rx.iter().collect::<Vec<_>>()
+        })
     };
-    let next_file = AtomicUsize::new(0);
-    let mut reports = std::thread::scope(|scope| {
-        let (report_tx, report_rx) = crossbeam_channel::unbounded();
-        for _ in 0..worker_count {
-            let report_tx = report_tx.clone();
-            let (files, work_indices, next_file) = (&files, &work_indices, &next_file);
-            let shared_workspace = shared_workspace.as_ref();
-            std::thread::Builder::new()
-                .name("xsht-check".to_string())
-                .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
-                .spawn_scoped(scope, move || {
-                    loop {
-                        if cancellation_output().is_some() {
-                            break;
-                        }
-                        let work_index = next_file.fetch_add(1, Ordering::Relaxed);
-                        let Some(&file_index) = work_indices.get(work_index) else {
-                            break;
-                        };
-                        let file = &files[file_index];
-                        let report = check_entry(
-                            &file.to_string_lossy(),
-                            annotation_selection,
-                            timings,
-                            shared_workspace,
-                        );
-                        if report_tx.send((file_index, report)).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .expect("spawn checker worker");
-        }
-        drop(report_tx);
-        report_rx.iter().collect::<Vec<_>>()
-    });
+    let (skipped_indices, root_indices): (Vec<usize>, Vec<usize>) =
+        (0..files.len()).partition(|&index| skipped[index]);
+    let mut reports = check_entries(&root_indices);
+    let mut expected_reports = root_indices.len();
+    if !skipped_indices.is_empty()
+        && reports.iter().any(|(_, report)| report_has_diagnostics(report))
+    {
+        reports.extend(check_entries(&skipped_indices));
+        expected_reports += skipped_indices.len();
+    }
     if let Some(output) = cancellation_output() {
         return output;
     }
-    assert_eq!(reports.len(), work_indices.len(), "checker worker panicked");
-    if skipped.iter().any(|&skipped| skipped)
-        && reports.iter().any(|(_, report)| report_has_diagnostics(report))
-    {
-        let workspace = shared_workspace.as_ref();
-        for file_index in 0..files.len() {
-            if !skipped[file_index] {
-                continue;
-            }
-            if let Some(output) = cancellation_output() {
-                return output;
-            }
-            let file = &files[file_index];
-            let report = check_entry(
-                &file.to_string_lossy(),
-                annotation_selection,
-                timings,
-                workspace,
-            );
-            reports.push((file_index, report));
-        }
-    }
+    assert_eq!(reports.len(), expected_reports, "checker worker panicked");
 
     // Entries are checked in any order and reported in file order, so the
     // output and the cross-file deduplication never depend on scheduling.
