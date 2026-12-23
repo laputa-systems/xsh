@@ -1,3 +1,11 @@
+const get_pattern_read = r"""    if let Ok(previous) = out.get(f"{i - 1}") {
+      if i == 0 or previous[0] != "a" { return -1 }
+    } else if i != 0 { return -2 }"""
+
+const get_fallback_read = r"""    let previous: List[Str] = out.get(f"{i - 1}") ?? ["missing"]
+    if i == 0 and previous[0] != "missing" { return -1 }
+    if i > 0 and previous[0] != "a" { return -2 }"""
+
 type OwnershipProfileSite = {name: Str, kind: Str, calls: Int, alloc_bytes: Int}
 
 type OwnershipProfile = {complete: Bool, sites: List[OwnershipProfileSite]}
@@ -67,6 +75,22 @@ test test_generic_map_len_does_not_copy_on_next_write { |ctx|
 
 test test_generic_map_len_does_not_copy_on_next_write_in_frames { |ctx|
   expect_generic_map_read_linear(ctx, "len", "    if out.len() > n { continue }", true)
+}
+
+test test_generic_map_get_pattern_does_not_copy_on_next_write { |ctx|
+  expect_generic_map_read_linear(ctx, "get pattern", get_pattern_read, false)
+}
+
+test test_generic_map_get_pattern_does_not_copy_on_next_write_in_frames { |ctx|
+  expect_generic_map_read_linear(ctx, "get pattern", get_pattern_read, true)
+}
+
+test test_generic_map_get_fallback_does_not_copy_on_next_write { |ctx|
+  expect_generic_map_read_linear(ctx, "get fallback", get_fallback_read, false)
+}
+
+test test_generic_map_get_fallback_does_not_copy_on_next_write_in_frames { |ctx|
+  expect_generic_map_read_linear(ctx, "get fallback", get_fallback_read, true)
 }
 
 test test_generic_map_read_keeps_real_alias_and_needle_order { |ctx|
