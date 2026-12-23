@@ -195,7 +195,7 @@ test test_fix_repairs_no_file_under_an_invalid_config { |ctx|
   assert fixed.status.exited_with(2), fixed.stderr
   assert "invalid xsht-config.ini format.line-width" in fixed.stderr, fixed.stderr
   assert refused.read_text()? == rejected_spellings
-  assert accepted.read_text()? != rejected_spellings
+  assert "  } else {" in accepted.read_text()?
 }
 
 test test_fix_repairs_the_applet_a_command_signature_names { |ctx|

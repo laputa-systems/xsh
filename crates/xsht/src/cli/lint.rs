@@ -195,7 +195,8 @@ pub fn lint_files_timed(
 }
 
 /// Repairs rejected spellings on disk before the workspace is loaded. A file
-/// with other errors keeps its repairs, and the run then reports the rest.
+/// with other errors keeps its repairs, and the run then reports the rest. A
+/// file under an invalid config is not repaired.
 fn repair_rejected_files(
     discovered: &LintDiscovery,
     config_cache: &ConfigCache,
