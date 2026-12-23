@@ -89,14 +89,15 @@ test the_muse_call_sees_the_login_and_no_other_personal_configuration {
     }
     let muse = fp"{scratch}/muse"
     muse.write(
-      "#!/bin/sh\ncd \"$XDG_CONFIG_HOME/muse\" || exit 1\nprintf '{\"payload_type\":\"run.terminal.completed\",\"payload\":{\"terminal\":\"completed\",\"text\":\"%s\"}}\\n' \"$(ls -A | tr '\\n' ' ')$(cat auth.json)\"\n",
+      "#!/bin/sh\ncd \"$XDG_CONFIG_HOME/muse\" || exit 1\nprintf '{\"payload_type\":\"run.terminal.completed\",\"payload\":{\"terminal\":\"completed\",\"text\":\"%s\"}}\\n' \"$(ls -A | tr '\\n' ' ')$(cat auth.json) $MUSE_NO_AUTO_UPDATE\"\n",
       mode: 0o755,
     )
     let config_home = cd (scratch) { model.muse_config_home(user, p"run")? }?
     assert model.muse_config_home(user, fp"{scratch}/run")? == config_home
     let caller = model.MuseCaller(muse: muse.display(), config_home:)
     let authored = model.ask_muse(caller, "prompt", fp"{scratch}/room", fp"{scratch}/events.jsonl")?
-    assert authored.reply.text == ".auth.json.lock auth.json auth.json"
+    assert authored.reply.text == ".auth.json.lock auth.json auth.json 1"
+    assert model.muse_config_home(fp"{scratch}/absent", fp"{scratch}/other") is Err(_)
     fp"{config_home}/muse/auth.json".remove()
     fp"{config_home}/muse/auth.json".write("{}")
     assert model.muse_config_home(user, config_home) is Err(_)

@@ -482,6 +482,9 @@ export type MuseCaller = {muse: Str, config_home: Path}
 ## The run's own config directory for muse: links to the login in `user`, and none of the user's rules, skills or settings.
 ## The result is absolute, because each call runs in its own room.
 export proc muse_config_home(user: Path, directory: Path) [fs, error] -> Result[Path, Error] {
+  guard fp"{user}/{config.MUSE_LOGIN_FILES[0]}".exists() else {
+    fail f"muse has no login in {user}; run muse login"
+  }
   let own = fp"{directory}/muse"
   own.mkdir()
   for name in config.MUSE_LOGIN_FILES {
