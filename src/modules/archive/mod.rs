@@ -115,9 +115,7 @@ pub(crate) fn list_all(
     let mut archive = open(source, &selection, &budget, span)?;
     let fail = |error: engine::Error| archive_error(&error, Some(selection.format), span);
     let mut listed = Vec::new();
-    while let Some(entry) = archive.next_entry().map_err(fail)? {
-        let meta = entry.meta().clone();
-        drop(entry);
+    while let Some(meta) = archive.next_meta().map_err(fail)? {
         let components = engine::normalize(&meta.name).map_err(fail)?;
         if filters.is_empty() || filters.iter().any(|filter| components.starts_with(filter)) {
             listed.push(meta);
@@ -271,13 +269,11 @@ impl LiveStream for ListStream {
         }
         let fail = |error: engine::Error| archive_error(&error, Some(self.format), self.span);
         loop {
-            let Some(entry) = self.archive.next_entry().map_err(fail)? else {
+            let Some(meta) = self.archive.next_meta().map_err(fail)? else {
                 self.finished = true;
                 self.archive.finish(false).map_err(fail)?;
                 return Ok(None);
             };
-            let meta = entry.meta().clone();
-            drop(entry);
             if !self.selected(&meta.name).map_err(fail)? {
                 continue;
             }
