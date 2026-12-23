@@ -514,15 +514,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-597 · P3 · A comment inside a parameter list is a parse error
-
-- **Area:** Parser, formatter
-- **Where:** Parameter parsing in `src/syntax/parser`, the Lean grammar and the formatter
-- **Problem:** Record types and record values accept comments between fields. A parameter list does not: `proc add(` followed by a line `# the left operand` reports `parse.expected-ident` and three follow-on errors. Agents write this form when they document parameters.
-- **Recommendation:** Accept and preserve a comment between parameters, as #1304 did for record types. Update the grammar definition, the formatter and the conformance tests together.
-- **Fix with:** direct
-- **Effort:** S
-
 ### XSH-600 · P3 · The musl linker test fails when a parallel test forks while its script is open
 
 - **Area:** Dev tooling, tests
