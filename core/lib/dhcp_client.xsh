@@ -124,6 +124,8 @@ export type Session = {
 export type Reaction = {session: Session, effects: List[machine.Effect]}
 
 ## Where a run starts from: the remembered record and the first observation.
+## The observation may predate the event subscription, so `drive` observes
+## again before it first waits: a change in between has no event to report it.
 export type Beginning = {record: store.LeaseRecord?, observed: network.Observation, admin_down: Bool}
 
 ## Why a one-shot run ended.
@@ -431,7 +433,7 @@ pure begin(ctx: Context, beginning: Beginning) -> Session {
     resolver: "none",
     conflicts: [],
     stopped: false,
-    resync: false,
+    resync: true,
     trouble: "none",
     context: ctx,
   }
