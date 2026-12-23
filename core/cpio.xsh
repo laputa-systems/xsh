@@ -1360,11 +1360,22 @@ pure swap_data(data: Bytes, halfwords: Bool, swap_bytes: Bool) -> Bytes {
   bytes.from_ints(out) ?? data
 }
 
+# APFS may allocate a range that was only seeked over when it flushes the file,
+# depending on the state of the volume. It keeps a range that was punched out, which
+# fs.copy_file does on Darwin.
+proc write_punched(file: Path, data: Bytes) [fs, error] {
+  let scratch = fs.tempdir_in(file.parent())?
+  let dense = fp"{scratch.host_path()?}/data"
+  dense.write(data, 384)
+  let _ = fs.copy_file(dense, file, sparse: "always")?
+}
+
 # Creates the file with owner-only permissions, as GNU cpio does before the
 # final mode is applied. Under --sparse, zero blocks become holes.
-proc write_file(file: Path, data: Bytes, sparse: Bool) [fs, error] {
+proc write_file(file: Path, data: Bytes, sparse: Bool) [fs, env, error] {
   return file.write(data, 384) when ! sparse or data.len() < 512
   file.write(b"", 384)
+  return write_punched(file, data) when system.uname()?.sysname == "Darwin"
   let zeros = bytes.zero(512)?
   var offset = 0
   var run_start = -1
