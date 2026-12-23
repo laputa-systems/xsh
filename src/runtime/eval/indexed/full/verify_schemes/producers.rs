@@ -3707,7 +3707,8 @@ impl<'a> ProducerProof<'a> {
     }
 
     /// The declared contract of the fixed parameter that receives this value
-    /// in a direct call of an annotated function.
+    /// in a call of an annotated function or through a callable type. The
+    /// producer walk checks the callee of the second against the same type.
     pub(super) fn static_module_argument_contract(&mut self, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
         self.budget.charge(1)?;
         let owner = self.index.instruction_owner(instruction)?;
@@ -3715,12 +3716,20 @@ impl<'a> ProducerProof<'a> {
         let Some(prefix) = &decoder.producer_prefix else { return Ok(None); };
         prefix.verify_guard_value_owner(&decoder, instruction)?;
         let Some(call) = decoder.instruction_parent_of(instruction)? else { return Ok(None); };
-        if !matches!(decoder.store.tags[call], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) { return Ok(None); }
-        let (function, arguments) = call_parts(&decoder, call)?;
-        let FullCallableContract::Ground(signature) = self.store.functions[function].contract else { return Ok(None); };
+        if !matches!(decoder.store.tags[call], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall | FullTag::ExprTypedCall) { return Ok(None); }
+        let arguments = call_values(&decoder, call)?;
         self.budget.charge(arguments.len())?;
         if arguments.iter().any(|argument| matches!(argument, ProducerArgument::Splice(_))) { return Ok(None); }
         let Some(position) = arguments.iter().position(|argument| matches!(argument, ProducerArgument::Single(value) if *value == instruction)) else { return Ok(None); };
+        if let schema::ExprView::TypedCall { signature, .. } = decoder.expression_view(call)? {
+            let contract = self.contract_type(signature.id)?;
+            let Type::Callable(callable) = contract.as_ref() else { return Ok(None); };
+            let Some(parameter) = callable.sig.params.get(position).filter(|parameter| !parameter.rest) else { return Ok(None); };
+            self.budget.charge_clone(&parameter.ty)?;
+            return Ok(Some(Arc::new(parameter.ty.clone())));
+        }
+        let (function, _) = call_parts(&decoder, call)?;
+        let FullCallableContract::Ground(signature) = self.store.functions[function].contract else { return Ok(None); };
         if position >= self.store.semantic.signature_param_count(signature)? { return Ok(None); }
         let (_, contract, flags) = self.store.semantic.signature_param(signature, position)?;
         if flags & 2 != 0 { return Ok(None); }

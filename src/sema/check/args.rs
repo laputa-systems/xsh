@@ -930,7 +930,7 @@ impl Checker {
             Some(value) => self.finish_argument_aggregate(arena, value, actual),
             None => actual,
         };
-        if matches!(authority, CallArgumentAuthority::KnownCallable { instance: None, callee: Some(_), .. }) && !parameter.rest
+        if matches!(authority, CallArgumentAuthority::KnownCallable { instance: None, .. }) && !parameter.rest
             && let ArenaCallArgKind::Positional(value) | ArenaCallArgKind::Named { value, .. } = arg
         {
             self.materialize_static_contract_argument(arena, *value, expected, &actual);

@@ -465,8 +465,14 @@ print (text(plugin))
 print (inside())
 print (again(plugin, 2))
 show(plugin)
+let alias = text
+print (alias(plugin))
+type Reader = pure(m: Ints) -> Int
+pure read(reader: Reader) -> Int { reader(plugin) }
+pure five(m: Ints) -> Int { m.keep(5, 0) }
+print (read(five))
 """, status: 0, env:)?
-  assert output.stdout == "41\n42\nkept\nkept\n41\n7\n", output.stdout
+  assert output.stdout == "41\n42\nkept\nkept\n41\n7\nkept\n5\n", output.stdout
   assert output.stderr == "", output.stderr
 
   let wrong = test.expect(ctx, prelude + r"""type Other = module { export pure keep(value: Int, number: Int) -> Str }
