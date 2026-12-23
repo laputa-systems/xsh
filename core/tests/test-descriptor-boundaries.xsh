@@ -76,6 +76,7 @@ proc cp_from_deleted_cwd(ctx: TestContext, existing: Bool) {
   assert fp"{target}/{relative}".read_bytes()? == b"contents"
 }
 
+# origin: uutils test_cp::test_cp_absolute_paths_from_deleted_cwd::case_1_existing_target
 test cp_absolute_paths_from_deleted_cwd_with_existing_target { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("Linux /proc/self/cwd is required")
@@ -84,6 +85,7 @@ test cp_absolute_paths_from_deleted_cwd_with_existing_target { |ctx|
   cp_from_deleted_cwd(ctx, true)
 }
 
+# origin: uutils test_cp::test_cp_absolute_paths_from_deleted_cwd::case_2_new_target
 test cp_absolute_paths_from_deleted_cwd_with_new_target { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("Linux /proc/self/cwd is required")
