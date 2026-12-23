@@ -33,19 +33,19 @@ test test_mock_times_counts_are_shared_with_par_map_workers { |ctx|
   }
   assert bodies == [b"ok", b"ok"]
   let exhausted = net.request({url: "https://example.test/exhausted"})
-  test.error_kind(exhausted, "test-unmatched-mock")?
+  test.error_kind(exhausted, "test-unmatched-mock")
   assert test.calls(ctx, "net.request").len() == 4
 }
 
 test test_mock_reaches_par_map_work_list_workers { |ctx|
   test.mock(ctx, "net.request", {}, Ok(mock_response()), times: 2)
   let work = [1, 2].to_queue()
-  var bodies: List[Bytes] = []
-  for body in work |> par-map(jobs: 2) { |_|
-    net.request({url: "https://example.test/work-list"})?.body
-  } {
-    bodies += [body?]
-  }
+  let bodies = [
+    body?
+    for body in work |> par-map(jobs: 2) { |_|
+      net.request({url: "https://example.test/work-list"})?.body
+    }
+  ]
   assert bodies.len() == 2
   assert test.calls(ctx, "net.request").len() == 2
 }
