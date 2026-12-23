@@ -1,3 +1,8 @@
+# Keep argv[0] fixed, even on CI images with multicall applets. The child
+# proves the mocked status reached its real script argument by exiting with
+# a code derived from it.
+const MOCK_SPAWN_CHILD = b"assert args.len() == 1\nlet status = args[0] as Int\nexit status - 180\n"
+
 pure mock_worker_response(status_code = 200) -> NetResponse {
   {
     status: status_code,
@@ -45,13 +50,17 @@ test test_workers_under_another_case_start_without_mocks { |ctx|
 }
 
 test test_spawn_arguments_use_the_callers_mock_registry { |ctx|
+  let source = test.temp_file(ctx, name: "mock-spawn.xsh", contents: MOCK_SPAWN_CHILD)?
+  let xsh = ctx.xsh_bin
   test.mock(ctx, "net.request", {}, Ok(mock_worker_response()))
   let child = spawn process.command_argv(
-    "true",
-    [net.request({url: "https://example.invalid/spawn-argument"})?.reason],
+    xsh,
+    [xsh, source, "--", f"{net.request({url: "https://example.invalid/spawn-argument"})?.status}"],
   )?
-  assert (wait child?).exited_with(0)
-  assert test.calls(ctx, "net.request").len() == 1
+  assert (wait child?).exited_with(20)
+  let calls = test.calls(ctx, "net.request")
+  assert calls.len() == 1
+  assert calls[0].args.url.require(Str)? == "https://example.invalid/spawn-argument"
 }
 
 test test_only_one_parallel_item_consumes_a_single_mock { |ctx|
@@ -69,16 +78,28 @@ test test_only_one_parallel_item_consumes_a_single_mock { |ctx|
 }
 
 test test_parallel_spawns_use_the_same_mock_registry { |ctx|
-  test.mock(ctx, "net.request", {}, Ok(mock_worker_response()), times: 2)
+  let source = test.temp_file(ctx, name: "mock-parallel-spawn.xsh", contents: MOCK_SPAWN_CHILD)?
+  let xsh = ctx.xsh_bin
+  for n in [1, 2] {
+    test.mock(
+      ctx, "net.request", {url: f"https://example.invalid/worker-spawn/{n}"},
+      Ok(mock_worker_response(200 + n)),
+    )
+  }
   let outcomes = [1, 2] |> par-map(jobs: 2) { |n|
     let child = spawn process.command_argv(
-      "true",
-      [net.request({url: f"https://example.invalid/worker-spawn/{n}"})?.reason],
+      xsh,
+      [xsh, source, "--", f"{net.request({url: f"https://example.invalid/worker-spawn/{n}"})?.status}"],
     )?
-    (wait child?).exited_with(0)
+    (wait child?).exited_with(20 + n)
   } |> collect()
   assert outcomes == [true, true]
-  assert test.calls(ctx, "net.request").len() == 2
+  let calls = test.calls(ctx, "net.request")
+  let urls = [call.args.url.require(Str)? for call in calls] |> sort()
+  assert urls == [
+    "https://example.invalid/worker-spawn/1",
+    "https://example.invalid/worker-spawn/2",
+  ]
 }
 
 type MockInitializer = module {
