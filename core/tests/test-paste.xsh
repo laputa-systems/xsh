@@ -43,10 +43,42 @@ test test_paste_cycles_delimiters_and_serial_does_not_add_final_delimiter { |ctx
 
 test test_paste_unicode_and_control_delimiters { |ctx|
   let input = test.temp_file(ctx, name: "lines", contents: b"a\nb\nc\n")?
-  let unicode = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/paste.xsh" -- -s -d "💐" $input
+  let unicode = run.text LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/paste.xsh" -- -s -d "💐" $input
   assert unicode == "a💐b💐c\n"
   let control = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/paste.xsh" -- -s -d "\\r\\n" $input
   assert control == "a\rb\nc\n"
+}
+
+test test_paste_delimiter_character_width_follows_locale_precedence { |ctx|
+  let root = test.temp_dir(ctx, name: "paste-delimiter-locale")?
+  fp"{root}/lines".write(b"1\n2\n3\n")
+  fp"{root}/a".write(b"a\0")
+  fp"{root}/b".write(b"b\0")
+  fp"{root}/c".write(b"c\0")
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/paste.xsh", "--"]
+  let serial: List[Union[Str, Path]] = ["-sd", "é¢", "lines"]
+  let parallel: List[Union[Str, Path]] = ["-zd", "\\é\\0¢", "a", "b", "c"]
+  for row in [
+    {all: "C", ctype: "C.UTF-8", lang: "C.UTF-8", single_byte: true},
+    {all: "", ctype: "POSIX", lang: "C.UTF-8", single_byte: true},
+    {all: "", ctype: "", lang: "C", single_byte: true},
+    {all: "", ctype: "", lang: "", single_byte: true},
+    {all: "C.UTF-8", ctype: "C", lang: "C", single_byte: false},
+    {all: "", ctype: "", lang: "C.UTF-8", single_byte: false},
+  ] {
+    let environment = {LC_ALL: row.all, LC_CTYPE: row.ctype, LANG: row.lang}
+    let serial_status = process.run(process.command_argv(ctx.xsh_bin, prefix.extend(serial), root, environment, b"", out, err))?
+    assert serial_status.exited_with(0), err.read_text()?
+    assert err.read_bytes()? == b""
+    assert out.read_bytes()? == (if row.single_byte { b"1\xc32\xa93\n" } else { b"1\xc3\xa92\xc2\xa23\n" })
+
+    let parallel_status = process.run(process.command_argv(ctx.xsh_bin, prefix.extend(parallel), root, environment, b"", out, err))?
+    assert parallel_status.exited_with(0), err.read_text()?
+    assert err.read_bytes()? == b""
+    assert out.read_bytes()? == (if row.single_byte { b"a\xc3b\xa9c\0" } else { b"a\xc3\xa9bc\0" })
+  }
 }
 
 test test_paste_streams_a_record_before_its_terminator { |ctx|
