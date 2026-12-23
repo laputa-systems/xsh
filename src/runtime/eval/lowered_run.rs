@@ -7892,13 +7892,14 @@ impl Evaluator {
             callable; RuntimeOp::TestCalls if values.len() == 1 || values.len() == 2 => {
                 let _ctx = lowered_record_arg(values.first().cloned(), "test.calls", span)?;
                 let op = lowered_str_arg_owned(values.get(1).cloned(), "", "test.calls", span)?;
-                let mut calls = Vec::new();
-                for call in self
-                    .test_calls
-                    .iter()
-                    .filter(|call| op.is_empty() || call.op == op)
-                {
-                    let args = lowered_runtime_value(Value::Record(call.args.clone()), span)?;
+                let recorded = self.test_host_effects.as_ref().map_or_else(Vec::new, |effects| {
+                    effects.lock().expect("test host effects").calls.iter()
+                        .filter(|call| op.is_empty() || call.op == op)
+                        .cloned().collect()
+                });
+                let mut calls = Vec::with_capacity(recorded.len());
+                for call in recorded {
+                    let args = lowered_runtime_value(Value::Record(call.args), span)?;
                     calls.push(LoweredValue::Record(Arc::new(BTreeMap::from([
                         (Arc::from("op"), LoweredValue::Str(call.op.as_str().into())),
                         (Arc::from("args"), args),
@@ -8873,6 +8874,12 @@ impl Evaluator {
 
         self.active_modules.push(key.clone());
         let mut child = Evaluator::new_lowered_worker(harvest);
+        #[cfg(feature = "native-tests")]
+        {
+            // A prepared module is shared across callers; its initializer
+            // must inherit the live test's effects, not the cached snapshot.
+            child.test_host_effects = self.test_host_effects.clone();
+        }
         child.script_operand = self.script_operand.clone();
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();

@@ -173,8 +173,10 @@ pub(super) fn intercept_test_host_call(
     args: RecordMap,
     span: Span,
 ) -> Option<Value> {
-    let mocks = evaluator.test_mocks.get_mut(op)?;
-    evaluator.test_calls.push(TestCall {
+    let mut effects = evaluator.test_host_effects.as_ref()?.lock().expect("test host effects");
+    let super::TestHostEffects { mocks, calls } = &mut *effects;
+    let mocks = mocks.get_mut(op)?;
+    calls.push(TestCall {
         op: op.to_string(),
         args: args.clone(),
     });

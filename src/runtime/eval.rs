@@ -1040,6 +1040,14 @@ pub(super) struct TestCall {
     pub args: RecordMap,
 }
 
+/// One native test's mocks and calls, in host-call interception order.
+#[cfg(feature = "native-tests")]
+#[derive(Default)]
+struct TestHostEffects {
+    mocks: FxHashMap<String, Vec<TestMock>>,
+    calls: Vec<TestCall>,
+}
+
 macro_rules! build_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -4047,9 +4055,7 @@ pub struct Evaluator {
     // Suspended process cursors keep signal checkpoints active between pulls.
     live_process_streams: usize,
     #[cfg(feature = "native-tests")]
-    pub(super) test_mocks: FxHashMap<String, Vec<TestMock>>,
-    #[cfg(feature = "native-tests")]
-    pub(super) test_calls: Vec<TestCall>,
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
     #[cfg(feature = "native-tests")]
     pub(super) native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
@@ -4336,6 +4342,8 @@ struct LoweredSharedState {
     #[cfg(feature = "native-tests")]
     native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
+    #[cfg(feature = "native-tests")]
     test_temp_counter: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "native-tests")]
     linux_fake: Option<Arc<LinuxFake>>,
@@ -4412,6 +4420,7 @@ impl PreparedTestProgram {
                 };
                 let mut evaluator = Evaluator::new_lowered_worker(shared);
                 evaluator.test_temp_counter = Arc::default();
+                evaluator.test_host_effects = Some(Arc::default());
                 evaluator.route_witness_sink = route_witness_sink;
                 evaluator.route_witness_invocation = route_witness_invocation;
                 evaluator.force_frames |= force_frames;
@@ -4713,9 +4722,7 @@ impl Evaluator {
             route_witness_invocation: None,
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: None,
             #[cfg(feature = "native-tests")]
             native_test_host: None,
             #[cfg(feature = "native-tests")]
@@ -5080,6 +5087,17 @@ impl Evaluator {
     }
 
     fn lowered_shared_state(&self) -> Arc<LoweredSharedState> {
+        // Prepared test and module snapshots outlive a single invocation.
+        self.snapshot_lowered_state(false)
+    }
+
+    fn lowered_worker_state(&self) -> Arc<LoweredSharedState> {
+        self.snapshot_lowered_state(true)
+    }
+
+    fn snapshot_lowered_state(&self, for_worker: bool) -> Arc<LoweredSharedState> {
+        #[cfg(not(feature = "native-tests"))]
+        let _ = for_worker;
         Arc::new(LoweredSharedState {
             par_map_depth: self.par_map_depth(),
             waits_outlive_primary: self.waits_outlive_primary(),
@@ -5112,6 +5130,8 @@ impl Evaluator {
             route_witness_invocation: self.route_witness_invocation.clone(),
             #[cfg(feature = "native-tests")]
             native_test_host: self.native_test_host.clone(),
+            #[cfg(feature = "native-tests")]
+            test_host_effects: if for_worker { self.test_host_effects.clone() } else { None },
             #[cfg(feature = "native-tests")]
             test_temp_counter: Arc::clone(&self.test_temp_counter),
             #[cfg(feature = "native-tests")]
@@ -5235,9 +5255,7 @@ impl Evaluator {
             route_witness_invocation: shared.route_witness_invocation.clone(),
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: shared.test_host_effects.clone(),
             #[cfg(feature = "native-tests")]
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
@@ -7433,6 +7451,7 @@ impl Evaluator {
         ctx: Value,
     ) -> TestEvalOutput {
         self.capture_process_output = true;
+        self.test_host_effects = Some(Arc::default());
         let symbols = program.symbol_owner().clone();
         run_eval(move || {
             symbols.with_current(|| self.eval_test_inner(program, source_id, test_name, ctx))
