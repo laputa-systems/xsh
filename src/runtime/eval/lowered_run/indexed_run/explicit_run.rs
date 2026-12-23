@@ -3729,6 +3729,115 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.begin_error_unwind_traced(error, &[]);
     }
 
+    /// A materialized map callback can finish one long host operation after a
+    /// hook is armed and a signal has arrived. Give that signal its ordinary
+    /// stage checkpoint before the callback's error acquires item attribution.
+    /// Restrict this to the borrowed script expression frame: other frames
+    /// can have a different owner for propagation, cancellation or cleanup.
+    #[cold]
+    fn checkpoint_materialized_map_failure(
+        &mut self,
+        error: &RuntimeError,
+        stage_error_was_wrapped: bool,
+        scalar_trace: &[ScalarCallSite],
+    ) -> Option<RuntimeError> {
+        if stage_error_was_wrapped || !scalar_trace.is_empty()
+            || error.root_refresh_fault || error.abort.is_some() || error.within.is_some()
+            || error.propagated || error.propagated_run_error.is_some() || error.enclosing_result
+            || error.stream_item_attribution.is_some() || self.pending_error.is_some()
+            || self.open_context_boundaries != 0 || self.pipeline_frame_bound == 0
+        {
+            return None;
+        }
+        let [call] = self.calls.as_slice() else { return None };
+        if !matches!(call.owner, FrameOwner::Block { owns_scope: false, .. })
+            || !matches!(&call.slots, FrameSlots::Lent(_))
+            || call.producer || call.cancelled || call.return_to.is_some()
+            || !call.defers.is_empty() || !call.block_scopes.is_empty()
+        {
+            return None;
+        }
+        let [FrameWork::StageValue(state)] = call.work.as_slice() else { return None };
+        if !state.pipeline.pending_materialized_map_error() {
+            return None;
+        }
+        let span = state.span;
+        let ev = &*self.evaluator;
+        // A lone stable Int binding can be refreshed by the ordinary checkpoint:
+        // it identifies this borrowed frame, and its live value and revision agree
+        // with the slot. The hook runs against a separate registration snapshot.
+        // Other publication tables retain their existing unwind behavior.
+        if let Some(root) = &ev.indexed_root_slots {
+            if root.address != call.slots.as_ptr() as usize
+                || root.caller.is_some() || !root.faults.is_empty()
+                || root.scope_revision != ev.scope_write_revision
+                || root.bindings.len() > call.slots.len()
+            {
+                return None;
+            }
+            let mut bindings = root.bindings.iter().enumerate()
+                .filter_map(|(index, binding)| binding.as_ref().map(|binding| (index, binding)));
+            let (index, binding) = bindings.next()?;
+            if bindings.next().is_some() || binding.kind != LoweredType::Int
+                || binding.unsettled || ev.binding_graph_edges.contains_key(binding.identity.as_ref())
+            {
+                return None;
+            }
+            let live = ev.binding_values.get(binding.identity.as_ref())?;
+            if !live.mutable || live.revision != binding.write_revision
+                || !matches!((&call.slots[index], &live.value),
+                    (LoweredValue::Int(slot), LoweredValue::Int(value)) if slot == value)
+            {
+                return None;
+            }
+        }
+        // The standard checkpoint still owns hook execution and publication.
+        if ev.root_refresh_pending
+            || ev.pending_traceback.is_some() || ev.cleanup_depth != 0
+            || !ev.cleanup_error_contexts.is_empty() || ev.stage_abandoned.is_some()
+            || ev.stage_abandon_delivered || ev.par_map_depth.is_some()
+            || !ev.within_deadlines.is_empty()
+            || ev.test_cancel_request() != crate::runtime::eval::TestCancelRequest::None
+            || ev.frame_machine_depth.load(Ordering::Relaxed) != 1
+            || ev.daemon_signal_capture.is_some() || !ev.process_handles.is_empty()
+            || ev.live_process_streams != 0 || !ev.net_jobs.is_empty() || ev.network_wait_depth != 0
+            || !ev.active_process_groups.is_empty() || !ev.host_capabilities.is_empty()
+            || !ev.owned_streams.is_empty() || !ev.pending_stream_captures.is_empty()
+            || ev.pending_stream_capture_error.is_some()
+            || ev.pending_value_block_flow.is_some()
+        {
+            return None;
+        }
+        let signal = &ev.signal_state;
+        if signal.hook_started || signal.hook_running || signal.outcome_decided
+            || signal.shutdown_complete || signal.shutdown_status.is_some() || signal.shutdown_force
+            || ev.signal_handler_guards.is_empty()
+        {
+            return None;
+        }
+        let snapshot = crate::runtime::process::signal_snapshot();
+        if snapshot.escalation.is_some() { return None; }
+        let primary = crate::runtime::signal::hook_signal_from_number(snapshot.primary?);
+        if !ev.signal_hooks.get(&primary.name).is_some_and(|hook| !hook.ignore_pending_primary) {
+            return None;
+        }
+
+        // This is the same checkpoint and binding refresh used when a stage
+        // resumes. Reentrant hook errors retain their own traceback; they must
+        // not acquire the interrupted map item's attribution.
+        let prior_traceback = self.evaluator.pending_traceback.take();
+        match self.with_caller_bindings(0, span, |ev| ev.stage_checkpoint(span)) {
+            Ok(()) => {
+                self.evaluator.pending_traceback = prior_traceback;
+                None
+            }
+            Err(replacement) => {
+                self.evaluator.take_pending_stream_item_error_unwind();
+                Some(replacement)
+            }
+        }
+    }
+
     fn begin_error_unwind_traced(&mut self, mut error: RuntimeError, scalar_trace: &[ScalarCallSite]) {
         if error.abort.as_ref().is_some_and(|signal| signal.force) {
             self.evaluator.trace_scalar_error_exits(scalar_trace);
@@ -3750,6 +3859,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if let Err(timeout) = self.evaluator.check_within_deadline(span) {
                 error = timeout;
                 stage_error_was_wrapped = false;
+            }
+        }
+        if let Some(replacement) = self.checkpoint_materialized_map_failure(&error, stage_error_was_wrapped, scalar_trace) {
+            error = replacement;
+            // This error came from the signal checkpoint, not the map item.
+            stage_error_was_wrapped = true;
+            if error.abort.as_ref().is_some_and(|signal| signal.force) {
+                self.evaluator.trace_scalar_error_exits(scalar_trace);
+                self.discard_calls();
+                self.result = Some(Err(error));
+                return;
             }
         }
         if !error.root_refresh_fault && !stage_error_was_wrapped && error.abort.is_none() && self.pending_error.is_none() {
