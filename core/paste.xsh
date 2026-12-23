@@ -13,13 +13,18 @@ proc diagnostic_delimiters(data: Bytes) -> Str {
   data.utf8() ?? gnu.quote_bytes(data, always: false)
 }
 
-# The first of LC_ALL, LC_CTYPE, and LANG that is set and non-empty names the character set.
-proc gb18030_locale() [env] -> Bool {
+enum DelimiterEncoding { SingleByte, Utf8, Gb18030 }
+
+# A nonempty LC_ALL, LC_CTYPE, or LANG chooses the delimiter character width.
+proc delimiter_encoding() [env] -> DelimiterEncoding {
   for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
-    let value = env.get(name) ?? ""
-    return "gb18030" in value.lower() when value != ""
+    guard let value = env.get(name) else { continue }
+    continue when value == ""
+    return SingleByte when value in ["C", "POSIX"]
+    return Gb18030 when "gb18030" in value.lower()
+    return Utf8
   }
-  false
+  SingleByte
 }
 
 # GB18030 two-byte characters are not valid UTF-8, so a GB18030 locale must size them
@@ -30,14 +35,15 @@ pure gb18030_pair(data: Bytes, at: Int) -> Bool {
   lead >= 129 and lead <= 254 and trail >= 64 and trail <= 254 and trail != 127
 }
 
-pure delimiter_unit_size(data: Bytes, at: Int, gb18030: Bool) -> Int {
-  return 2 when gb18030 and gb18030_pair(data, at)
+pure delimiter_unit_size(data: Bytes, at: Int, encoding: DelimiterEncoding) -> Int {
+  return 1 when encoding == SingleByte
+  return 2 when encoding == Gb18030 and gb18030_pair(data, at)
   text.character(data, at).size
 }
 
 proc delimiters(data: Bytes) -> List[Bytes] {
   var at = 0
-  let gb18030 = gb18030_locale()
+  let encoding = delimiter_encoding()
   collect {
     while at < data.len() {
       let value = data.byte_at(at) ?? 0
@@ -49,12 +55,12 @@ proc delimiters(data: Bytes) -> List[Bytes] {
           let byte = if escaped == 97 { 7 } else if escaped == 98 { 8 } else if escaped == 102 { 12 } else if escaped == 110 { 10 } else if escaped == 114 { 13 } else if escaped == 116 { 9 } else { 11 }
           yield bytes.from_ints([byte])?
         } else {
-          let size = delimiter_unit_size(data, at, gb18030)
+          let size = delimiter_unit_size(data, at, encoding)
           yield data[at..at + size]
           at += size - 1
         }
       } else {
-        let size = delimiter_unit_size(data, at, gb18030)
+        let size = delimiter_unit_size(data, at, encoding)
         yield data[at..at + size]
         at += size - 1
       }
