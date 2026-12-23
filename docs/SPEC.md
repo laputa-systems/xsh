@@ -5525,7 +5525,10 @@ pipeline. A pipeline that breaks these form rules is a check-time error
 Redirection targets are typed path values or non-negative file descriptors
 (`>& 2`). `>`/`2>` truncate and `>>`/`2>>` append. Stdin `<` also accepts
 `Bytes`, sent exactly with no temporary file (empty bytes closes stdin at
-once); a `Str` is a file path. `NAME=value` words before the target set the
+once); a `Str` is a file path. A FIFO target is opened before the child starts
+and waits for its other end. On Linux a deadline (10.4), a signal or a stopped
+stage ends that wait; `--timeout` measures from spawn and does not. On other
+platforms only the other end does. `NAME=value` words before the target set the
 child's environment only. Traces record argv, environment overlays, cwd,
 segments, and redirections as structure, never as reconstructed shell
 strings.

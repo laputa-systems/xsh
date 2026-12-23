@@ -9255,6 +9255,20 @@ impl CancellationPolicy for Evaluator {
         self.signal_ending_wait().is_none()
     }
 
+    fn launch_canceled(&mut self) -> Option<i32> {
+        let stage_stopped = self.stage_abandonment_pending();
+        if stage_stopped {
+            self.stage_stop_observed = true;
+        }
+        if self.due_within_deadline().is_some()
+            || stage_stopped
+            || self.test_cancel_request() != TestCancelRequest::None
+        {
+            return Some(libc::SIGTERM);
+        }
+        self.signal_ending_wait()
+    }
+
     fn check_process_group(&mut self, group: ProcessGroup) -> CancellationDecision {
         self.track_process_group(group);
         // A foreground child that outlives a `within` deadline is stopped the

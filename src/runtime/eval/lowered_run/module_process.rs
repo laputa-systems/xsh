@@ -5,7 +5,7 @@ use super::{
     lowered_int_arg, lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
     lowered_process_wait_any_record,
     lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
-    path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command,
+    path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
 };
 use crate::runtime::process::{
     CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
@@ -94,7 +94,7 @@ impl Evaluator {
                 same_group: plan.same_group,
             };
             self.flush_shared_stdio();
-            match spawn_command(&invocation, options) {
+            match spawn_command_with_policy(&invocation, options, self) {
                 Ok(started) => {
                     lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
                         (Arc::from("pid"), LoweredValue::Int(started.pid as i64)),
@@ -124,7 +124,10 @@ impl Evaluator {
                         ),
                     ]))))
                 }
-                Err(error) => lowered_result_err_value(run_error_to_runtime(error, span)),
+                Err(error) => {
+                    self.launch_abort(&error, span)?;
+                    lowered_result_err_value(run_error_to_runtime(error, span))
+                }
             }
         };
         Ok(ControlFlow::Continue(value))
