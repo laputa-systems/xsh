@@ -5,7 +5,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{AddressFamily, SocketType, ipproto};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -56,6 +56,13 @@ impl SharedListener {
         !self.closing.load(Ordering::Acquire)
     }
 
+    /// A copy of the listening socket's descriptor, to wait on.
+    pub(crate) fn socket(&self) -> io::Result<OwnedFd> {
+        let listener = self.listener.read().unwrap_or_else(PoisonError::into_inner);
+        let listener = listener.as_ref().filter(|_| self.is_open());
+        listener.ok_or(io::ErrorKind::NotConnected)?.as_fd().try_clone_to_owned()
+    }
+
     fn take_turn(&self, slice: Duration) -> Option<Turn<'_>> {
         let taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut taken, _) = self.turn.wait_timeout_while(taken, slice, |taken| *taken).unwrap_or_else(PoisonError::into_inner);
@@ -83,6 +90,7 @@ impl SharedListener {
         match listener.accept() {
             Ok((stream, peer)) => {
                 stream.set_nonblocking(true)?;
+                send_at_once(&stream);
                 Ok(Some((stream, peer)))
             }
             Err(error) if retries(&error) || error.kind() == io::ErrorKind::ConnectionAborted => Ok(None),
@@ -114,7 +122,7 @@ impl SharedListener {
 pub(crate) enum Connection {
     Plain(TcpStream),
     #[cfg(feature = "net")]
-    Tls(Box<xsh_net::TlsServerStream>),
+    Tls(Box<xsh_net::TlsStream>),
 }
 
 /// How far one nonblocking call on a connection got.
@@ -174,6 +182,38 @@ impl Connection {
         }
     }
 
+    /// Sends the start of `data` and returns how many bytes were taken.
+    pub(crate) fn send_some(&mut self, data: &[u8]) -> io::Result<Step<usize>> {
+        match self {
+            Self::Plain(stream) => match stream.write(data) {
+                Ok(0) if !data.is_empty() => Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => Ok(Step::Done(count)),
+                Err(error) if retries(&error) => Ok(Step::Blocked(Readiness::Write)),
+                Err(error) => Err(error),
+            },
+            #[cfg(feature = "net")]
+            Self::Tls(session) => Ok(session.send_some(data)?.into()),
+        }
+    }
+
+    /// Sends what earlier calls left queued. Returns whether nothing is left.
+    pub(crate) fn flush(&mut self) -> io::Result<bool> {
+        match self {
+            Self::Plain(_) => Ok(true),
+            #[cfg(feature = "net")]
+            Self::Tls(session) => session.flush(),
+        }
+    }
+
+    /// Whether `recv` has something to report without reading the socket.
+    pub(crate) fn has_unread(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            #[cfg(feature = "net")]
+            Self::Tls(session) => session.has_unread(),
+        }
+    }
+
     pub(crate) fn shutdown(&mut self, how: Shutdown) -> io::Result<Step<()>> {
         match self {
             Self::Plain(stream) => stream.shutdown(how).map(Step::Done),
@@ -201,6 +241,15 @@ pub(crate) enum Readiness {
     Write,
 }
 
+impl Readiness {
+    pub(crate) fn flags(self) -> PollFlags {
+        match self {
+            Self::Read => PollFlags::IN,
+            Self::Write => PollFlags::OUT,
+        }
+    }
+}
+
 pub(crate) fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     Ok((host, port).to_socket_addrs()?.collect())
 }
@@ -217,10 +266,20 @@ pub(crate) fn listen(addresses: &[SocketAddr]) -> io::Result<TcpListener> {
 pub(crate) fn connect_start(address: SocketAddr) -> io::Result<TcpStream> {
     let stream = TcpStream::from(stream_socket(address)?);
     stream.set_nonblocking(true)?;
+    send_at_once(&stream);
     match rustix::net::connect(&stream, &address) {
         Ok(()) | Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::INTR) => Ok(stream),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Sends what each call is given without waiting for the peer to acknowledge
+/// what came before. Otherwise a second small write, such as the first bytes
+/// after a TLS handshake, waits for an acknowledgement that the peer delays by
+/// about 40 ms.
+fn send_at_once(stream: &TcpStream) {
+    // The connection works without the option, only later.
+    let _ = stream.set_nodelay(true);
 }
 
 pub(crate) fn connect_result(stream: &TcpStream) -> io::Result<()> {
@@ -309,19 +368,29 @@ fn new_socket(address: SocketAddr, kind: SocketType, protocol: rustix::net::Prot
     Ok(socket)
 }
 
+fn timespec(limit: Duration) -> Timespec {
+    Timespec {
+        tv_sec: i64::try_from(limit.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(limit.subsec_nanos()) as _,
+    }
+}
+
+/// Waits at most `limit` until one of `sockets` has an event it is paired with,
+/// and returns the events of each. A peer that left or a failure is an event
+/// whether asked for or not. A signal ends the wait early with no events.
+pub(crate) fn wait_any_ready(sockets: &[(BorrowedFd<'_>, PollFlags)], limit: Duration) -> io::Result<Vec<PollFlags>> {
+    let mut fds: Vec<_> = sockets.iter().map(|(socket, events)| PollFd::new(socket, *events)).collect();
+    match poll(&mut fds, Some(&timespec(limit))) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(fds.iter().map(PollFd::revents).collect()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Waits at most `limit` for `socket`. A signal ends the wait early, which the
 /// caller cannot tell from the limit passing.
 pub(crate) fn wait_ready(socket: impl AsFd, readiness: Readiness, limit: Duration) -> io::Result<bool> {
-    let flags = match readiness {
-        Readiness::Read => PollFlags::IN,
-        Readiness::Write => PollFlags::OUT,
-    };
-    let mut fds = [PollFd::new(&socket, flags)];
-    let limit = Timespec {
-        tv_sec: i64::try_from(limit.as_secs()).unwrap_or(i64::MAX),
-        tv_nsec: i64::from(limit.subsec_nanos()) as _,
-    };
-    match poll(&mut fds, Some(&limit)) {
+    let mut fds = [PollFd::new(&socket, readiness.flags())];
+    match poll(&mut fds, Some(&timespec(limit))) {
         Ok(ready) => Ok(ready > 0),
         Err(rustix::io::Errno::INTR) => Ok(false),
         Err(error) => Err(error.into()),

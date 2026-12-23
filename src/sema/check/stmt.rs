@@ -26,6 +26,14 @@ use std::sync::Arc;
 
 pub(super) use super::proof::{ConditionNarrowings, Narrowing};
 
+/// A field a record pattern names and the record does not have. `shorthand` is
+/// a field written without a binding of its own, `{name}`.
+struct UnknownDestructuredField {
+    name: Name,
+    span: Span,
+    shorthand: bool,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TailCheckingPurpose { Value, ProcCompletion }
 
@@ -2395,6 +2403,8 @@ pub(super) struct VariantCoverage {
     /// Enum variants and `Ok`/`Err`, by unqualified name, matched whatever
     /// their payload is.
     pub(super) constructors: FxHashSet<Name>,
+    /// The same names, where the payload pattern leaves some payload unmatched.
+    pub(super) partial_constructors: FxHashSet<Name>,
     /// Error variants matched whatever their payload is.
     pub(super) error_variants: FxHashSet<Name>,
     /// Facets tested for, by unqualified name.
@@ -2488,6 +2498,9 @@ pub(super) fn collect_variant_coverage(
         {
             coverage.constructors.insert(unqualified_name(name));
         }
+        ArenaPatternKind::Constructor { name, .. } => {
+            coverage.partial_constructors.insert(unqualified_name(name));
+        }
         ArenaPatternKind::ErrorVariant {
             family,
             variant,
@@ -2506,7 +2519,13 @@ pub(super) fn collect_variant_coverage(
                 .iter()
                 .all(|field| pattern_is_irrefutable(arena, field.pattern, facts.tag_variants))
             {
-                coverage.error_variants.insert(variant);
+                // `Enum.Variant` is rejected where it stands, so it covers
+                // what its bare spelling would.
+                if facts.tag_variants.get(&variant).is_some_and(|info| info.type_name == family) {
+                    coverage.constructors.insert(variant);
+                } else {
+                    coverage.error_variants.insert(variant);
+                }
             }
         }
         ArenaPatternKind::Facet(name) => {
@@ -2529,8 +2548,7 @@ pub(super) fn collect_variant_coverage(
                 coverage.booleans[usize::from(value)] = true;
             }
         }
-        ArenaPatternKind::Constructor { .. }
-        | ArenaPatternKind::Record { .. }
+        ArenaPatternKind::Record { .. }
         | ArenaPatternKind::List { .. }
         | ArenaPatternKind::Tuple(_)
         | ArenaPatternKind::Text(_)
@@ -2718,9 +2736,11 @@ impl Checker {
                     }
                 };
                 let mut names = FxHashSet::default();
+                let mut unknown = Vec::new();
                 for field in arena.arena.destructure_fields(*fields) {
                     let field_span = arena.arena.span(field.span);
-                    if !names.insert(field.name) {
+                    let repeated = !names.insert(field.name);
+                    if repeated {
                         self.error(
                             field_span,
                             "duplicate destructured field",
@@ -2739,15 +2759,16 @@ impl Checker {
                         record_fields.and_then(|fields| fields.get(&field.name)).cloned().unwrap_or(Type::Unknown)
                     };
                     if !inferred_record
+                        && !repeated
                         && let Some(record_fields) = record_fields
                         && !record_fields.is_empty()
                         && !record_fields.contains_key(&field.name)
                     {
-                        self.error(
-                            field_span,
-                            "unknown destructured field",
-                            DiagnosticCode::CheckDestructureField,
+                        let shorthand = matches!(
+                            &arena.arena.binding_target(field.target).kind,
+                            ArenaBindingTargetKind::Name(name) if *name == field.name
                         );
+                        unknown.push(UnknownDestructuredField { name: field.name, span: field_span, shorthand });
                     }
                     let field_origin = self.project_stream_origin(origin, &[super::stream_origins::StreamProjection::Field(field.name)], field_span);
                     self.define_binding_target_arena(
@@ -2759,7 +2780,55 @@ impl Checker {
                         &field_origin,
                     );
                 }
+                if let Some(record_fields) = record_fields {
+                    self.report_unknown_destructured_fields(&unknown, &names, record_fields);
+                }
             }
+        }
+    }
+
+    /// Names the fields a destructured record has. A `Map` yields
+    /// `{key, value}` records, so a pattern that names its own bindings
+    /// instead, as in `for {name, count} in counts`, gets one diagnostic with
+    /// the pattern to write. Which name stands for which field is a guess from
+    /// their order, so the help carries no replacement to apply.
+    fn report_unknown_destructured_fields(
+        &mut self,
+        unknown: &[UnknownDestructuredField],
+        selected: &FxHashSet<Name>,
+        fields: &BTreeMap<Name, Type>,
+    ) {
+        let entry = [Name::intern("key"), Name::intern("value")];
+        let unbound: Vec<Name> = entry.into_iter().filter(|name| !selected.contains(name)).collect();
+        let renames = fields.len() == entry.len()
+            && entry.iter().all(|name| fields.contains_key(name))
+            && unbound.len() == unknown.len()
+            && unknown.iter().all(|field| field.shorthand);
+        let mut known: Vec<String> = fields.keys().map(|name| format!("`{name}`")).collect();
+        known.sort();
+        let note = format!("the fields are {}", known.join(", "));
+        let report = |name: Name, span: Span| {
+            Diagnostic::error(format!("unknown destructured field `{name}`"))
+                .with_code(DiagnosticCode::CheckDestructureField)
+                .with_label(Label::primary(span, "the record has no field of this name"))
+                .with_note(note.clone())
+        };
+        if renames && let Some(first) = unknown.first() {
+            let pairs: Vec<String> =
+                unbound.iter().zip(unknown).map(|(field, binding)| format!("{field}: {}", binding.name)).collect();
+            self.diagnostics.push(report(first.name, first.span).with_fix_hint(FixHint::new(format!(
+                "name the field before the binding: `{}`",
+                pairs.join(", ")
+            ))));
+            return;
+        }
+        for UnknownDestructuredField { name, span, .. } in unknown {
+            let mut diagnostic = report(*name, *span);
+            let candidates = fields.keys().map(|field| field.as_str().to_string());
+            if let Some(nearby) = super::method::nearest_name(name.as_str().as_ref(), candidates) {
+                diagnostic = diagnostic.with_note(format!("did you mean `{nearby}`?"));
+            }
+            self.diagnostics.push(diagnostic);
         }
     }
 
@@ -7554,6 +7623,12 @@ impl Checker {
                             .insert(stmt.span, super::StatementPosition::Statement);
                         self.propagating_statements.insert(stmt.span);
                     }
+                } else if expected.is_none()
+                    && purpose == TailCheckingPurpose::ProcCompletion
+                    && expr_ty_auto_propagates(&ty)
+                    && !tail_stmt_uses_result_context_arena(arena, id)
+                {
+                    self.record_statement_error(&ty, stmt.span);
                 }
                 ty
             }
@@ -7580,10 +7655,11 @@ impl Checker {
             ArenaStmtKind::Command(command_id) => {
                 let command_stmt = arena.arena.command_stmt(command_id);
                 if self.boundary.in_pure {
-                    self.error(
+                    self.error_with_note(
                         stmt.span,
                         "commands are not allowed in pure functions",
                         DiagnosticCode::CheckPureCommand,
+                        super::command::PURE_COMMAND_NOTE,
                     );
                 }
                 let ty = self.check_command_arena(arena, source, &command_stmt.command, stmt.span);

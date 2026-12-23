@@ -413,6 +413,8 @@ pub(crate) enum SocketFailure {
     ConnectTimeout,
     Timeout,
     Tls,
+    #[cfg(feature = "net")]
+    Certificate,
     Io,
     Closed,
 }
@@ -425,6 +427,8 @@ impl SocketFailure {
             Self::ConnectTimeout => "net-connect-timeout",
             Self::Timeout => "net-timeout",
             Self::Tls => "net-tls",
+            #[cfg(feature = "net")]
+            Self::Certificate => "net-certificate",
             Self::Io => "net-io",
             Self::Closed => "net-closed",
         }

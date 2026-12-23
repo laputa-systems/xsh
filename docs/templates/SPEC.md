@@ -536,6 +536,14 @@ then through each directory in `XSH_MODULE_PATH` (separated by
 the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
+`use stdlib.git` is an ordinary dotted import of a library whose source every
+XSH executable carries; `git` is the only one. The search above still runs: a
+file it finds at `stdlib/git.xsh` with other contents is an error that names
+both, so neither replaces the other unnoticed. A byte-identical file passes,
+because XSH's own source tree holds the library there. Every other `stdlib.`
+path is a user module, and `use stdlib.json` is not another spelling of the
+standard module `json` (`check.unknown-module`).
+
 The project module roots are the `module_path` entries of the nearest
 `xsht-config.ini`: the one in the entry script's directory, or else in the
 closest directory above it, up to the filesystem root. The search starts from
@@ -1330,11 +1338,13 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 ### 4.11 Runtime-owned values
 
 - `Status` is a completed process state, obtained only from process forms.
-  It has `ok` and `success: Bool`, `kind` (`"exit"` or `"signal"`), and the
-  methods `exited()`, `signaled()`, `exited_with(code)`,
-  `exit_code() -> Result[Int]`, `signal_number() -> Result[Int]`, and
-  `shell_code() -> Result[Int]`, the code a shell reports: the exit code, or
-  128 plus the signal. `!status` is `!status.ok`.
+  It has `ok` and `success: Bool`, `kind` (`"exit"`, `"signal"`, or `"exec"`
+  for a program that could not start), and the methods `exited()`,
+  `signaled()`, `exited_with(code)`, `exit_code() -> Result[Int]`,
+  `signal_number() -> Result[Int]`, and `shell_code() -> Result[Int]`, the code
+  a shell reports: the exit code, or 128 plus the signal. An `"exec"` status is
+  neither exited nor signaled, and those three fail with the reason the program
+  did not start. `!status` is `!status.ok`.
 - `ProcessHandle` is a live child started by `spawn` (see 11.7).
 - `Command` is a typed process plan from `process.command_argv(...)`. The `env:` option of `process.command_argv` accepts a record or a
   `Map[Str, Bytes]`; byte map values overlay inherited entries losslessly and
@@ -1894,7 +1904,10 @@ intended meaning at a glance:
   initializer, argument, element, field value, arm body, or condition stays
   bare;
 - a pipeline that an operator, a prefix, `is`, or `as` applies to
-  (`check.ambiguous-grouping`): write `(xs |> count) > 3`.
+  (`check.ambiguous-grouping`): write `(xs |> count) > 3`;
+- a comparison after `a ?? b` where `a` holds no `Bool`
+  (`check.ambiguous-grouping`): `??` binds loosest, so `a ?? b != c` falls
+  back to the `Bool` of `b != c`. Write `(a ?? b) != c`.
 
 A suffix after a pipeline whose last stage is complete chains left to right
 like a method chain and needs no grouping: `xs |> drop(1).join("")` applies
@@ -1902,8 +1915,12 @@ like a method chain and needs no grouping: `xs |> drop(1).join("")` applies
 expression stage (`xs |> map x * 2`), a suffix or operator is part of the
 stage's expression, and a later `|>` adds a stage.
 
-The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses
-(`xsht lint --only <code> --fix`).
+The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses.
+A `??` beside `and` or `or` is grouped only where a literal shows which operand
+the fallback belongs to; `flag ?? other and ready` gets no fix, because
+`(flag ?? other) and ready` and `flag ?? (other and ready)` differ. Apply one
+with `xsht lint --fix --only <code>`, or every repair that has one meaning with
+`--only exact`.
 
 Parentheses are legal only where removing them would change the parse or break
 one of these grouping rules (`check.redundant-parens`, whose fix removes
@@ -4471,7 +4488,7 @@ call and never searches `PATH`.
 | Form | Value position | Statement position |
 |---|---|---|
 | `run cmd ...` | `Status` | asserts success; propagates `ProcessError` |
-| `run.status cmd ...` | `Status`, never fails on exit status | status discarded |
+| `run.status cmd ...` | `Status`, never fails on exit status or on a program that cannot start | status discarded |
 | `run.text cmd ...` | `Str` (stdout); propagates `ProcessError` | output discarded |
 | `run.bytes cmd ...` | `Bytes` (stdout); propagates `ProcessError` | output discarded |
 | `run.capture --text cmd ...` | `{status, stdout: Str, stderr: Str}`; propagates `ProcessError` | output discarded |
@@ -4676,7 +4693,10 @@ pipeline. A pipeline that breaks these form rules is a check-time error
 Redirection targets are typed path values or non-negative file descriptors
 (`>& 2`). `>`/`2>` truncate and `>>`/`2>>` append. Stdin `<` also accepts
 `Bytes`, sent exactly with no temporary file (empty bytes closes stdin at
-once); a `Str` is a file path. `NAME=value` words before the target set the
+once); a `Str` is a file path. A FIFO target is opened before the child starts
+and waits for its other end. On Linux a deadline (10.4), a signal or a stopped
+stage ends that wait; `--timeout` measures from spawn and does not. On other
+platforms only the other end does. `NAME=value` words before the target set the
 child's environment only. Traces record argv, environment overlays, cwd,
 segments, and redirections as structure, never as reconstructed shell
 strings.

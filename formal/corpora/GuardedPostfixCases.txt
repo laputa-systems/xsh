@@ -1,0 +1,630 @@
+# Guarded postfix observations v1
+
+method-result-success	1234
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+}
+let outcome=selected(true)
+assert outcome==Ok("y")
+print $trace
+
+method-result-error	1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+
+method-result-auto-error	1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag).replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+
+method-optional-null	14
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+let observed=textOptional(false)?.replace(from:textArg(2),with:textArg(3))
+let _=mark(4)
+assert observed==null
+print $trace
+
+method-optional-present	1234
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+let observed=textOptional(true)?.replace(from:textArg(2),with:textArg(3))
+let _=mark(4)
+assert observed=="y"
+print $trace
+
+method-argument-fails	12
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected()->Result[Str,Local] {
+ let value=textResult(true)?.replace(from:failArg()?,with:textArg(3))
+ let _=mark(4)
+ value
+}
+let outcome=selected()
+assert outcome is Err(Local.Bad)
+if let Err(problem)=outcome { assert problem.message=="argument failed" } else { assert false }
+print $trace
+
+owned-method-on-error	124
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+let input=textResult(false)
+let selected=input.context(textArg(2))
+let _=mark(4)
+assert selected is Err(Local.Bad)
+print $trace
+
+nearest-try	15
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected()->Result[Str] {
+ let captured=try {
+   let value=textResult(false)?.replace(from:textArg(2),with:textArg(3))
+   let _=mark(4)
+   value
+ }
+ assert captured is Err(Local.Bad)
+ let _=mark(5)
+ "after"
+}
+assert selected()==Ok("after")
+print $trace
+
+plain-call-unwinds-through-result	1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc plain()->Str {
+ textResult(false)?.replace(from:textArg(2),with:textArg(3))
+}
+proc caller()->Result[Str] { plain() }
+let captured=try {
+ let value=caller()
+ let _=mark(4)
+ value
+}
+assert captured is Err(Local.Bad)
+print $trace
+
+result-return-data-in-capture	14
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected()->Result[Str,Local] {
+ textResult(false)?.replace(from:textArg(2),with:textArg(3))
+}
+let captured=try {
+ let value=selected()
+ let _=mark(4)
+ value
+}
+assert captured is Ok(Err(Local.Bad))
+print $trace
+
+nearest-retry	15
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected()->Result[Str] {
+ let captured=retry [] {
+  let value=textResult(false)?.replace(from:textArg(2),with:textArg(3))
+  let _=mark(4)
+  value
+ }
+ assert captured is Err(Local.Bad)
+ let _=mark(5)
+ "after"
+}
+assert selected()==Ok("after")
+print $trace
+
+named-reordered-success	1324
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(with:textArg(3),from:textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(true)
+assert outcome==Ok("y")
+print $trace
+
+named-reordered-error	1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected(flag:Bool)->Result[Str,Local] {
+  let value=textResult(flag)?.replace(with:textArg(3),from:textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+
+positional-success	124
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected(flag:Bool)->Result[Bool,Local] {
+  let value=textResult(flag)?.starts_with(textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(true)
+assert outcome ==Ok(true)
+print $trace
+
+positional-error	1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected(flag:Bool)->Result[Bool,Local] {
+  let value=textResult(flag)?.starts_with(textArg(2))
+  let _=mark(4)
+  value
+}
+let outcome=selected(false)
+assert outcome is Err(Local.Bad)
+print $trace
+
+receiver-error-before-failing-argument	1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc selected()->Result[Str,Local] {
+ let value=textResult(false)?.replace(from:failArg()?,with:textArg(3))
+ let _=mark(4)
+ value
+}
+let outcome=selected()
+assert outcome is Err(Local.Bad)
+if let Err(problem)=outcome { assert problem.message=="base failed" } else { assert false }
+print $trace
+
+path-named	124,1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc pathResult(flag:Bool)->Result[Path,Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; p"." }
+proc arg()->Bool { let _=mark(2); false }
+proc selected(flag:Bool)->Result[Bool] { let v=pathResult(flag)?.exists(follow_symlinks:arg())?; let _=mark(4); v }
+assert selected(true)==Ok(true)
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace
+
+bytes-named	1204,1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc bytesResult(flag:Bool)->Result[Bytes,Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; b"xyz" }
+proc selected(flag:Bool)->Result[Bytes,Local] { let v=bytesResult(flag)?.slice(length:mark(2),offset:mark(0)); let _=mark(4); v }
+assert selected(true)==Ok(b"xy")
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace
+
+int-named	124,1
+var trace=0
+error Local=Bad(message:Str)
+proc mark(v:Int) -> Int { trace=trace*10+v; v }
+proc textArg(v:Int) -> Str { let _=mark(v); if v==2 { "x" } else { "y" } }
+proc textResult(present:Bool) -> Result[Str,Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  "x"
+}
+proc textOptional(present:Bool) -> Str? {
+  let _=mark(1)
+  if present { "x" } else { null }
+}
+proc listResult(present:Bool) -> Result[List[Int],Local] {
+  let _=mark(1)
+  if !present { return Err(Local.Bad("base failed")) }
+  [7,8,9,10]
+}
+proc listOptional(present:Bool) -> List[Int]? {
+  let _=mark(1)
+  if present { [7,8,9,10] } else { null }
+}
+proc failArg() -> Result[Str,Local] { let _=mark(2); Err(Local.Bad("argument failed")) }
+proc intResult(flag:Bool)->Result[Int,Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; 7 }
+proc selected(flag:Bool)->Result[Int,Local] { let v=intResult(flag)?.bit_and(mask:mark(2)); let _=mark(4); v }
+assert selected(true)==Ok(2)
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace

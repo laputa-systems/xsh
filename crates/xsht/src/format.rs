@@ -841,10 +841,10 @@ impl<'a> Writer<'a> {
                 // as author-broken and laid it out differently.
                 self.write_expr_or_run_safe(value, output);
             }
-            ArenaStmtKind::ProcDef(def) => self.write_function("proc", *def, indent, output),
-            ArenaStmtKind::CliMain(def) => self.write_function("cli", *def, indent, output),
-            ArenaStmtKind::PureDef(def) => self.write_function("pure", *def, indent, output),
-            ArenaStmtKind::StreamDef(def) => self.write_function("stream", *def, indent, output),
+            ArenaStmtKind::ProcDef(def) => self.write_function("proc", *def, stmt.span, indent, output),
+            ArenaStmtKind::CliMain(def) => self.write_function("cli", *def, stmt.span, indent, output),
+            ArenaStmtKind::PureDef(def) => self.write_function("pure", *def, stmt.span, indent, output),
+            ArenaStmtKind::StreamDef(def) => self.write_function("stream", *def, stmt.span, indent, output),
             ArenaStmtKind::SignalHook(hook_id) => self.write_signal_hook(*hook_id, indent, output),
             ArenaStmtKind::Return(value) => {
                 output.push_str("return");
@@ -1242,6 +1242,7 @@ impl<'a> Writer<'a> {
         &mut self,
         keyword: &str,
         def_id: FunctionDefId,
+        span: Span,
         indent: usize,
         output: &mut String,
     ) {
@@ -1267,6 +1268,21 @@ impl<'a> Writer<'a> {
             output.push(' ');
             self.write_block(body, indent, output);
             return;
+        }
+        let body_span = self.arena.span(self.arena.block(body).span);
+        if span.source_id == body_span.source_id
+            && span.start() <= body_span.start()
+            && body_span.start() <= span.end()
+            && self.has_comment_in(span.start(), body_span.start())
+        {
+            let header = Span::new(span.source_id, span.start(), body_span.start());
+            if !self.holds_sugar(header) {
+                // Keep the authored parameter layout without freezing the body.
+                self.write_authored_declaration(header, output);
+                output.push(' ');
+                self.write_block(body, indent, output);
+                return;
+            }
         }
         let params_empty = self.arena.function_def(def_id).params.is_empty();
         let inline = self.render_inline(|writer, inline| {
@@ -3925,6 +3941,11 @@ impl<'a> Writer<'a> {
                 output.push(']');
             }
             ArenaTypeExprKind::Callable(callable) => {
+                let span = self.arena.type_expr_span(ty);
+                if self.has_comment_in(span.start(), span.end()) && !self.holds_sugar(span) {
+                    self.write_authored_declaration(span, output);
+                    return;
+                }
                 output.push_str(if callable.pure { "pure" } else { "proc" });
                 self.write_params(callable.params, output);
                 if let Some(effects) = callable.effects {
@@ -4090,6 +4111,11 @@ impl<'a> Writer<'a> {
         output: &mut String,
     ) {
         output.push_str("export ");
+        let span = self.arena.span(entry.span);
+        if self.has_comment_in(span.start(), span.end()) && !self.holds_sugar(span) {
+            self.write_authored_declaration(span, output);
+            return;
+        }
         if entry.optional {
             output.push_str("optional ");
         }

@@ -160,6 +160,33 @@ test test_fs_write_atomic_keeps_plain_write_modes { |ctx|
   assert atomic.metadata()?.mode % 512 == 0o751
 }
 
+test test_path_mkdir_defaults_to_parents_and_rename_preserves_existing_entries { |ctx|
+  let root = test.temp_dir(ctx, name: "path-defaults")?
+  let dir = root / "new" / "nested"
+  assert dir.mkdir(parents: false) is Err(_)
+  dir.mkdir()
+  dir.mkdir()
+  assert dir.mkdir(parents: false) is Err(_)
+  let old = dir / "old"
+  let source = dir / "source"
+  old.write("old")
+  source.write("new")
+  assert source.rename(to: old) is Err(_)
+  assert old.read_text()? == "old"
+  assert source.read_text()? == "new"
+  source.rename(to: old, overwrite: true)
+  assert old.read_text()? == "new"
+  assert !source.exists()?
+  let link = dir / "link"
+  link.symlink(to: p"missing")
+  assert old.rename(to: link) is Err(_)
+  assert link.readlink()? == p"missing"
+  old.rename(to: link, overwrite: true)
+  assert !link.is_symlink()?
+  assert link.read_text()? == "new"
+  assert !(dir / "missing").exists()?
+}
+
 test test_path_copy_gives_a_new_destination_the_source_mode { |ctx|
   let root = test.temp_dir(ctx, name: "fs-copy-mode")?
   let umask = fs.umask()?

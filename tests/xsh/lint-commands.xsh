@@ -169,6 +169,131 @@ test test_fix_repairs_rejected_spellings_without_formatting { |ctx|
   assert ran.stdout == "full\n", ran.stderr
 }
 
+test test_fix_drops_the_dollar_of_a_name_in_expression_context { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-dollar")?
+  let file = fp"{dir}/limit.xsh"
+  let source = r"""let limit = 5s
+let status = run.status --timeout=$limit true
+let rows = [{ran: $status.exited_with(0)}]
+print ${rows[0].ran} $limit
+"""
+  assert fixed_by(file, "parse.dollar-name", source)? == source.replace("=$limit", with: "=limit").replace(
+    "$status",
+    with: "status",
+  )
+  assert_checks_and_formatted(file)
+}
+
+test test_fix_spells_symbolic_boolean_operators_as_words { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-operators")?
+  let file = fp"{dir}/gate.xsh"
+  let source = r"""let a = true
+let b = false
+if a && b || !b { print open }
+if a||(b)&&a { print wide }
+"""
+  assert fixed_by(file, "parse.unsupported-boolean-operator", source)? == r"""let a = true
+let b = false
+if a and b or !b { print open }
+if a or (b) and a { print wide }
+"""
+  let fixed = lint(file, ["--fix"])?
+  assert "err[" not in fixed.stderr, fixed.stderr
+  let repaired = file.read_text()?
+  assert "if (a and b) or ! b {" in repaired, repaired
+  assert "if a or (b and a) {" in repaired, repaired
+}
+
+test test_fix_writes_a_foreign_match_guard_as_if { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-guard")?
+  let file = fp"{dir}/size.xsh"
+  let source = r"""let n: Int = 12
+match n {
+  big when big > 10 => { print large }
+  else => { print small }
+}
+"""
+  assert fixed_by(file, "parse.match-guard", source)? == source.replace("when", with: "if")
+  let ran = run.capture --text "xsh" $file
+  assert ran.stdout == "large\n", ran.stderr
+}
+
+test test_fix_groups_the_fallback_a_comparison_reads { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-fallback")?
+  let file = fp"{dir}/count.xsh"
+  let source = r"""let count: Int? = null
+let ready = true
+if ready and count ?? 0 == 0 and count == null { print empty }
+"""
+  assert fixed_by(file, "check.mixed-logical", source)? == source.replace("count ?? 0", with: "(count ?? 0)")
+  let ran = run.capture --text "xsh" $file
+  assert ran.stdout == "empty\n", ran.stderr
+}
+
+test test_fix_groups_a_bool_fallback_beside_and_or_or { |ctx|
+  let dir = test.temp_dir(ctx, name: "bool-fallback")?
+  let file = fp"{dir}/flags.xsh"
+  let head = "let flag: Bool? = true\nlet ready = false\nlet other = true\n"
+  for {mixed, grouped} in [
+    {mixed: "flag ?? false and ready", grouped: "(flag ?? false) and ready"},
+    {mixed: "flag ?? false or ready", grouped: "(flag ?? false) or ready"},
+    {mixed: "ready and flag ?? false", grouped: "ready and (flag ?? false)"},
+    {mixed: "ready or flag ?? false", grouped: "ready or (flag ?? false)"},
+    {mixed: "ready and flag ?? false and other", grouped: "ready and (flag ?? false) and other"},
+    {mixed: "flag ?? false and ready or other", grouped: "((flag ?? false) and ready) or other"},
+  ] {
+    let source = f"{head}print ({mixed})\n"
+    let fixed = fixed_by(file, "exact", source)?
+    assert fixed == f"{head}print ({grouped})\n", fixed
+  }
+}
+
+test test_a_fallback_with_two_readings_gets_no_edit { |ctx|
+  let dir = test.temp_dir(ctx, name: "unclear-fallback")?
+  let file = fp"{dir}/flags.xsh"
+  let head = "let flag: Bool? = true\nlet count: Int? = 3\nlet size = 3\nlet ready = false\nlet other = true\n"
+  for mixed in [
+    "flag ?? other and ready",
+    "flag ?? other or ready",
+    "ready and flag ?? other",
+    "flag ?? other and ready or other",
+    "!flag ?? false and ready",
+    "flag ?? count == 3 and ready",
+    "count ?? other > 2 and ready",
+    "count ?? size > 2 and size < 4",
+  ] {
+    let source = f"{head}print ({mixed})\n"
+    let fixed = fixed_by(file, "exact", source)?
+    assert fixed == source, fixed
+    let checked = run.capture --text "xsht" check $file
+    assert "err[check.mixed-logical]" in checked.stderr, checked.stderr
+  }
+}
+
+test test_fix_repairs_try_before_an_expression { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-try")?
+  let file = fp"{dir}/numbers.xsh"
+  let source = r"""let kept = try "12".parse_int()
+let captured = try "x".parse_int()?
+let nested = try "a".repeat("2".parse_int()?)
+let home = env.get("HOME")
+let safe = try home?.trim()
+"""
+  let repaired = fixed_by(file, "parse.try-expression", source)?
+  assert repaired == r"""let kept = "12".parse_int()
+let captured = try { "x".parse_int()? }
+let nested = try "a".repeat("2".parse_int()?)
+let home = env.get("HOME")
+let safe = home?.trim()
+"""
+
+  file.write(
+    repaired.replace("try \"a\".repeat(\"2\".parse_int()?)", with: "try { \"a\".repeat(\"2\".parse_int()?)? }"),
+  )
+  let ran = run.capture --text "xsh" $file
+  assert ran.status.exited_with(0), ran.stderr
+}
+
 test test_fix_keeps_spelling_repairs_beside_other_errors { |ctx|
   let dir = test.temp_dir(ctx, name: "rejected-beside-errors")?
   let file = fp"{dir}/label.xsh"
@@ -209,6 +334,23 @@ test test_fix_repairs_the_applet_a_command_signature_names { |ctx|
   assert "err[" not in fixed.stderr, fixed.stderr
   assert "does not check cleanly" not in fixed.stderr, fixed.stderr
   assert "not force" not in applet.read_text()?
+}
+
+test test_fix_joins_a_detached_elif_as_else_if { |ctx|
+  let dir = test.temp_dir(ctx, name: "detached-elif")?
+  let file = fp"{dir}/size.xsh"
+  let source = r"""let size = 3
+if size > 5 {
+  print large
+}
+elif size > 2 {
+  print medium
+}
+"""
+  let fixed = fixed_by(file, "exact", source)?
+  assert "} else if size > 2 {" in fixed, fixed
+  let ran = run.capture --text "xsh" $file
+  assert ran.stdout == "medium\n", ran.stderr
 }
 
 test test_fix_leaves_a_detached_else_whose_comment_it_would_drop { |ctx|

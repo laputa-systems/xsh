@@ -10,7 +10,7 @@ use super::{
 use super::operands::single_value_block_tail;
 use super::serial_pipeline::ParMapCallback;
 use super::values::capture_checked_error;
-use crate::runtime::eval::BindingStore;
+use crate::runtime::eval::{BindingStore, CoverageCounts, coverage_count};
 use crate::runtime::eval::indexed::full::PreparedInvocationBindings;
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
@@ -91,6 +91,7 @@ pub(super) enum IndexedItemPredicate {
 pub(super) enum IndexedScalarExpr {
     Int(IndexedIntExpr),
     Compare { op: BinaryOp, left: IndexedIntExpr, right: IndexedIntExpr },
+    CoveredBlock(IndexedCoveredBlock<Self>),
 }
 
 #[derive(Debug)]
@@ -99,6 +100,29 @@ pub(super) enum IndexedIntExpr {
     Second,
     Const(i64),
     Binary { op: BinaryOp, left: Box<Self>, right: Box<Self>, span: Span },
+    CoveredBlock(IndexedCoveredBlock<Self>),
+}
+
+#[derive(Debug)]
+pub(super) struct IndexedCoveredBlock<T> {
+    source: Arc<crate::source::SourceMap>,
+    statement_span: Span,
+    value: Box<T>,
+}
+
+impl<T> IndexedCoveredBlock<T> {
+    fn observe(&self, coverage: Option<&CoverageCounts>) {
+        if let Some(coverage) = coverage {
+            coverage_count(coverage, &self.source, self.statement_span, None, 1);
+            #[cfg(test)]
+            COVERED_PIPELINE_VALUE_BLOCKS.with(|count| count.set(count.get() + 1));
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static COVERED_PIPELINE_VALUE_BLOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,17 +151,21 @@ impl IndexedIntExpr {
         }
     }
 
-    fn eval<const N: usize>(&self, bindings: &[i64; N]) -> Result<i64, RuntimeError> {
+    fn eval<const N: usize>(&self, bindings: &[i64; N], coverage: Option<&CoverageCounts>) -> Result<i64, RuntimeError> {
         match self {
             Self::First => Ok(bindings[0]),
             Self::Second => Ok(bindings[1]),
             Self::Const(value) => Ok(*value),
             Self::Binary { op, left, right, span } => {
-                let left = left.eval(bindings)?;
-                let right = right.eval(bindings)?;
+                let left = left.eval(bindings, coverage)?;
+                let right = right.eval(bindings, coverage)?;
                 crate::arith::checked_int_binary(*op, left, right)
                     .expect("prepared scalar arithmetic operation")
                     .map_err(|error| scalar_arithmetic_error(error, *span))
+            }
+            Self::CoveredBlock(block) => {
+                block.observe(coverage);
+                block.value.eval(bindings, coverage)
             }
         }
     }
@@ -151,16 +179,20 @@ fn scalar_arithmetic_error(error: crate::arith::IntArithmeticError, span: Span) 
 
 impl IndexedScalarExpr {
     pub(super) fn returns_bool(&self) -> bool {
-        matches!(self, Self::Compare { .. })
+        match self {
+            Self::Int(_) => false,
+            Self::Compare { .. } => true,
+            Self::CoveredBlock(block) => block.value.returns_bool(),
+        }
     }
 
     #[inline]
-    pub(super) fn eval<const N: usize>(&self, bindings: &[i64; N]) -> Result<IndexedScalarResult, RuntimeError> {
+    pub(super) fn eval<const N: usize>(&self, bindings: &[i64; N], coverage: Option<&CoverageCounts>) -> Result<IndexedScalarResult, RuntimeError> {
         match self {
-            Self::Int(expr) => expr.eval(bindings).map(IndexedScalarResult::Int),
+            Self::Int(expr) => expr.eval(bindings, coverage).map(IndexedScalarResult::Int),
             Self::Compare { op, left, right } => {
-                let left = left.eval(bindings)?;
-                let right = right.eval(bindings)?;
+                let left = left.eval(bindings, coverage)?;
+                let right = right.eval(bindings, coverage)?;
                 Ok(IndexedScalarResult::Bool(match op {
                     BinaryOp::Eq => left == right,
                     BinaryOp::Ne => left != right,
@@ -171,14 +203,18 @@ impl IndexedScalarExpr {
                     _ => unreachable!("prepared scalar comparison"),
                 }))
             }
+            Self::CoveredBlock(block) => {
+                block.observe(coverage);
+                block.value.eval(bindings, coverage)
+            }
         }
     }
 }
 
 impl Evaluator {
-    /// A scalar for an integer expression. Under coverage it is built only
-    /// for an expression whose evaluation emits no coverage event, so a
-    /// value block, whose statement the frame route counts, is refused.
+    /// A scalar for an integer expression. A covered value block records
+    /// its sole statement when entered, before evaluating its tail, just
+    /// as the frame route does. Other block shapes stay on their old route.
     pub(super) fn indexed_scalar_expr(
         execution: &FullExecution<'_>,
         instruction: u32,
@@ -226,17 +262,39 @@ impl Evaluator {
                     _ => Ok(None),
                 };
             }
-            FullTag::ExprValueBlock if !coverage => {
-                let ExprView::ValueBlock { body, span: block_span } =
+            FullTag::ExprValueBlock => {
+                let ExprView::ValueBlock { mut body, span: block_span } =
                     ExprView::decode(execution, tag, payload)
                         .map_err(|error| indexed_error(error, span))?
                 else {
                     return Ok(None);
                 };
-                let Some(value) = single_value_block_tail(execution, body, block_span)? else {
+                let Some(value) = single_value_block_tail(execution, body.clone(), block_span)? else {
                     return Ok(None);
                 };
-                return Self::indexed_scalar_node(execution, value, slots, span, coverage, depth + 1);
+                let Some(inner) = Self::indexed_scalar_node(execution, value, slots, span, coverage, depth + 1)? else {
+                    return Ok(None);
+                };
+                if coverage {
+                    let statement = body.next().transpose()
+                        .map_err(|error| indexed_error(error, block_span))?
+                        .expect("admitted value block has one statement");
+                    if let Some(statement_span) = execution.statement_span(statement.raw()) {
+                        let source = execution.shared_sources();
+                        // An integer block stays an integer operand of a
+                        // containing arithmetic or comparison. Do not move
+                        // its hit above a possibly failing earlier operand.
+                        return Ok(Some(match inner {
+                            IndexedScalarExpr::Int(value) => IndexedScalarExpr::Int(IndexedIntExpr::CoveredBlock(IndexedCoveredBlock {
+                                source, statement_span, value: Box::new(value),
+                            })),
+                            value => IndexedScalarExpr::CoveredBlock(IndexedCoveredBlock {
+                                source, statement_span, value: Box::new(value),
+                            }),
+                        }));
+                    }
+                }
+                return Ok(Some(inner));
             }
             FullTag::ExprInt | FullTag::ExprParam | FullTag::ExprBinary => {}
             _ => return Ok(None),
@@ -1445,5 +1503,150 @@ impl Evaluator {
                 key_field,
                 value_fields,
             }))
+    }
+}
+
+
+#[cfg(test)]
+mod scalar_coverage_tests {
+    use super::*;
+    use crate::runtime::eval::LoweredFunctionKey;
+    use crate::runtime::value::Value;
+    use crate::sema::types::CallableKind;
+    use crate::source::SourceMap;
+    use crate::syntax::parser::Parser;
+
+    #[test]
+    fn covered_pipeline_value_blocks_observe_only_entered_statements() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r###"
+proc mapped() -> List[Int] {
+  range(4) |> map { |i| 1 + {
+    i * 2
+  } } |> collect()
+}
+proc selected() -> List[Int] {
+  range(5) |> where { |i| {
+    i + 1
+  } > 2 } |> collect()
+}
+proc folded() -> Int {
+  range(4) |> fold(0) { |acc, i| acc + {
+    i * 2
+  } }
+}
+proc map_fault() -> List[Int] {
+  [1, 0, 2] |> map { |i| {
+    8 / i
+  } + {
+    i * 2
+  } } |> collect()
+}
+proc where_fault() -> List[Int] {
+  [1, 0, 2] |> where { |i| {
+    8 / i
+  } > {
+    i * 2
+  } } |> collect()
+}
+proc fold_fault() -> Int {
+  [1, 0, 2] |> fold(0) { |acc, i| acc + {
+    8 / i
+  } + {
+    i * 2
+  } }
+}
+proc empty_map() -> List[Int] {
+  range(0) |> map { |i| {
+    i + 1
+  } } |> collect()
+}
+proc stopped() -> List[Int] {
+  range(10) |> map { |i| {
+    i + 1
+  } } |> take(2) |> collect()
+}
+proc scoped() -> List[Int] {
+  [1, 2] |> map { |i| {
+    let doubled = i * 2
+    doubled + 1
+  } } |> collect()
+}
+proc deferred() [io] -> List[Int] {
+  [1, 2] |> map { |i| {
+    defer { print "cleanup" }
+    i + 1
+  } } |> collect()
+}
+"###;
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("covered-pipeline-block.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let ints = |values: &[i64]| Value::List(values.iter().copied().map(Value::Int).collect());
+            for (name, expected, blocks, output) in [
+                ("mapped", Some(ints(&[1, 3, 5, 7])), 4, b"".as_slice()),
+                ("selected", Some(ints(&[2, 3, 4])), 5, b"".as_slice()),
+                ("folded", Some(Value::Int(12)), 8, b"".as_slice()),
+                ("map_fault", None, 3, b"".as_slice()),
+                ("where_fault", None, 3, b"".as_slice()),
+                ("fold_fault", None, 5, b"".as_slice()),
+                ("empty_map", Some(ints(&[])), 0, b"".as_slice()),
+                ("stopped", Some(ints(&[1, 2])), 2, b"".as_slice()),
+                ("scoped", Some(ints(&[3, 5])), 0, b"".as_slice()),
+                ("deferred", Some(ints(&[2, 3])), 0, b"cleanup\ncleanup\n".as_slice()),
+            ] {
+                let function = parsed.arena.symbol_owner().with_current(|| Name::intern(name));
+                let mut previous = None;
+                for forced in [false, true] {
+                    COVERED_PIPELINE_VALUE_BLOCKS.with(|count| count.set(0));
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone()).with_coverage();
+                    assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+                    evaluator.force_frames = forced;
+                    let value = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(function), CallableKind::Proc, &[], Span::new(source_id, 0, 0),
+                    ).expect("prepared pipeline");
+                    if let Some(expected) = &expected {
+                        assert_eq!(value.as_ref().ok(), Some(expected), "{name} forced={forced}");
+                    } else {
+                        assert_eq!(value.as_ref().unwrap_err().kind, "division-by-zero", "{name} forced={forced}");
+                    }
+                    assert_eq!(evaluator.stdout, output, "{name} forced={forced}");
+                    let observed_blocks = COVERED_PIPELINE_VALUE_BLOCKS.with(std::cell::Cell::get);
+                    let events = evaluator.take_trace_events().into_iter().filter_map(|event| {
+                        if let crate::trace::TracePayload::Coverage { count, outcome } = event.payload {
+                            Some((event.source_span.expect("coverage site span"), count, outcome))
+                        } else {
+                            None
+                        }
+                    }).collect::<Vec<_>>();
+                    let start = source.find(&format!("proc {name}(")).unwrap();
+                    let hit_count = |offset| events.iter().find(|(span, _, arm)| span.start() == offset && arm.is_none()).map(|(_, count, _)| *count);
+                    if expected.is_none() {
+                        let left = start + source[start..].find("8 / i").unwrap();
+                        let right = start + source[start..].find("i * 2").unwrap();
+                        assert_eq!(hit_count(left), Some(2), "{name} forced={forced}");
+                        assert_eq!(hit_count(right), Some(1), "{name} forced={forced}");
+                    }
+                    // Fold lowers the whole callback into a value block,
+                    // in addition to the nested source value block(s).
+                    if name == "folded" || name == "fold_fault" {
+                        let callback = start + source[start..].find("acc + {").unwrap();
+                        assert_eq!(hit_count(callback), Some(if name == "folded" { 4 } else { 2 }), "{name} forced={forced}: {events:?}");
+                        if name == "folded" {
+                            let inner = start + source[start..].find("i * 2").unwrap();
+                            assert_eq!(hit_count(inner), Some(4), "{name} forced={forced}: {events:?}");
+                        }
+                    }
+                    assert_eq!(observed_blocks, if forced { 0 } else { blocks }, "{name} forced={forced}: {events:?}");
+                    if let Some((earlier_value, earlier_events)) = previous.take() {
+                        assert_eq!(value, earlier_value, "{name}");
+                        assert_eq!(events, earlier_events, "{name}");
+                    } else {
+                        previous = Some((value, events));
+                    }
+                }
+            }
+        });
     }
 }
