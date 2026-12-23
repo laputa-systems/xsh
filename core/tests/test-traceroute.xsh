@@ -407,15 +407,51 @@ test test_traceroute_applies_source_tos_ttl_and_port { |ctx|
   assert tos[0].data.byte_at(0) == 16
 }
 
+# Linux EPERM and EACCES are permission refusals; malformed options or
+# an invalid descriptor must fail rather than turn the applet test into a skip.
+pure source_route_permission_refused(errno: Int?) -> Bool {
+  errno == 1 or errno == 13
+}
+
+proc source_route_available() -> Result[Bool] {
+  let c = linux.net_constants()
+  let fd = linux.socket(c.AF_INET, c.SOCK_DGRAM, 0)?
+  defer unix.close_fd(fd)
+  # The same one-gateway IP_OPTIONS as -g 127.0.0.1 on a UDP socket.
+  # This only sets the socket option; it does not send a packet.
+  let option = b"\x01\x83\x07\x04\x7f\x00\x00\x01"
+  match linux.setsockopt_bytes(fd, c.SOL_IP, c.IP_OPTIONS, option) {
+    Ok(_) => Ok(true)
+    Err(failure) => {
+      assert source_route_permission_refused(failure.errno), failure.message
+      Ok(false)
+    }
+  }
+}
+
+test test_traceroute_source_route_only_skips_permission_refusals {
+  for errno in [1, 13] {
+    assert source_route_permission_refused(errno)
+  }
+  for errno in [9, 22, 24, 92, 93, 97, 99] {
+    assert !source_route_permission_refused(errno)
+  }
+  assert !source_route_permission_refused(null)
+}
+
 test test_traceroute_gateway_adds_a_source_route { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("traceroute needs Linux socket primitives")
     return
   }
+  let allowed = source_route_available()?
   let ran = traceroute(ctx, ["-n", "-q1", "-m1", "-w", "0.2", "-g", "127.0.0.1", "127.0.0.1"])?
 
-  if ran.status != 0 {
-    assert ran.stderr == "\nsetsockopt IP_OPTIONS: Operation not permitted\n", ran.stderr
+  if !allowed {
+    assert ran.status == 1, ran.stderr
+    assert ran.stdout == "traceroute to 127.0.0.1 (127.0.0.1), 1 hops max, 72 byte packets", ran.stdout
+    assert ran.stderr.starts_with("\nsetsockopt IP_OPTIONS: "), ran.stderr
+    assert ran.stderr.trim().lines().len() == 1, ran.stderr
     test.skip("IPv4 source-route IP_OPTIONS requires CAP_NET_RAW")
     return
   }
@@ -424,6 +460,7 @@ test test_traceroute_gateway_adds_a_source_route { |ctx|
   assert ran.stdout.lines()[0] == "traceroute to 127.0.0.1 (127.0.0.1), 1 hops max, 72 byte packets"
 
   let two = traceroute(ctx, ["-n", "-q1", "-m1", "-w", "0.2", "--gateway=127.0.0.1,127.0.0.1", "-g", "127.0.0.1", "127.0.0.1"])?
+  assert two.status == 0, two.stderr
   assert two.stdout.lines()[0] == "traceroute to 127.0.0.1 (127.0.0.1), 1 hops max, 80 byte packets"
 }
 
