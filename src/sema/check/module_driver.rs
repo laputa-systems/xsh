@@ -64,7 +64,9 @@ impl<'source> UndeclaredNamespace<'source> {
         let (namespace, rest) = file.text().get(span.start()..)?.split_once('.')?;
         let reported = match diagnostic.code? {
             DiagnosticCode::CheckUnresolvedName => sources.span_text(span) == Some(namespace),
-            DiagnosticCode::CheckUnknownNamespace => true,
+            DiagnosticCode::CheckUnknownNamespace => {
+                namespace.chars().all(|part| part.is_ascii_alphanumeric() || part == '_')
+            }
             _ => false,
         };
         let member = rest.split(|part: char| !part.is_ascii_alphanumeric() && part != '_').next()?;

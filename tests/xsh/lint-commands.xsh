@@ -201,8 +201,10 @@ let status = run.status --timeout=$limit true
 let rows = [{ran: $status.exited_with(0)}]
 print ${rows[0].ran} $limit
 """
-  assert fixed_by(file, "parse.dollar-name", source)? == source.replace("=$limit", with: "=limit")
-    .replace("$status", with: "status")
+  assert fixed_by(file, "parse.dollar-name", source)? == source.replace("=$limit", with: "=limit").replace(
+    "$status",
+    with: "status",
+  )
   assert_checks_and_formatted(file)
 }
 
@@ -416,6 +418,23 @@ test test_fix_imports_every_module_a_file_lacks { |ctx|
   assert ran.stdout == "*a\nnut\n", ran.stderr
 }
 
+test test_a_name_the_module_lacks_does_not_withhold_its_import { |ctx|
+  let dir = test.temp_dir(ctx, name: "partly-supplied")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  let file = fp"{dir}/main.xsh"
+  let source = "print \${depot.give(\"nut\")}\n" + takes_a_part
+  let repaired = fixed_by(file, "exact", source)?
+  assert repaired == "use depot\n\n" + source, repaired
+}
+
+test test_an_indented_export_is_offered { |ctx|
+  let dir = test.temp_dir(ctx, name: "indented-export")?
+  fp"{dir}/labels.xsh".write(labels_module.replace("export pure", with: "  export pure"))
+  let source = "print \${labels.mark(\"a\")}\n"
+  let repaired = fixed_by(fp"{dir}/main.xsh", "exact", source)?
+  assert repaired == "use labels\n\n" + source, repaired
+}
+
 test test_an_import_that_reveals_errors_keeps_the_other_repairs { |ctx|
   let dir = test.temp_dir(ctx, name: "revealing-import")?
   fp"{dir}/depot.xsh".write(depot_module)
@@ -443,6 +462,27 @@ test test_no_import_is_offered_that_would_not_supply_the_name { |ctx|
     assert "err[check.unresolved-name]" in checked.stderr, checked.stderr
     assert "check.missing-import" not in checked.stderr, checked.stderr
   }
+}
+
+test test_no_import_is_offered_for_a_name_only_written_in_text { |ctx|
+  let dir = test.temp_dir(ctx, name: "export-in-text")?
+  let quoted = "const note = r\"\"\"\nexport type Part = Int\n\"\"\"\n"
+  fp"{dir}/depot.xsh".write("##! Notes.\n\n" + quoted + "\n## The note.\nexport pure text() -> Str { note }\n")
+  let file = fp"{dir}/main.xsh"
+  let source = "let part: depot.Part = 1\nprint $part\n"
+  assert fixed_by(file, "exact", source)? == source
+  let checked = run.capture --text "xsht" check $file
+  assert "check.missing-import" not in checked.stderr, checked.stderr
+}
+
+test test_no_import_is_offered_over_a_name_the_file_declares { |ctx|
+  let dir = test.temp_dir(ctx, name: "import-over-binding")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  let file = fp"{dir}/main.xsh"
+  let source = "let depot = 1\n\nproc show(part: depot.Part) { print \${part.name} }\n\nshow({name: \"nut\", count: depot})\n"
+  assert fixed_by(file, "exact", source)? == source
+  let checked = run.capture --text "xsht" check $file
+  assert "check.missing-import" not in checked.stderr, checked.stderr
 }
 
 test test_the_runtime_and_the_checker_name_the_same_missing_import { |ctx|

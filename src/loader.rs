@@ -485,28 +485,28 @@ fn collect_exported_top_level_binding_name(
     statement: StmtId,
     names: &mut BTreeSet<Name>,
 ) {
-    let ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind else {
-        return;
-    };
-    match program.arena.stmt(inner).kind {
+    if let ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind {
+        names.extend(declared_name(program, inner));
+    }
+}
+
+/// The name a declaration or a plain binding introduces.
+fn declared_name(program: &ArenaProgram, statement: StmtId) -> Option<Name> {
+    match program.arena.stmt(statement).kind {
         ArenaStmtKind::Let { target, .. }
         | ArenaStmtKind::Const { target, .. }
         | ArenaStmtKind::Var { target, .. } => {
             if let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind {
-                names.insert(name);
+                Some(name)
+            } else {
+                None
             }
         }
         ArenaStmtKind::ProcDef(def)
         | ArenaStmtKind::PureDef(def)
-        | ArenaStmtKind::StreamDef(def) => {
-            names.insert(program.arena.function_def(def).name);
-        }
-        ArenaStmtKind::TypeDef(def) => {
-            names.insert(program.arena.type_def(def).name);
-        }
-        ArenaStmtKind::ErrorDef(def) => {
-            names.insert(program.arena.error_def(def).name);
-        }
+        | ArenaStmtKind::StreamDef(def) => Some(program.arena.function_def(def).name),
+        ArenaStmtKind::TypeDef(def) => Some(program.arena.type_def(def).name),
+        ArenaStmtKind::ErrorDef(def) => Some(program.arena.error_def(def).name),
         ArenaStmtKind::Use(_)
         | ArenaStmtKind::Export(_)
         | ArenaStmtKind::Assign { .. }
@@ -529,7 +529,7 @@ fn collect_exported_top_level_binding_name(
         | ArenaStmtKind::Match { .. }
         | ArenaStmtKind::Command(_)
         | ArenaStmtKind::TailBareIdent(_)
-        | ArenaStmtKind::Expr(_) => {}
+        | ArenaStmtKind::Expr(_) => None,
     }
 }
 
@@ -1865,17 +1865,20 @@ fn resolve_user_module_recording(
 /// that nothing declares becomes `check.missing-import`, with the edit that
 /// adds the `use`, when that `use` would load a module exporting the member.
 pub fn offer_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap, module_roots: &[PathBuf]) {
-    let mut considered = FxHashSet::default();
+    let mut offers = FxHashMap::default();
     for diagnostic in diagnostics {
         let Some(UndeclaredNamespace { file, namespace, member }) = UndeclaredNamespace::of(diagnostic, sources) else {
             continue;
         };
-        if !considered.insert((file.id(), namespace))
-            || !diagnostic.fix_hints.is_empty()
-            || !missing_import_exports(file, namespace, member, module_roots)
-        {
+        if !diagnostic.fix_hints.is_empty() {
             continue;
         }
+        let supplied = offers.entry((file.id(), namespace))
+            .or_insert_with(|| missing_import_exports(file, namespace, module_roots));
+        if !supplied.contains(member) {
+            continue;
+        }
+        supplied.clear();
         let (offset, on_import) = first_code_line(file.text());
         diagnostic.code = Some(DiagnosticCode::CheckMissingImport);
         diagnostic.message = format!("module `{namespace}` is not imported");
@@ -1888,22 +1891,37 @@ pub fn offer_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap
     }
 }
 
-fn missing_import_exports(file: &SourceFile, namespace: &str, member: &str, module_roots: &[PathBuf]) -> bool {
-    let imported = file.text().lines()
-        .filter_map(|line| line.trim_start().strip_prefix("use "))
-        .any(|path| path.split_whitespace().next() == Some(namespace));
-    if imported {
-        return false;
-    }
-    let resolution = SymbolOwner::new().with_current(|| {
-        resolve_user_module(&entry_import_path(Path::new(file.name())), &[Name::intern(namespace)], module_roots)
-    });
-    let Ok(UserModuleResolution::Found { bytes, .. }) = resolution else {
-        return false;
-    };
-    String::from_utf8_lossy(&bytes).lines()
-        .filter_map(|line| line.strip_prefix("export ")?.split(['(', '[', '=', ':', '{']).next())
-        .any(|declared| declared.split_whitespace().last() == Some(member))
+/// What `use namespace` would supply to `file`: nothing when the file already
+/// declares that name or imports that module, or when the module does not load.
+fn missing_import_exports(file: &SourceFile, namespace: &str, module_roots: &[PathBuf]) -> BTreeSet<String> {
+    SymbolOwner::new().with_current(|| {
+        let namespace = Name::intern(namespace);
+        let program = Parser::parse_source_arena_only(file.id(), file.text()).arena;
+        let taken = program.statement_ids().any(|statement| match program.arena.stmt(statement).kind {
+            ArenaStmtKind::Use(import) => {
+                let import = program.arena.use_stmt(import);
+                import.alias == Some(namespace) || program.arena.names(import.path).last() == Some(namespace)
+            }
+            ArenaStmtKind::Export(inner) => declared_name(&program, inner) == Some(namespace),
+            _ => declared_name(&program, statement) == Some(namespace),
+        });
+        if taken {
+            return BTreeSet::new();
+        }
+        let importer = file.origin().map_or_else(|| entry_import_path(Path::new(file.name())), Path::to_path_buf);
+        let Ok(UserModuleResolution::Found { bytes, .. }) = resolve_user_module(&importer, &[namespace], module_roots)
+        else {
+            return BTreeSet::new();
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return BTreeSet::new();
+        };
+        let module = Parser::parse_source_arena_only(SourceId::new(0), text);
+        if !module.diagnostics.is_empty() {
+            return BTreeSet::new();
+        }
+        collect_exported_top_level_binding_names(&module.arena).iter().map(|name| name.as_str().to_string()).collect()
+    })
 }
 
 /// Where a file's first statement starts, before its doc comment, and whether
