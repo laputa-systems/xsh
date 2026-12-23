@@ -15,6 +15,7 @@ mod wrappers;
 mod references;
 mod materializations;
 mod commands;
+mod driver_bindings;
 pub(super) use effects::ScopedEffectProof;
 pub(super) use producers::ProducerContexts;
 pub(super) use producers::{GroundProducerIndex, ProducerPrefixContext};

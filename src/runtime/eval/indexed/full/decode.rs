@@ -45,6 +45,20 @@ impl<'a> DecodeContext<'a> {
         }
     }
 
+    /// The context of `payload`'s own store and proof, so that reading it
+    /// under another program's execution cannot index an unrelated store.
+    #[inline(always)]
+    pub(super) fn for_payload(execution: &'a FullExecution<'_>, payload: &super::FullPayload<'a>) -> Self {
+        Self {
+            store: payload.store,
+            owner: execution.owner,
+            start: execution.instruction_range.start,
+            end: execution.instruction_range.end,
+            slots: execution.slot_count,
+            verified: payload.cursor.verified,
+        }
+    }
+
     pub(super) fn from_decoder(decoder: &FullDecoder<'a>) -> Self {
         Self {
             store: decoder.store,
