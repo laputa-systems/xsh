@@ -21,14 +21,8 @@ effect handlers, generational references and a query-based compiler. Approved, i
    A top-level initializer runs at load time, so a body that reads the binding is not charged.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
    rewriting real Stuff tests with them saved too little.
-4. **Trailing blocks on paper first.** Done 2026-12-23 and rejected. Three real programs were written
-   three ways: as they are, in the best XSH available today, and with a block passed to a library
-   function. Against today's best, blocks changed Buildlib's `tool_install.xsh` by +13 lines, Laputa's
-   `backup_quiesce.xsh` by 0 and the Boxes engine with its receipts by +17. Cleanup, transactions and
-   polling are only 3 to 4% of each program. A `return Ok(x)` inside a transaction block would roll
-   back silently. A library can already close the forgotten-cleanup case: keep `acquire` private and
-   export one function that takes a named callback and a context value. `defer` and `with` cover the
-   rest. Reopen only for a program where that form fails.
+4. **Trailing blocks on paper first.** Done and [rejected](rfc/trailing-blocks.md): three real
+   programs got no shorter with them.
 
 The same work found XSH-569 to XSH-571, all fixed since, and a mock table that did not reach workers.
 Released XSH-571 qualification compared checksum-verified aa98a06d and 57ee69f9 optimized Linux x86 products: ten old/new and stale-coverage capability combinations passed, including repeated procedure hits and expanded public traces. At 400,000 calls, four matched runs per release had median peak RSS 1,597,864 to 34,452 KiB; CPU medians 19.961 to 1.491 s on the shared guest are descriptive rather than a single-change timing claim. The ticket is retired.
