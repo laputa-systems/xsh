@@ -1149,13 +1149,8 @@ test test_musl_linker_translates_direct_linker_arguments_and_preserves_others { 
   let tools = fp"{root}/tools"
   tools.mkdir()
   let args_path = fp"{root}/clang-args"
-  fp"{tools}/clang-23".write(
-    """#!/bin/sh
-printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
-""",
-    mode: 0o755,
-  )
   let repository = fs.cwd()?
+  fp"{tools}/clang-23".symlink(to: fp"{repository}/dev/tests/fixtures/musl-linker-clang.sh")
   let adapter = fp"{repository}/dev/musl-linker.sh"
   let command = process.command_argv(
     adapter,
