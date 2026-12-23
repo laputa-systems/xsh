@@ -1000,9 +1000,9 @@ print $at
 let next = $count + 1
 print $next
 """,
-      code: "parse.expected-expression",
+      code: "parse.dollar-name",
       cause: "use `count` here",
-      fix: "",
+      fix: "write `count`",
     },
     {
       name: "redeclared_var",
@@ -1329,6 +1329,13 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   for extra in [
     {name: "crlf_detached_else", source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n".replace("\n", with: "\r\n")},
     {name: "map_angle_bracket", source: "let v: Any = {}\nlet ok = v is Map[Str, Int>\nprint $ok\n"},
+    {name: "dollar_name_timeout", source: "let limit = 5s\nlet status = run.status --timeout=$limit true\nprint \${status.exited_with(0)}\n"},
+    {name: "dollar_name_field", source: "let r = {size: 1}\nlet next = $r.size + 1\nprint $next\n"},
+    {name: "dollar_name_argument", source: "let word = \"abc\"\nlet size = [$word].len()\nprint $size\n"},
+    {name: "compared_fallback_and", source: "let n: Int? = 1\nlet ready = true\nlet ok = n ?? 0 > 2 and ready\nprint $ok\n"},
+    {name: "compared_fallback_after_and", source: "let n: Int? = 1\nlet ready = true\nlet ok = ready and n ?? 0 > 2 and !ready\nprint $ok\n"},
+    {name: "compared_fallback_membership", source: "let n: Str? = null\nlet ready = true\nlet ok = n ?? \"a\" in [\"a\"] or ready\nprint $ok\n"},
+    {name: "bool_fallback_and", source: "let flag: Bool? = null\nlet n = 1\nlet ok = flag ?? n > 2 and n < 4\nprint $ok\n"},
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
     {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
     {name: "not_prefix_membership", source: "let ok = not 2 in [1]\nprint $ok\n"},

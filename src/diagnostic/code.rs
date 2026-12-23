@@ -212,6 +212,7 @@ diagnostic_codes! {
         ParseExpectedStreamStage = "parse.expected-stream-stage", error, "Reject a missing stream stage name";
         ParseExpectedTerminator = "parse.expected-terminator", error, "Reject a statement that is not followed by a terminator";
         ParseExpectedToken = "parse.expected-token", error, "Reject a missing required token such as an assignment operator or the `{` after `cd (PATH)`";
+        ParseDollarName = "parse.dollar-name", error, fixable, "Reject `$name` in expression context; write `name`";
         ParseExpectedWord = "parse.expected-word", error, "Reject a command word that is not a literal word";
         ParseEnvStringName = "parse.env-string-name", error, "Reject an `e\"...\"` literal whose contents are not one identifier-shaped environment variable name";
         ParseExportTarget = "parse.export-target", error, "Reject `export` applied to anything but a definition";
@@ -263,7 +264,7 @@ diagnostic_codes! {
         ParseUnknownEffect = "parse.unknown-effect", error, "Reject an unknown effect name in an effect list";
         ParseUnknownRunForm = "parse.unknown-run-form", error, "Reject an unknown `run.NAME` form";
         ParseUnknownStreamStage = "parse.unknown-stream-stage", error, "Reject an unknown stream stage name";
-        ParseUnsupportedBooleanOperator = "parse.unsupported-boolean-operator", error, "Reject `&&` and `||` in favor of the `and` and `or` word forms";
+        ParseUnsupportedBooleanOperator = "parse.unsupported-boolean-operator", error, fixable, "Reject `&&` and `||` in favor of the `and` and `or` word forms";
         ParseUnsupportedIntegerDivision = "parse.unsupported-integer-division", error, "Reject a `//` or `div` integer-division operator; use `/` on Int operands";
         ParseUnsupportedThen = "parse.unsupported-then", error, "Reject the `then` keyword after an `if`, `while`, or `for` head";
         ParseUnterminatedInterpolation = "parse.unterminated-interpolation", error, "Reject a string interpolation or f-string `{` with no closing delimiter";

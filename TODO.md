@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 607
+Next: 608
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -602,12 +602,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** design
 - **Effort:** M
 
-### XSH-606 · P3 · `n ?? 0 > 2 and ready` gets an exact repair that keeps the wrong grouping
+### XSH-607 · P3 · `check.bool-statement` offers `assert` for calls that run effects
 
 - **Area:** Checker, diagnostics
-- **Where:** `check.mixed-logical` in `src/sema/check`
-- **Problem:** With `n: Int?`, `n ?? 0 > 2 and ready` is told to write `n ?? (0 > 2 and ready)`, which then fails with `expected Int, found Bool`. The intended program is `(n ?? 0) > 2 and ready`. `xsht lint --fix` applies the wrong grouping.
-- **Recommendation:** When the left side of `??` holds no Bool, offer the grouping that ends at the fallback value, as `check.ambiguous-grouping` does for `n ?? 0 > 2`.
+- **Where:** `bool_statement_assert_fix` in `src/sema/check/stmt.rs`
+- **Problem:** A statement such as `visit(root, dry_run)?`, whose proc returns `Bool`, gets the exact repair `assert visit(root, dry_run)?`. `xsht lint --fix` applies it, and the program then fails whenever the call returns `false`. Agents meet this when they ignore a returned flag: three programs in the lab's mistake corpus do.
+- **Recommendation:** Keep the `assert` edit for comparisons and pure predicates. For a call to a `proc`, offer no automatic edit and show both `let _ = CALL` and `assert CALL` as help.
 - **Fix with:** direct
 - **Effort:** S
 

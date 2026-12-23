@@ -169,6 +169,53 @@ test test_fix_repairs_rejected_spellings_without_formatting { |ctx|
   assert ran.stdout == "full\n", ran.stderr
 }
 
+test test_fix_drops_the_dollar_of_a_name_in_expression_context { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-dollar")?
+  let file = fp"{dir}/limit.xsh"
+  let source = r"""let limit = 5s
+let status = run.status --timeout=$limit true
+let rows = [{ran: $status.exited_with(0)}]
+print ${rows[0].ran} $limit
+"""
+  assert fixed_by(file, "parse.dollar-name", source)? == source.replace("=$limit", with: "=limit").replace(
+    "$status",
+    with: "status",
+  )
+  assert_checks_and_formatted(file)
+}
+
+test test_fix_spells_symbolic_boolean_operators_as_words { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-operators")?
+  let file = fp"{dir}/gate.xsh"
+  let source = r"""let a = true
+let b = false
+if a && b || !b { print open }
+if a||(b)&&a { print wide }
+"""
+  assert fixed_by(file, "parse.unsupported-boolean-operator", source)? == r"""let a = true
+let b = false
+if a and b or !b { print open }
+if a or (b) and a { print wide }
+"""
+  let fixed = lint(file, ["--fix"])?
+  assert "err[" not in fixed.stderr, fixed.stderr
+  let repaired = file.read_text()?
+  assert "if (a and b) or ! b {" in repaired, repaired
+  assert "if a or (b and a) {" in repaired, repaired
+}
+
+test test_fix_groups_the_fallback_a_comparison_reads { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-fallback")?
+  let file = fp"{dir}/count.xsh"
+  let source = r"""let count: Int? = null
+let ready = true
+if ready and count ?? 0 == 0 and count == null { print empty }
+"""
+  assert fixed_by(file, "check.mixed-logical", source)? == source.replace("count ?? 0", with: "(count ?? 0)")
+  let ran = run.capture --text "xsh" $file
+  assert ran.stdout == "empty\n", ran.stderr
+}
+
 test test_fix_keeps_spelling_repairs_beside_other_errors { |ctx|
   let dir = test.temp_dir(ctx, name: "rejected-beside-errors")?
   let file = fp"{dir}/label.xsh"

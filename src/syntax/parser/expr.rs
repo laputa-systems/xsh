@@ -737,6 +737,9 @@ impl<'a> Parser<'a> {
             }
             _ => return None,
         };
+        let spaced = |text: Option<char>| text.is_none_or(char::is_whitespace);
+        let before = if spaced(self.source[..span.start()].chars().next_back()) { "" } else { " " };
+        let after = if spaced(self.source[span.end()..].chars().next()) { "" } else { " " };
         self.diagnostics.push(
             Diagnostic::error(format!(
                 "unsupported operator '{unsupported}': XSH boolean operators are the word forms '{supported}'"
@@ -746,7 +749,11 @@ impl<'a> Parser<'a> {
                 span,
                 format!("use '{supported}' instead of '{unsupported}'"),
             ))
-            .with_fix_hint(FixHint::replacement(span, format!("replace with `{supported}`"), supported)),
+            .with_fix_hint(FixHint::replacement(
+                span,
+                format!("replace with `{supported}`"),
+                format!("{before}{supported}{after}"),
+            )),
         );
         recovered.map(|op| (op, 2))
     }
@@ -1927,13 +1934,21 @@ impl<'a> Parser<'a> {
                     Diagnostic::error(
                         "`$name` is command-word syntax; in expression context, use `name` directly",
                     )
-                    .with_code(DiagnosticCode::ParseExpectedExpression)
+                    .with_code(DiagnosticCode::ParseDollarName)
                     .with_label(Label::primary(
                         span,
                         format!("use `{name}` here, not `${name}`"),
-                    )),
+                    ))
+                    .with_edit(
+                        self.source,
+                        FixHint::replacement(span, format!("write `{name}`"), name.to_string()),
+                    ),
                 );
-                None
+                Some(ArenaOnlyExpr {
+                    id: arena.push_ident_expr(name, span),
+                    span,
+                    bare_ident: Some(name),
+                })
             }
             (TokenTag::DollarLBrace, _) => {
                 self.bump();

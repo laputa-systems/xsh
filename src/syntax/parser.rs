@@ -1973,8 +1973,8 @@ proc main(args: List[Str]) -> Result[Unit] {
         let diagnostic = output
             .diagnostics
             .iter()
-            .find(|diag| diag.code == Some(DiagnosticCode::ParseExpectedExpression))
-            .expect("expected expression diagnostic");
+            .find(|diag| diag.code == Some(DiagnosticCode::ParseDollarName))
+            .expect("dollar name diagnostic");
         assert!(diagnostic.message.contains("command-word syntax"));
         assert!(diagnostic.message.contains("use `name` directly"));
     }
