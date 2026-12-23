@@ -242,8 +242,8 @@ if true {
 
 - **Area:** Effects
 - **Where:** effect inference for a body that reads a top-level binding; the `test` declaration
-- **Problem:** Every host operation in the registry now has a row in `formal/Xsh/Effects/ApiClassification.lean`, and one without a row is refused. A top-level `let x = time.now()` that a test reads is still not counted. A test without an effect list is not limited at all, by design, but it reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
-- **Recommendation:** Count the effects of the top-level bindings a body reads, and have the checker say when a test has no declared limit.
+- **Problem:** SPEC 3.4 runs a module-level `let` at load time, whether or not a body reads it, and SPEC 9.6 infers a proc's effects from its body and callees. A body that reads a top-level `let x = time.now()` is therefore not charged `time`, and a `pure` function may read it: the checker follows the specification. Charging readers would be a language change. Separately, a test without an effect list is unrestricted by design but reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
+- **Recommendation:** Owner decision: keep load-time attribution, or change SPEC 9.6 to charge readers, which must also settle `pure` readers and count the fleet programs that would fail. Independently, have `xsht` give one advisory per run, off the exit status, with the number of tests that declare no effect limit; one note per test would flood existing suites.
 - **Fix with:** root-cause
 - **Effort:** M
 
