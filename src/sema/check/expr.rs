@@ -4196,7 +4196,7 @@ impl Checker {
                 self.reject_dynamic_use("a field receiver", None, arena.arena.expr_span(base));
                 Type::Unknown
             }
-            Type::Unknown => Type::Unknown,
+            Type::Unknown | Type::Invalid => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
             // A field read on a `Result` propagates its failure as `?.` does.
             receiver @ Type::Result(_, _) => {
@@ -4523,7 +4523,7 @@ impl Checker {
                 Type::Unknown
             }
             Type::DynamicModule => Type::Any,
-            Type::Unknown => Type::Unknown,
+            Type::Unknown | Type::Invalid => Type::Unknown,
             _ => {
                 self.error(
                     span,

@@ -15,6 +15,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub(crate) const UNKNOWN_TYPE_NAMESPACE: &str = "unknown type namespace";
+
 /// A bounded literal value, independent of runtime bindings or evaluation.
 /// Float bits preserve signed zero when deciding whether an explicit default
 /// can be omitted without changing the constructed value.
@@ -1999,7 +2001,7 @@ impl RecordConstructors {
                     .ok_or_else(|| {
                         SchemaTypeError::new(
                             DiagnosticCode::CheckUnknownType,
-                            "unknown type namespace",
+                            UNKNOWN_TYPE_NAMESPACE,
                         )
                     })?;
                 if !self.exports.contains(&(Some(owner), name)) {
@@ -2094,7 +2096,7 @@ impl RecordConstructors {
                     .ok_or_else(|| {
                         SchemaTypeError::new(
                             DiagnosticCode::CheckUnknownType,
-                            "unknown type namespace",
+                            UNKNOWN_TYPE_NAMESPACE,
                         )
                     })?;
                 if let Some(ty) = self.error_types.get(&(Some(owner), name)) {

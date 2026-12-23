@@ -2,6 +2,8 @@ use super::{
     ArgsDomain, CacheTrace, CheckBundleView, CheckOptions, CheckOutput, Checker, EffectSummary,
     FunctionEffectFact, RecordConstructors, ResourceTransferFacts, UserModuleSig,
 };
+use crate::diagnostic::{Diagnostic, DiagnosticCode};
+use crate::sema::constants::UNKNOWN_TYPE_NAMESPACE;
 use crate::source::{SourceId, SourceMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, ArenaUserModule, TypeDefId, TypeExprId};
@@ -19,6 +21,40 @@ enum FileInferenceFailure {
 
 impl From<EffectScopeFailure> for FileInferenceFailure {
     fn from(failure: EffectScopeFailure) -> Self { Self::Effects(failure) }
+}
+
+/// Adds the `use` a file may be missing to its first diagnostic about each
+/// unknown name written as a namespace, `name.member`.
+fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
+    let mut noted = FxHashSet::default();
+    for diagnostic in diagnostics {
+        if !diagnostic.notes.is_empty() || !diagnostic.fix_hints.is_empty() {
+            continue;
+        }
+        let Some(span) = diagnostic.labels.first().map(|label| label.span) else {
+            continue;
+        };
+        let Some(written) = sources.get(span.source_id).and_then(|file| file.text().get(span.start()..)) else {
+            continue;
+        };
+        let namespace = match diagnostic.code {
+            Some(DiagnosticCode::CheckUnresolvedName) => sources.span_text(span),
+            Some(DiagnosticCode::CheckUnknownType) if diagnostic.message == UNKNOWN_TYPE_NAMESPACE => {
+                written.split_once('.').map(|(namespace, _)| namespace)
+            }
+            _ => None,
+        };
+        let Some(namespace) = namespace else { continue };
+        let qualifies = written
+            .strip_prefix(namespace)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|member| member.starts_with(|first: char| first.is_ascii_alphabetic()));
+        if qualifies && noted.insert((span.source_id, namespace)) {
+            diagnostic.notes.push(format!(
+                "nothing named `{namespace}` is in scope; if it is the module `{namespace}.xsh` beside this file, import it with `use {namespace}`"
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -336,6 +372,9 @@ impl Checker {
             output.diagnostics.extend_from_slice(&root_diagnostics[..split]);
             output.diagnostics.extend(module_diagnostics);
             output.diagnostics.extend_from_slice(&root_diagnostics[split..]);
+            if let Some(sources) = sources {
+                note_missing_imports(&mut output.diagnostics, sources);
+            }
             output
         })
     }

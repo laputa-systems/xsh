@@ -711,6 +711,24 @@ for {address, value} in counts {
       fix: "`key: address`",
     },
     {
+      name: "module_used_without_import",
+      source: r"""let price = stock.lookup("bolt")?
+print ${price}
+""",
+      code: "check.unresolved-name",
+      cause: "import it with `use stock`",
+      fix: "",
+    },
+    {
+      name: "module_type_used_without_import",
+      source: r"""pure why(e: stock.StockError) -> Str { e.message }
+print "ready"
+""",
+      code: "check.unknown-type",
+      cause: "import it with `use stock`",
+      fix: "",
+    },
+    {
       name: "module_function_typo",
       source: r"""let here = fs.cwdd()?
 print $here
