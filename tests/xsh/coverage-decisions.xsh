@@ -256,6 +256,7 @@ test repeated { |ctx|
   var n = 0
   while n < 17 {
     assert bytes.unpack_be(data, width())? == 1
+    assert data.hex() == "01"
     n += 1
   }
   let parallel = [1, 1, 1, 1]
@@ -283,6 +284,9 @@ test repeated { |ctx|
       let unpack = report.api_hits["module.bytes.unpack_be"]
       assert unpack.events == 36
       assert unpack.tests == 1
+      let method = report.api_hits["method.Bytes.hex"]
+      assert method.events == 17
+      assert method.tests == 1
       assert source_coverage(report.source_coverage, "child.xsh")?.covered_lines > 0
       assert source_coverage(report.source_coverage, "plugin.xsh")?.covered_lines > 0
       yield path.read_text()?
