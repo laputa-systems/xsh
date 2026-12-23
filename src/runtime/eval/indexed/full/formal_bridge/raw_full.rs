@@ -9,6 +9,7 @@ mod image_round_trip;
 
 #[test]
 fn a_well_typed_raw_store_can_change_the_source_result() {
+    let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
     use crate::runtime::eval::{Evaluator, Flow};
     use crate::runtime::value::{RuntimeError, Value};
 
@@ -817,6 +818,7 @@ const LEAN_RAW_LOCAL_DOCUMENTS: &str = include_str!(concat!(env!("CARGO_MANIFEST
 
 #[test]
 fn raw_local_declarations_bind_source_sites_to_store_rows() {
+    let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
     use crate::runtime::eval::declaration_trace;
     let mut stale = Vec::new();
     for (source, prefix, parameters) in [
