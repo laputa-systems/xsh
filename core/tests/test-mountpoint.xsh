@@ -359,9 +359,16 @@ test test_mountpoint_non_utf8_mountinfo_does_not_break_other_queries { |ctx|
 proc review6_mountpoint_fixture(ctx: TestContext, mode: Str) [fs, process, env, error] {
   guard system.uname()?.sysname == "Linux" else { test.skip("requires Linux"); return }
   ul.require_private_namespace()
+  let oracle = ul.reference_executable("mountpoint")?
+  # The historical chroot fixture only binds the stock system directories.
+  # Do not fall back to a different reference for an explicitly selected tree.
+  if mode == "chroot" and oracle != p"/bin/mountpoint" {
+    test.skip("requires the selected mountpoint reference inside the chroot fixture")
+    return
+  }
   let s = uu.scene(ctx)?
   let fixture = fp"{ctx.core_dir}/tests/data/mountpoint-review6.sh"
-  let result = run.capture --text /bin/sh $fixture $mode ${s.root} ${ctx.xsh_bin} ${ctx.core_dir}
+  let result = run.capture --text /bin/sh $fixture $mode ${s.root} ${ctx.xsh_bin} ${ctx.core_dir} $oracle
   assert result.status.exited_with(0), result.stderr
   Ok()
 }

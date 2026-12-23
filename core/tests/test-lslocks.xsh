@@ -1091,11 +1091,12 @@ test test_lslocks_process_name_bytes_and_spaces { |ctx|
 
 test test_lslocks_mount_bytes_fallback { |ctx|
   let s = uu.scene(ctx)?
+  let oracle = ul.reference_executable("lslocks")?
   let script = fp"{s.ctx.core_dir}/tests/data/lslocks-mount-keeper.xsh"
   for mode in ["fallback"] {
     let root = uu.at(s, mode)
     root.mkdir()
-    let keeper = ul.start_keeper(s, script, [root.display(), mode, s.ctx.xsh_bin.display(), fp"{s.ctx.core_dir}/lslocks.xsh".display()])?
+    let keeper = ul.start_keeper(s, script, [root.display(), mode, s.ctx.xsh_bin.display(), fp"{s.ctx.core_dir}/lslocks.xsh".display(), oracle.display()])?
     defer ul.stop_keeper(keeper)
     let result = json.decode(keeper.ready)?
     let reference = json.get(result, ["reference"])?.require(Str)?
@@ -1381,12 +1382,13 @@ test test_lslocks_json_unresolved_path_is_null { |ctx|
 }
 
 test test_lslocks_filter_non_utf8_outside_literal { |ctx|
-  requires.host_path(p"/usr/bin/lslocks", "util-linux lslocks reference executable is unavailable")
+  let oracle = ul.reference_executable("lslocks")?
+  requires.host_path(oracle, "util-linux lslocks reference executable is unavailable")
   let s = uu.scene(ctx)?
   let script = uu.at(s, "filter.py")
-  script.write("import fcntl,os,subprocess,sys\nf=open(sys.argv[3],'w')\nfcntl.lockf(f,fcntl.LOCK_EX)\ne=dict(os.environ,LC_ALL='C')\na=[b'-p',str(os.getpid()).encode(),b'-Q',b'\\xff PID > 0']\nr=subprocess.run([b'/usr/bin/lslocks',*a],capture_output=True,env=e)\nc=subprocess.run([os.fsencode(sys.argv[1]),os.fsencode(sys.argv[2]),b'--',*a],capture_output=True,env=e)\nassert (r.returncode,r.stdout,r.stderr)==(c.returncode,c.stdout,c.stderr),repr((r.returncode,r.stdout,r.stderr,c.returncode,c.stdout,c.stderr))\n")
+  script.write("import fcntl,os,subprocess,sys\nf=open(sys.argv[3],'w')\nfcntl.lockf(f,fcntl.LOCK_EX)\ne=dict(os.environ,LC_ALL='C')\na=[b'-p',str(os.getpid()).encode(),b'-Q',b'\\xff PID > 0']\nr=subprocess.run([os.fsencode(sys.argv[4]),*a],capture_output=True,env=e)\nc=subprocess.run([os.fsencode(sys.argv[1]),os.fsencode(sys.argv[2]),b'--',*a],capture_output=True,env=e)\nassert (r.returncode,r.stdout,r.stderr)==(c.returncode,c.stdout,c.stderr),repr((r.returncode,r.stdout,r.stderr,c.returncode,c.stdout,c.stderr))\n")
   let applet_path = fp"{ctx.core_dir}/lslocks.xsh"
   let lock_path = uu.at(s, "non-utf8-filter")
-  let result = run.capture --text python3 $script ${ctx.xsh_bin} $applet_path $lock_path
+  let result = run.capture --text python3 $script ${ctx.xsh_bin} $applet_path $lock_path $oracle
   assert result.status.exited_with(0), result.stderr
 }

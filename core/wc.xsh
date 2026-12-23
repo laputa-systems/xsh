@@ -81,7 +81,7 @@ pure byte_text(count: ByteCount) -> Str {
 
 type Counts = {lines: Int, words: Int, chars: Int, bytes: ByteCount, longest: Int}
 type ChunkCounts = {counts: Counts, failure: Error?}
-type InputResult = {counts: Counts, output: Str, diagnostic: Str?, name_failure: Error?, flush: Bool}
+type InputResult = {counts: Counts, output: Str, raw_title: Bytes?, diagnostic: Str?, name_failure: Error?, flush: Bool}
 type WcState = {total: Counts, output: Str, seen: Int, failed: Bool}
 
 # Which counts are shown, in output order.
@@ -90,7 +90,7 @@ type Shown = {lines: Bool, words: Bool, chars: Bool, bytes: Bool, longest: Bool}
 # One input to count: `name` is what messages and the output line show (`-`
 # is standard input). A nonempty `issue` is the message that rejects this
 # entry of a --files0-from list.
-type Input = {name: Str, path: Path, stdin: Bool, issue: Str}
+type Input = {name: Bytes, path: Path, stdin: Bool, issue: Str}
 
 # Text decoded around invalid bytes: `clean` leaves them out, `marked` holds
 # one placeholder word character for each.
@@ -404,26 +404,30 @@ proc posix_mode() [env] -> Bool {
   }
 }
 
-proc files0_input(name: Str, list: Str, index: Int, from_stdin: Bool) [env] -> Input {
-  if name == "" {
+proc quote_input(name: Bytes) [env] -> Str {
+  if let Ok(text) = name.utf8() { gnu.quote_maybe(text) } else { gnu.quote_bytes(name, always: false) }
+}
+
+proc files0_input(name: Bytes, list: Bytes, index: Int, from_stdin: Bool) [env, error] -> Result[Input] {
+  if name.is_empty() {
     return {
-      name: "",
+      name: b"",
       path: p"",
       stdin: false,
-      issue: f"{gnu.quote_maybe(list)}:{index}: invalid zero-length file name",
+      issue: f"{quote_input(list)}:{index}: invalid zero-length file name",
     }
   }
 
-  if name == "-" and from_stdin {
+  if name == b"-" and from_stdin {
     return {
-      name: "",
+      name: b"",
       path: p"",
       stdin: false,
       issue: "when reading file names from standard input, no file name of '-' allowed",
     }
   }
 
-  {name: name, path: fp"{name}", stdin: name == "-", issue: ""}
+  {name, path: name as Path, stdin: name == b"-", issue: ""}
 }
 
 proc count_input(
@@ -439,7 +443,7 @@ proc count_input(
   let zero = Counts(lines: 0, words: 0, chars: 0, bytes: byte_count(0), longest: 0)
 
   if input.issue != "" {
-    return {counts: zero, output: "", diagnostic: input.issue, name_failure: null, flush: false}
+    return {counts: zero, output: "", raw_title: null, diagnostic: input.issue, name_failure: null, flush: false}
   }
 
   var data = b""
@@ -472,7 +476,7 @@ proc count_input(
           if gnu.errno(failure) == 21 {
             read_error = gnu.strerror(failure)
           } else {
-            return {counts: zero, output: "", diagnostic: null, name_failure: failure, flush: false}
+            return {counts: zero, output: "", raw_title: null, diagnostic: null, name_failure: failure, flush: false}
           }
         }
       }
@@ -480,33 +484,39 @@ proc count_input(
   }
 
   let counts = counted ?? count_data(data, shown, posix, utf8)
-  let title = if input.stdin and implicit {
+  var raw_title = null
+  let title = if mode == "only" or (input.stdin and implicit) {
     ""
-  } else if input.name.find("\n") != null {
-    gnu.quote_bytes(bytes.from_text(input.name), always: false)
+  } else if input.name.find(b"\n") != null {
+    gnu.quote_bytes(input.name, always: false)
+  } else if let Ok(text) = input.name.utf8() {
+    text
   } else {
-    input.name
+    raw_title = input.name
+    ""
   }
   let output = if mode == "only" { "" } else { line_for(counts, shown, width, title) }
 
   if let failure = read_error {
-    let label = if input.stdin { "standard input" } else { gnu.quote_maybe(input.name) }
+    let label = if input.stdin { "standard input" } else { quote_input(input.name) }
     return {
       counts: counts,
       output: output,
+      raw_title: raw_title,
       diagnostic: f"{label}: {failure}",
       name_failure: null,
       flush: true,
     }
   }
 
-  {counts: counts, output: output, diagnostic: null, name_failure: null, flush: false}
+  {counts: counts, output: output, raw_title: raw_title, diagnostic: null, name_failure: null, flush: false}
 }
 
-proc write_streamed_line(output: Str) [process, env, io, error] {
-  return when output == ""
+proc write_streamed_line(output: Str, raw: Bytes? = null) [process, env, io, error] {
+  return when output == "" and raw == null
 
-  if let Err(failure) = io.write_stdout(output) {
+  let written = if let data = raw { io.write_stdout_bytes(data) } else { io.write_stdout(output) }
+  if let Err(failure) = written {
     gnu.error(f"write error: {gnu.strerror(failure)}")
     io.flush_stderr()
     exit 1
@@ -532,13 +542,22 @@ proc count_one(
   stream_output: Bool,
 ) [fs, process, env, error, io] -> WcState {
   let result = count_input(input, shown, posix, utf8, only_bytes, implicit, mode, width)
-  var output = state.output + result.output
+  var output = ""
+  if let title = result.raw_title {
+    # A non-UTF-8 title cannot join the text buffer. Preserve any preceding
+    # buffered rows and emit this row with the original title bytes.
+    let cells = result.output.byte_slice(0, length: result.output.byte_len() - 1)
+    let raw = bytes.concat([bytes.from_text(state.output + cells + " "), title, b"\n"])
+    if stream_output { write_streamed_line("", raw) } else { gnu.write_bytes(raw) }
+  } else {
+    output = state.output + result.output
+  }
   let total = add_counts(state.total, result.counts)
   let seen = state.seen + 1
   var failed = state.failed
 
   if let failure = result.name_failure {
-    gnu.name_error(input.name, failure)
+    gnu.error(f"{quote_input(input.name)}: {gnu.strerror(failure)}")
     if stream_output { io.flush_stderr() }
     return {total: total, output: output, seen: seen, failed: true}
   }
@@ -564,9 +583,10 @@ proc count_one(
   {total: total, output: output, seen: seen, failed: failed}
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
+proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(argv)
   let opts: WcOptions = cli.applet(
-    argv,
+    prepared.text,
     {
       gnu: {status: 1},
       bytes: {form: "-c --bytes", default: false},
@@ -603,7 +623,9 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   let mode = total_choice(opts.total)
 
   if mode == "" or mode == "?" {
-    gnu.error(f"{if mode == "?" { "ambiguous" } else { "invalid" }} argument {gnu.quote(opts.total)} for '--total'")
+    let raw = gnu.argument_bytes(opts.total, prepared.raw)
+    let quoted = if let Ok(text) = raw.utf8() { gnu.quote(text) } else { gnu.quote_value_bytes(raw) }
+    gnu.error(f"{if mode == "?" { "ambiguous" } else { "invalid" }} argument {quoted} for '--total'")
     eprint "Valid arguments are:\n  - 'auto'\n  - 'always'\n  - 'only'\n  - 'never'"
     gnu.try_help()
     exit 1
@@ -621,15 +643,16 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   var implicit = false
   var streamed_list = false
 
-  if let list = opts.files0_from {
+  if let list_token = opts.files0_from {
+    let list = gnu.argument_bytes(list_token, prepared.raw)
     guard opts.files.is_empty() else {
-      gnu.error(f"extra operand {gnu.quote(opts.files[0])}")
+      gnu.error(f"extra operand {gnu.quote_bytes(gnu.argument_bytes(opts.files[0], prepared.raw))}")
       eprint "file operands cannot be combined with --files0-from"
       gnu.try_help()
       exit 1
     }
 
-    let from_stdin = list == "-"
+    let from_stdin = list == b"-"
     streamed_list = from_stdin and operand_io.standard_file(0) == ""
 
     if ! streamed_list {
@@ -644,13 +667,13 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
           }
         }
       } else {
-        match fp"{list}".read_bytes() {
+        match (list as Path).read_bytes() {
           Ok(read) => data = read
           Err(failure) => {
             if gnu.errno(failure) == 21 {
-              gnu.error(f"{gnu.quote_maybe(list)}: read error: {gnu.strerror(failure)}")
+              gnu.error(f"{quote_input(list)}: read error: {gnu.strerror(failure)}")
             } else {
-              gnu.cannot_open(list, failure)
+              gnu.error(f"cannot open {gnu.quote_bytes(list)} for reading: {gnu.strerror(failure)}")
             }
 
             exit 1
@@ -658,14 +681,9 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         }
       }
 
-      guard let text = data.utf8() else {
-        gnu.error("file names that are not valid UTF-8 are not supported")
-        exit 1
-      }
+      var names = data.split(b"\0")
 
-      var names = text.split("\0")
-
-      if ! names.is_empty() and names[-1] == "" {
+      if ! names.is_empty() and names[-1].is_empty() {
         names = names[..names.len() - 1]
       }
 
@@ -673,14 +691,19 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
 
       for name in names {
         index += 1
-        inputs += [files0_input(name, list, index, from_stdin)]
+        inputs += [files0_input(name, list, index, from_stdin)?]
       }
     }
   } else if opts.files.is_empty() {
     implicit = true
-    inputs = [{name: "-", path: p"-", stdin: true, issue: ""}]
+    inputs = [{name: b"-", path: p"-", stdin: true, issue: ""}]
   } else {
-    inputs = [{name: name, path: fp"{name}", stdin: name == "-", issue: ""} for name in opts.files]
+    inputs = collect {
+      for operand in opts.files {
+        let name = gnu.argument_bytes(operand, prepared.raw)
+        yield {name, path: name as Path, stdin: name == b"-", issue: ""}
+      }
+    }
   }
 
   let width = if mode == "only" {
@@ -723,11 +746,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         continue when data.byte_at(at) != 0
 
         index += 1
-        guard let name = data[start..at].utf8() else {
-          gnu.error("file names that are not valid UTF-8 are not supported")
-          exit 1
-        }
-        state = count_one(state, files0_input(name, "-", index, true), shown, posix, utf8, only_bytes, implicit, mode, width, true)
+        state = count_one(state, files0_input(data[start..at], b"-", index, true)?, shown, posix, utf8, only_bytes, implicit, mode, width, true)
         start = at + 1
       }
 
@@ -736,11 +755,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
 
     if ! pending.is_empty() {
       index += 1
-      guard let name = pending.utf8() else {
-        gnu.error("file names that are not valid UTF-8 are not supported")
-        exit 1
-      }
-      state = count_one(state, files0_input(name, "-", index, true), shown, posix, utf8, only_bytes, implicit, mode, width, true)
+      state = count_one(state, files0_input(pending, b"-", index, true)?, shown, posix, utf8, only_bytes, implicit, mode, width, true)
     }
   } else {
     for input in inputs {

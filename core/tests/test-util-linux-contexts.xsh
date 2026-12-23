@@ -92,7 +92,7 @@ test test_util_linux_context_terminal_zero_width_only_on_stdout { |ctx|
 }
 
 test test_util_linux_context_terminal_reference_width_and_escaping { |ctx|
-  if ! p"/bin/mountpoint".exists() or ! p"/usr/bin/namei".exists() {
+  if !(ul.reference_executable("mountpoint")?).exists() or !(ul.reference_executable("namei")?).exists() {
     test.skip("util-linux mountpoint and namei reference executables are unavailable")
     return
   }
