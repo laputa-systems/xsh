@@ -170,7 +170,7 @@ if true {
 
 - **Area:** Runtime · calls
 - **Where:** the frame machine in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`push_call_in_owner`, `close_call`, result delivery; `run_leaf` for bodies that need no scheduler); `FullProgram::leaf_row` in `src/runtime/eval/indexed/full.rs`; prepared call sites in `src/runtime/eval/indexed/full/static_calls.rs`; regression check `calls_and_record_constructions_allocate_only_their_values` in `tests/runtime/collections.rs`
-- **Problem:** A function whose whole body runs in place on statement rows (`let`, assignment, `if`, `match` and `return` over in-place operands, no call or loop) now runs in one step with a frame that never reaches the scheduler. Guest instructions per iteration (callgrind, profiling profile, x86_64, N=20000 minus N=0) before and after: scalar 1,279 to 1,284; `pure f(m: Map[Any])` 7,634 to 4,880; `proc f(n) -> Result[Int]` with `?` 12,632 to 6,647; the same proc through a local binding 15,271 to 11,854, by name with the result kept 16,909 to 14,366, through a record field 22,227 to 19,688. A leaf call inside a larger expression (`total += f(x)?.len()`, `f(x) + 1`, `f(x).field`) now runs in place too when it is the expression's only call: `greet(call)?.len()` 14,462 to 9,311. Unchanged: a three-field record 6,502, five fields 8,678, five with two defaults 14,008. The target of three scalar calls (3,850) is unmet by all of them. A callee that calls or loops still pays the full frame, and a call through a value is resolved, checked and delivered on frames before its body runs.
+- **Problem:** A function whose whole body runs in place on statement rows (`let`, assignment, `if`, `match` and `return` over in-place operands, no call or loop) now runs in one step with a frame that never reaches the scheduler. Guest instructions per iteration (callgrind, profiling profile, x86_64, N=20000 minus N=0) before and after: scalar 1,279 to 1,309; `pure f(m: Map[Any])` 7,634 to 4,973; `proc f(n) -> Result[Int]` with `?` 12,632 to 6,758; the same proc through a local binding 15,271 to 12,164, by name with the result kept 16,909 to 9,326, through a record field 22,227 to 19,860 (measured at #1197). A leaf call inside a larger expression (`total += f(x)?.len()`, `f(x) + 1`, `f(x).field`) now runs in place too when it is the expression's only call: `greet(call)?.len()` 14,462 to 9,311. Almost unchanged: a three-field record 6,461, five fields 8,604, five with two defaults 13,343. The target of three scalar calls (3,850) is unmet by all of them. A callee that calls or loops still pays the full frame, and a call through a value is resolved, checked and delivered on frames before its body runs.
 - **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, look at the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
@@ -247,15 +247,6 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-570 · P2 · A procedure with an inferred parameter copies a map on each write that follows a read
-
-- **Area:** Runtime, performance
-- **Where:** generic procedure bodies; related to XSH-567 (the same loop costs more when a parameter type is inferred) and XSH-225
-- **Problem:** `for i in range(n) { if f"{i}" in out { continue }; out[f"{i}"] = ["a"] }` on a local `var out: Map[List[Str]]` is linear in a procedure with declared types: 16 ms for 10,000 entries. In a procedure that also has one inferred parameter, which the loop does not use, it is quadratic: 153 ms for 2,500 entries, 537 ms for 5,000 and 2,127 ms for 10,000. `out.len()` and `out.get(...)` before the write do the same; writes alone stay linear. Same on release e9147045 (Linux x86_64) and master ef855dfc3 (macOS arm64).
-- **Recommendation:** Give generic bodies the same slot ownership for locals whose type does not depend on the scheme. Accept with the loop above at 5,000, 10,000 and 20,000 entries, growing linearly.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-571 · P2 · Counted coverage must preserve old readers and proc hit counts
 
 - **Area:** Dev tooling, coverage
@@ -309,15 +300,6 @@ if true {
 - **Recommendation:** Read the old GNU and PAX 1.0 sparse formats, or refuse them with an error that names the format instead of calling the archive corrupt.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-567 · P3 · The same loop costs nine times as much when the parameter type is inferred
-
-- **Area:** Runtime, performance
-- **Where:** generic instantiation of ground-looking helpers; loop rows over a scheme parameter
-- **Problem:** `pure nulls(values) { … for v in values { if v == null { count += 1 } } … }` costs about 17,500 instructions and 1,960 bytes per item against 1,900 and 32 with `values: List[Int?]`, on `fefd5975` (BPOX FB-34). Nothing tells the author.
-- **Recommendation:** Run the loop on rows for operands whose instantiated type is known, or add a lint that suggests the annotation when a body loops over an inferred parameter.
-- **Fix with:** make-it-fast
-- **Effort:** M
 
 ### XSH-583 · P2 · A map literal that spreads a narrower map into a wider type passes the checker and fails to build
 
