@@ -1155,6 +1155,81 @@ global:1
 """
 }
 
+test root_script_empty_list_join_needs_an_initializer_annotation { |ctx|
+  for source in [
+    r"""var seen = []
+seen += ["a"]
+print ${seen.join(",")}
+""",
+    r"""var seen = []
+seen = ["a"]
+print ${seen.join()}
+""",
+    r"""let seen = []
+print ${seen.join(separator: ",")}
+""",
+    r"""var seen = []
+seen += ["a"]
+let alias = seen
+print ${alias.join(",")}
+""",
+    r"""var seen = []
+seen += ["a"]
+if true { print ${seen.join(",")} }
+""",
+    r"""var seen = []
+seen += ["a"]
+if true { let alias = seen; print ${alias.join(",")} }
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "local type needs an annotation" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert !("compact.indexed-build" in output.stderr), output.stderr
+  }
+}
+
+test root_script_empty_list_join_preserves_other_uses { |ctx|
+  let output = test.expect(ctx, r"""var seen = []
+let _ = seen
+print f"{seen.len()} {seen.is_empty()}"
+seen += ["a"]
+let alias = seen
+if true {
+  let nested = alias
+  print f"{nested.len()} {nested.is_empty()}"
+  let seen = ["shadow"]
+  print ${seen.join(",")}
+}
+var typed: List[Str] = []
+typed += ["a"]
+print ${typed.join(",")}
+var initialized = ["x"]
+initialized += ["a"]
+print ${initialized.join(",")}
+proc local() {
+  var seen = []
+  seen += ["a"]
+  print ${seen.join(",")}
+}
+local()
+""", status: 0)?
+  assert output.stdout == """0 true
+1 false
+shadow
+a
+x,a
+a
+"""
+  let bad = test.expect(ctx, r"""var seen = []
+seen += ["a"]
+print ${seen.join(13)}
+""", status: 2)?
+  assert "check.type-mismatch" in bad.stderr, bad.stderr
+  assert !("check.local-inference" in bad.stderr), bad.stderr
+}
+
 test empty_list_literal_queries_name_the_missing_type { |ctx|
   for source in [
     r"""if true { print f"{[].len()}" }

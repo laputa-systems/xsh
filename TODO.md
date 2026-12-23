@@ -815,22 +815,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-614 · P3 · A method on a top-level list with no known item type is refused at load
-
-- **Area:** Checker, inference
-- **Where:** empty list bindings in `src/sema/check/local_inference.rs`
-- **Problem:** A top-level `var seen = []` keeps an unknown item type, while the same line in a proc infers `List[Str]`. The loader then refuses the call with `ground method has no registered parameter contract`.
-
-  ```xsh
-  var seen = []
-  seen += ["a"]
-  print ${seen.join(",")}
-  ```
-
-- **Recommendation:** Infer the item type of a top-level binding from its later writes, as a proc does, or ask for an annotation.
-- **Fix with:** design
-- **Effort:** M
-
 ### XSH-615 · P3 · `json.write_lines` of a typed list as the last line of a `tempdir` block is refused at load
 
 - **Area:** Verifier
