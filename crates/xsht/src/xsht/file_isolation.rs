@@ -254,6 +254,11 @@ impl FileReceipt {
         }
     }
 
+    /// The evaluator settles a test that it was refused as never started.
+    fn refuse(&mut self, id: &str) {
+        if let Some(state) = self.states.get_mut(id) { *state = CaseLifecycle::Pending; }
+    }
+
     fn finish_case(&mut self, record: &Value, directory: &Path) -> Result<Event, String> {
         let id = text(record, "case_id")?;
         let name = text(record, "outcome")?;
@@ -469,10 +474,9 @@ impl FileWorker {
         self.overran
     }
 
-    /// Reads what the evaluator has sent. A false result means the run must
-    /// admit no more tests.
-    fn drain(&mut self, slot: usize, halted: bool, on_event: &mut impl FnMut(TestRunEvent) -> bool) -> Result<bool, String> {
-        let mut proceed = true;
+    /// Reads what the evaluator has sent. Sets `halted` when the run must admit
+    /// no more tests, also when a later receipt is an error.
+    fn drain(&mut self, slot: usize, halted: &mut bool, on_event: &mut impl FnMut(TestRunEvent) -> bool) -> Result<(), String> {
         let mut chunk = [0u8; 8192];
         // Give another file a chance to progress even during sustained output.
         for _ in 0..16 {
@@ -490,11 +494,11 @@ impl FileWorker {
             while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
                 let line = self.pending.drain(..=end).collect::<Vec<_>>();
                 if end >= RECORD_CAP { return Err("file worker receipt exceeds its record limit".into()); }
-                proceed &= self.receive(&line[..end], slot, halted || !proceed, on_event)?;
+                *halted |= !self.receive(&line[..end], slot, *halted, on_event)?;
             }
             if self.pending.len() >= RECORD_CAP { return Err("file worker sent too much data for one receipt".into()); }
         }
-        Ok(proceed)
+        Ok(())
     }
 
     fn receive(&mut self, line: &[u8], slot: usize, halted: bool, on_event: &mut impl FnMut(TestRunEvent) -> bool) -> Result<bool, String> {
@@ -511,6 +515,8 @@ impl FileWorker {
                     self.running = Some((id, now));
                     self.limit = self.timeout;
                     self.deadline = phase_deadline(now, self.limit);
+                } else {
+                    self.receipt.refuse(&id);
                 }
                 // An admission is one byte. write_all either transfers that
                 // byte or fails without a permit.
@@ -715,14 +721,11 @@ pub(super) fn run_files(cases: Vec<TestCase>, options: &TestOptions, on_event: &
                         }
                     }
                 }
-                match worker.drain(slot, halted, on_event) {
-                    Ok(proceed) => halted |= !proceed,
-                    Err(error) => {
-                        if !halted { results.record(&worker.file, FileProblem::Runner(error)); }
-                        worker.stream = None;
-                        worker.broken = true;
-                        if let Err(error) = worker.stop() { results.record(&worker.file, error); }
-                    }
+                if let Err(error) = worker.drain(slot, &mut halted, on_event) {
+                    if !halted { results.record(&worker.file, FileProblem::Runner(error)); }
+                    worker.stream = None;
+                    worker.broken = true;
+                    if let Err(error) = worker.stop() { results.record(&worker.file, error); }
                 }
                 let expired = worker.drain_deadline.is_some_and(|bound| now >= bound);
                 if let Some(status) = worker.reaped {
@@ -953,6 +956,27 @@ mod tests {
         assert_eq!(outcome.stdout, b"printed\xff");
         assert_eq!(fs::read_dir(directory).unwrap().count(), 0, "the runner left a part for the next case");
         assert!(send(&mut receipt, directory, CASE_FINISHED, complete(40_000_000)).is_err());
+    }
+
+    #[test]
+    fn a_refused_test_is_settled_as_never_started() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "tests/owned::nested\nfile.xsh::case";
+        let settled = [
+            ("case_id", json_string(id)),
+            ("duration_ns", json_number(0)),
+            ("outcome", json_string("not_executed")),
+            ("reason", super::super::json_fields([("kind", json_string("not_admitted"))])),
+        ];
+        let mut receipt = admitted(directory.path());
+        assert!(send(&mut receipt, directory.path(), CASE_FINISHED, settled.clone()).is_err());
+        receipt.refuse(id);
+        assert!(matches!(send(&mut receipt, directory.path(), CASE_FINISHED, settled), Ok(Event::Other)));
+        assert!(send(&mut receipt, directory.path(), CASE_STARTED, [
+            ("case_id", json_string(id)),
+            ("worker", json_number(0)),
+            ("start_offset_ns", json_number(1)),
+        ]).is_err());
     }
 
     #[test]

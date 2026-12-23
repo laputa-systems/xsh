@@ -165,3 +165,36 @@ print ${make()}
   )?
   assert output.stdout == "0\n"
 }
+
+test test_top_level_empty_collections_compare_after_they_grow { |ctx|
+  for source in [
+    r"""var seen = []
+assert seen == []
+seen += [1]
+assert seen == [1]
+assert [1] == seen
+assert seen != [2]
+print "equal"
+""",
+    r"""var seen = []
+for name in ["a", "b"] { seen += [{name, tags: ["x"]}] }
+assert seen == [{name: "a", tags: ["x"]}, {name: "b", tags: ["x"]}]
+print "equal"
+""",
+    r"""var state = {seen: []}
+state.seen += [1]
+assert state == {seen: [1]}
+print "equal"
+""",
+  ] {
+    let output = test.run_xsh(ctx, source)?
+    assert output.status == 0, output.stderr
+    assert output.stdout == "equal\n"
+  }
+}
+
+test test_equality_of_different_item_types_is_still_refused { |ctx|
+  let output = test.run_xsh(ctx, "let seen = [1]\nassert seen == [\"x\"]\n")?
+  assert output.status == 2
+  assert "expected List[Int], found List[Str]" in output.stderr, output.stderr
+}
