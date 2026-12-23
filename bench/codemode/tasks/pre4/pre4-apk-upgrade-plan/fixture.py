@@ -8,16 +8,24 @@ PLANS = {
         "available": "alpha 1.3.0\ndelta 0.9.0\n",
     },
     "versions": {
-        "installed": "app 1.9.0\nlib 2.0.9\nsame 1.2\n",
-        "available": "app 1.10.0\nlib 2.0.10\nsame 1.2.0\n",
+        "installed": "app 1.9.0\nlib 2.0.9\nsame 1.2\nzero 01.02.0\n",
+        "available": "app 1.10.0\nlib 2.0.10\nsame 1.2.0\nzero 1.2\n",
     },
     "revision": {
-        "installed": "hold 1.0.0-r10\npkg 1.4.0-r9\nplain 2.0.0\n",
+        "installed": "hold 1.0.0-r010\npkg 1.4.0-r09\nplain 2.0.0\n",
         "available": "hold 1.0.0-r2\npkg 1.4.0-r10\nplain 2.0.0-r1\n",
     },
     "equal": {
         "installed": "same 1.5.0\nstay 3.1.2-r7\n",
         "available": "same 1.5.0\nstay 3.1.2-r7\n",
+    },
+    "empty-installed": {
+        "installed": "",
+        "available": "  \t\n\t\nalpha   1.0.0\nbeta\t \t2.0.0\n \t \n",
+    },
+    "empty-available": {
+        "installed": "legacy 3.0.0\nold 0.9.0\n",
+        "available": "",
     },
 }
 
