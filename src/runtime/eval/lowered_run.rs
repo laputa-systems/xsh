@@ -47,7 +47,7 @@ use rustix::event as revent;
 use std::collections::BTreeMap;
 #[cfg(target_os = "macos")]
 use std::ffi::CStr;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd};
@@ -1491,10 +1491,10 @@ struct ModuleTopLevelValues {
     binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
-    module_cache: Arc<FxHashMap<String, CachedModule>>,
+    module_cache: Arc<FxHashMap<OsString, CachedModule>>,
 }
 
-type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
+type PreparedDynamicModules = std::sync::Mutex<FxHashMap<OsString, Arc<PreparedDynamicModule>>>;
 
 fn prepared_dynamic_modules() -> &'static PreparedDynamicModules {
     static MODULES: std::sync::OnceLock<PreparedDynamicModules> = std::sync::OnceLock::new();
@@ -1507,7 +1507,7 @@ fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, c
 }
 
 fn lookup_prepared_dynamic_module(
-    key: &str,
+    key: &OsStr,
     search: &ModuleSearchContext,
     entry_bytes: &[u8],
     reads: &crate::loader::ModuleSourceReads,
@@ -1526,11 +1526,11 @@ fn lookup_prepared_dynamic_module(
     unchanged.then_some(prepared)
 }
 
-fn store_prepared_dynamic_module(key: &str, prepared: &Arc<PreparedDynamicModule>) {
+fn store_prepared_dynamic_module(key: &OsStr, prepared: &Arc<PreparedDynamicModule>) {
     prepared_dynamic_modules()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key.to_string(), Arc::clone(prepared));
+        .insert(key.to_os_string(), Arc::clone(prepared));
 }
 
 fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteKind, span: Span, module: &Option<Arc<str>>, operation: impl FnOnce() -> T) -> T {
@@ -8812,14 +8812,16 @@ impl Evaluator {
         span: Span,
         module: Option<Arc<str>>,
     ) -> Result<RecordMap, RuntimeError> {
-        let key = operand.resolved_path().to_string_lossy().into_owned();
+        // A lossy diagnostic spelling is not an identity. Preserve the exact
+        // resolved path bytes (including the original spelling on fallback).
+        let key = operand.resolved_path().as_os_str();
         let display_path = operand.path.to_string_lossy();
         let reads = crate::loader::ModuleSourceReads::default();
         let search = ModuleSearchContext::new(operand, Arc::clone(&self.module_roots), self.script_arguments.byte_entry);
-        let current = lookup_prepared_dynamic_module(&key, &search, &bytes, &reads);
+        let current = lookup_prepared_dynamic_module(key, &search, &bytes, &reads);
         // Loading an unchanged module again returns the same exports without
         // rerunning its initializers; a module whose files changed reloads.
-        if let (Some(cached), Some(current)) = (self.module_value_cache.get(&key), &current)
+        if let (Some(cached), Some(current)) = (self.module_value_cache.get(key), &current)
             && Arc::ptr_eq(&cached.prepared, current)
         {
             let record = cached.record.clone();
@@ -8828,7 +8830,7 @@ impl Evaluator {
             return Ok(record);
         }
         self.expose_prepared_stdlib_implementations();
-        if self.active_modules.iter().any(|active| active == &key) {
+        if self.active_modules.iter().any(|active| active == key) {
             return Err(RuntimeError::new("module-cycle", "cyclic module import").with_span(span));
         }
 
@@ -8841,7 +8843,7 @@ impl Evaluator {
                 );
                 self.profile_exit();
                 let prepared = Arc::new(prepared?);
-                store_prepared_dynamic_module(&key, &prepared);
+                store_prepared_dynamic_module(key, &prepared);
                 prepared
             }
         };
@@ -8884,7 +8886,7 @@ impl Evaluator {
             }
         }
 
-        self.active_modules.push(key.clone());
+        self.active_modules.push(key.to_os_string());
         let mut child = Evaluator::new_lowered_worker(harvest);
         #[cfg(feature = "native-tests")]
         {
@@ -8923,7 +8925,7 @@ impl Evaluator {
         self.event_stack = std::mem::take(&mut child.event_stack);
         self.include_sources(&child.sources);
         self.profile_exit();
-        self.active_modules.retain(|active| active != &key);
+        self.active_modules.retain(|active| active != key);
         let values = child_output.map_err(|error| error.with_span(span))?;
         self.indexed_dynamic_functions = values.dynamic_functions;
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
@@ -9020,7 +9022,7 @@ impl Evaluator {
         let record = module_program.symbol_owner().with_current(|| RecordMap::from_name_values(record_fields));
 
         Arc::make_mut(&mut self.module_value_cache).insert(
-            key,
+            key.to_os_string(),
             CachedModule {
                 prepared: Arc::clone(&prepared),
                 record: record.clone(),
@@ -10794,8 +10796,10 @@ export let tuned = tune
     fn forget_prepared(directory: &std::path::Path, roots: &Arc<[PathBuf]>) {
         forget_workspace(roots);
         // Prepared modules are keyed by canonical path; a temporary directory behind a symlink (macOS `/var`) has two spellings.
-        let spellings = [directory.to_path_buf(), directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())].map(|path| path.to_string_lossy().into_owned());
-        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !spellings.iter().any(|prefix| key.starts_with(prefix)));
+        let spellings = [directory.to_path_buf(), directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())];
+        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| {
+            !spellings.iter().any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_os_str().as_encoded_bytes()))
+        });
     }
 
     fn run_host(plugin: &std::path::Path, roots: &Arc<[PathBuf]>, host: &str, cache: &std::path::Path) -> crate::runtime::eval::EvalOutput {
