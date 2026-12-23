@@ -1,6 +1,7 @@
 use crate::xsht::format::Formatter;
-use xsh::diagnostic::{DiagnosticCode, DiagnosticRenderer};
-use xsh::frontend::source::{SourceMap, Span};
+use crate::xsht::lint::lint_code_selected;
+use xsh::diagnostic::{DiagnosticCode, DiagnosticFamily, DiagnosticRenderer};
+use xsh::frontend::source::{SourceId, SourceMap, Span};
 use xsh::frontend::syntax::cst::TriviaKind;
 use xsh::frontend::syntax::lexer::Lexer;
 use xsh::frontend::syntax::parser::Parser;
@@ -123,6 +124,80 @@ fn apply_cst_edits(
         return Err(DiagnosticRenderer::new().render(&parsed.diagnostics, &sources));
     }
 
+    let Some(rewritten) = splice_edits(parsed.cst.get(), source_id, text, edits) else {
+        return Ok(None);
+    };
+
+    if migrating_syntax || line_width.is_none() {
+        let rewritten_parse = Parser::parse_source_arena_only(source_id, &rewritten);
+        if !rewritten_parse.diagnostics.is_empty() {
+            return Err(DiagnosticRenderer::new().render(&rewritten_parse.diagnostics, &sources));
+        }
+        return Ok(Some(rewritten));
+    }
+
+    let formatted = Formatter::new()
+        .with_line_width(line_width.expect("formatted edit width"))
+        .format_source(source_id, &rewritten);
+    if !formatted.diagnostics.is_empty() {
+        return Err(DiagnosticRenderer::new().render(&formatted.diagnostics, &sources));
+    }
+    Ok(Some(formatted.formatted))
+}
+
+/// Rewrites the spellings the parser rejects with one exact replacement, so
+/// that a file it refused can be checked. Only `fixable` parse codes that
+/// `only` selects are applied, and only while parse errors get fewer: other
+/// errors stay for the ordinary report.
+pub(crate) fn repair_rejected_spelling(
+    text: &str,
+    only: Option<&[DiagnosticCode]>,
+) -> Option<String> {
+    let source_id = SourceId::new(0);
+    let mut parsed = Parser::parse_source_arena_only(source_id, text);
+    let mut repaired = None;
+    while !parsed.diagnostics.is_empty() {
+        let edits = parsed
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.code.is_some_and(|code| {
+                    code.family() == DiagnosticFamily::Parse
+                        && code.fixable()
+                        && lint_code_selected(only, Some(code))
+                })
+            })
+            .flat_map(|diagnostic| &diagnostic.fix_hints)
+            .filter_map(|hint| {
+                let span = hint.span?;
+                Some(SourceEdit {
+                    start: span.start(),
+                    end: span.end(),
+                    replacement: hint.replacement.clone()?,
+                })
+            })
+            .collect::<Vec<_>>();
+        let current = repaired.as_deref().unwrap_or(text);
+        let Some(next) = splice_edits(parsed.cst.get(), source_id, current, &edits) else {
+            break;
+        };
+        let reparsed = Parser::parse_source_arena_only(source_id, &next);
+        if reparsed.diagnostics.len() >= parsed.diagnostics.len() {
+            break;
+        }
+        parsed = reparsed;
+        repaired = Some(next);
+    }
+    repaired
+}
+
+/// Applies the edits that keep every comment, or nothing when none does.
+fn splice_edits(
+    cst: &xsh::frontend::syntax::cst::SyntaxTree,
+    source_id: SourceId,
+    text: &str,
+    edits: &[SourceEdit],
+) -> Option<String> {
     let mut applied = false;
     let mut rewritten = text.to_string();
     // Lint and check fixes arrive as separate lists; apply the earliest of
@@ -146,30 +221,12 @@ fn apply_cst_edits(
             continue;
         }
         let span = Span::new(source_id, edit.start, edit.end);
-        if !replacement_keeps_comments(parsed.cst.get(), text, span, &edit.replacement) {
+        if !replacement_keeps_comments(cst, text, span, &edit.replacement) {
             continue;
         }
         rewritten.replace_range(edit.start..edit.end, &edit.replacement);
         applied = true;
     }
 
-    if !applied {
-        return Ok(None);
-    }
-
-    if migrating_syntax || line_width.is_none() {
-        let rewritten_parse = Parser::parse_source_arena_only(source_id, &rewritten);
-        if !rewritten_parse.diagnostics.is_empty() {
-            return Err(DiagnosticRenderer::new().render(&rewritten_parse.diagnostics, &sources));
-        }
-        return Ok(Some(rewritten));
-    }
-
-    let formatted = Formatter::new()
-        .with_line_width(line_width.expect("formatted edit width"))
-        .format_source(source_id, &rewritten);
-    if !formatted.diagnostics.is_empty() {
-        return Err(DiagnosticRenderer::new().render(&formatted.diagnostics, &sources));
-    }
-    Ok(Some(formatted.formatted))
+    applied.then_some(rewritten)
 }
