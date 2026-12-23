@@ -1,3 +1,4 @@
+use lib.gnu
 use support.requires
 
 type Ran = {status: Int, stdout: Str, stderr: Str, elapsed_ms: Int}
@@ -413,7 +414,7 @@ pure source_route_permission_refused(errno: Int?) -> Bool {
   errno == 1 or errno == 13
 }
 
-proc source_route_available() -> Result[Bool] {
+proc source_route_refusal() -> Result[Str?] {
   let c = linux.net_constants()
   let fd = linux.socket(c.AF_INET, c.SOCK_DGRAM, 0)?
   defer unix.close_fd(fd)
@@ -421,10 +422,10 @@ proc source_route_available() -> Result[Bool] {
   # This only sets the socket option; it does not send a packet.
   let option = b"\x01\x83\x07\x04\x7f\x00\x00\x01"
   match linux.setsockopt_bytes(fd, c.SOL_IP, c.IP_OPTIONS, option) {
-    Ok(_) => Ok(true)
+    Ok(_) => Ok(null)
     Err(failure) => {
       assert source_route_permission_refused(failure.errno), failure.message
-      Ok(false)
+      Ok(gnu.strerror(failure))
     }
   }
 }
@@ -444,14 +445,15 @@ test test_traceroute_gateway_adds_a_source_route { |ctx|
     test.skip("traceroute needs Linux socket primitives")
     return
   }
-  let allowed = source_route_available()?
+  let refusal = source_route_refusal()?
   let ran = traceroute(ctx, ["-n", "-q1", "-m1", "-w", "0.2", "-g", "127.0.0.1", "127.0.0.1"])?
 
-  if !allowed {
+  if let detail = refusal {
     assert ran.status == 1, ran.stderr
     assert ran.stdout == "traceroute to 127.0.0.1 (127.0.0.1), 1 hops max, 72 byte packets", ran.stdout
-    assert ran.stderr.starts_with("\nsetsockopt IP_OPTIONS: "), ran.stderr
-    assert ran.stderr.trim().lines().len() == 1, ran.stderr
+    # The typed probe chose the skip. The child must report that same
+    # refusal, not a different error from this option.
+    assert ran.stderr == f"\nsetsockopt IP_OPTIONS: {detail}\n", ran.stderr
     test.skip("IPv4 source-route IP_OPTIONS requires CAP_NET_RAW")
     return
   }
