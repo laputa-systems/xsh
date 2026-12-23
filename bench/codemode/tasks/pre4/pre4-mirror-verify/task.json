@@ -14,7 +14,11 @@
     "pages",
     "fail",
     "clean",
-    "usage"
+    "usage",
+    "missing-upstream",
+    "invalid-upstream",
+    "bad-upstream",
+    "mirror-fail"
   ],
   "exit_codes": [
     0,
